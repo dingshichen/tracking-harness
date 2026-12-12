@@ -77,6 +77,14 @@ export interface DockerSandboxOptions {
   networkName?: string;
   dockerSocketPath?: string;
   defaultLimits?: SandboxResourceLimits;
+  /** 可选 OCI 运行时（如 runsc 启用 gVisor 用户态内核安全隔离）。 */
+  ociRuntime?: string;
+  /** 是否已启用独立弹性浏览器池（与 BrowserPoolService.enabled 保持单一事实来源）。 */
+  browserPoolEnabled?: boolean;
+  /** 独立弹性浏览器池的中控内网回调地址（注入给轻量沙箱 RemoteCdpBrowserDriver）。 */
+  browserPoolControlUrl?: string;
+  /** 存量卷属主迁移 helper 容器最大等待毫秒数（默认 60000ms）。 */
+  chownTimeoutMs?: number;
 }
 
 /**
@@ -91,7 +99,13 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
   private readonly image: string;
   private readonly networkName: string;
   private readonly defaultLimits: Required<SandboxResourceLimits>;
+  private readonly ociRuntime?: string;
+  private readonly browserPoolEnabled: boolean;
+  private readonly browserPoolControlUrl?: string;
+  private readonly autoChownVolumes: boolean;
+  private readonly chownTimeoutMs: number;
   private readonly tokenByWorkspace = new Map<string, string>();
+  private readonly inFlightEnsure = new Map<string, Promise<SandboxEndpointInfo>>();
 
   constructor(options: DockerSandboxOptions = {}) {
     this.docker = new Docker(
@@ -100,6 +114,21 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     this.image = options.image ?? process.env.SANDBOX_IMAGE ?? "tracking-harness/sandbox:latest";
     this.networkName =
       options.networkName ?? process.env.SANDBOX_DOCKER_NETWORK ?? "th_sandbox_internal";
+    this.ociRuntime = (options.ociRuntime ?? process.env.SANDBOX_OCI_RUNTIME)?.trim() || undefined;
+    this.browserPoolEnabled =
+      options.browserPoolEnabled ?? process.env.BROWSER_POOL_ENABLED === "true";
+    this.browserPoolControlUrl =
+      (
+        options.browserPoolControlUrl ??
+        process.env.BROWSER_POOL_CONTROL_URL ??
+        process.env.CONTROL_PLANE_INTERNAL_URL
+      )?.trim() || undefined;
+    this.autoChownVolumes = process.env.SANDBOX_AUTO_CHOWN_VOLUMES !== "false";
+    this.chownTimeoutMs = Math.max(
+      5_000,
+      options.chownTimeoutMs ?? Number(process.env.SANDBOX_CHOWN_TIMEOUT_MS ?? 60_000)
+    );
+    // 保持默认 2GB 内存上限，避免沙箱内执行 pnpm install / 编译构建时发生 OOM（可通过 SANDBOX_MEMORY_BYTES 按需调优）
     this.defaultLimits = {
       memoryBytes:
         options.defaultLimits?.memoryBytes ??
@@ -157,6 +186,91 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     }
   }
 
+  private isBrowserPoolActive(): boolean {
+    return this.browserPoolEnabled && Boolean(this.browserPoolControlUrl);
+  }
+
+  private resolveDesiredRuntimeEnv(enableDesktopRequested: boolean): {
+    enableDesktop: boolean;
+    browserMode: "remote_pool" | "local_gui" | "disabled";
+    browserPoolControlUrl: string;
+  } {
+    if (this.isBrowserPoolActive()) {
+      return {
+        enableDesktop: false,
+        browserMode: "remote_pool",
+        browserPoolControlUrl: this.browserPoolControlUrl!
+      };
+    }
+    return {
+      enableDesktop: enableDesktopRequested,
+      browserMode: enableDesktopRequested ? "local_gui" : "disabled",
+      browserPoolControlUrl: ""
+    };
+  }
+
+  /**
+   * 存量沙箱卷从旧版 root 容器升级至非 root（UID/GID 10001 harness）前的幂等属主迁移：
+   * - 使用 `find /workspace /data ! -user 10001 -print -quit` 全量快速探测，避免子目录 root 文件漏检；
+   * - 使用 `chown -hR` 禁止跟随符号链接，并为 helper.wait() 施加硬超时与最小 Capabilities 收紧；
+   * - 迁移使用一次性临时容器并立即销毁，运行态沙箱全程保持非 root + no-new-privileges 运行。
+   * @author ding.shichen
+   */
+  private async ensureVolumeOwnership(safeWorkspaceId: string, targetImage: string): Promise<void> {
+    if (!this.autoChownVolumes) return;
+    const helperName = `th-chown-${safeWorkspaceId}-${crypto.randomBytes(3).toString("hex")}`;
+    const script = [
+      "set -e",
+      "mkdir -p /workspace /data",
+      'if [ -n "$(find /workspace /data ! -user 10001 -print -quit 2>/dev/null)" ]; then chown -hR 10001:10001 /workspace /data; fi'
+    ].join("; ");
+
+    let helper: Docker.Container | null = null;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      helper = await this.docker.createContainer({
+        name: helperName,
+        Image: targetImage,
+        User: "0:0",
+        Entrypoint: ["/bin/sh", "-c"],
+        Cmd: [script],
+        Labels: {
+          "th.managed": "true",
+          "th.helper": "volume-chown"
+        },
+        HostConfig: {
+          NetworkMode: "none",
+          Binds: [`th_ws_${safeWorkspaceId}:/workspace`, `th_data_${safeWorkspaceId}:/data`],
+          Memory: 128 * 1024 * 1024,
+          PidsLimit: 64,
+          CapDrop: ["ALL"],
+          CapAdd: ["CHOWN", "FOWNER", "DAC_OVERRIDE"],
+          SecurityOpt: ["no-new-privileges:true"],
+          ...(this.ociRuntime ? { Runtime: this.ociRuntime } : {}),
+          RestartPolicy: { Name: "no" }
+        }
+      });
+      await helper.start();
+      const waited = (await Promise.race([
+        helper.wait(),
+        new Promise<never>((_, reject) => {
+          timeoutHandle = setTimeout(() => {
+            reject(new Error(`Volume ownership migration timed out after ${this.chownTimeoutMs}ms`));
+          }, this.chownTimeoutMs);
+          timeoutHandle.unref?.();
+        })
+      ])) as { StatusCode?: number };
+      if (waited && typeof waited.StatusCode === "number" && waited.StatusCode !== 0) {
+        throw new Error(`Volume ownership migration exited with code ${waited.StatusCode}`);
+      }
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (helper) {
+        await helper.remove({ force: true }).catch(() => {});
+      }
+    }
+  }
+
   private async createAndStartContainer(
     userId: string,
     workspaceId: string,
@@ -170,13 +284,17 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
   ): Promise<Docker.Container> {
     const name = this.containerName(workspaceId);
     const safe = workspaceId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    // 升级或启动非 root 容器前先确保 /workspace 与 /data 持久卷属主为 10001:10001
+    await this.ensureVolumeOwnership(safe, params.targetImage);
     const limits = {
       memoryBytes: params.limits?.memoryBytes ?? this.defaultLimits.memoryBytes,
       nanoCpus: params.limits?.nanoCpus ?? this.defaultLimits.nanoCpus,
       pidsLimit: params.limits?.pidsLimit ?? this.defaultLimits.pidsLimit
     };
+    const desired = this.resolveDesiredRuntimeEnv(params.enableDesktop);
     const containerEnv = [
       `SANDBOX_ID=${name}`,
+      `SANDBOX_SCOPE_ID=${workspaceId}`,
       `HARNESS_DRIVER_MODE=sandbox`,
       `HARNESS_SERVER_HOST=0.0.0.0`,
       `HARNESS_SERVER_PORT=14310`,
@@ -184,8 +302,12 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
       `SANDBOX_DATA_DIR=/data`,
       `SANDBOX_DB_PATH=/data/harness.db`,
       `HARNESS_INTERNAL_TOKEN=${params.internalToken}`,
-      `SANDBOX_ENABLE_DESKTOP=${params.enableDesktop ? "true" : "false"}`,
-      ...(params.enableDesktop ? ["DISPLAY=:99"] : [])
+      `SANDBOX_ENABLE_DESKTOP=${desired.enableDesktop ? "true" : "false"}`,
+      `SANDBOX_BROWSER_MODE=${desired.browserMode}`,
+      ...(desired.browserPoolControlUrl
+        ? [`BROWSER_POOL_CONTROL_URL=${desired.browserPoolControlUrl}`]
+        : []),
+      ...(desired.enableDesktop ? ["DISPLAY=:99"] : [])
     ];
     const container = await this.docker.createContainer({
       name,
@@ -198,7 +320,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
         "th.imageTag": params.targetImage,
         ...(params.targetImageId ? { "th.imageId": params.targetImageId } : {})
       },
-      ExposedPorts: params.enableDesktop
+      ExposedPorts: desired.enableDesktop
         ? {
             "14310/tcp": {},
             "6080/tcp": {}
@@ -212,6 +334,8 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
         Memory: limits.memoryBytes,
         NanoCpus: limits.nanoCpus,
         PidsLimit: limits.pidsLimit,
+        SecurityOpt: ["no-new-privileges:true"],
+        ...(this.ociRuntime ? { Runtime: this.ociRuntime } : {}),
         RestartPolicy: { Name: "unless-stopped" }
       }
     });
@@ -220,6 +344,24 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
   }
 
   async ensureSandbox(
+    userId: string,
+    workspaceId: string,
+    options: EnsureSandboxOptions = {}
+  ): Promise<SandboxEndpointInfo> {
+    const existingFlight = this.inFlightEnsure.get(workspaceId);
+    if (existingFlight) {
+      return existingFlight;
+    }
+    const flight = this.ensureSandboxInternal(userId, workspaceId, options).finally(() => {
+      if (this.inFlightEnsure.get(workspaceId) === flight) {
+        this.inFlightEnsure.delete(workspaceId);
+      }
+    });
+    this.inFlightEnsure.set(workspaceId, flight);
+    return flight;
+  }
+
+  private async ensureSandboxInternal(
     userId: string,
     workspaceId: string,
     options: EnsureSandboxOptions = {}
@@ -243,6 +385,8 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
     let enableDesktop = options.enableDesktop !== false;
 
     if (!match) {
+      const desired = this.resolveDesiredRuntimeEnv(enableDesktop);
+      enableDesktop = desired.enableDesktop;
       container = await this.createAndStartContainer(userId, workspaceId, {
         targetImage,
         targetImageId: targetImgInfo?.imageId,
@@ -262,14 +406,28 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
       if (options.enableDesktop === undefined && envDesktop !== undefined) {
         enableDesktop = envDesktop !== "false";
       }
+      const desired = this.resolveDesiredRuntimeEnv(enableDesktop);
+      enableDesktop = desired.enableDesktop;
 
       const autoUpgradeStopped = options.autoUpgradeWhenStopped !== false;
       const imageOutdated = Boolean(
         targetImgInfo?.imageId && preInspect.Image && preInspect.Image !== targetImgInfo.imageId
       );
+      const existingBrowserMode =
+        this.extractEnvValue(preInspect.Config?.Env, "SANDBOX_BROWSER_MODE") ?? "";
+      const existingControlUrl =
+        this.extractEnvValue(preInspect.Config?.Env, "BROWSER_POOL_CONTROL_URL") ?? "";
+      const existingScopeId =
+        this.extractEnvValue(preInspect.Config?.Env, "SANDBOX_SCOPE_ID") ?? "";
+      const existingDesktopFlag = envDesktop ?? "";
+      const envOutdated =
+        existingBrowserMode !== desired.browserMode ||
+        existingControlUrl !== desired.browserPoolControlUrl ||
+        existingScopeId !== workspaceId ||
+        existingDesktopFlag !== (desired.enableDesktop ? "true" : "false");
 
-      if (match.State !== "running" && autoUpgradeStopped && imageOutdated) {
-        // 已停止容器镜像版本落后时，保留数据卷无缝删壳并用最新镜像重建
+      if (match.State !== "running" && autoUpgradeStopped && (imageOutdated || envOutdated)) {
+        // 已停止容器镜像版本或浏览器池环境开关落后时，保留数据卷无缝删壳并重建
         await container.remove({ force: true });
         container = await this.createAndStartContainer(userId, workspaceId, {
           targetImage,
@@ -393,27 +551,34 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
   async listSandboxes(): Promise<SandboxEndpointInfo[]> {
     const list = await this.docker.listContainers({
       all: true,
-      filters: { label: ["th.managed=true"] }
+      filters: { label: ["th.managed=true", "th.workspaceId"] }
     });
-    return list.map((c) => {
-      const workspaceId = c.Labels["th.workspaceId"] ?? "default";
-      const userId = c.Labels["th.userId"] ?? "default";
-      const containerName = c.Names[0]?.replace(/^\//, "") ?? c.Id;
-      const netIp = c.NetworkSettings?.Networks?.[this.networkName]?.IPAddress;
-      const host = process.env.SANDBOX_DOCKER_ADDRESS_MODE === "dns" ? containerName : netIp || containerName;
-      return {
-        sandboxId: containerName,
-        workspaceId,
-        userId,
-        status: c.State === "running" ? "running" : "stopped",
-        image: c.Image,
-        imageId: c.ImageID || c.Labels["th.imageId"] || undefined,
-        serverUrl: `http://${host}:14310`,
-        vncWsUrl: `ws://${host}:6080`,
-        internalToken: this.tokenByWorkspace.get(workspaceId),
-        createdAt: new Date(c.Created * 1000).toISOString()
-      };
-    });
+    return list
+      .filter(
+        (c) =>
+          Boolean(c.Labels?.["th.workspaceId"]) &&
+          c.Labels?.["th.browserSlot"] !== "true" &&
+          !c.Labels?.["th.helper"]
+      )
+      .map((c) => {
+        const workspaceId = c.Labels["th.workspaceId"]!;
+        const userId = c.Labels["th.userId"] ?? "default";
+        const containerName = c.Names[0]?.replace(/^\//, "") ?? c.Id;
+        const netIp = c.NetworkSettings?.Networks?.[this.networkName]?.IPAddress;
+        const host = process.env.SANDBOX_DOCKER_ADDRESS_MODE === "dns" ? containerName : netIp || containerName;
+        return {
+          sandboxId: containerName,
+          workspaceId,
+          userId,
+          status: c.State === "running" ? "running" : "stopped",
+          image: c.Image,
+          imageId: c.ImageID || c.Labels["th.imageId"] || undefined,
+          serverUrl: `http://${host}:14310`,
+          vncWsUrl: `ws://${host}:6080`,
+          internalToken: this.tokenByWorkspace.get(workspaceId),
+          createdAt: new Date(c.Created * 1000).toISOString()
+        };
+      });
   }
 
   async getSandbox(workspaceId: string): Promise<SandboxEndpointInfo | null> {

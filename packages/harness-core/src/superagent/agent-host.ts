@@ -18,6 +18,7 @@ import {
   type ArtifactRecord,
   type BotSandboxBackgroundJob,
   type BotSandboxTraceEvent,
+  type IBrowserDriver,
   type IHarnessDriver,
   type IShellDriver,
   type ManagedRuntimeContext,
@@ -32,8 +33,10 @@ import {
   type SandboxWorkerDeliverRequest,
   type SandboxWorkerLaunchRequest,
   type SandboxWorkerStopRequest,
+  type SandboxWorkerTakeoverResolveRequest,
   type SuperagentCallbackConfig
 } from "@tracking-harness/superagent-core";
+import type { TakeoverInterruptPayload } from "../middleware/browser-takeover.js";
 import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
 import { isRetryableTransientModelError } from "../models/provider-factory.js";
@@ -102,6 +105,8 @@ export interface BuildWorkerAgentInput {
   connections?: McpServerConfig[];
   onArtifactEmitted: (artifact: ArtifactRecord) => void;
   onFileWritten?: (info: WorkerFileWrittenInfo) => void;
+  browserDriver?: IBrowserDriver;
+  onBrowserTakeover?: (payload: TakeoverInterruptPayload) => Promise<unknown>;
   callSource: "interactive" | "routine";
   runId: string;
 }
@@ -208,6 +213,16 @@ interface WorkerSessionState {
   lastErrorAt?: string;
   controller?: AbortController;
   loopPromise?: Promise<void>;
+  browserDriver?: IBrowserDriver;
+  pendingTakeovers: Map<
+    string,
+    {
+      leaseId: string;
+      resolve: (value: { resolution: "resumed" | "aborted"; note?: string }) => void;
+      reject: (err: Error) => void;
+    }
+  >;
+  earlyTakeoverResolutions: Map<string, { resolution: "resumed" | "aborted"; note?: string }>;
 }
 
 function isTransientModelError(err: unknown): boolean {
@@ -511,6 +526,9 @@ export class SuperagentAgentHost {
         reason: "superseded_by_new_assignment",
         keepInbox: true
       });
+    } else if (existing?.browserDriver && existing.browserDriver !== this.deps.driver.browser) {
+      await existing.browserDriver.close().catch(() => {});
+      existing.browserDriver = undefined;
     }
 
     if (req.removeInboxIds?.length) {
@@ -551,7 +569,9 @@ export class SuperagentAgentHost {
       hadReportInTurn: false,
       hasExplicitFinalDeliverableInTurn: false,
       pendingFactPromises: new Set<Promise<void>>(),
-      lastAssistantText: ""
+      lastAssistantText: "",
+      pendingTakeovers: new Map(),
+      earlyTakeoverResolutions: new Map()
     };
     state.tokenResolver = this.createWorkerTokenResolver(state);
     this.workers.set(req.sessionId, state);
@@ -723,6 +743,46 @@ export class SuperagentAgentHost {
     return { stopped: false };
   }
 
+  /** 唤醒因浏览器人工接管挂起的 Worker（扫码登录 / 验证码 / MFA 完成后调用）。 */
+  resolveWorkerTakeover(req: SandboxWorkerTakeoverResolveRequest): { resolved: boolean } {
+    for (const state of this.workers.values()) {
+      if (state.botId !== req.botId || state.ticketId !== req.ticketId) continue;
+      const targetKey = req.leaseId?.trim() || [...state.pendingTakeovers.keys()][0] || "";
+      const pending = targetKey ? state.pendingTakeovers.get(targetKey) : undefined;
+      if (pending) {
+        state.pendingTakeovers.delete(pending.leaseId);
+        pending.resolve({
+          resolution: req.resolution,
+          ...(req.note ? { note: req.note } : {})
+        });
+        this.recordTrace({
+          role: "worker",
+          level: "info",
+          botId: state.botId,
+          sessionId: state.sessionId,
+          ticketId: state.ticketId,
+          assignmentId: state.assignmentId,
+          event: "worker.takeover_resolved",
+          summary:
+            req.resolution === "resumed"
+              ? "人类已完成浏览器接管，Worker 继续执行"
+              : "人类已放弃浏览器接管"
+        });
+        this.deps.onActivityChange?.();
+        return { resolved: true };
+      }
+      // 若 resolve 早于 pendingTakeovers 登记前抵达运行中的 Worker，按 leaseId 暂存供立刻消费
+      if (state.running && req.leaseId?.trim()) {
+        state.earlyTakeoverResolutions.set(req.leaseId.trim(), {
+          resolution: req.resolution,
+          ...(req.note ? { note: req.note } : {})
+        });
+        return { resolved: true };
+      }
+    }
+    return { resolved: false };
+  }
+
   /** 停止指定 Worker 和它的后台作业；旧派工的迟到停止指令不会误伤新任务。 */
   async stopWorker(req: SandboxWorkerStopRequest): Promise<{ stopped: boolean }> {
     const state = this.workers.get(req.sessionId);
@@ -734,6 +794,13 @@ export class SuperagentAgentHost {
     this.clearSettleTimer(state);
     state.settling = false;
     this.bgJobs.stopAllJobs(req.sessionId);
+    if (state.pendingTakeovers.size > 0) {
+      for (const pending of [...state.pendingTakeovers.values()]) {
+        state.pendingTakeovers.delete(pending.leaseId);
+        pending.resolve({ resolution: "aborted", note: req.reason ?? "任务已停止" });
+      }
+    }
+    state.earlyTakeoverResolutions.clear();
     state.controller?.abort();
     if (!req.keepInbox) {
       this.deps.mailbox.clear(req.sessionId);
@@ -743,6 +810,10 @@ export class SuperagentAgentHost {
         state.loopPromise.catch(() => {}),
         new Promise<void>((resolve) => setTimeout(resolve, 3_000))
       ]);
+    }
+    if (state.browserDriver && state.browserDriver !== this.deps.driver.browser) {
+      await state.browserDriver.close().catch(() => {});
+      state.browserDriver = undefined;
     }
     this.recordTrace({
       role: "worker",
@@ -767,7 +838,18 @@ export class SuperagentAgentHost {
       this.clearSettleTimer(w);
       w.settling = false;
       this.bgJobs.stopAllJobs(w.sessionId);
+      if (w.pendingTakeovers.size > 0) {
+        for (const pending of [...w.pendingTakeovers.values()]) {
+          w.pendingTakeovers.delete(pending.leaseId);
+          pending.resolve({ resolution: "aborted", note: "沙箱正在停止" });
+        }
+      }
+      w.earlyTakeoverResolutions.clear();
       w.controller?.abort();
+      if (w.browserDriver && w.browserDriver !== this.deps.driver.browser) {
+        void w.browserDriver.close().catch(() => {});
+        w.browserDriver = undefined;
+      }
     }
     const loops = [
       ...Array.from(this.routers.values()).map((r) => r.loopPromise),
@@ -1209,6 +1291,22 @@ export class SuperagentAgentHost {
               }
             });
 
+            const supportsScopedRemotePool = typeof this.deps.driver.browser?.withLeaseScope === "function";
+            const workerBrowserDriver =
+              state.browserDriver ??
+              (supportsScopedRemotePool
+                ? this.deps.driver.browser!.withLeaseScope!({
+                    scopeKind: "bot",
+                    scopeId: state.botId,
+                    ticketId: state.ticketId,
+                    sessionId: state.sessionId,
+                    callbackToken: state.callback.token
+                  })
+                : this.deps.driver.browser);
+            if (workerBrowserDriver && !state.browserDriver) {
+              state.browserDriver = workerBrowserDriver;
+            }
+
             built = await this.deps.buildWorkerAgent({
               sessionId: state.sessionId,
               workDirPath: state.workDirPath,
@@ -1220,6 +1318,132 @@ export class SuperagentAgentHost {
               managedContext: state.managedContext,
               resolveGatewayToken: state.managedContext?.managed ? state.tokenResolver : undefined,
               connections: state.connections,
+              browserDriver: workerBrowserDriver,
+              onBrowserTakeover: supportsScopedRemotePool
+                ? async (payload) => {
+                    const leaseId = payload.leaseId?.trim();
+                    if (!leaseId) {
+                      throw new Error("浏览器人工接管缺少有效 leaseId，已中止发起接管卡片。");
+                    }
+                    const early = state.earlyTakeoverResolutions.get(leaseId);
+                    if (early) {
+                      state.earlyTakeoverResolutions.delete(leaseId);
+                      return early;
+                    }
+
+                    // 必须在调用 sa_browser_takeover 之前先登记 pendingTakeovers，杜绝卡片刚发出即被 resolve 导致的丢失竞态
+                    const parsedDeadlineMs = payload.expiresAt
+                      ? Date.parse(payload.expiresAt)
+                      : Number.NaN;
+                    const timeoutMs = Number.isFinite(parsedDeadlineMs)
+                      ? Math.max(5_000, Math.min(3_600_000, parsedDeadlineMs - Date.now()))
+                      : 600_000;
+
+                    let cleanupWait = () => {};
+                    let rejectWait: (err: Error) => void = () => {};
+                    const waitPromise = new Promise<{
+                      resolution: "resumed" | "aborted";
+                      note?: string;
+                    }>((resolve, reject) => {
+                      let settled = false;
+                      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+                      cleanupWait = () => {
+                        controller.signal.removeEventListener("abort", onAbort);
+                        if (timeoutHandle) {
+                          clearTimeout(timeoutHandle);
+                          timeoutHandle = null;
+                        }
+                        state.pendingTakeovers.delete(leaseId);
+                      };
+                      const finish = (res: {
+                        resolution: "resumed" | "aborted";
+                        note?: string;
+                      }) => {
+                        if (settled) return;
+                        settled = true;
+                        cleanupWait();
+                        resolve(res);
+                      };
+                      rejectWait = (err: Error) => {
+                        if (settled) return;
+                        settled = true;
+                        cleanupWait();
+                        reject(err);
+                      };
+                      const onAbort = () => {
+                        finish({ resolution: "aborted", note: "任务已取消" });
+                      };
+                      if (controller.signal.aborted) {
+                        onAbort();
+                        return;
+                      }
+                      controller.signal.addEventListener("abort", onAbort, { once: true });
+                      timeoutHandle = setTimeout(() => {
+                        this.recordTrace({
+                          role: "worker",
+                          level: "warn",
+                          botId: state.botId,
+                          sessionId: state.sessionId,
+                          ticketId: state.ticketId,
+                          assignmentId: state.assignmentId,
+                          event: "worker.takeover_timeout",
+                          summary: "等待人类接管浏览器超时，已自动取消等待"
+                        });
+                        finish({
+                          resolution: "aborted",
+                          note: "人工接管已超时，已自动取消等待。"
+                        });
+                      }, timeoutMs);
+                      timeoutHandle.unref?.();
+                      state.pendingTakeovers.set(leaseId, {
+                        leaseId,
+                        resolve: finish,
+                        reject: rejectWait
+                      });
+                    });
+
+                    try {
+                      await this.callbackClient.callTool(
+                        state.callback,
+                        {
+                          role: "worker",
+                          ticketId: state.ticketId,
+                          assignmentId: state.assignmentId,
+                          tool: "sa_browser_takeover",
+                          args: {
+                            leaseId,
+                            reason: payload.reason,
+                            url: payload.url,
+                            channel: payload.channel ?? "vnc",
+                            message: payload.message,
+                            ...(payload.screenshotBase64
+                              ? { screenshotBase64: payload.screenshotBase64 }
+                              : {}),
+                            ...(payload.expiresAt ? { expiresAt: payload.expiresAt } : {})
+                          }
+                        },
+                        controller.signal
+                      );
+                    } catch (err) {
+                      cleanupWait();
+                      waitPromise.catch(() => {});
+                      throw err;
+                    }
+
+                    this.recordTrace({
+                      role: "worker",
+                      level: "info",
+                      botId: state.botId,
+                      sessionId: state.sessionId,
+                      ticketId: state.ticketId,
+                      assignmentId: state.assignmentId,
+                      event: "worker.takeover_waiting",
+                      summary: `等待人类接管浏览器（${payload.reason}）：${payload.url}`
+                    });
+
+                    return waitPromise;
+                  }
+                : undefined,
               callSource: "interactive",
               runId,
               onArtifactEmitted: (artifact) => {
@@ -1353,8 +1577,16 @@ export class SuperagentAgentHost {
           if (this.hasQueuedWork(state.sessionId)) {
             this.startWorkerLoop(state);
           } else if (this.bgJobs.hasRunningJobs(state.sessionId)) {
+            if (state.browserDriver && state.browserDriver !== this.deps.driver.browser) {
+              await state.browserDriver.close().catch(() => {});
+              state.browserDriver = undefined;
+            }
             this.enterSettling(state);
           } else {
+            if (state.browserDriver && state.browserDriver !== this.deps.driver.browser) {
+              await state.browserDriver.close().catch(() => {});
+              state.browserDriver = undefined;
+            }
             await this.callbackClient
               .emitFact(state.callback, {
                 fact: "turn.ended",
@@ -1364,6 +1596,19 @@ export class SuperagentAgentHost {
                 hadReport: state.hadReportInTurn
               })
               .catch(() => {});
+          }
+        } else {
+          // Worker 异常终止或被取消时，必须同步释放对应浏览器租约防止槽位泄漏
+          if (state.pendingTakeovers.size > 0) {
+            for (const pending of [...state.pendingTakeovers.values()]) {
+              state.pendingTakeovers.delete(pending.leaseId);
+              pending.resolve({ resolution: "aborted", note: "Worker 已终止" });
+            }
+          }
+          state.earlyTakeoverResolutions.clear();
+          if (state.browserDriver && state.browserDriver !== this.deps.driver.browser) {
+            await state.browserDriver.close().catch(() => {});
+            state.browserDriver = undefined;
           }
         }
         this.deps.onActivityChange?.();
@@ -1415,6 +1660,10 @@ export class SuperagentAgentHost {
     state.settleTimer = setTimeout(() => {
       state.settleTimer = undefined;
       state.settling = false;
+      if (state.browserDriver && state.browserDriver !== this.deps.driver.browser) {
+        void state.browserDriver.close().catch(() => {});
+        state.browserDriver = undefined;
+      }
       const killed = this.bgJobs.stopAllJobs(state.sessionId);
       if (killed > 0) {
         state.pendingInjects.push(

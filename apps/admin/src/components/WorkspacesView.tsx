@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Activity, ArrowUpCircle, RefreshCw, RotateCcw, Square, Trash2 } from "lucide-react";
 import type {
+  BrowserPoolStatusSummary,
   CloudSessionSpaceSummary,
   ControlPlaneLifecycleStatus,
   SandboxRolloutSummary
@@ -8,6 +9,8 @@ import type {
 import { Button } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
+  formatBrowserScopeKindLabel,
+  formatBrowserSlotStatusLabel,
   formatBusyReasonLabel,
   formatSandboxStatusLabel,
   formatSessionStatusLabel,
@@ -40,6 +43,11 @@ export const WorkspacesView: React.FC<{
   const [spaces, setSpaces] = useState<CloudSessionSpaceSummary[]>([]);
   const [rollout, setRollout] = useState<SandboxRolloutSummary | null>(null);
   const [controlPlane, setControlPlane] = useState<ControlPlaneLifecycleStatus | null>(null);
+  const [browserPool, setBrowserPool] = useState<BrowserPoolStatusSummary | null>(null);
+  const [browserPoolError, setBrowserPoolError] = useState<string | null>(null);
+  const [reapingPool, setReapingPool] = useState(false);
+  const [confirmReapPool, setConfirmReapPool] = useState(false);
+  const [confirmReleaseSlotId, setConfirmReleaseSlotId] = useState<string | null>(null);
   const [rollingOut, setRollingOut] = useState(false);
   const [loading, setLoading] = useState(true);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -60,6 +68,18 @@ export const WorkspacesView: React.FC<{
         setControlPlane(rolloutInfo.controlPlane);
       }
     });
+    if (typeof client.getBrowserPoolStatus === "function") {
+      setBrowserPoolError(null);
+      void client
+        .getBrowserPoolStatus()
+        .then((pool) => {
+          setBrowserPool(pool);
+          setBrowserPoolError(null);
+        })
+        .catch((err) => {
+          setBrowserPoolError(err instanceof Error ? err.message : String(err));
+        });
+    }
     try {
       const spaceList = await client.listSessionSpaces();
       setSpaces(spaceList);
@@ -414,6 +434,157 @@ export const WorkspacesView: React.FC<{
           </div>
         )}
       </PanelCard>
+
+      {browserPoolError && !browserPool && (
+        <div
+          data-testid="admin-browser-pool-error"
+          className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger"
+        >
+          浏览器池状态加载失败：{browserPoolError}
+        </div>
+      )}
+
+      {browserPool && (
+        <PanelCard
+          data-testid="admin-browser-pool-card"
+          header={
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-fg">
+                  弹性浏览器池 ({browserPool.leasedSlots + browserPool.takeoverSlots}/{browserPool.orgMaxSlots})
+                </span>
+                {!browserPool.enabled && <StatusBadge tone="neutral" label="未启用" />}
+                {browserPool.idleSlots > 0 && (
+                  <StatusBadge tone="neutral" label={`暖池空闲 ${browserPool.idleSlots}`} />
+                )}
+                <StatusBadge tone="accent" label={`使用中 ${browserPool.leasedSlots}`} />
+                {browserPool.takeoverSlots > 0 && (
+                  <StatusBadge tone="warn" label={`人工接管中 ${browserPool.takeoverSlots}`} />
+                )}
+                {browserPool.errorSlots > 0 && (
+                  <StatusBadge tone="danger" label={`异常 ${browserPool.errorSlots}`} />
+                )}
+              </div>
+              {canWrite && (
+                <InlineConfirmAction
+                  confirming={confirmReapPool}
+                  busy={reapingPool}
+                  triggerLabel="清理过期租约"
+                  triggerAriaLabel="清理过期租约"
+                  triggerIcon={<RefreshCw className="h-3 w-3" aria-hidden="true" />}
+                  confirmLabel="确认清理"
+                  confirmAriaLabel="确认清理过期租约"
+                  testId="browser-pool-reap-btn"
+                  onRequestConfirm={() => setConfirmReapPool(true)}
+                  onCancel={() => setConfirmReapPool(false)}
+                  onConfirm={() => {
+                    if (typeof client.reapBrowserPool !== "function") return;
+                    void (async () => {
+                      setReapingPool(true);
+                      try {
+                        const res = await client.reapBrowserPool();
+                        setConfirmReapPool(false);
+                        toast.success(`已回收 ${res.reaped} 个过期浏览器租约`);
+                        await load();
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : String(err));
+                      } finally {
+                        setReapingPool(false);
+                      }
+                    })();
+                  }}
+                />
+              )}
+            </div>
+          }
+        >
+          {browserPoolError && (
+            <div
+              data-testid="admin-browser-pool-error"
+              className="mb-3 rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger"
+            >
+              浏览器池状态刷新失败：{browserPoolError}
+            </div>
+          )}
+          {browserPool.slots.length === 0 ? (
+            <div className="py-4 text-center text-xs text-fg-muted">暂无活跃浏览器槽位</div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-subtle text-fg-muted">
+                    <th className="py-2 pr-3 font-medium">槽位标识</th>
+                    <th className="py-2 pr-3 font-medium">状态</th>
+                    <th className="py-2 pr-3 font-medium">所属作用域</th>
+                    <th className="py-2 pr-3 font-medium">累计服务</th>
+                    <th className="py-2 pr-3 font-medium">过期时间</th>
+                    {canWrite && <th className="py-2 font-medium">操作</th>}
+                  </tr>
+                </thead>
+                <tbody>
+                  {browserPool.slots.map((slot) => {
+                    const slotTone =
+                      slot.status === "takeover"
+                        ? "warn"
+                        : slot.status === "leased"
+                          ? "accent"
+                          : slot.status === "error"
+                            ? "danger"
+                            : "neutral";
+                    const busy = spaceBusy.isBusy(`slot:${slot.slotId}`);
+                    return (
+                      <tr key={slot.slotId} className="border-b border-subtle last:border-b-0">
+                        <td className="font-code py-2 pr-3 text-fg">{slot.slotId}</td>
+                        <td className="py-2 pr-3">
+                          <StatusBadge
+                            tone={slotTone}
+                            label={formatBrowserSlotStatusLabel(slot.status)}
+                          />
+                        </td>
+                        <td className="py-2 pr-3 text-fg-secondary">
+                          {formatBrowserScopeKindLabel(slot.scopeKind)}
+                          {slot.scopeId ? ` · ${slot.scopeId.slice(0, 12)}` : ""}
+                        </td>
+                        <td className="font-code py-2 pr-3 text-fg-secondary">
+                          {slot.sessionsServed}
+                        </td>
+                        <td className="py-2 pr-3 text-fg-muted">
+                          {slot.expiresAt ? formatDateTime(slot.expiresAt) : "—"}
+                        </td>
+                        {canWrite && (
+                          <td className="py-2">
+                            <InlineConfirmAction
+                              confirming={confirmReleaseSlotId === slot.slotId}
+                              busy={busy}
+                              triggerLabel="强制回收"
+                              triggerAriaLabel={`强制回收浏览器槽位 ${slot.slotId}`}
+                              confirmLabel="确认回收"
+                              confirmAriaLabel={`确认强制回收浏览器槽位 ${slot.slotId}`}
+                              testId={`browser-slot-release-${slot.slotId}`}
+                              onRequestConfirm={() => setConfirmReleaseSlotId(slot.slotId)}
+                              onCancel={() => setConfirmReleaseSlotId(null)}
+                              onConfirm={() =>
+                                void act(
+                                  `slot:${slot.slotId}`,
+                                  async () => {
+                                    await client.releaseBrowserPoolSlot(slot.slotId);
+                                    setConfirmReleaseSlotId(null);
+                                  },
+                                  `已回收浏览器槽位「${slot.slotId}」`
+                                )
+                              }
+                            />
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </PanelCard>
+      )}
     </div>
   );
 };

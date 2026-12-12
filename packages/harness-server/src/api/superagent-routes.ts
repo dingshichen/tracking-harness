@@ -6,7 +6,8 @@ import {
   SandboxRouterStopRequestSchema,
   SandboxWorkerDeliverRequestSchema,
   SandboxWorkerLaunchRequestSchema,
-  SandboxWorkerStopRequestSchema
+  SandboxWorkerStopRequestSchema,
+  SandboxWorkerTakeoverResolveRequestSchema
 } from "@tracking-harness/superagent-core";
 import { parseRuntimeContextHeader, type HarnessApiContext } from "./context.js";
 
@@ -92,6 +93,17 @@ export function registerSuperagentRoutes(app: FastifyInstance, ctx: HarnessApiCo
         .send({ error: "Invalid superagent worker stop request", details: parsed.error.flatten() });
     }
     return engine.getSuperagentHost().stopWorker(parsed.data);
+  });
+
+  app.post("/internal/superagent/worker/takeover/resolve", async (request, reply) => {
+    const parsed = SandboxWorkerTakeoverResolveRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({
+        error: "Invalid superagent worker takeover resolve request",
+        details: parsed.error.flatten()
+      });
+    }
+    return engine.getSuperagentHost().resolveWorkerTakeover(parsed.data);
   });
 
   app.post("/internal/superagent/files/check", async (request, reply) => {

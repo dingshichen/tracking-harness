@@ -244,9 +244,26 @@ export class AgentRunExecutor {
       );
     }
     const controller = this.runtimeState.activeAbortControllers.get(sessionId);
-    if (!controller) return { aborted: false };
+    const pendingInterrupt = this.controlManager.getPendingInterrupt(sessionId);
+    if (!controller) {
+      if (pendingInterrupt?.kind === "takeover") {
+        this.controlManager.deletePendingInterrupt(sessionId);
+        if (this.driver.browser?.isTakeoverActive?.()) {
+          await this.driver.browser.endTakeover?.("aborted").catch(() => {});
+        }
+        await this.runtimeState.transitionStatus(sessionId, "abort", "paused", "Aborted by user");
+        return { aborted: true };
+      }
+      return { aborted: false };
+    }
     controller.abort();
     this.runtimeState.activeAbortControllers.delete(sessionId);
+    if (pendingInterrupt?.kind === "takeover") {
+      this.controlManager.deletePendingInterrupt(sessionId);
+      if (this.driver.browser?.isTakeoverActive?.()) {
+        await this.driver.browser.endTakeover?.("aborted").catch(() => {});
+      }
+    }
     this.runtimeState.notifyIdleWaitersIfIdle();
     const activeTracer = this.runtimeState.activeRunTracers.get(sessionId);
     if (activeTracer) {
@@ -450,7 +467,14 @@ export class AgentRunExecutor {
         resumeAssistantMessageId: pending.assistantMessageId,
         priorEmittedAiMessageIds: pending.emittedAiMessageIds
       }
-    );
+    ).finally(() => {
+      // 兜底：若恢复重跑的浏览器操作不再命中 blocker 而未再次经过 performTakeover，确保关闭残余接管 VNC 并落盘登录态；
+      // 若恢复后再次触发了新一轮人工接管中断（如扫码后触发 MFA），严禁误关新接管 VNC！
+      const nextPending = this.controlManager.getPendingInterrupt(input.sessionId);
+      if (nextPending?.kind !== "takeover" && this.driver.browser?.isTakeoverActive?.()) {
+        void this.driver.browser.endTakeover?.(input.resolution).catch(() => {});
+      }
+    });
     return { resumed: true };
   }
 

@@ -16,6 +16,7 @@ export * from "./components/SidebarListRow.js";
 export * from "./components/RightInspector.js";
 export * from "./components/BotGroupRightPanel.js";
 export * from "./components/AttentionCard.js";
+export * from "./components/BotBrowserTakeoverModal.js";
 export * from "./components/BotTasksPanel.js";
 export * from "./components/ThreadPanel.js";
 export * from "./components/ChatThread.js";

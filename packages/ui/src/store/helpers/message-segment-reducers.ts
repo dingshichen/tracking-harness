@@ -62,8 +62,13 @@ export function reduceSuperagentEvent(
       const nextTicket = ev.ticket;
       const tickets = mergeTicketCardInList(slice.tickets, nextTicket);
       let pendingAttentions = slice.pendingAttentions;
-      if (nextTicket.ended || !nextTicket.attention) {
+      if (nextTicket.ended) {
         pendingAttentions = pendingAttentions.filter((a) => a.ticketId !== nextTicket.ticketId);
+      } else if (!nextTicket.attention) {
+        // 浏览器人工接管挂起期间 sa_tickets.attention 为空，收到普通工单更新不得误删进行中的 browser_takeover 卡片
+        pendingAttentions = pendingAttentions.filter(
+          (a) => a.ticketId !== nextTicket.ticketId || a.kind === "browser_takeover"
+        );
       }
       const routerStates = slice.routerStates.filter(
         (r) => !(r.botId === nextTicket.botId && r.optimistic)

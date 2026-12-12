@@ -442,6 +442,12 @@ export class SessionAndWorkspaceService {
     }
 
     this.runtimeState.deletedSessionIds.add(sessionId);
+    if (
+      this.controlManager.getPendingInterrupt(sessionId)?.kind === "takeover" &&
+      this.driver.browser?.isTakeoverActive?.()
+    ) {
+      await this.driver.browser.endTakeover?.("aborted").catch(() => {});
+    }
     this.runtimeState.clearSessionCaches(sessionId, { abortIfRunning: true });
     await this.runtimeState.flushEmits(sessionId);
     this.runtimeState.emitQueues.delete(sessionId);

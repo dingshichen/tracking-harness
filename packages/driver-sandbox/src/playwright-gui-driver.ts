@@ -4,6 +4,7 @@ import type {
   BrowserBlockerInfo,
   IBrowserDriver
 } from "@tracking-harness/protocol";
+import { assertSafeBrowserNavigationUrl, detectPageBlocker } from "./remote-cdp-browser-driver.js";
 
 export interface SandboxPlaywrightGuiOptions {
   profileDir?: string;
@@ -51,8 +52,9 @@ export class SandboxPlaywrightGuiDriver implements IBrowserDriver {
   }
 
   async navigate(url: string): Promise<BrowserActionResult> {
+    const safeUrl = assertSafeBrowserNavigationUrl(url);
     const page = await this.ensurePage();
-    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    await page.goto(safeUrl, { waitUntil: "domcontentloaded", timeout: 30_000 });
     const blocker = await this.detectBlocker();
     const screenshot = blocker.blocked
       ? (await page.screenshot({ type: "png" })).toString("base64")
@@ -83,10 +85,59 @@ export class SandboxPlaywrightGuiDriver implements IBrowserDriver {
     return { url: page.url(), textSummary: `Typed into ${selector}` };
   }
 
-  async screenshot(): Promise<{ base64: string; url: string }> {
+  async scroll(deltaY: number, deltaX = 0): Promise<BrowserActionResult> {
     const page = await this.ensurePage();
-    const buf = await page.screenshot({ type: "png" });
-    return { base64: buf.toString("base64"), url: page.url() };
+    await page.mouse.wheel(deltaX, deltaY);
+    return { url: page.url(), textSummary: `Scrolled (${deltaX}, ${deltaY})` };
+  }
+
+  async pressKey(key: string): Promise<BrowserActionResult> {
+    const page = await this.ensurePage();
+    await page.keyboard.press(key);
+    const blocker = await this.detectBlocker();
+    return {
+      url: page.url(),
+      textSummary: `Pressed ${key}`,
+      blocker: blocker.blocked ? blocker : undefined
+    };
+  }
+
+  async waitFor(ms: number): Promise<BrowserActionResult> {
+    const page = await this.ensurePage();
+    const clamped = Math.max(100, Math.min(10_000, Math.trunc(ms)));
+    await page.waitForTimeout(clamped);
+    return { url: page.url(), textSummary: `Waited ${clamped}ms` };
+  }
+
+  async screenshot(options?: {
+    fullPage?: boolean;
+    format?: "png" | "jpeg";
+    quality?: number;
+  }): Promise<{
+    base64: string;
+    url: string;
+    title?: string;
+    mimeType?: "image/png" | "image/jpeg";
+  }> {
+    const page = await this.ensurePage();
+    const format = options?.format ?? "png";
+    const buf =
+      format === "jpeg"
+        ? await page.screenshot({
+            type: "jpeg",
+            quality: options?.quality ?? 80,
+            fullPage: options?.fullPage === true
+          })
+        : await page.screenshot({
+            type: "png",
+            fullPage: options?.fullPage === true
+          });
+    return {
+      base64: buf.toString("base64"),
+      url: page.url(),
+      title: await page.title().catch(() => ""),
+      mimeType: format === "jpeg" ? "image/jpeg" : "image/png"
+    };
   }
 
   async snapshot(): Promise<{
@@ -105,34 +156,7 @@ export class SandboxPlaywrightGuiDriver implements IBrowserDriver {
   }
 
   async detectBlocker(): Promise<BrowserBlockerInfo> {
-    if (!this.page || this.page.isClosed()) {
-      return { blocked: false, url: "about:blank" };
-    }
-    const url = this.page.url();
-    const html = (await this.page.content().catch(() => "")).toLowerCase();
-    if (
-      html.includes("cf-turnstile") ||
-      html.includes("g-recaptcha") ||
-      html.includes("hcaptcha") ||
-      html.includes("verify you are human") ||
-      html.includes("just a moment")
-    ) {
-      return {
-        blocked: true,
-        reason: "captcha",
-        url,
-        message: "CAPTCHA or anti-bot gate detected; human takeover via noVNC requested."
-      };
-    }
-    if ((await this.page.locator('input[type="password"]').count().catch(() => 0)) > 0) {
-      return {
-        blocked: true,
-        reason: "login",
-        url,
-        message: "Interactive login page detected; sign in via remote desktop takeover."
-      };
-    }
-    return { blocked: false, url };
+    return detectPageBlocker(this.page);
   }
 
   async close(): Promise<void> {

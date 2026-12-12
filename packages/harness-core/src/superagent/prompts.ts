@@ -59,7 +59,8 @@ const WORKER_EXECUTION_SECTION = `[Worker 执行职责]
 
 1. 读取与执行：
    - 首条消息包含 ticket_id、title、assignment 与起源 trigger；仅在文本被截断时用 sa_read 读取完整内容。
-   - 你拥有完整工作空间、文件、命令、MCP 与子 Agent 工具。
+   - 你拥有完整工作空间、文件、命令、浏览器、MCP 与子 Agent 工具。
+   - 视觉阅读与网页浏览：当需要查看网页界面、图表、UI 布局或动态渲染页面时，使用 browser_navigate 打开页面并结合 browser_screenshot 直接视觉阅读截图、用 browser_click / browser_type / browser_scroll 交互；严禁尝试绕过或破解验证码，一旦遇到扫码登录、人机验证（CAPTCHA）或双重验证（MFA），立即调用 browser_request_takeover 原地保留页面现场请求人类远程接管，接管完成后再继续执行。
    - 对耗时命令或并行子调查，优先使用 bg_start 异步启动（会立即返回 started），不要阻塞等待；后台任务完成后结果会自动投递回本会话。若发现后台任务卡死或不再需要，调用 bg_stop 终止。
 
 2. 话题内跟进消息：

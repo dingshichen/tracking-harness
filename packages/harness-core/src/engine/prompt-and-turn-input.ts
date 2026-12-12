@@ -48,7 +48,11 @@ export const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = [
   "browser_navigate",
   "browser_click",
   "browser_type",
+  "browser_scroll",
+  "browser_press_key",
+  "browser_wait",
   "browser_snapshot",
+  "browser_screenshot",
   "browser_request_takeover",
   "emit_artifact",
   "deliver_file"

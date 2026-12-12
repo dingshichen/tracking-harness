@@ -972,6 +972,13 @@ export class SessionAgentBuilder {
         callSource: input.callSource,
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
       }),
+      ...(input.browserDriver ?? this.driver.browser
+        ? [
+            createBrowserTakeoverMiddleware(input.browserDriver ?? this.driver.browser, {
+              onRequestTakeover: input.onBrowserTakeover
+            })
+          ]
+        : []),
       createHarnessTodoListMiddleware(),
       ...this.buildOptionalToolCallLimitMiddleware(),
       createAutoCompactionMiddleware({

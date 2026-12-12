@@ -96,6 +96,9 @@ export interface UpdateOrganizationInput {
   botRouterModelId?: string | null;
   botRouterReasoningEffort?: ReasoningEffort | null;
   botMaxWorkers?: number;
+  maxBrowserSlots?: number;
+  browserLeaseIdleTimeoutSec?: number;
+  browserTakeoverTimeoutSec?: number;
   mcpPolicy?: McpSecurityPolicy;
 }
 
@@ -261,6 +264,21 @@ export class OrgUserService {
         ? Math.min(16, Math.max(1, Math.trunc(patch.botMaxWorkers)))
         : (current.botMaxWorkers ?? 3);
 
+    const nextMaxBrowserSlots =
+      patch.maxBrowserSlots !== undefined
+        ? Math.min(100, Math.max(0, Math.trunc(patch.maxBrowserSlots)))
+        : (current.maxBrowserSlots ?? 5);
+
+    const nextBrowserLeaseIdleTimeoutSec =
+      patch.browserLeaseIdleTimeoutSec !== undefined
+        ? Math.min(3600, Math.max(30, Math.trunc(patch.browserLeaseIdleTimeoutSec)))
+        : (current.browserLeaseIdleTimeoutSec ?? 300);
+
+    const nextBrowserTakeoverTimeoutSec =
+      patch.browserTakeoverTimeoutSec !== undefined
+        ? Math.min(3600, Math.max(60, Math.trunc(patch.browserTakeoverTimeoutSec)))
+        : (current.browserTakeoverTimeoutSec ?? 600);
+
     const res = await this.db.query(
       `UPDATE cc_organizations
        SET name = $1,
@@ -281,8 +299,11 @@ export class OrgUserService {
            bot_router_model_id = $16,
            bot_router_reasoning_effort = $17,
            bot_max_workers = $18,
+           max_browser_slots = $19,
+           browser_lease_idle_timeout_sec = $20,
+           browser_takeover_timeout_sec = $21,
            updated_at = NOW()
-       WHERE id = $19
+       WHERE id = $22
        RETURNING *`,
       [
         nextName,
@@ -303,6 +324,9 @@ export class OrgUserService {
         nextBotRouterModelId,
         nextBotRouterReasoningEffort,
         nextBotMaxWorkers,
+        nextMaxBrowserSlots,
+        nextBrowserLeaseIdleTimeoutSec,
+        nextBrowserTakeoverTimeoutSec,
         orgId
       ]
     );

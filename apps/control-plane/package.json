@@ -29,6 +29,8 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.17",
+    "@tracking-harness/browser-slot-agent": "workspace:*",
+    "@tracking-harness/driver-sandbox": "workspace:*",
     "@types/dockerode": "^3.3.42",
     "@types/node": "^22.15.0",
     "@types/pg": "^8.23.1",

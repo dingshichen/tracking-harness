@@ -16,6 +16,7 @@ import type {
   BotTicketAttention,
   BotTicketCard,
   BotTicketDetail,
+  BrowserProfileSummary,
   ChatNotificationEvent,
   ClarifyingQuestion,
   CloudConnectionProviderId,
@@ -1103,6 +1104,20 @@ export interface HarnessUiState {
     removeParticipant?: { type: "user" | "bot"; id: string };
   }) => Promise<SessionSummary | null>;
   replyBotAttention: (attention: BotTicketAttention, replyText: string) => Promise<boolean>;
+  requestBrowserLeaseVncTicket: (leaseId: string) => Promise<{
+    ticket: string;
+    expiresAt: string;
+    leaseId: string;
+    vncUrl: string;
+  } | null>;
+  fetchBrowserTakeoverPreview: (leaseId: string) => Promise<string | null>;
+  resolveBotBrowserTakeover: (
+    attention: BotTicketAttention,
+    resolution: "resumed" | "aborted",
+    note?: string
+  ) => Promise<boolean>;
+  getCloudBotBrowserProfile: (botId: string) => Promise<BrowserProfileSummary | null>;
+  clearCloudBotBrowserProfile: (botId: string) => Promise<boolean>;
   dismissBotAttentionCard: (attentionId: string) => void;
   reopenDismissedBotAttentions: () => void;
   openThread: (rootMessageId: string) => Promise<void>;

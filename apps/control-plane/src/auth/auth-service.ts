@@ -132,6 +132,9 @@ interface OrgRow extends Record<string, unknown> {
   bot_router_model_id?: string | null;
   bot_router_reasoning_effort?: ReasoningEffort | null;
   bot_max_workers?: number | null;
+  max_browser_slots?: number | null;
+  browser_lease_idle_timeout_sec?: number | null;
+  browser_takeover_timeout_sec?: number | null;
   mcp_policy_json?: unknown;
   web_tools_config_json?: unknown;
   created_at: unknown;
@@ -243,6 +246,15 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     botRouterModelId: row.bot_router_model_id ?? null,
     botRouterReasoningEffort: row.bot_router_reasoning_effort ?? null,
     botMaxWorkers: Math.min(16, Math.max(1, Number(row.bot_max_workers ?? 3))),
+    maxBrowserSlots: Math.min(100, Math.max(0, Number(row.max_browser_slots ?? 5))),
+    browserLeaseIdleTimeoutSec: Math.min(
+      3600,
+      Math.max(30, Number(row.browser_lease_idle_timeout_sec ?? 300))
+    ),
+    browserTakeoverTimeoutSec: Math.min(
+      3600,
+      Math.max(60, Number(row.browser_takeover_timeout_sec ?? 600))
+    ),
     mcpPolicy: parseMcpPolicy(row.mcp_policy_json),
     webToolsConfig: parseOrgWebToolsConfig(row.web_tools_config_json),
     createdAt: toIso(row.created_at),

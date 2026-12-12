@@ -39,6 +39,7 @@ import { HttpError } from "../errors.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
 import type { RoutineScheduler } from "../scheduler.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { BrowserPoolService } from "../services/browser-pool-manager.js";
 import type { CloudConnectionService } from "../services/cloud-connection-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { McpOAuthService } from "../services/mcp-oauth-service.js";
@@ -219,6 +220,7 @@ export interface GatewayProxyDeps {
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
   superagentOrchestrator?: SuperagentOrchestrator;
+  browserPoolService?: BrowserPoolService;
   sandboxManager: ISandboxLifecycleManager;
   providerModelService: ProviderModelService;
   orgMcpCatalogService: OrgMcpCatalogService;
@@ -3245,23 +3247,49 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         // 审计写入异常不阻断后续连接
       }
 
-      let endpoint: SandboxEndpointInfo;
-      try {
-        endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetId);
-      } catch {
-        cleanup();
-        return;
+      let targetVncWsUrl = "";
+      let targetVncSlotToken = "";
+      if (deps.browserPoolService?.enabled) {
+        const poolLease =
+          (await deps.browserPoolService
+            .getActiveLeaseForScope(consumed.orgId, "session_space", targetId)
+            .catch(() => null)) ??
+          (await deps.browserPoolService
+            .getActiveLeaseForScope(consumed.orgId, "user_workspace", targetId)
+            .catch(() => null));
+        if (poolLease?.slot_vnc_ws_url) {
+          try {
+            targetVncSlotToken = deps.browserPoolService.getDecryptedSlotToken(poolLease);
+            targetVncWsUrl = poolLease.slot_vnc_ws_url;
+          } catch {
+            cleanup();
+            return;
+          }
+        }
       }
-      if (clientClosed || clientSocket.readyState !== 1) {
+      if (!targetVncWsUrl) {
+        let endpoint: SandboxEndpointInfo;
+        try {
+          endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(targetId);
+        } catch {
+          cleanup();
+          return;
+        }
+        targetVncWsUrl = endpoint.vncWsUrl;
+      }
+      if (clientClosed || clientSocket.readyState !== 1 || !targetVncWsUrl) {
         cleanup();
         return;
       }
 
       try {
         const subprotocols = clientSocket.protocol ? [clientSocket.protocol] : undefined;
+        const wsOpts = targetVncSlotToken
+          ? { headers: { "x-browser-slot-token": targetVncSlotToken } }
+          : undefined;
         upstreamVnc = subprotocols
-          ? new WebSocket(endpoint.vncWsUrl, subprotocols)
-          : new WebSocket(endpoint.vncWsUrl);
+          ? new WebSocket(targetVncWsUrl, subprotocols, wsOpts)
+          : new WebSocket(targetVncWsUrl, wsOpts);
       } catch {
         cleanup();
         return;

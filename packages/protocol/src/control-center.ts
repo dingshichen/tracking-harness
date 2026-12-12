@@ -170,6 +170,9 @@ export const OrganizationSummarySchema = z.object({
   botRouterModelId: z.string().nullable().optional(),
   botRouterReasoningEffort: ReasoningEffortSchema.nullable().optional(),
   botMaxWorkers: z.number().int().min(1).max(16).optional(),
+  maxBrowserSlots: z.number().int().min(0).max(100).optional(),
+  browserLeaseIdleTimeoutSec: z.number().int().min(30).max(3600).optional(),
+  browserTakeoverTimeoutSec: z.number().int().min(60).max(3600).optional(),
   mcpPolicy: McpSecurityPolicySchema.optional(),
   webToolsConfig: OrgWebToolsSettingsSchema.optional(),
   createdAt: z.string(),
@@ -2012,3 +2015,97 @@ export const ChatNotificationEventSchema = z.object({
  * @author ding.shichen
  */
 export type ChatNotificationEvent = z.infer<typeof ChatNotificationEventSchema>;
+
+/**
+ * 独立弹性浏览器池槽位状态枚举 Schema。
+ * @author ding.shichen
+ */
+export const BrowserSlotStatusSchema = z.enum([
+  "warming",
+  "idle",
+  "leased",
+  "takeover",
+  "draining",
+  "error"
+]);
+export type BrowserSlotStatus = z.infer<typeof BrowserSlotStatusSchema>;
+
+/**
+ * 浏览器池作用域类型 Schema。
+ * @author ding.shichen
+ */
+export const BrowserLeaseScopeKindSchema = z.enum(["bot", "session_space", "user_workspace"]);
+export type BrowserLeaseScopeKind = z.infer<typeof BrowserLeaseScopeKindSchema>;
+
+/**
+ * 独立弹性浏览器池单个槽位摘要 Schema。
+ * @author ding.shichen
+ */
+export const BrowserPoolSlotSummarySchema = z.object({
+  slotId: z.string().min(1),
+  containerId: z.string().optional(),
+  status: BrowserSlotStatusSchema,
+  image: z.string().optional(),
+  imageId: z.string().nullable().optional(),
+  leaseId: z.string().nullable().optional(),
+  orgId: z.string().nullable().optional(),
+  userId: z.string().nullable().optional(),
+  scopeKind: BrowserLeaseScopeKindSchema.nullable().optional(),
+  scopeId: z.string().nullable().optional(),
+  ticketId: z.string().nullable().optional(),
+  takeoverActive: z.boolean().default(false),
+  takeoverReason: z.enum(["captcha", "login", "mfa", "manual"]).nullable().optional(),
+  takeoverUrl: z.string().nullable().optional(),
+  sessionsServed: z.number().int().nonnegative().default(0),
+  rssBytes: z.number().int().nonnegative().optional(),
+  createdAt: z.string(),
+  lastUsedAt: z.string().nullable().optional(),
+  expiresAt: z.string().nullable().optional()
+});
+export type BrowserPoolSlotSummary = z.infer<typeof BrowserPoolSlotSummarySchema>;
+
+/**
+ * 独立弹性浏览器池全局/组织运行态势摘要 Schema。
+ * @author ding.shichen
+ */
+export const BrowserPoolStatusSummarySchema = z.object({
+  enabled: z.boolean(),
+  mode: z.enum(["docker", "local", "disabled"]),
+  targetImage: z.string().optional(),
+  warmTarget: z.number().int().nonnegative(),
+  maxSlots: z.number().int().nonnegative(),
+  orgMaxSlots: z.number().int().nonnegative(),
+  totalSlots: z.number().int().nonnegative(),
+  idleSlots: z.number().int().nonnegative(),
+  leasedSlots: z.number().int().nonnegative(),
+  takeoverSlots: z.number().int().nonnegative(),
+  errorSlots: z.number().int().nonnegative(),
+  slots: z.array(BrowserPoolSlotSummarySchema)
+});
+export type BrowserPoolStatusSummary = z.infer<typeof BrowserPoolStatusSummarySchema>;
+
+/**
+ * 加密持久化浏览器登录态只读元数据 Schema（严禁含明文 Cookie/Token）。
+ * @author ding.shichen
+ */
+export const BrowserProfileSummarySchema = z.object({
+  scopeKind: BrowserLeaseScopeKindSchema,
+  scopeId: z.string().min(1),
+  hasProfile: z.boolean(),
+  cookieCount: z.number().int().nonnegative().default(0),
+  originCount: z.number().int().nonnegative().default(0),
+  lastTakeoverAt: z.string().nullable().optional(),
+  updatedAt: z.string().nullable().optional()
+});
+export type BrowserProfileSummary = z.infer<typeof BrowserProfileSummarySchema>;
+
+/**
+ * 人类提交 Bot 浏览器人工接管结果输入 Schema。
+ * @author ding.shichen
+ */
+export const BotBrowserTakeoverResolveInputSchema = z.object({
+  leaseId: z.string().min(1).optional(),
+  resolution: z.enum(["resumed", "aborted"]),
+  note: z.string().max(1000).optional()
+});
+export type BotBrowserTakeoverResolveInput = z.infer<typeof BotBrowserTakeoverResolveInputSchema>;

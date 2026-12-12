@@ -63,6 +63,11 @@ type CloudBotsAndImSliceKeys =
   | "createCloudGroupSession"
   | "updateCloudGroupParticipants"
   | "replyBotAttention"
+  | "requestBrowserLeaseVncTicket"
+  | "fetchBrowserTakeoverPreview"
+  | "resolveBotBrowserTakeover"
+  | "getCloudBotBrowserProfile"
+  | "clearCloudBotBrowserProfile"
   | "dismissBotAttentionCard"
   | "reopenDismissedBotAttentions"
   | "openThread"
@@ -631,6 +636,82 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
       };
     });
     return true;
+  },
+
+  requestBrowserLeaseVncTicket: async (leaseId) => {
+    const cc = get().controlCenterClient;
+    if (!cc || !leaseId.trim()) return null;
+    try {
+      return await cc.requestBrowserLeaseVncTicket(leaseId.trim());
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : "签发浏览器接管票据失败");
+      return null;
+    }
+  },
+
+  fetchBrowserTakeoverPreview: async (leaseId) => {
+    const cc = get().controlCenterClient;
+    if (!cc || !leaseId.trim()) return null;
+    try {
+      const res = await cc.getBrowserLeaseTakeoverPreview(leaseId.trim());
+      return res.dataUrl || null;
+    } catch {
+      return null;
+    }
+  },
+
+  getCloudBotBrowserProfile: async (botId) => {
+    const cc = get().controlCenterClient;
+    if (!cc || !botId.trim()) return null;
+    try {
+      return await cc.getBotBrowserProfile(botId.trim());
+    } catch {
+      return null;
+    }
+  },
+
+  clearCloudBotBrowserProfile: async (botId) => {
+    const cc = get().controlCenterClient;
+    if (!cc || !botId.trim()) return false;
+    try {
+      await cc.clearBotBrowserProfile(botId.trim());
+      get().showToast("已清除该 Bot 的浏览器登录态");
+      return true;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : "清除浏览器登录态失败");
+      return false;
+    }
+  },
+
+  resolveBotBrowserTakeover: async (attention, resolution, note) => {
+    const cc = get().controlCenterClient;
+    if (!cc) return false;
+    try {
+      const result = await cc.resolveBotBrowserTakeover(attention.botId, attention.ticketId, {
+        ...(attention.takeover?.leaseId ? { leaseId: attention.takeover.leaseId } : {}),
+        resolution,
+        ...(note?.trim() ? { note: note.trim() } : {})
+      });
+      set((s) => {
+        const nextDismissed = { ...s.dismissedAttentionIds };
+        delete nextDismissed[attention.id];
+        return {
+          pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.id !== attention.id),
+          dismissedAttentionIds: nextDismissed
+        };
+      });
+      get().showToast(
+        resolution === "resumed"
+          ? result.profileSaved
+            ? "已完成接管并保存登录态，任务继续执行"
+            : "已完成接管，任务继续执行"
+          : "已放弃浏览器接管"
+      );
+      return true;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : "提交浏览器接管结果失败");
+      return false;
+    }
   },
 
   dismissBotAttentionCard: (attentionId) => {

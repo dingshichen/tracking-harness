@@ -36,7 +36,10 @@ async function main() {
           dataDir,
           dbPath,
           vncEndpoint: process.env.SANDBOX_VNC_WS_URL,
-          enableDesktop: process.env.SANDBOX_ENABLE_DESKTOP !== "false"
+          enableDesktop: process.env.SANDBOX_ENABLE_DESKTOP !== "false",
+          browserMode: process.env.SANDBOX_BROWSER_MODE as "remote_pool" | "local_gui" | "disabled" | undefined,
+          browserPoolControlUrl: process.env.BROWSER_POOL_CONTROL_URL ?? process.env.CONTROL_PLANE_INTERNAL_URL,
+          internalToken
         })
       : createLocalDriver({
           workspaceRoot,

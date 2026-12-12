@@ -352,6 +352,57 @@ export class SuperagentSandboxClient {
     }
   }
 
+  /** 向 Bot 沙箱发送浏览器人工接管完成/取消信号，唤醒挂起的 Worker（支持沙箱升级等待与 503/抖动短退避重试）。 */
+  async resolveWorkerTakeover(
+    bot: BotRow,
+    input: { ticketId: string; leaseId: string; resolution: "resumed" | "aborted"; note?: string }
+  ): Promise<{ resolved: boolean; reachable?: boolean }> {
+    const backoffMs = [0, 300, 800];
+    let lastReachable = false;
+
+    for (let attempt = 0; attempt < backoffMs.length; attempt += 1) {
+      if (backoffMs[attempt]! > 0) {
+        await new Promise((r) => setTimeout(r, backoffMs[attempt]!));
+      }
+      await this.deps.waitForSpaceUpgrade?.(bot.runtime_space_id).catch(() => {});
+      const endpoint = await this.deps.sandboxManager
+        .getSandbox?.(bot.runtime_space_id)
+        .catch(() => null);
+      if (!endpoint || endpoint.status !== "running") {
+        lastReachable = false;
+        continue;
+      }
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (endpoint.internalToken) {
+        headers["x-harness-internal-token"] = endpoint.internalToken;
+      }
+      try {
+        const res = await fetch(`${endpoint.serverUrl}/internal/superagent/worker/takeover/resolve`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            botId: bot.id,
+            ticketId: input.ticketId,
+            leaseId: input.leaseId,
+            resolution: input.resolution,
+            ...(input.note ? { note: input.note } : {})
+          }),
+          signal: AbortSignal.timeout(10_000)
+        });
+        if (res.status === 503 || res.status === 502 || res.status === 504) {
+          lastReachable = false;
+          continue;
+        }
+        lastReachable = true;
+        const json = (await res.json().catch(() => null)) as { resolved?: boolean } | null;
+        return { resolved: json?.resolved === true, reachable: true };
+      } catch {
+        lastReachable = false;
+      }
+    }
+    return { resolved: false, reachable: lastReachable };
+  }
+
   private async postToSandbox<T>(
     bot: BotRow,
     billingUserId: string,

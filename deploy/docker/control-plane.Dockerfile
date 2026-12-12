@@ -27,6 +27,7 @@ COPY packages/protocol/package.json packages/protocol/tsconfig.json ./packages/p
 COPY packages/harness-core/package.json packages/harness-core/tsconfig.json ./packages/harness-core/
 COPY packages/driver-local/package.json packages/driver-local/tsconfig.json ./packages/driver-local/
 COPY packages/driver-sandbox/package.json packages/driver-sandbox/tsconfig.json ./packages/driver-sandbox/
+COPY packages/browser-slot-agent/package.json packages/browser-slot-agent/tsconfig.json ./packages/browser-slot-agent/
 COPY packages/harness-server/package.json packages/harness-server/tsconfig.json ./packages/harness-server/
 COPY apps/control-plane/package.json apps/control-plane/tsconfig.json ./apps/control-plane/
 
@@ -38,6 +39,7 @@ COPY packages/protocol/src ./packages/protocol/src
 COPY packages/harness-core/src ./packages/harness-core/src
 COPY packages/driver-local/src ./packages/driver-local/src
 COPY packages/driver-sandbox/src ./packages/driver-sandbox/src
+COPY packages/browser-slot-agent/src ./packages/browser-slot-agent/src
 COPY packages/harness-server/src ./packages/harness-server/src
 COPY apps/control-plane/src ./apps/control-plane/src
 COPY apps/control-plane/migrations ./apps/control-plane/migrations
@@ -47,6 +49,7 @@ RUN pnpm --filter @tracking-harness/superagent-core build \
  && pnpm --filter @tracking-harness/harness-core build \
  && pnpm --filter @tracking-harness/driver-local build \
  && pnpm --filter @tracking-harness/driver-sandbox build \
+ && pnpm --filter @tracking-harness/browser-slot-agent build \
  && pnpm --filter @tracking-harness/harness-server build \
  && pnpm --filter @tracking-harness/control-plane build
 

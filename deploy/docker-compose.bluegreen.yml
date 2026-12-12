@@ -25,6 +25,15 @@ x-control-plane-common: &control-plane-common
     SANDBOX_IMAGE: "${SANDBOX_IMAGE:-tracking-harness/sandbox:latest}"
     SANDBOX_DOCKER_NETWORK: "${SANDBOX_DOCKER_NETWORK:-th_sandbox_internal}"
     SANDBOX_DOCKER_ADDRESS_MODE: "${SANDBOX_DOCKER_ADDRESS_MODE:-ip}"
+    SANDBOX_OCI_RUNTIME: "${SANDBOX_OCI_RUNTIME:-}"
+    BROWSER_POOL_ENABLED: "${BROWSER_POOL_ENABLED:-false}"
+    BROWSER_SLOT_IMAGE: "${BROWSER_SLOT_IMAGE:-tracking-harness/browser-slot:latest}"
+    BROWSER_POOL_WARM_SIZE: "${BROWSER_POOL_WARM_SIZE:-2}"
+    BROWSER_POOL_MAX_SLOTS: "${BROWSER_POOL_MAX_SLOTS:-10}"
+    BROWSER_POOL_NETWORK: "${BROWSER_POOL_NETWORK:-th_browser_egress}"
+    BROWSER_EGRESS_HTTP_PROXY: "${BROWSER_EGRESS_HTTP_PROXY:-}"
+    BROWSER_SLOT_OCI_RUNTIME: "${BROWSER_SLOT_OCI_RUNTIME:-}"
+    BROWSER_SSRF_ALLOWLIST_HOSTS: "${BROWSER_SSRF_ALLOWLIST_HOSTS:-}"
     SANDBOX_UPGRADE_CONCURRENCY: "${SANDBOX_UPGRADE_CONCURRENCY:-2}"
     SANDBOX_UPGRADE_IDLE_GRACE_MS: "${SANDBOX_UPGRADE_IDLE_GRACE_MS:-60000}"
     SANDBOX_UPGRADE_SCAN_INTERVAL_MS: "${SANDBOX_UPGRADE_SCAN_INTERVAL_MS:-15000}"
@@ -42,6 +51,7 @@ x-control-plane-common: &control-plane-common
     - "${DESKTOP_RELEASE_DIR:-./data/desktop-releases}:/var/lib/th-desktop-releases:ro"
   networks:
     - th_sandbox_internal
+    - th_browser_egress
   depends_on:
     postgres:
       condition: service_healthy
@@ -152,6 +162,9 @@ services:
 networks:
   th_sandbox_internal:
     name: "${SANDBOX_DOCKER_NETWORK:-th_sandbox_internal}"
+    driver: bridge
+  th_browser_egress:
+    name: "${BROWSER_POOL_NETWORK:-th_browser_egress}"
     driver: bridge
 
 volumes:

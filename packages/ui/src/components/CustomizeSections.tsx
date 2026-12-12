@@ -1309,7 +1309,9 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     refreshCloudBotsAndMembers,
     getCloudBotDetail,
     updateCloudBot,
-    deleteCloudBot
+    deleteCloudBot,
+    getCloudBotBrowserProfile,
+    clearCloudBotBrowserProfile
   } = useHarnessStore();
 
   const [expanded, setExpanded] = useState(false);
@@ -1325,6 +1327,14 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const [savingBot, setSavingBot] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [deletingBot, setDeletingBot] = useState(false);
+  const [browserProfile, setBrowserProfile] = useState<{
+    hasProfile: boolean;
+    cookieCount: number;
+    originCount: number;
+    lastTakeoverAt?: string | null;
+  } | null>(null);
+  const [clearingBrowserProfile, setClearingBrowserProfile] = useState(false);
+  const [confirmingClearProfile, setConfirmingClearProfile] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const sessionsRef = useRef(sessions);
@@ -1342,6 +1352,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
       setAvatarUploading(false);
       setLoadingDetail(false);
       setConfirmingDelete(false);
+      setConfirmingClearProfile(false);
       setFeedback(null);
       return;
     }
@@ -1393,8 +1404,13 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     let cancelled = false;
     setLoadingDetail(true);
     setConfirmingDelete(false);
+    setConfirmingClearProfile(false);
     setAvatarPickerOpen(false);
     setFeedback(null);
+    setBrowserProfile(null);
+    void getCloudBotBrowserProfile?.(effectiveBotId).then((prof) => {
+      if (!cancelled) setBrowserProfile(prof);
+    });
     void getCloudBotDetail(effectiveBotId)
       .then((detail) => {
         if (cancelled) return;
@@ -1417,7 +1433,15 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     return () => {
       cancelled = true;
     };
-  }, [modalOpen, expanded, executionMode, effectiveBotId, selectedBotId, getCloudBotDetail]);
+  }, [
+    modalOpen,
+    expanded,
+    executionMode,
+    effectiveBotId,
+    selectedBotId,
+    getCloudBotDetail,
+    getCloudBotBrowserProfile
+  ]);
 
   if (executionMode !== "cloud") return null;
 
@@ -1648,6 +1672,95 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                       </div>
                     );
                   })()}
+                  <div
+                    data-testid="customize-bot-browser-profile-section"
+                    className="space-y-2 border-t border-subtle pt-3"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-medium text-fg">浏览器登录态</div>
+                        <div
+                          data-testid="customize-bot-browser-profile-status"
+                          className="mt-0.5 truncate text-[11px] text-fg-secondary"
+                        >
+                          {browserProfile?.hasProfile
+                            ? `已保存 ${browserProfile.cookieCount} 项 Cookie · ${browserProfile.originCount} 个站点${
+                                browserProfile.lastTakeoverAt
+                                  ? ` · 最近接管 ${new Date(browserProfile.lastTakeoverAt).toLocaleString("zh-CN")}`
+                                  : ""
+                              }`
+                            : "暂无保存的网站登录态"}
+                        </div>
+                      </div>
+                      {!confirmingClearProfile && (
+                        <button
+                          type="button"
+                          data-testid="customize-bot-clear-browser-profile-btn"
+                          disabled={
+                            !selectedBotId ||
+                            clearingBrowserProfile ||
+                            savingBot ||
+                            deletingBot ||
+                            !browserProfile?.hasProfile
+                          }
+                          onClick={() => {
+                            setFeedback(null);
+                            setConfirmingClearProfile(true);
+                          }}
+                          className="shrink-0 rounded-lg border border-subtle bg-composer px-2.5 py-1 text-xs text-fg-secondary hover:bg-hover hover:text-fg disabled:opacity-50"
+                        >
+                          清除登录态
+                        </button>
+                      )}
+                    </div>
+                    {confirmingClearProfile && (
+                      <div
+                        data-testid="customize-bot-clear-browser-profile-confirm"
+                        className="flex items-center justify-between gap-2 rounded-xl border border-subtle bg-composer px-3 py-2 text-xs"
+                      >
+                        <span className="min-w-0 flex-1 text-fg">
+                          确认清除该 Bot 已保存的网站登录态？清除后下次访问受保护站点需重新扫码或登录。
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={clearingBrowserProfile}
+                            onClick={() => setConfirmingClearProfile(false)}
+                            className="rounded-lg px-2.5 py-1 text-xs text-fg-secondary hover:bg-hover disabled:opacity-60"
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="customize-bot-clear-browser-profile-confirm-btn"
+                            disabled={clearingBrowserProfile}
+                            onClick={async () => {
+                              if (!selectedBotId || clearingBrowserProfile) return;
+                              setClearingBrowserProfile(true);
+                              setFeedback(null);
+                              try {
+                                const ok = await clearCloudBotBrowserProfile(selectedBotId);
+                                if (ok) {
+                                  setBrowserProfile({
+                                    hasProfile: false,
+                                    cookieCount: 0,
+                                    originCount: 0,
+                                    lastTakeoverAt: null
+                                  });
+                                  setConfirmingClearProfile(false);
+                                }
+                              } finally {
+                                setClearingBrowserProfile(false);
+                              }
+                            }}
+                            className="rounded-lg bg-danger/10 px-2.5 py-1 text-xs font-medium text-danger hover:opacity-85 disabled:opacity-60"
+                          >
+                            {clearingBrowserProfile ? "清除中..." : "确认清除"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <div className="space-y-2">
                     {confirmingDelete && (
                       <div

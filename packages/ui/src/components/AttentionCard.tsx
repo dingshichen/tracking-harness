@@ -1,9 +1,10 @@
-import React, { useState } from "react";
-import { MessageSquare, RotateCcw, Send, Square, X } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, MessageSquare, MonitorPlay, RotateCcw, Send, Square, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { BotTicketAttention, BotTicketCard } from "@tracking-harness/protocol";
 import { Button, Input } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { formatTakeoverReasonLabel } from "../utils/labels.js";
 import {
   formatDeliveryFailureMessage,
   getTicketStateDisplay,
@@ -11,6 +12,7 @@ import {
   isTicketLive,
   ticketToneBadgeClass
 } from "../utils/superagent-labels.js";
+import { BotBrowserTakeoverModal } from "./BotBrowserTakeoverModal.js";
 
 function buildTicketDismissKey(ticket: Pick<BotTicketCard, "ticketId" | "state">): string {
   return `ticket:${ticket.ticketId}:${ticket.state}`;
@@ -33,6 +35,8 @@ export const BotAttentionCards: React.FC = () => {
   const sessionTickets = useHarnessStore((s) => s.sessionTickets);
   const dismissedAttentionIds = useHarnessStore((s) => s.dismissedAttentionIds);
   const replyBotAttention = useHarnessStore((s) => s.replyBotAttention);
+  const fetchBrowserTakeoverPreview = useHarnessStore((s) => s.fetchBrowserTakeoverPreview);
+  const resolveBotBrowserTakeover = useHarnessStore((s) => s.resolveBotBrowserTakeover);
   const dismissBotAttentionCard = useHarnessStore((s) => s.dismissBotAttentionCard);
   const reopenDismissedBotAttentions = useHarnessStore((s) => s.reopenDismissedBotAttentions);
   const openThread = useHarnessStore((s) => s.openThread);
@@ -44,10 +48,60 @@ export const BotAttentionCards: React.FC = () => {
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [busyTicketId, setBusyTicketId] = useState<string | null>(null);
   const [draftById, setDraftById] = useState<Record<string, string>>({});
+  const [activeTakeoverCard, setActiveTakeoverCard] = useState<BotTicketAttention | null>(null);
+  const [previewByLeaseId, setPreviewByLeaseId] = useState<Record<string, string>>({});
 
   const ownAttentions = pendingBotAttentions.filter(
     (a) => !a.recipientUserId || !currentUser?.id || a.recipientUserId === currentUser.id
   );
+
+  // 对中控加密暂存截图的接管卡片，仅由具备查看权限的接收者按需拉取预览图
+  const previewLeaseIdsKey = ownAttentions
+    .filter(
+      (a) =>
+        a.kind === "browser_takeover" &&
+        Boolean(a.takeover?.leaseId) &&
+        a.takeover?.hasScreenshot &&
+        !a.takeover?.screenshotBase64
+    )
+    .map((a) => a.takeover!.leaseId)
+    .sort()
+    .join(",");
+
+  useEffect(() => {
+    const activeLeaseIds = new Set(previewLeaseIdsKey ? previewLeaseIdsKey.split(",").filter(Boolean) : []);
+    // 清理已消失或已完成接管卡片的 base64 预览缓存，防止长期运行内存积压
+    setPreviewByLeaseId((prev) => {
+      const keys = Object.keys(prev);
+      if (keys.every((k) => activeLeaseIds.has(k))) return prev;
+      const next: Record<string, string> = {};
+      for (const k of keys) {
+        if (activeLeaseIds.has(k)) next[k] = prev[k]!;
+      }
+      return next;
+    });
+    if (activeLeaseIds.size === 0 || typeof fetchBrowserTakeoverPreview !== "function") return;
+    let cancelled = false;
+    for (const leaseId of activeLeaseIds) {
+      if (previewByLeaseId[leaseId]) continue;
+      void fetchBrowserTakeoverPreview(leaseId).then((dataUrl) => {
+        if (cancelled || !dataUrl) return;
+        setPreviewByLeaseId((prev) => (prev[leaseId] ? prev : { ...prev, [leaseId]: dataUrl }));
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [previewLeaseIdsKey, fetchBrowserTakeoverPreview]);
+
+  // 若当前弹窗对应的接管已在其他设备完成、超时回收或工单结束，自动关闭弹窗避免停留在失效租约上
+  useEffect(() => {
+    if (!activeTakeoverCard) return;
+    const stillActive = ownAttentions.some((a) => a.id === activeTakeoverCard.id);
+    if (!stillActive) {
+      setActiveTakeoverCard(null);
+    }
+  }, [activeTakeoverCard, ownAttentions]);
   const ownAttentionTicketIds = new Set(ownAttentions.map((a) => a.ticketId));
   const attentionTickets = sessionTickets.filter(
     (t) => !t.ended && isAttentionTicketState(t.state) && !ownAttentionTicketIds.has(t.ticketId)
@@ -110,6 +164,125 @@ export const BotAttentionCards: React.FC = () => {
       {visibleCards.map((card) => {
         const isBusy = submittingId === card.id;
         const draft = draftById[card.id] ?? "";
+        const isBrowserTakeover = card.kind === "browser_takeover" && Boolean(card.takeover);
+        if (isBrowserTakeover && card.takeover) {
+          const reasonLabel = formatTakeoverReasonLabel(card.takeover.reason);
+          const previewSrc = card.takeover.screenshotBase64
+            ? /^data:image\//i.test(card.takeover.screenshotBase64)
+              ? card.takeover.screenshotBase64
+              : `data:image/jpeg;base64,${card.takeover.screenshotBase64}`
+            : (previewByLeaseId[card.takeover.leaseId] ?? null);
+          return (
+            <div
+              key={card.id}
+              data-testid={`bot-attention-card-${card.id}`}
+              className="rounded-2xl border border-strong bg-elevated p-3.5 text-xs"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center rounded-full bg-status-warn-bg px-2 py-0.5 text-[11px] font-medium text-status-warn-fg">
+                      待人工接管 · {reasonLabel}
+                    </span>
+                    <span className="truncate font-medium text-fg-secondary">
+                      {card.botName} · {card.ticketTitle}
+                    </span>
+                  </div>
+                  <div className="text-sm font-medium leading-snug text-fg">{card.question}</div>
+                  {card.takeover.url && (
+                    <div className="truncate text-[11px] text-fg-muted">{card.takeover.url}</div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid={`bot-attention-dismiss-${card.id}`}
+                  aria-label="暂时收起"
+                  disabled={isBusy}
+                  onClick={() => dismissBotAttentionCard(card.id)}
+                  className="rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+
+              {previewSrc && (
+                <div className="mt-2.5 overflow-hidden rounded-xl border border-subtle bg-surface">
+                  <img
+                    src={previewSrc}
+                    alt="当前浏览器页面截图"
+                    className="max-h-44 w-full object-contain"
+                  />
+                </div>
+              )}
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  {card.threadRootId && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      data-testid={`bot-attention-thread-${card.id}`}
+                      disabled={isBusy}
+                      onClick={() => void openThread(card.threadRootId!)}
+                    >
+                      <MessageSquare className="h-3 w-3" aria-hidden="true" />
+                      <span>话题</span>
+                    </Button>
+                  )}
+                </div>
+                <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    data-testid={`bot-takeover-card-abort-${card.id}`}
+                    disabled={isBusy}
+                    onClick={async () => {
+                      setSubmittingId(card.id);
+                      try {
+                        await resolveBotBrowserTakeover(card, "aborted");
+                      } finally {
+                        setSubmittingId(null);
+                      }
+                    }}
+                  >
+                    放弃接管
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    data-testid={`bot-takeover-card-done-${card.id}`}
+                    disabled={isBusy}
+                    onClick={async () => {
+                      setSubmittingId(card.id);
+                      try {
+                        await resolveBotBrowserTakeover(card, "resumed");
+                      } finally {
+                        setSubmittingId(null);
+                      }
+                    }}
+                  >
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    <span>已完成接管</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="xs"
+                    data-testid={`bot-takeover-card-open-${card.id}`}
+                    disabled={isBusy}
+                    onClick={() => setActiveTakeoverCard(card)}
+                  >
+                    <MonitorPlay className="h-3 w-3" aria-hidden="true" />
+                    <span>接管浏览器</span>
+                  </Button>
+                </div>
+              </div>
+            </div>
+          );
+        }
         return (
           <div
             key={card.id}
@@ -337,7 +510,8 @@ export const BotAttentionCards: React.FC = () => {
           className="flex items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
         >
           <span>
-            {hiddenTickets.length === 0
+            {hiddenTickets.length === 0 &&
+            hiddenQuestions.every((a) => a.kind !== "browser_takeover")
               ? `还有 ${hiddenQuestions.length} 项待你回答`
               : `还有 ${totalHiddenCount} 项需要处理`}
           </span>
@@ -368,6 +542,15 @@ export const BotAttentionCards: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+      {activeTakeoverCard && (
+        <BotBrowserTakeoverModal
+          attention={activeTakeoverCard}
+          onClose={() => setActiveTakeoverCard(null)}
+          onResolved={async (resolution) => {
+            return resolveBotBrowserTakeover(activeTakeoverCard, resolution);
+          }}
+        />
       )}
     </div>
   );

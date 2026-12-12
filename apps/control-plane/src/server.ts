@@ -18,6 +18,7 @@ import { ControlPlaneLifecycleController } from "./lifecycle-controller.js";
 import { registerLlmProxyRoutes } from "./llm-gateway/llm-proxy.js";
 import { registerAdminRoutes } from "./routes/admin-routes.js";
 import { registerAuthRoutes } from "./routes/auth-routes.js";
+import { registerBrowserPoolRoutes } from "./routes/browser-pool-routes.js";
 import { registerDesktopUpdatesRoutes } from "./routes/desktop-updates-routes.js";
 import {
   createConnectionRegistry,
@@ -34,6 +35,13 @@ import {
 } from "./sandbox-manager.js";
 import { RoutineScheduler } from "./scheduler.js";
 import { AuditService } from "./services/audit-service.js";
+import {
+  BrowserPoolService,
+  DisabledBrowserPoolManager,
+  DockerBrowserPoolManager,
+  RemoteSlotAgentBrowserPoolManager,
+  type IBrowserPoolManager
+} from "./services/browser-pool-manager.js";
 import {
   CloudConnectionService,
   type GitHubCloudConnectionConfig
@@ -63,6 +71,8 @@ export interface ControlPlaneOptions {
   postgresUrl?: string;
   pgliteDir?: string;
   sandboxManager?: ISandboxLifecycleManager;
+  browserPoolManager?: IBrowserPoolManager;
+  browserPoolEnabled?: boolean;
   jwtSecret?: string;
   encryptionKey?: string;
   portalUrl?: string;
@@ -120,6 +130,7 @@ export interface ControlPlaneInstance {
   db: ControlPlaneDatabase;
   lifecycle: ControlPlaneLifecycleController;
   sandboxManager: ISandboxLifecycleManager;
+  browserPoolService: BrowserPoolService;
   sandboxUpgradeService: SandboxUpgradeService;
   sessionSpaceIdleReaper: SessionSpaceIdleReaper;
   scheduler: RoutineScheduler;
@@ -177,13 +188,45 @@ export async function createControlPlaneServer(
     slot: options.slot
   });
 
+  const auditService = new AuditService(db);
+  const externalSlotAgentUrl = process.env.BROWSER_SLOT_AGENT_URL?.trim();
+  const browserPoolManager: IBrowserPoolManager =
+    options.browserPoolManager ??
+    (process.env.SANDBOX_RUNTIME === "docker"
+      ? new DockerBrowserPoolManager({ fetchImpl: options.fetchImpl })
+      : externalSlotAgentUrl
+        ? new RemoteSlotAgentBrowserPoolManager({
+            endpoints: [
+              {
+                slotId: process.env.BROWSER_SLOT_AGENT_ID?.trim() || "ext_slot_1",
+                url: externalSlotAgentUrl,
+                token: process.env.BROWSER_SLOT_INTERNAL_TOKEN?.trim() || ""
+              }
+            ],
+            fetchImpl: options.fetchImpl
+          })
+        : new DisabledBrowserPoolManager());
+  const browserPoolService = new BrowserPoolService(db, browserPoolManager, auditService, {
+    enabled: options.browserPoolEnabled,
+    encryptionKey: options.encryptionKey,
+    instanceId: lifecycle.instanceId,
+    leaseTtlMs: options.leaseTtlMs,
+    leaseHeartbeatMs: options.leaseHeartbeatMs
+  });
+
+  const configuredBrowserPoolControlUrl =
+    process.env.BROWSER_POOL_CONTROL_URL?.trim() ||
+    process.env.CONTROL_PLANE_INTERNAL_URL?.trim() ||
+    undefined;
+
   const sandboxManager =
     options.sandboxManager ??
     (process.env.SANDBOX_RUNTIME === "docker"
-      ? new DockerSandboxLifecycleManager()
+      ? new DockerSandboxLifecycleManager({
+          browserPoolEnabled: browserPoolService.enabled,
+          browserPoolControlUrl: configuredBrowserPoolControlUrl
+        })
       : new LocalProcessSandboxLifecycleManager());
-
-  const auditService = new AuditService(db);
   const connections = createConnectionRegistry();
   lifecycle.setConnectionsProvider(connections);
 
@@ -461,6 +504,7 @@ export async function createControlPlaneServer(
     {
       instanceId: lifecycle.instanceId,
       lifecycle,
+      browserPoolService,
       callbackSecret: superagentCallbackSecret,
       resolveControlPlaneCallbackUrl: () =>
         (process.env.CONTROL_PLANE_INTERNAL_URL?.trim() || listeningAddress).replace(/\/+$/, ""),
@@ -520,6 +564,9 @@ export async function createControlPlaneServer(
     }
   );
   superagentOrchestratorRef = superagentOrchestrator;
+  browserPoolService.setTakeoverExpiredHandler((lease) =>
+    superagentOrchestrator.handleExpiredBrowserTakeoverLease(lease)
+  );
 
   // 停用用户或吊销会话时，即时断开 WS / PTY / SSE / VNC 长连接并停止该用户沙箱
   authService.setSessionRevokedHandler(async (userId) => {
@@ -527,6 +574,7 @@ export async function createControlPlaneServer(
   });
   orgUserService.setUserDisabledHandler(async (userId, context) => {
     connections.disconnectUser(userId);
+    await browserPoolService.releaseLeasesByUser(context.orgId, userId).catch(() => {});
     await superagentOrchestrator.botDirectory.disableActiveBotsByOwnerAsAdmin(
       context.orgId,
       userId,
@@ -534,6 +582,11 @@ export async function createControlPlaneServer(
     );
     await cloudSessionSpaceService.stopAllUserSpaces(userId);
     await workspaceService.stopAllUserSandboxes(userId);
+  });
+  cloudSessionSpaceService.setSessionDeletedHandler(async ({ orgId, sessionId }) => {
+    await browserPoolService
+      .releaseLeasesByScope(orgId, "session_space", sessionId, { purgeProfile: true })
+      .catch(() => {});
   });
 
   // 订阅跨实例吊销与闲置停机广播，确保蓝绿双槽并存期间长连接立即在所有槽位生效
@@ -606,7 +659,8 @@ export async function createControlPlaneServer(
       urlPath === "/api/me/chat-notifications/stream" ||
       urlPath === "/ws" ||
       urlPath.startsWith("/ws/") ||
-      urlPath.startsWith("/vnc/");
+      urlPath.startsWith("/vnc/") ||
+      (urlPath.startsWith("/internal/browser/leases/") && urlPath.endsWith("/cdp"));
     if (!skipHttpCount) {
       releaseByReq.set(req, lifecycle.trackHttpRequest());
     }
@@ -743,7 +797,8 @@ export async function createControlPlaneServer(
         superagentOrchestrator.drain(timeoutMs),
         scheduler.beginDrain(),
         sandboxUpgradeService.stopAutoUpgradeLoop(),
-        sessionSpaceIdleReaper.stop()
+        sessionSpaceIdleReaper.stop(),
+        browserPoolService.stopBackgroundLoop()
       ]);
       const criticalDrained = await lifecycle.waitForCriticalWorkToDrain(timeoutMs);
       return {
@@ -848,7 +903,43 @@ export async function createControlPlaneServer(
     webToolsService,
     quotaUsageService,
     runtimeDataService,
-    auditService
+    auditService,
+    browserPoolService
+  });
+  registerBrowserPoolRoutes(app, {
+    db,
+    authService,
+    auditService,
+    browserPoolService,
+    superagentOrchestrator,
+    connections,
+    encryptionKey: options.encryptionKey,
+    resolveInternalControlPlaneUrl: (req) => {
+      const configured =
+        process.env.BROWSER_POOL_CONTROL_URL?.trim() ||
+        process.env.CONTROL_PLANE_INTERNAL_URL?.trim();
+      if (configured) return configured.replace(/\/+$/, "");
+      const host = req.headers.host?.trim();
+      if (host && host !== "localhost:80") {
+        return `http://${host}`;
+      }
+      return listeningAddress.replace(/\/+$/, "");
+    },
+    resolvePublicControlPlaneUrl: (req) => {
+      const configured = process.env.CONTROL_PLANE_PUBLIC_URL?.trim();
+      if (configured) return configured.replace(/\/+$/, "");
+      const proto =
+        (typeof req.headers["x-forwarded-proto"] === "string"
+          ? req.headers["x-forwarded-proto"].split(",")[0]?.trim()
+          : undefined) || req.protocol || "http";
+      const host =
+        (typeof req.headers["x-forwarded-host"] === "string"
+          ? req.headers["x-forwarded-host"].split(",")[0]?.trim()
+          : undefined) ||
+        req.headers.host ||
+        "127.0.0.1:17721";
+      return `${proto}://${host}`;
+    }
   });
   registerLlmProxyRoutes(app, {
     authService,
@@ -906,6 +997,7 @@ export async function createControlPlaneServer(
     workspaceService,
     cloudSessionSpaceService,
     superagentOrchestrator,
+    browserPoolService,
     sandboxManager,
     providerModelService,
     orgMcpCatalogService,
@@ -924,6 +1016,9 @@ export async function createControlPlaneServer(
   });
 
   lifecycle.markReady();
+  if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+    browserPoolService.startBackgroundLoop();
+  }
 
   let shutdownPromise: Promise<void> | null = null;
 
@@ -936,6 +1031,7 @@ export async function createControlPlaneServer(
       lifecycle.markStopping();
       unsubGlobalEvents();
       superagentOrchestrator.stop();
+      await browserPoolService.stop().catch(() => {});
       // 发送 1012 Service Restart，通知前端工作台/终端/noVNC 静默快连新槽位
       connections.closeAllForRestart();
       await app.close();
@@ -952,6 +1048,7 @@ export async function createControlPlaneServer(
     db,
     lifecycle,
     sandboxManager,
+    browserPoolService,
     sandboxUpgradeService,
     sessionSpaceIdleReaper,
     scheduler,
@@ -987,6 +1084,7 @@ export async function createControlPlaneServer(
         modelCatalogService.stopPeriodicSync();
         await sandboxUpgradeService.stopAutoUpgradeLoop().catch(() => {});
         await sessionSpaceIdleReaper.stop().catch(() => {});
+        await browserPoolService.stop().catch(() => {});
         superagentOrchestrator.stop();
         await scheduler.beginDrain().catch(() => {
           scheduler.stopAll();

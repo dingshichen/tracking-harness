@@ -335,26 +335,69 @@ export interface BrowserActionResult {
 }
 
 /**
- * 浏览器驱动接口，封装导航、点击、输入、截图与人工接管检测能力。
+ * 浏览器驱动接管通道描述信息。
+ * @author ding.shichen
+ */
+export interface BrowserTakeoverChannelInfo {
+  channel: "vnc" | "cdp_screencast";
+  leaseId?: string;
+  vncUrl?: string;
+}
+
+/**
+ * 浏览器驱动接口，封装导航、点击、输入、滚动、按键、多模态截图与人工接管能力。
  * @author ding.shichen
  */
 export interface IBrowserDriver {
-  /** 是否具备图形界面（如 VNC）接管能力 */
+  /** 是否具备图形界面（如 VNC / CDP Screencast）接管能力 */
   readonly isGuiCapable: boolean;
   /** 获取可用于人工接管的 VNC 端点地址 */
   getVncEndpoint(): string | undefined;
+  /** 获取当前活跃的浏览器接管通道与租约信息（供 Browser Pool 路由使用） */
+  getTakeoverInfo?(): BrowserTakeoverChannelInfo | undefined;
+  /** 查询当前驱动是否正处于人工接管打开状态（用于 LangGraph 中断恢复协调与防重复开启） */
+  isTakeoverActive?(): boolean;
+  /** 按需为远程浏览器驱动绑定租约作用域（例如 Bot 工单上下文） */
+  withLeaseScope?(scope: {
+    scopeKind: "bot" | "session_space" | "user_workspace";
+    scopeId: string;
+    ticketId?: string;
+    sessionId?: string;
+    callbackToken?: string;
+  }): IBrowserDriver;
   /** 导航至指定 URL */
   navigate(url: string): Promise<BrowserActionResult>;
   /** 点击指定选择器匹配的元素 */
   click(selector: string): Promise<BrowserActionResult>;
   /** 向指定选择器匹配的输入框输入文本 */
   type(selector: string, text: string): Promise<BrowserActionResult>;
-  /** 截取当前页面截图 */
-  screenshot(): Promise<{ base64: string; url: string }>;
+  /** 滚动当前页面（正数向下，负数向上） */
+  scroll?(deltaY: number, deltaX?: number): Promise<BrowserActionResult>;
+  /** 向当前焦点元素发送键盘按键（如 Enter、Escape、Tab、ArrowDown） */
+  pressKey?(key: string): Promise<BrowserActionResult>;
+  /** 等待指定毫秒（最长受驱动限制）并返回当前页面摘要 */
+  waitFor?(ms: number): Promise<BrowserActionResult>;
+  /** 截取当前页面截图（供视觉模型直接阅读或接管预览） */
+  screenshot(options?: { fullPage?: boolean; format?: "png" | "jpeg"; quality?: number }): Promise<{
+    base64: string;
+    url: string;
+    title?: string;
+    mimeType?: "image/png" | "image/jpeg";
+  }>;
   /** 获取当前页面快照（URL、标题、文本内容及阻塞状态） */
   snapshot(): Promise<{ url: string; title: string; content: string; blocker: BrowserBlockerInfo }>;
   /** 检测当前页面是否存在验证码、登录或 MFA 阻塞 */
   detectBlocker(): Promise<BrowserBlockerInfo>;
+  /** 开启原地人工接管（按需拉起槽位 VNC 并延长租约 TTL） */
+  beginTakeover?(reason: "captcha" | "login" | "mfa" | "manual", url?: string): Promise<{
+    leaseId?: string;
+    vncUrl?: string;
+    channel?: "vnc" | "cdp_screencast";
+    screenshotBase64?: string;
+    expiresAt?: string;
+  }>;
+  /** 结束人工接管（关闭 VNC 并持久化最新登录态） */
+  endTakeover?(resolution: "resumed" | "aborted"): Promise<void>;
   /** 关闭浏览器驱动并释放资源 */
   close(): Promise<void>;
 }

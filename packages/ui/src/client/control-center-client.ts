@@ -8,6 +8,8 @@ import type {
   AuthTokensResponse,
   AuthUser,
   BotAvatarUploadResponse,
+  BotBrowserTakeoverResolveInput,
+  BrowserProfileSummary,
   ChatNotificationEvent,
   CloudConnectionProviderId,
   CloudConnectionSummary,
@@ -813,5 +815,70 @@ export class ControlCenterClient {
         abortController = null;
       }
     };
+  }
+
+  /**
+   * 为独立弹性浏览器池的活跃接管租约签发一次性短时 noVNC 票据与完整连接地址。
+   * @author ding.shichen
+   */
+  async requestBrowserLeaseVncTicket(leaseId: string): Promise<{
+    ticket: string;
+    expiresAt: string;
+    leaseId: string;
+    vncUrl: string;
+  }> {
+    return this.request(`/api/browser/leases/${encodeURIComponent(leaseId)}/vnc-ticket`, {
+      method: "POST",
+      body: JSON.stringify({})
+    });
+  }
+
+  /**
+   * 按当前登录用户权限拉取加密暂存的人工接管截图预览（严禁从群聊明文事件广播）。
+   * @author ding.shichen
+   */
+  async getBrowserLeaseTakeoverPreview(leaseId: string): Promise<{ dataUrl: string }> {
+    return this.request<{ dataUrl: string }>(
+      `/api/browser/leases/${encodeURIComponent(leaseId)}/takeover-preview`
+    );
+  }
+
+  /**
+   * 人类完成或放弃 Bot 浏览器人工接管后通知中控保存登录态并唤醒挂起的 Worker。
+   * @author ding.shichen
+   */
+  async resolveBotBrowserTakeover(
+    botId: string,
+    ticketId: string,
+    input: BotBrowserTakeoverResolveInput
+  ): Promise<{ ok: boolean; workerResumed: boolean; profileSaved: boolean }> {
+    return this.request(
+      `/api/bots/${encodeURIComponent(botId)}/tickets/${encodeURIComponent(ticketId)}/takeover/resolve`,
+      {
+        method: "POST",
+        body: JSON.stringify(input)
+      }
+    );
+  }
+
+  /**
+   * 查询 Bot 持久化加密浏览器登录态的只读元数据摘要（不含明文 Cookie）。
+   * @author ding.shichen
+   */
+  async getBotBrowserProfile(botId: string): Promise<BrowserProfileSummary> {
+    return this.request<BrowserProfileSummary>(
+      `/api/bots/${encodeURIComponent(botId)}/browser-profile`
+    );
+  }
+
+  /**
+   * 清除 Bot 持久化的加密浏览器登录态。
+   * @author ding.shichen
+   */
+  async clearBotBrowserProfile(botId: string): Promise<{ cleared: boolean }> {
+    return this.request<{ cleared: boolean }>(
+      `/api/bots/${encodeURIComponent(botId)}/browser-profile`,
+      { method: "DELETE" }
+    );
   }
 }

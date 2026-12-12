@@ -8,6 +8,7 @@ export default defineConfig({
       "packages/harness-core",
       "packages/driver-local",
       "packages/driver-sandbox",
+      "packages/browser-slot-agent",
       "packages/harness-server",
       "packages/ui",
       "apps/web",

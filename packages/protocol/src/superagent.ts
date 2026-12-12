@@ -39,8 +39,24 @@ export type BotTicketState = z.infer<typeof BotTicketStateSchema>;
 export const BotRouterStateSchema = z.enum(["idle", "thinking"]);
 export type BotRouterState = z.infer<typeof BotRouterStateSchema>;
 
+export const BotAttentionKindSchema = z.enum(["question", "browser_takeover"]);
+export type BotAttentionKind = z.infer<typeof BotAttentionKindSchema>;
+
+export const BotBrowserTakeoverMetaSchema = z.object({
+  leaseId: z.string().min(1),
+  reason: z.enum(["captcha", "login", "mfa", "manual"]),
+  url: z.string(),
+  channel: z.enum(["vnc", "cdp_screencast"]).optional(),
+  screenshotBase64: z.string().optional(),
+  /** 为 true 时表示中控已加密暂存接管截图，前端应按当前用户权限调用受保护接口拉取，避免向群聊广播明文截图。 */
+  hasScreenshot: z.boolean().optional(),
+  expiresAt: z.string().optional()
+});
+export type BotBrowserTakeoverMeta = z.infer<typeof BotBrowserTakeoverMetaSchema>;
+
 export const BotTicketAttentionSchema = z.object({
   id: z.string().min(1),
+  kind: BotAttentionKindSchema.optional(),
   ticketId: z.string().min(1),
   ticketTitle: z.string().min(1),
   botId: z.string().min(1),
@@ -50,6 +66,7 @@ export const BotTicketAttentionSchema = z.object({
   threadRootId: z.string().optional(),
   triggerId: z.string().optional(),
   question: z.string().min(1),
+  takeover: BotBrowserTakeoverMetaSchema.optional(),
   createdAt: z.string()
 });
 export type BotTicketAttention = z.infer<typeof BotTicketAttentionSchema>;
@@ -86,8 +103,10 @@ export const BotTicketCardSchema = z.object({
   attention: z
     .object({
       id: z.string().min(1),
+      kind: BotAttentionKindSchema.optional(),
       question: z.string().min(1),
-      triggerId: z.string().optional()
+      triggerId: z.string().optional(),
+      takeover: BotBrowserTakeoverMetaSchema.optional()
     })
     .optional(),
   ended: z

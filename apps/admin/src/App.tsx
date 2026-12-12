@@ -691,7 +691,11 @@ const AdminPortalRoot: React.FC<{
             />
           )}
           {canWrite && currentTab === "policy" && (
-            <PolicyView client={client} canWrite={canWrite} />
+            <PolicyView
+              client={client}
+              canWrite={canWrite}
+              isPlatformAdmin={user?.platformRole === "platform_admin"}
+            />
           )}
           {hasAdminAccess && currentTab === "runtime" && (
             <RuntimeView

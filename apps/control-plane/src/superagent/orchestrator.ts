@@ -67,6 +67,7 @@ import { HttpError, newId } from "../errors.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { ISandboxLifecycleManager } from "../sandbox-manager.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { BrowserLeaseRow, BrowserPoolService } from "../services/browser-pool-manager.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import { BotDirectoryService } from "../chat/bot-directory-service.js";
 import { ChatEventStore } from "../chat/chat-event-store.js";
@@ -99,6 +100,7 @@ import {
 export interface SuperagentOrchestratorOptions {
   instanceId?: string;
   lifecycle?: ControlPlaneLifecycleController;
+  browserPoolService?: BrowserPoolService;
   callbackSecret: string;
   resolveControlPlaneCallbackUrl: () => string;
   buildRuntimeContextHeader: (
@@ -187,6 +189,9 @@ export class SuperagentOrchestrator {
         const bot = await this.botDirectory.getBotRow(botId);
         if (bot) {
           this.sandboxClient.clearBotTimers(bot.runtime_space_id, botId);
+          await this.options.browserPoolService
+            ?.releaseLeasesByScope(bot.org_id, "bot", botId, { purgeProfile: true })
+            .catch(() => {});
         }
         this.enginesByBot.delete(botId);
         this.reposByBot.delete(botId);
@@ -1276,8 +1281,324 @@ export class SuperagentOrchestrator {
         return { followed };
       }
 
+      case "sa_browser_takeover": {
+        const leaseId = typeof rawArgs.leaseId === "string" ? rawArgs.leaseId.trim() : "";
+        const rawReason = typeof rawArgs.reason === "string" ? rawArgs.reason : "manual";
+        const reason: "captcha" | "login" | "mfa" | "manual" =
+          rawReason === "captcha" || rawReason === "login" || rawReason === "mfa"
+            ? rawReason
+            : "manual";
+        const url = typeof rawArgs.url === "string" ? rawArgs.url.trim() : "";
+        const message =
+          typeof rawArgs.message === "string" && rawArgs.message.trim()
+            ? rawArgs.message.trim()
+            : "浏览器遇到登录验证或人机挑战，需要人工接管处理。";
+        const channel: "vnc" | "cdp_screencast" =
+          rawArgs.channel === "cdp_screencast" ? "cdp_screencast" : "vnc";
+        const screenshotBase64 =
+          typeof rawArgs.screenshotBase64 === "string" && rawArgs.screenshotBase64.trim()
+            ? rawArgs.screenshotBase64.trim()
+            : undefined;
+        const expiresAt =
+          typeof rawArgs.expiresAt === "string" && rawArgs.expiresAt.trim()
+            ? rawArgs.expiresAt.trim()
+            : undefined;
+        if (!leaseId) {
+          throw new HttpError(400, "MISSING_LEASE_ID", "浏览器人工接管请求缺少 leaseId。");
+        }
+        const ticket = await repo.tickets.get(ticketId);
+        if (!ticket) {
+          throw new HttpError(404, "TICKET_NOT_FOUND", "工单不存在。");
+        }
+        if (!liveTicket(ticket)) {
+          throw new HttpError(409, "TICKET_NOT_ACTIVE", "工单已结束，无法发起浏览器人工接管。");
+        }
+        const primaryChannel = ticket.channels[0];
+        const sessionId = primaryChannel?.address.sessionId;
+        if (!sessionId) {
+          throw new HttpError(400, "MISSING_TICKET_CHANNEL", "工单未绑定聊天会话，无法发起接管卡片。");
+        }
+        const attentionId = newId("att_bt");
+        // Bot 共享单份加密浏览器登录态（选项 B）：接管卡片严格定向给 Bot 创建者，防止普通群成员接触共享凭据
+        const recipientUserId = bot.owner_user_id;
+
+        // 严格校验租约归属本组织 + 本 Bot + 本工单，且已处于开启 VNC 的 takeover 状态
+        const leaseCheck = await this.db.query<{ lease_id: string }>(
+          `UPDATE cc_browser_leases
+           SET takeover_attention_id = $2,
+               ticket_id = COALESCE(ticket_id, $3),
+               session_id = COALESCE(session_id, $4)
+           WHERE lease_id = $1
+             AND org_id = $5
+             AND scope_kind = 'bot'
+             AND scope_id = $6
+             AND (ticket_id IS NULL OR ticket_id = $3)
+             AND status = 'takeover'
+             AND slot_vnc_ws_url IS NOT NULL
+           RETURNING lease_id`,
+          [leaseId, attentionId, ticket.id, sessionId, bot.org_id, bot.id]
+        );
+        if (leaseCheck.rows.length === 0) {
+          throw new HttpError(
+            403,
+            "BROWSER_LEASE_FORBIDDEN",
+            "浏览器租约不存在、尚未开启接管画面或不属于当前 Bot 工单。"
+          );
+        }
+
+        // 接管截图（可能含敏感登录二维码）加密暂存于租约表，严禁写入群聊明文事件流！
+        let hasScreenshot = false;
+        if (screenshotBase64 && this.options.browserPoolService) {
+          hasScreenshot = await this.options.browserPoolService
+            .saveTakeoverScreenshot(leaseId, bot.org_id, screenshotBase64)
+            .catch(() => false);
+        }
+
+        await this.eventStore.append(
+          sessionId,
+          newId("run"),
+          {
+            type: "bot.attention.requested",
+            attention: {
+              id: attentionId,
+              kind: "browser_takeover",
+              ticketId: ticket.id,
+              ticketTitle: ticket.title,
+              botId: bot.id,
+              botName: bot.name,
+              sessionId,
+              recipientUserId,
+              ...(primaryChannel.address.threadRootId
+                ? { threadRootId: primaryChannel.address.threadRootId }
+                : {}),
+              question: message,
+              takeover: {
+                leaseId,
+                reason,
+                url,
+                channel,
+                ...(hasScreenshot ? { hasScreenshot: true } : {}),
+                ...(expiresAt ? { expiresAt } : {})
+              },
+              createdAt: new Date().toISOString()
+            }
+          },
+          {
+            markUnreadForUsers: true,
+            ...(primaryChannel.address.threadRootId
+              ? { threadRootId: primaryChannel.address.threadRootId }
+              : {})
+          }
+        );
+
+        return {
+          ok: true,
+          attentionId,
+          leaseId,
+          sessionId,
+          recipientUserId
+        };
+      }
+
       default:
         throw new HttpError(400, "UNKNOWN_TOOL", `未知 Worker 工具：${toolName}`);
+    }
+  }
+
+  /**
+   * 校验用户是否有权远程接管指定 Bot 的共享浏览器画面（选项 B：仅限 Bot 创建者或组织/平台管理员，
+   * 严禁普通群聊成员打开装载 Bot 共享登录态的 noVNC 交互画面）。
+   * @author ding.shichen
+   */
+  async assertCanTakeoverBotTicket(
+    actor: { userId: string; orgId: string; orgRole: string; platformRole: string },
+    botId: string,
+    _ticketId?: string | null
+  ): Promise<BotRow> {
+    const bot = await this.botDirectory.getBotRow(botId);
+    if (!bot || bot.org_id !== actor.orgId) {
+      throw new HttpError(404, "BOT_NOT_FOUND", "Bot 不存在。");
+    }
+    const isAdmin = actor.orgRole === "org_admin" || actor.platformRole === "platform_admin";
+    if (isAdmin || bot.owner_user_id === actor.userId) {
+      return bot;
+    }
+    throw new HttpError(
+      403,
+      "BROWSER_TAKEOVER_FORBIDDEN",
+      "仅 Bot 创建者或组织管理员可接管该 Bot 的共享浏览器画面。"
+    );
+  }
+
+  /**
+   * 人类完成或放弃 Bot 浏览器接管后：原子校验并关闭槽位 VNC、加密保存最新登录态、清除接管卡片并唤醒挂起的 Worker。
+   * 严格核对 closeTakeover.ok，杜绝将已超时回收的租约按 resumed 误唤醒 Worker。
+   * @author ding.shichen
+   */
+  async resolveBotBrowserTakeover(
+    actor: {
+      userId: string;
+      email?: string;
+      orgId: string;
+      orgRole: string;
+      platformRole: string;
+      sourceIp?: string;
+    },
+    botId: string,
+    ticketId: string,
+    input: { leaseId?: string; resolution: "resumed" | "aborted"; note?: string }
+  ): Promise<{ ok: boolean; workerResumed: boolean; profileSaved: boolean }> {
+    const bot = await this.assertCanTakeoverBotTicket(actor, botId, ticketId);
+    const repo = this.getRepo(botId);
+    const ticket = await repo.tickets.get(ticketId);
+    if (!ticket) {
+      throw new HttpError(404, "TICKET_NOT_FOUND", "工单不存在。");
+    }
+
+    const sessionId = ticket.channels[0]?.address.sessionId;
+    let leaseId = input.leaseId?.trim() || "";
+    let attentionId: string | null = null;
+    if (!leaseId) {
+      const leaseRes = await this.db.query<{
+        lease_id: string;
+        takeover_attention_id: string | null;
+      }>(
+        `SELECT lease_id, takeover_attention_id
+         FROM cc_browser_leases
+         WHERE org_id = $1 AND scope_kind = 'bot' AND scope_id = $2
+           AND ticket_id = $3 AND status = 'takeover'
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [bot.org_id, bot.id, ticketId]
+      );
+      if (leaseRes.rows.length === 0) {
+        throw new HttpError(
+          409,
+          "BROWSER_TAKEOVER_NOT_ACTIVE",
+          "该工单当前没有活跃中的浏览器人工接管会话（可能已超时或已处理）。"
+        );
+      }
+      leaseId = leaseRes.rows[0]!.lease_id;
+      attentionId = leaseRes.rows[0]!.takeover_attention_id ?? null;
+    } else {
+      // 严格校验用户提交的 leaseId 归属于当前组织 + 当前 Bot + 当前工单（防组织内 IDOR），并检查是否仍处于 takeover 态
+      const leaseRes = await this.db.query<{
+        lease_id: string;
+        status: string;
+        takeover_attention_id: string | null;
+      }>(
+        `SELECT lease_id, status, takeover_attention_id
+         FROM cc_browser_leases
+         WHERE lease_id = $1
+           AND org_id = $2
+           AND scope_kind = 'bot'
+           AND scope_id = $3
+           AND (ticket_id = $4 OR ticket_id IS NULL)`,
+        [leaseId, bot.org_id, bot.id, ticketId]
+      );
+      if (leaseRes.rows.length === 0) {
+        throw new HttpError(
+          403,
+          "BROWSER_LEASE_FORBIDDEN",
+          "指定的浏览器租约不存在或不属于当前 Bot 工单。"
+        );
+      }
+      const row = leaseRes.rows[0]!;
+      attentionId = row.takeover_attention_id ?? null;
+      if (row.status !== "takeover") {
+        if (sessionId && attentionId) {
+          await this.emitAttentionResolved(sessionId, attentionId, ticketId, "cleared").catch(
+            () => {}
+          );
+        }
+        throw new HttpError(
+          409,
+          "BROWSER_TAKEOVER_NOT_ACTIVE",
+          "该浏览器人工接管已超时或已结束。"
+        );
+      }
+    }
+
+    let profileSaved = false;
+    if (leaseId && this.options.browserPoolService) {
+      const closed = await this.options.browserPoolService.closeTakeover({
+        leaseId,
+        resolution: input.resolution,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        sourceIp: actor.sourceIp
+      });
+      if (!closed.ok) {
+        if (sessionId && attentionId) {
+          await this.emitAttentionResolved(sessionId, attentionId, ticketId, "cleared").catch(
+            () => {}
+          );
+        }
+        throw new HttpError(
+          409,
+          "BROWSER_TAKEOVER_NOT_ACTIVE",
+          "该浏览器人工接管已超时或关闭失败，请重试。"
+        );
+      }
+      profileSaved = closed.profileSaved;
+    }
+
+    const wakeRes = leaseId
+      ? await this.sandboxClient.resolveWorkerTakeover(bot, {
+          ticketId,
+          leaseId,
+          resolution: input.resolution,
+          ...(input.note ? { note: input.note } : {})
+        })
+      : { resolved: false, reachable: false };
+
+    // 若沙箱可达但明确回报无挂起 Worker（例如沙箱曾重启），立即释放租约避免残留孤儿租约
+    if (leaseId && wakeRes.reachable === true && !wakeRes.resolved) {
+      await this.options.browserPoolService?.releaseLease(leaseId, "released").catch(() => {});
+    }
+
+    if (sessionId && attentionId) {
+      await this.emitAttentionResolved(
+        sessionId,
+        attentionId,
+        ticketId,
+        input.resolution === "resumed" ? "answered" : "cleared"
+      );
+    }
+
+    return {
+      ok: true,
+      workerResumed: wakeRes.resolved,
+      profileSaved
+    };
+  }
+
+  /**
+   * 浏览器人工接管租约超时或槽位异常失联时，联动清除僵尸接管卡片并通知沙箱取消 Worker 等待。
+   * @author ding.shichen
+   */
+  async handleExpiredBrowserTakeoverLease(lease: BrowserLeaseRow): Promise<void> {
+    if (lease.scope_kind !== "bot") return;
+    if (lease.session_id && lease.takeover_attention_id && lease.ticket_id) {
+      await this.emitAttentionResolved(
+        lease.session_id,
+        lease.takeover_attention_id,
+        lease.ticket_id,
+        "cleared"
+      ).catch(() => {});
+    }
+    if (lease.ticket_id) {
+      const bot = await this.botDirectory.getBotRow(lease.scope_id).catch(() => null);
+      if (bot) {
+        await this.sandboxClient
+          .resolveWorkerTakeover(bot, {
+            ticketId: lease.ticket_id,
+            leaseId: lease.lease_id,
+            resolution: "aborted",
+            note: "人工接管已超时或浏览器槽位已回收"
+          })
+          .catch(() => {});
+      }
     }
   }
 
@@ -2079,6 +2400,67 @@ export class SuperagentOrchestrator {
         }
       }
     }
+
+    // 补充查询 cc_browser_leases 中仍处于活跃人工接管态的 Bot 租约，确保刷新网页或切换会话后接管卡片不丢失
+    if (this.options.browserPoolService) {
+      const activeTakeoverLeases = await this.options.browserPoolService
+        .listActiveBotTakeoverLeasesForSession(sessionId)
+        .catch(() => []);
+      const ticketById = new Map(tickets.map((t) => [t.ticketId, t]));
+      for (const lease of activeTakeoverLeases) {
+        if (!lease.ticket_id) continue;
+        const ticketCard = ticketById.get(lease.ticket_id);
+        if (ticketCard?.ended) continue;
+        const botRow = await this.botDirectory.getBotRow(lease.scope_id).catch(() => null);
+        if (!botRow) continue;
+        const recipientUserId = botRow.owner_user_id;
+        if (viewerUserId && viewerUserId !== recipientUserId) {
+          continue;
+        }
+        const attId = lease.takeover_attention_id || `att_bt_${lease.lease_id}`;
+        if (pendingAttentions.some((a) => a.id === attId || a.takeover?.leaseId === lease.lease_id)) {
+          continue;
+        }
+        const expiresAtIso =
+          lease.takeover_deadline_at instanceof Date
+            ? lease.takeover_deadline_at.toISOString()
+            : typeof lease.takeover_deadline_at === "string"
+              ? lease.takeover_deadline_at
+              : lease.expires_at instanceof Date
+                ? lease.expires_at.toISOString()
+                : typeof lease.expires_at === "string"
+                  ? lease.expires_at
+                  : undefined;
+        const createdAtIso =
+          lease.last_heartbeat_at instanceof Date
+            ? lease.last_heartbeat_at.toISOString()
+            : typeof lease.last_heartbeat_at === "string"
+              ? lease.last_heartbeat_at
+              : new Date().toISOString();
+        pendingAttentions.push({
+          id: attId,
+          kind: "browser_takeover",
+          ticketId: lease.ticket_id,
+          ticketTitle: ticketCard?.title ?? "浏览器人工接管",
+          botId: botRow.id,
+          botName: botRow.name,
+          sessionId,
+          recipientUserId,
+          ...(ticketCard?.threadRootId ? { threadRootId: ticketCard.threadRootId } : {}),
+          question: "浏览器遇到登录验证或人机挑战，需要人工接管处理。",
+          takeover: {
+            leaseId: lease.lease_id,
+            reason: lease.takeover_reason ?? "manual",
+            url: lease.takeover_url ?? "about:blank",
+            channel: "vnc",
+            ...(lease.takeover_screenshot_encrypted ? { hasScreenshot: true } : {}),
+            ...(expiresAtIso ? { expiresAt: expiresAtIso } : {})
+          },
+          createdAt: createdAtIso
+        });
+      }
+    }
+
     tickets.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return { tickets, pendingAttentions };
   }
@@ -2155,6 +2537,11 @@ export class SuperagentOrchestrator {
       this.options.onRoutinesDisabled?.(Array.from(routineIdSet));
     }
     const bot = await this.botDirectory.getBotRow(botId);
+    if (bot) {
+      await this.options.browserPoolService
+        ?.releaseLeasesByScope(bot.org_id, "bot", botId)
+        .catch(() => {});
+    }
     const repo = this.getRepo(botId);
     const openTickets = await repo.tickets.open();
     const engine = this.getEngine(botId);

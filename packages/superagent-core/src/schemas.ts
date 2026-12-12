@@ -267,6 +267,15 @@ export const SandboxWorkerStopRequestSchema = z.object({
   keepInbox: z.boolean().optional()
 });
 
+/** 中控请求沙箱恢复因浏览器人工接管挂起的 Worker。 */
+export const SandboxWorkerTakeoverResolveRequestSchema = z.object({
+  botId: z.string().min(1),
+  ticketId: z.string().min(1),
+  leaseId: z.string().min(1),
+  resolution: z.enum(["resumed", "aborted"]),
+  note: z.string().max(1000).optional()
+});
+
 /** 沙箱把 Router 或 Worker 的工具调用回传中控执行。 */
 export const SuperagentToolCallRequestSchema = z.object({
   role: z.enum(["router", "worker"]),
@@ -374,6 +383,7 @@ export type SandboxCloudConnection = z.infer<typeof SandboxCloudConnectionSchema
 export type SandboxWorkerLaunchRequest = z.infer<typeof SandboxWorkerLaunchRequestSchema>;
 export type SandboxWorkerDeliverRequest = z.infer<typeof SandboxWorkerDeliverRequestSchema>;
 export type SandboxWorkerStopRequest = z.infer<typeof SandboxWorkerStopRequestSchema>;
+export type SandboxWorkerTakeoverResolveRequest = z.infer<typeof SandboxWorkerTakeoverResolveRequestSchema>;
 export type SuperagentToolCallRequest = z.infer<typeof SuperagentToolCallRequestSchema>;
 export type SuperagentFactEvent = z.infer<typeof SuperagentFactEventSchema>;
 export type SuperagentTokenRefreshRequest = z.infer<typeof SuperagentTokenRefreshRequestSchema>;

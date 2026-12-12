@@ -294,13 +294,28 @@ export type TicketEndBy = "executor" | "human";
 /** 工单结局。stopped 仅由人工产生，之后不再被唤醒。 */
 export type TicketOutcome = "completed" | "merged" | "closed" | "dropped" | "stopped";
 
-/** Worker 向人类提出、须原样转达的结构化问题。 */
+/** 浏览器人工接管元数据（扫码登录 / 验证码 / MFA）。 */
+export interface AttentionBrowserTakeover {
+  leaseId: string;
+  reason: "captcha" | "login" | "mfa" | "manual";
+  url: string;
+  channel?: "vnc" | "cdp_screencast";
+  screenshotBase64?: string;
+  hasScreenshot?: boolean;
+  expiresAt?: string;
+}
+
+/** Worker 向人类提出、须原样转达的结构化问题或浏览器人工接管请求。 */
 export interface Attention {
   id: string;
+  /** 默认 question；browser_takeover 表示需要人工远程接管浏览器完成扫码/验证。 */
+  kind?: "question" | "browser_takeover";
   /** 必须与对外 attention 回复中的问题完全一致。 */
   question: string;
   /** 提问所针对的人类消息。 */
   triggerId?: string;
+  /** 浏览器接管上下文元数据（kind 为 browser_takeover 时存在）。 */
+  takeover?: AttentionBrowserTakeover;
 }
 
 /** 工单绑定或关注的外部话题，及其合并/关闭结果。 */

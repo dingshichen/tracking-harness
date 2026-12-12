@@ -193,6 +193,12 @@ export class CloudSessionSpaceService {
     options?: { excludeSessionId?: string; maxToFree?: number }
   ) => Promise<number>;
   private onSpaceStopped?: (sessionId: string) => void | Promise<void>;
+  private onSessionDeleted?: (info: {
+    orgId: string;
+    sessionId: string;
+    spaceId: string | null;
+    isEphemeral: boolean;
+  }) => void | Promise<void>;
   private readonly lastTouchWriteAtMs = new Map<string, number>();
   private cloudOneClickValidationGetter?: () => CloudOneClickMcpValidationOptions | undefined;
   private activeCloudConnectionsResolver?: (
@@ -209,6 +215,17 @@ export class CloudSessionSpaceService {
 
   setSpaceUpgradeWaiter(waiter: (spaceId: string) => Promise<void>): void {
     this.spaceUpgradeWaiter = waiter;
+  }
+
+  setSessionDeletedHandler(
+    handler: (info: {
+      orgId: string;
+      sessionId: string;
+      spaceId: string | null;
+      isEphemeral: boolean;
+    }) => void | Promise<void>
+  ): void {
+    this.onSessionDeleted = handler;
   }
 
   setSpaceTransitionWaiter(waiter: (spaceId: string) => Promise<void>): void {
@@ -1025,6 +1042,12 @@ export class CloudSessionSpaceService {
     }
 
     await this.db.query("DELETE FROM cc_cloud_sessions WHERE id = $1", [sessionId]);
+    await this.onSessionDeleted?.({
+      orgId: row.org_id,
+      sessionId,
+      spaceId: row.space_id,
+      isEphemeral: Boolean(row.is_ephemeral)
+    });
     await this.clearLastActiveSessionIdIfMatches(row.org_id, row.owner_user_id, sessionId).catch(
       () => {}
     );

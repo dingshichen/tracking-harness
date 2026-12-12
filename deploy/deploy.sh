@@ -56,6 +56,7 @@ load_env() {
   WEB_PORT="${WEB_PORT:-17723}"
   POSTGRES_PORT="${POSTGRES_PORT:-17720}"
   SANDBOX_IMAGE="${SANDBOX_IMAGE:-tracking-harness/sandbox:latest}"
+  BROWSER_SLOT_IMAGE="${BROWSER_SLOT_IMAGE:-tracking-harness/browser-slot:latest}"
   CONTROL_PLANE_OPS_TOKEN="${CONTROL_PLANE_OPS_TOKEN:-}"
   CONTROL_CENTER_URL="${CONTROL_CENTER_URL:-http://127.0.0.1:${CONTROL_PLANE_PORT}}"
   CONTROL_PLANE_PORTAL_URL="${CONTROL_PLANE_PORTAL_URL:-http://127.0.0.1:${ADMIN_PORT}}"
@@ -490,23 +491,59 @@ EOF
     "$SRC_DIR"
 }
 
-deploy_sandbox() {
+deploy_browser_slot() {
   local ts rev tag base
   ts="$(date '+%Y%m%d-%H%M%S')"
   rev="$(git_short_rev)"
   tag="${ts}-${rev}"
   base="${SANDBOX_BASE_IMAGE:-tracking-harness/sandbox-base:bookworm}"
   ensure_sandbox_base
-  log "======== 开始构建新版云端沙箱镜像（${SANDBOX_IMAGE} / ${tag}）========"
-  local build_args=(--build-arg "SANDBOX_BUILD_VERSION=${tag}" --build-arg "RUNTIME_BASE=${base}")
+  log "======== 开始构建独立弹性浏览器槽位镜像（${BROWSER_SLOT_IMAGE} / ${tag}）========"
+  local build_args=(--build-arg "BROWSER_SLOT_BUILD_VERSION=${tag}" --build-arg "BROWSER_BASE=${base}")
   [ -n "${APT_MIRROR:-}" ] && build_args+=(--build-arg "APT_MIRROR=${APT_MIRROR}")
   [ -n "${NPM_REGISTRY:-}" ] && build_args+=(--build-arg "NPM_REGISTRY=${NPM_REGISTRY}")
-  docker build -f "${SRC_DIR}/infra/sandbox-image/Dockerfile" \
+  [ -n "${PLAYWRIGHT_DOWNLOAD_HOST:-}" ] && build_args+=(--build-arg "PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}")
+  docker build -f "${SRC_DIR}/infra/browser-image/Dockerfile" \
     "${build_args[@]}" \
-    -t "tracking-harness/sandbox:${tag}" \
-    -t "$SANDBOX_IMAGE" \
+    -t "tracking-harness/browser-slot:${tag}" \
+    -t "$BROWSER_SLOT_IMAGE" \
     "$SRC_DIR"
-  log "新版沙箱镜像构建完成，正在以零打断模式滚动升级空闲容器（工作中的 Agent 将在空闲后自动升级）..."
+  log "======== browser-slot 镜像构建成功（标签：${tag}，进行中接管会话零打断）========"
+}
+
+deploy_sandbox() {
+  local ts rev tag
+  ts="$(date '+%Y%m%d-%H%M%S')"
+  rev="$(git_short_rev)"
+  tag="${ts}-${rev}"
+  local build_args=(--build-arg "SANDBOX_BUILD_VERSION=${tag}")
+  [ -n "${APT_MIRROR:-}" ] && build_args+=(--build-arg "APT_MIRROR=${APT_MIRROR}")
+  [ -n "${NPM_REGISTRY:-}" ] && build_args+=(--build-arg "NPM_REGISTRY=${NPM_REGISTRY}")
+  [ -n "${PLAYWRIGHT_DOWNLOAD_HOST:-}" ] && build_args+=(--build-arg "PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}")
+
+  if [ "${BROWSER_POOL_ENABLED:-false}" = "true" ]; then
+    # 必须先构建 browser-slot（在旧 $SANDBOX_IMAGE 被 sandbox-lite 覆盖前完成离线提炼 sandbox-base）
+    deploy_browser_slot
+    log "======== 开始构建新版轻量云端执行沙箱镜像（sandbox-lite：${SANDBOX_IMAGE} / ${tag}）========"
+    docker build -f "${SRC_DIR}/infra/sandbox-image/Dockerfile" \
+      "${build_args[@]}" \
+      -t "tracking-harness/sandbox:${tag}" \
+      -t "$SANDBOX_IMAGE" \
+      "$SRC_DIR"
+    log "新版轻量沙箱与浏览器槽位镜像构建完成，正在以零打断模式滚动升级空闲容器（工作中的 Agent 将在空闲后自动升级）..."
+  else
+    # 浏览器池默认关闭时构建完整桌面兼容镜像（runtime-desktop），保持本地 Chromium 与 noVNC 100% 向后兼容
+    local base="${SANDBOX_BASE_IMAGE:-tracking-harness/sandbox-base:bookworm}"
+    ensure_sandbox_base
+    build_args+=(--target runtime-desktop --build-arg "RUNTIME_BASE=${base}")
+    log "======== 开始构建完整桌面云端沙箱镜像（runtime-desktop：${SANDBOX_IMAGE} / ${tag}，BROWSER_POOL_ENABLED!=true）========"
+    docker build -f "${SRC_DIR}/infra/sandbox-image/Dockerfile" \
+      "${build_args[@]}" \
+      -t "tracking-harness/sandbox:${tag}" \
+      -t "$SANDBOX_IMAGE" \
+      "$SRC_DIR"
+    log "新版桌面沙箱镜像构建完成（BROWSER_POOL_ENABLED!=true，跳过 browser-slot 构建；需单独构建请执行 deploy.sh browser-slot），正在以零打断模式滚动升级空闲容器..."
+  fi
   trigger_sandbox_rollout_api
   log "======== sandbox 发布成功（镜像标签：${tag}）========"
 }
@@ -646,18 +683,33 @@ main() {
       --no-wait-drain)
         NO_WAIT_DRAIN=true
         ;;
-      sandbox|control-plane|admin|web)
+      sandbox|browser-slot|control-plane|admin|web)
         services+=("$1")
         ;;
       *)
-        die "未知参数或服务名：$1（支持：sandbox control-plane admin web）"
+        die "未知参数或服务名：$1（支持：sandbox browser-slot control-plane admin web）"
         ;;
     esac
     shift
   done
 
   if [ "${#services[@]}" -eq 0 ]; then
-    services=(sandbox control-plane admin web)
+    # 必须先发布 control-plane（确保新中控具备存量卷属主迁移与浏览器池能力），再构建并滚动升级 sandbox
+    services=(control-plane sandbox admin web)
+  else
+    # 若同时显式指定了 sandbox 与 control-plane，自动将 control-plane 提前，避免旧中控拉起非 root 沙箱失败
+    local has_cp=false has_sb=false
+    for svc in "${services[@]}"; do
+      [ "$svc" = "control-plane" ] && has_cp=true
+      [ "$svc" = "sandbox" ] && has_sb=true
+    done
+    if [ "$has_cp" = "true" ] && [ "$has_sb" = "true" ]; then
+      local ordered=(control-plane)
+      for svc in "${services[@]}"; do
+        [ "$svc" != "control-plane" ] && ordered+=("$svc")
+      done
+      services=("${ordered[@]}")
+    fi
   fi
 
   if [ "$SKIP_PULL" != "true" ] && [ -d "${SRC_DIR}/.git" ]; then
@@ -673,6 +725,7 @@ main() {
       admin)         deploy_frontend admin ;;
       web)           deploy_frontend web ;;
       sandbox)       deploy_sandbox ;;
+      browser-slot)  deploy_browser_slot ;;
     esac
   done
 

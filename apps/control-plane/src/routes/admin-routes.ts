@@ -27,6 +27,7 @@ import type {
 } from "../superagent/bot-admin-runtime-service.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
 import type { AuditService } from "../services/audit-service.js";
+import type { BrowserPoolService } from "../services/browser-pool-manager.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
@@ -54,6 +55,7 @@ export interface AdminRoutesDeps {
   quotaUsageService: QuotaUsageService;
   runtimeDataService: RuntimeDataService;
   auditService: AuditService;
+  browserPoolService?: BrowserPoolService;
 }
 
 const UpdateOrgSchema = z.object({
@@ -74,6 +76,9 @@ const UpdateOrgSchema = z.object({
   botRouterModelId: z.string().trim().min(1).nullable().optional(),
   botRouterReasoningEffort: ReasoningEffortSchema.nullable().optional(),
   botMaxWorkers: z.number().int().min(1).max(16).optional(),
+  maxBrowserSlots: z.number().int().min(0).max(100).optional(),
+  browserLeaseIdleTimeoutSec: z.number().int().min(30).max(3600).optional(),
+  browserTakeoverTimeoutSec: z.number().int().min(60).max(3600).optional(),
   mcpPolicy: McpSecurityPolicySchema.optional()
 });
 
@@ -129,6 +134,36 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const parsed = UpdateOrgSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid organization update.", parsed.error.flatten());
+    }
+    // 浏览器并发槽位上限涉及多组织共享池资源：普通组织管理员仅可维持或调低，仅平台管理员可调高
+    if (
+      parsed.data.maxBrowserSlots !== undefined &&
+      ctx.user.platformRole !== "platform_admin"
+    ) {
+      const currentOrg = await deps.orgUserService.getOrganization(ctx.activeOrg.id);
+      const currentLimit = currentOrg.maxBrowserSlots ?? 5;
+      if (parsed.data.maxBrowserSlots > currentLimit) {
+        await deps.auditService.record({
+          orgId: ctx.activeOrg.id,
+          actorUserId: ctx.user.id,
+          actorEmail: ctx.user.email,
+          action: "org.update",
+          targetType: "organization",
+          targetId: ctx.activeOrg.id,
+          result: "denied",
+          sourceIp: ctx.sourceIp,
+          detail: {
+            reason: "platform_admin_required_to_raise_max_browser_slots",
+            currentMaxBrowserSlots: currentLimit,
+            requestedMaxBrowserSlots: parsed.data.maxBrowserSlots
+          }
+        });
+        throw new HttpError(
+          403,
+          "PLATFORM_ADMIN_REQUIRED",
+          "仅平台管理员可调高组织浏览器槽位并发上限。"
+        );
+      }
     }
     return deps.orgUserService.updateOrganization(ctx.activeOrg.id, parsed.data, {
       userId: ctx.user.id,
@@ -1277,5 +1312,65 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       limit: q.limit !== undefined ? Number(q.limit) : 50,
       offset: q.offset !== undefined ? Number(q.offset) : 0
     });
+  });
+
+  // --- 独立弹性浏览器池运维与监控 ---
+  app.get("/api/admin/browser-pool", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.browserPoolService) {
+      return {
+        enabled: false,
+        mode: "disabled" as const,
+        warmTarget: 0,
+        maxSlots: 0,
+        orgMaxSlots: ctx.activeOrg.maxBrowserSlots ?? 5,
+        totalSlots: 0,
+        idleSlots: 0,
+        leasedSlots: 0,
+        takeoverSlots: 0,
+        errorSlots: 0,
+        slots: []
+      };
+    }
+    return deps.browserPoolService.getStatusSummary(ctx.activeOrg.id, {
+      isPlatformAdmin: ctx.user.platformRole === "platform_admin"
+    });
+  });
+
+  app.post("/api/admin/browser-pool/slots/:slotId/release", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.browserPoolService) {
+      throw new HttpError(503, "BROWSER_POOL_DISABLED", "浏览器池未启用。");
+    }
+    const { slotId } = req.params as { slotId: string };
+    return deps.browserPoolService.forceReleaseSlot(ctx.activeOrg.id, slotId, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp,
+      isPlatformAdmin: ctx.user.platformRole === "platform_admin"
+    });
+  });
+
+  app.post("/api/admin/browser-pool/reap", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    if (!deps.browserPoolService) {
+      return { reaped: 0 };
+    }
+    const reaped = await deps.browserPoolService.reapExpiredLeases(ctx.activeOrg.id);
+    await deps.auditService.record({
+      orgId: ctx.activeOrg.id,
+      actorUserId: ctx.user.id,
+      actorEmail: ctx.user.email,
+      action: "browser.pool.reap",
+      targetType: "browser_pool",
+      targetId: ctx.activeOrg.id,
+      result: "success",
+      sourceIp: ctx.sourceIp,
+      detail: { reaped }
+    });
+    return { reaped };
   });
 }

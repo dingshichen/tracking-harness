@@ -60,6 +60,38 @@ export function formatSandboxStatusLabel(status: string): string {
   }
 }
 
+export function formatBrowserSlotStatusLabel(status: string): string {
+  switch (status) {
+    case "warming":
+      return "预热中";
+    case "idle":
+      return "空闲";
+    case "leased":
+      return "使用中";
+    case "takeover":
+      return "人工接管中";
+    case "draining":
+      return "排空中";
+    case "error":
+      return "异常";
+    default:
+      return status;
+  }
+}
+
+export function formatBrowserScopeKindLabel(kind: string | null | undefined): string {
+  switch (kind) {
+    case "bot":
+      return "云端 Bot";
+    case "session_space":
+      return "云端会话";
+    case "user_workspace":
+      return "工作区";
+    default:
+      return "—";
+  }
+}
+
 export function formatHealthStatusLabel(ok: boolean | undefined): string {
   return ok ? "健康" : "不可达";
 }

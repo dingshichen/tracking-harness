@@ -112,6 +112,12 @@ importers:
       '@electric-sql/pglite':
         specifier: ^0.5.17
         version: 0.5.17
+      '@tracking-harness/browser-slot-agent':
+        specifier: workspace:*
+        version: link:../../packages/browser-slot-agent
+      '@tracking-harness/driver-sandbox':
+        specifier: workspace:*
+        version: link:../../packages/driver-sandbox
       '@types/dockerode':
         specifier: ^3.3.42
         version: 3.3.47
@@ -222,6 +228,22 @@ importers:
       vite:
         specifier: ^8.0.0
         version: 8.3.8(@types/node@24.19.2)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)
+
+  packages/browser-slot-agent:
+    dependencies:
+      playwright:
+        specifier: ^1.56.1
+        version: 1.65.1
+      ws:
+        specifier: ^8.18.0
+        version: 8.23.0
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.5
+      '@types/ws':
+        specifier: ^8.18.1
+        version: 8.18.2
 
   packages/driver-local:
     dependencies:

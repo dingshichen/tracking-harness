@@ -27,6 +27,9 @@ interface PolicyDraftSnapshot {
   maxRunning: number;
   retentionDays: number;
   idleTimeoutMinutes: number;
+  maxBrowserSlots: number;
+  browserLeaseIdleTimeoutSec: number;
+  browserTakeoverTimeoutSec: number;
   sandboxImage: string;
   prefix: string;
 }
@@ -47,6 +50,9 @@ function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
     maxRunning: org.maxRunningSessionSpaces ?? org.maxRunningSandboxes ?? 20,
     retentionDays: org.sessionSpaceRetentionDays ?? 30,
     idleTimeoutMinutes: org.sessionSpaceIdleTimeoutMinutes ?? 30,
+    maxBrowserSlots: org.maxBrowserSlots ?? 5,
+    browserLeaseIdleTimeoutSec: org.browserLeaseIdleTimeoutSec ?? 300,
+    browserTakeoverTimeoutSec: org.browserTakeoverTimeoutSec ?? 600,
     sandboxImage: org.sandboxImage.trim(),
     prefix: org.systemInstructionsPrefix
   };
@@ -67,6 +73,9 @@ function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
     maxRunning: draft.maxRunning,
     retentionDays: draft.retentionDays,
     idleTimeoutMinutes: draft.idleTimeoutMinutes,
+    maxBrowserSlots: draft.maxBrowserSlots,
+    browserLeaseIdleTimeoutSec: draft.browserLeaseIdleTimeoutSec,
+    browserTakeoverTimeoutSec: draft.browserTakeoverTimeoutSec,
     sandboxImage: draft.sandboxImage.trim(),
     prefix: draft.prefix
   });
@@ -79,7 +88,8 @@ function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
 export const PolicyView: React.FC<{
   client: AdminControlCenterClient;
   canWrite: boolean;
-}> = ({ client, canWrite }) => {
+  isPlatformAdmin?: boolean;
+}> = ({ client, canWrite, isPlatformAdmin = false }) => {
   const [org, setOrg] = useState<OrganizationSummary | null>(null);
   const [name, setName] = useState("");
   const [defaultMode, setDefaultMode] = useState<PermissionMode>("auto");
@@ -90,6 +100,9 @@ export const PolicyView: React.FC<{
   const [maxRunning, setMaxRunning] = useState(20);
   const [retentionDays, setRetentionDays] = useState(30);
   const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useState(30);
+  const [maxBrowserSlots, setMaxBrowserSlots] = useState(5);
+  const [browserLeaseIdleTimeoutSec, setBrowserLeaseIdleTimeoutSec] = useState(300);
+  const [browserTakeoverTimeoutSec, setBrowserTakeoverTimeoutSec] = useState(600);
   const [sandboxImage, setSandboxImage] = useState("");
   const [prefix, setPrefix] = useState("");
 
@@ -110,6 +123,9 @@ export const PolicyView: React.FC<{
     setMaxRunning(snap.maxRunning);
     setRetentionDays(snap.retentionDays);
     setIdleTimeoutMinutes(snap.idleTimeoutMinutes);
+    setMaxBrowserSlots(snap.maxBrowserSlots);
+    setBrowserLeaseIdleTimeoutSec(snap.browserLeaseIdleTimeoutSec);
+    setBrowserTakeoverTimeoutSec(snap.browserTakeoverTimeoutSec);
     setSandboxImage(snap.sandboxImage);
     setPrefix(snap.prefix);
   };
@@ -144,6 +160,9 @@ export const PolicyView: React.FC<{
     maxRunning,
     retentionDays,
     idleTimeoutMinutes,
+    maxBrowserSlots,
+    browserLeaseIdleTimeoutSec,
+    browserTakeoverTimeoutSec,
     sandboxImage,
     prefix
   });
@@ -203,6 +222,9 @@ export const PolicyView: React.FC<{
         maxRetainedSessionSpaces: maxSandboxes,
         sessionSpaceRetentionDays: retentionDays,
         sessionSpaceIdleTimeoutMinutes: idleTimeoutMinutes,
+        maxBrowserSlots,
+        browserLeaseIdleTimeoutSec,
+        browserTakeoverTimeoutSec,
         sandboxImage: sandboxImage.trim(),
         systemInstructionsPrefix: prefix
       });
@@ -222,7 +244,7 @@ export const PolicyView: React.FC<{
     ? defaultMode
     : (visibleAllowedModes[0] ?? "auto");
 
-  const resourcesSummary = `运行上限 ${maxRunning} · 保留上限 ${maxSandboxes} · 保留 ${retentionDays} 天 · 闲置 ${idleTimeoutMinutes} 分钟`;
+  const resourcesSummary = `运行上限 ${maxRunning} · 保留上限 ${maxSandboxes} · 保留 ${retentionDays} 天 · 闲置 ${idleTimeoutMinutes} 分钟 · 浏览器槽位 ${maxBrowserSlots}`;
   const trimmedImage = sandboxImage.trim();
   const trimmedPrefix = prefix.trim();
   const advancedSummary = `沙箱镜像 ${trimmedImage || "未配置"} · ${
@@ -572,6 +594,73 @@ export const PolicyView: React.FC<{
                     value={idleTimeoutMinutes}
                     onChange={(e) => {
                       setIdleTimeoutMinutes(Number(e.target.value));
+                    }}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="org-policy-max-browser-slots"
+                    className="mb-1 block font-medium text-fg-secondary"
+                  >
+                    最大浏览器并发槽位数
+                  </label>
+                  <input
+                    id="org-policy-max-browser-slots"
+                    type="number"
+                    min={0}
+                    max={isPlatformAdmin ? 100 : (org?.maxBrowserSlots ?? 5)}
+                    disabled={!canWrite}
+                    value={maxBrowserSlots}
+                    onChange={(e) => {
+                      const next = Number(e.target.value);
+                      const cap = isPlatformAdmin ? 100 : (org?.maxBrowserSlots ?? 5);
+                      setMaxBrowserSlots(Math.min(cap, Math.max(0, next)));
+                    }}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                  />
+                  {!isPlatformAdmin && (
+                    <div className="mt-1 text-[11px] text-fg-muted">
+                      上限 {org?.maxBrowserSlots ?? 5}（仅平台管理员可调高）
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label
+                    htmlFor="org-policy-browser-idle-timeout-sec"
+                    className="mb-1 block font-medium text-fg-secondary"
+                  >
+                    浏览器闲置回收（秒）
+                  </label>
+                  <input
+                    id="org-policy-browser-idle-timeout-sec"
+                    type="number"
+                    min={30}
+                    max={3600}
+                    disabled={!canWrite}
+                    value={browserLeaseIdleTimeoutSec}
+                    onChange={(e) => {
+                      setBrowserLeaseIdleTimeoutSec(Number(e.target.value));
+                    }}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="org-policy-browser-takeover-timeout-sec"
+                    className="mb-1 block font-medium text-fg-secondary"
+                  >
+                    人工接管超时（秒）
+                  </label>
+                  <input
+                    id="org-policy-browser-takeover-timeout-sec"
+                    type="number"
+                    min={60}
+                    max={3600}
+                    disabled={!canWrite}
+                    value={browserTakeoverTimeoutSec}
+                    onChange={(e) => {
+                      setBrowserTakeoverTimeoutSec(Number(e.target.value));
                     }}
                     className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
                   />

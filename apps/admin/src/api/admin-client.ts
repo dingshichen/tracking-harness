@@ -16,6 +16,7 @@ import type {
   AuthStatusResponse,
   AuthTokensResponse,
   BillingSource,
+  BrowserPoolStatusSummary,
   ChangeMyPasswordInput,
   CloudSessionSpaceRuntimeDetail,
   CloudSessionSpaceSummary,
@@ -515,6 +516,9 @@ export class AdminControlCenterClient {
     botRouterModelId?: string | null;
     botRouterReasoningEffort?: ReasoningEffort | null;
     botMaxWorkers?: number;
+    maxBrowserSlots?: number;
+    browserLeaseIdleTimeoutSec?: number;
+    browserTakeoverTimeoutSec?: number;
     mcpPolicy?: McpSecurityPolicy;
   }): Promise<OrganizationSummary> {
     return this.rawRequest<OrganizationSummary>("/api/admin/organization", {
@@ -1193,5 +1197,24 @@ export class AdminControlCenterClient {
       `/api/admin/web-tools/usage${suffix}`,
       { method: "GET" }
     );
+  }
+
+  getBrowserPoolStatus(): Promise<BrowserPoolStatusSummary> {
+    return this.rawRequest<BrowserPoolStatusSummary>("/api/admin/browser-pool", {
+      method: "GET"
+    });
+  }
+
+  releaseBrowserPoolSlot(slotId: string): Promise<{ released: boolean; destroyed: boolean }> {
+    return this.rawRequest<{ released: boolean; destroyed: boolean }>(
+      `/api/admin/browser-pool/slots/${encodeURIComponent(slotId)}/release`,
+      { method: "POST" }
+    );
+  }
+
+  reapBrowserPool(): Promise<{ reaped: number }> {
+    return this.rawRequest<{ reaped: number }>("/api/admin/browser-pool/reap", {
+      method: "POST"
+    });
   }
 }
