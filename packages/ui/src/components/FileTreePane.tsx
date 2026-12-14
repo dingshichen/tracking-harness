@@ -9,6 +9,7 @@ import {
   Loader2,
   Maximize2,
   Paperclip,
+  Play,
   RefreshCw,
   RotateCcw,
   X
@@ -19,7 +20,7 @@ import {
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 import { Button } from "../primitives/index.js";
-import { resolveActiveSession, useHarnessStore } from "../store/useHarnessStore.js";
+import { isBotOrGroupSession, resolveActiveSession, useHarnessStore } from "../store/useHarnessStore.js";
 import {
   formatUploadFailureReason,
   prepareWorkspaceFileForUpload,
@@ -184,6 +185,10 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
   const {
     workspaceTree,
     activeSessionId,
+    executionMode,
+    activeSessionSpaceStatus,
+    wakingSessionSpace,
+    wakeActiveSessionSpace,
     sessions,
     activeEphemeralSession,
     refreshWorkspaceTree,
@@ -207,8 +212,14 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
     activeEphemeralSession
   });
   const previewSessionId = activeSession?.id ?? activeSessionId ?? undefined;
+  const isDormantCloudSpace = Boolean(
+    executionMode === "cloud" &&
+      activeSessionId &&
+      !isBotOrGroupSession(activeSession) &&
+      activeSessionSpaceStatus === "stopped"
+  );
 
-  // 每次展开打开文件浏览器或切换 Worktree 会话时主动拉取最新目录树
+  // 每次展开打开文件浏览器或切换 Worktree 会话时主动拉取最新目录树（云端休眠态跳过，避免误唤醒容器）
   useEffect(() => {
     requestSeqRef.current += 1;
     setPreviewPath(null);
@@ -216,8 +227,9 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
     setPreviewLoading(false);
     setPreviewError(null);
     setPreviewImgError(false);
+    if (isDormantCloudSpace) return;
     void refreshWorkspaceTree();
-  }, [refreshWorkspaceTree, activeSessionId, activeSession?.worktree?.path]);
+  }, [refreshWorkspaceTree, activeSessionId, activeSession?.worktree?.path, isDormantCloudSpace]);
 
   const handleSelectFile = async (filePath: string) => {
     const seq = requestSeqRef.current + 1;
@@ -349,12 +361,19 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
         <div className="flex items-center gap-1">
           <button
             type="button"
-            title="刷新文件树"
-            aria-label="刷新文件树"
-            onClick={() => void refreshWorkspaceTree()}
-            className="rounded p-1 hover:bg-hover"
+            title={isDormantCloudSpace ? "唤醒沙箱并加载文件" : "刷新文件树"}
+            aria-label={isDormantCloudSpace ? "唤醒沙箱并加载文件" : "刷新文件树"}
+            disabled={wakingSessionSpace}
+            onClick={() => {
+              if (isDormantCloudSpace) {
+                void wakeActiveSessionSpace();
+                return;
+              }
+              void refreshWorkspaceTree();
+            }}
+            className="rounded p-1 hover:bg-hover disabled:opacity-50"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw className={`h-3.5 w-3.5 ${wakingSessionSpace ? "animate-spin" : ""}`} />
           </button>
           <button
             type="button"
@@ -369,7 +388,37 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
       </header>
 
       <div className="slim-scroll flex-1 overflow-y-auto p-1.5">
-        {workspaceTree.length === 0 ? (
+        {isDormantCloudSpace ? (
+          <div
+            data-testid="file-tree-dormant-state"
+            className="flex flex-col items-center justify-center gap-2.5 px-3 py-8 text-center"
+          >
+            <div className="text-xs font-medium text-fg">沙箱已休眠</div>
+            <div className="text-[11px] leading-relaxed text-fg-muted">
+              查看工作区文件需要唤醒当前会话沙箱。
+            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="file-tree-wake-sandbox-btn"
+              disabled={wakingSessionSpace}
+              onClick={() => void wakeActiveSessionSpace()}
+            >
+              {wakingSessionSpace ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>唤醒中…</span>
+                </>
+              ) : (
+                <>
+                  <Play className="h-3 w-3" aria-hidden="true" />
+                  <span>唤醒并加载</span>
+                </>
+              )}
+            </Button>
+          </div>
+        ) : workspaceTree.length === 0 ? (
           <div className="py-6 text-center text-xs text-fg-muted">
             工作区暂无文件。
           </div>

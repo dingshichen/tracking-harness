@@ -123,6 +123,9 @@ export function registerUiWorkbenchHooks(): void {
       backgroundRefreshError: null,
       loadingSessionId: null,
       sessionLoadError: null,
+      activeSessionSpaceStatus: null,
+      activeSessionSnapshotUnavailable: false,
+      wakingSessionSpace: false,
       modelCatalog: [],
       setActiveModel: REAL_SET_ACTIVE_MODEL
     });

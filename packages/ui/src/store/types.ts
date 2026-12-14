@@ -21,6 +21,7 @@ import type {
   ClarifyingQuestion,
   CloudConnectionProviderId,
   CloudConnectionSummary,
+  CloudSessionSpaceStatus,
   CompleteCloudConnectionOAuthInput,
   ContextSnapshot,
   CreateOrgShareInput,
@@ -566,6 +567,9 @@ export interface HarnessUiState {
   loadingSessionId: string | null;
   sessionLoadError: { sessionId: string; message: string } | null;
   activeSessionStatus: SessionStatus;
+  activeSessionSpaceStatus: CloudSessionSpaceStatus | null;
+  activeSessionSnapshotUnavailable: boolean;
+  wakingSessionSpace: boolean;
   activeEvents: HarnessEventEnvelope[];
   checkpoints: TurnCheckpoint[];
   pendingSessionReasoningEffort: ReasoningEffort | null;
@@ -802,8 +806,9 @@ export interface HarnessUiState {
     sessionId: string,
     pushHistory?: boolean,
     locateTarget?: SessionLocateTarget,
-    options?: { backgroundRevalidate?: boolean }
+    options?: { backgroundRevalidate?: boolean; wake?: boolean }
   ) => Promise<void>;
+  wakeActiveSessionSpace: () => Promise<boolean>;
   searchSessions: (params: SessionSearchParams) => Promise<SessionSearchResponse>;
   clearPendingSearchTarget: () => void;
   highlightMessageTemporarily: (messageId: string) => void;
@@ -1073,7 +1078,7 @@ export interface HarnessUiState {
     >
   ) => Promise<void>;
   deleteModel: (modelId: string) => Promise<void>;
-  refreshWorkspaceTree: () => Promise<void>;
+  refreshWorkspaceTree: (options?: { wake?: boolean }) => Promise<void>;
   refreshCloudBotsAndMembers: () => Promise<void>;
   openCustomizeForBot: (botId: string) => void;
   uploadBotAvatar: (file: File) => Promise<BotAvatar>;

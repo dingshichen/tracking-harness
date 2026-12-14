@@ -13,6 +13,7 @@ import {
   MoreHorizontal,
   PanelRightClose,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Settings,
@@ -156,6 +157,9 @@ export const RightInspector: React.FC<{
     compactions,
     compactingSessionId,
     activeSessionStatus,
+    activeSessionSpaceStatus,
+    wakingSessionSpace,
+    wakeActiveSessionSpace,
     clientId,
     activeSessionControl,
     sessionControlTakenOverBy,
@@ -305,6 +309,12 @@ export const RightInspector: React.FC<{
       ? "本机"
       : rawHostLabel;
   const hasActiveSession = Boolean(activeSessionId || activeEphemeralSession);
+  const isDormantCloudSpace = Boolean(
+    isCloudSandbox &&
+      activeSessionId &&
+      !isImSession &&
+      activeSessionSpaceStatus === "stopped"
+  );
   const hostDisplayTitle = isCloudSandbox
     ? [hostDisplayLabel, hasActiveSession ? environment?.sandboxId : undefined]
         .filter(Boolean)
@@ -630,13 +640,44 @@ export const RightInspector: React.FC<{
             运行环境
           </h3>
           <div className="flex items-center justify-between gap-2">
-            <span
-              data-testid="environment-host-label"
-              className="truncate font-medium text-fg"
-              title={hostDisplayTitle}
-            >
-              {hostDisplayLabel}
-            </span>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span
+                data-testid="environment-host-label"
+                className="truncate font-medium text-fg"
+                title={hostDisplayTitle}
+              >
+                {hostDisplayLabel}
+              </span>
+              {isDormantCloudSpace && (
+                <span
+                  data-testid="environment-sandbox-dormant-badge"
+                  className="shrink-0 rounded-full border border-subtle bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-fg-secondary"
+                >
+                  已休眠
+                </span>
+              )}
+            </div>
+            {isDormantCloudSpace && (
+              <button
+                type="button"
+                data-testid="environment-wake-sandbox-btn"
+                disabled={wakingSessionSpace}
+                onClick={() => void wakeActiveSessionSpace()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-subtle bg-elevated px-2 py-0.5 text-[11px] font-medium text-fg transition hover:bg-hover disabled:opacity-60"
+              >
+                {wakingSessionSpace ? (
+                  <>
+                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    <span>唤醒中</span>
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-2.5 w-2.5" aria-hidden="true" />
+                    <span>唤醒</span>
+                  </>
+                )}
+              </button>
+            )}
             {!isCloudSandbox && (
               <button
                 type="button"

@@ -288,7 +288,15 @@ export async function createControlPlaneServer(
     leaseHeartbeatMs: options.leaseHeartbeatMs,
     isSpaceUpgrading: (spaceId) => sandboxUpgradeService.isSpaceUpgrading(spaceId),
     purgeExpiredSpaces: (orgId) => cloudSessionSpaceService.purgeExpiredSpaces(orgId),
-    onSessionSpaceIdleStopped: notifySessionSpaceIdleStopped
+    onSessionSpaceIdleStopped: notifySessionSpaceIdleStopped,
+    onBeforeIdleStopSessionSpace: async (sessionId, endpoint, internalToken) => {
+      await cloudSessionSpaceService.captureSessionDetailSnapshotFromEndpoint(
+        sessionId,
+        endpoint,
+        internalToken,
+        { preserveLastActiveAt: true }
+      );
+    }
   });
   cloudSessionSpaceService.setSpaceTransitionWaiter((spaceId) =>
     sessionSpaceIdleReaper.waitForSpaceStop(spaceId)

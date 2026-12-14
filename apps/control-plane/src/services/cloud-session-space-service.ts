@@ -15,6 +15,7 @@ import {
   type CloudSessionResolveResponse,
   type CloudSessionSpaceStatus,
   type CloudSessionSpaceSummary,
+  type EnvironmentInfo,
   type HarnessSettings,
   type HarnessSettingsPatch,
   type JsonRpcResponse,
@@ -23,6 +24,7 @@ import {
   type ReasoningEffort,
   type SandboxUpgradeState,
   type SearchableSessionDoc,
+  type SessionDetail,
   type SessionGroup,
   type SessionGroupReference,
   type SessionSearchParams,
@@ -159,6 +161,23 @@ function mapGroupRow(row: CloudGroupRow): SessionGroup {
     references: parseGroupReferences(row.references_json),
     createdAt: toIso(row.created_at),
     updatedAt: toIso(row.updated_at)
+  };
+}
+
+/**
+ * 构造云端会话空间处于休眠态时的标准环境元信息，避免误暴露内网或宿主机路径。
+ * @author ding.shichen
+ */
+export function buildDormantCloudEnvironment(sandboxId?: string | null): EnvironmentInfo {
+  return {
+    mode: "sandbox",
+    hostLabel: "云端沙箱",
+    platform: "linux-container",
+    workspaceRoots: [],
+    activeRoot: "",
+    isGitRepo: false,
+    vncAvailable: false,
+    ...(sandboxId ? { sandboxId } : {})
   };
 }
 
@@ -921,6 +940,14 @@ export class CloudSessionSpaceService {
     actor?: { userId: string; email: string; orgId: string; sourceIp?: string }
   ): Promise<boolean> {
     const row = await this.getSessionRowOrThrow(sessionId);
+    if (!row.is_ephemeral && row.space_id && row.space_status === "running") {
+      const runningEndpoint = await this.getRunningSessionSpaceEndpoint(sessionId).catch(() => null);
+      if (runningEndpoint) {
+        await this.captureSessionDetailSnapshotFromEndpoint(sessionId, runningEndpoint, undefined, {
+          preserveLastActiveAt: true
+        }).catch(() => false);
+      }
+    }
     await this.onSpaceStopped?.(sessionId);
     const stopped = row.space_id ? await this.sandboxManager.stopSandbox(row.space_id) : false;
     await this.db.query(
@@ -1166,7 +1193,38 @@ export class CloudSessionSpaceService {
     );
   }
 
-  async syncSessionSummaryFromSandbox(sessionId: string, summary: SessionSummary): Promise<void> {
+  async syncSessionSummaryFromSandbox(
+    sessionId: string,
+    summary: SessionSummary,
+    options?: { preserveLastActiveAt?: boolean }
+  ): Promise<void> {
+    if (options?.preserveLastActiveAt) {
+      await this.db.query(
+        `UPDATE cc_cloud_sessions
+         SET title = COALESCE(NULLIF($1, ''), title),
+             session_status = $2,
+             permission_mode = COALESCE($3, permission_mode),
+             model_id = COALESCE($4, model_id),
+             reasoning_effort = COALESCE($5, reasoning_effort),
+             is_unread = COALESCE($6, is_unread),
+             is_pinned = COALESCE($7, is_pinned),
+             is_archived = COALESCE($8, is_archived),
+             updated_at = NOW()
+         WHERE id = $9`,
+        [
+          summary.title ?? "",
+          summary.status ?? "idle",
+          summary.permissionMode ?? null,
+          summary.modelId ?? null,
+          summary.reasoningEffort ?? null,
+          summary.isUnread ?? null,
+          summary.isPinned ?? null,
+          summary.isArchived ?? null,
+          sessionId
+        ]
+      );
+      return;
+    }
     await this.db.query(
       `UPDATE cc_cloud_sessions
        SET title = COALESCE(NULLIF($1, ''), title),
@@ -1192,6 +1250,220 @@ export class CloudSessionSpaceService {
         sessionId
       ]
     );
+  }
+
+  /**
+   * 持久化云端普通会话的完整详情离线快照，供沙箱休眠后免唤醒只读浏览与离线导出。
+   * @author ding.shichen
+   */
+  async saveSessionDetailSnapshot(sessionId: string, detail: SessionDetail): Promise<void> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    const res = await this.db.query<{
+      org_id: string;
+      is_ephemeral: boolean;
+      kind?: string | null;
+      space_status: CloudSessionSpaceStatus;
+    }>(
+      "SELECT org_id, is_ephemeral, kind, space_status FROM cc_cloud_sessions WHERE id = $1",
+      [cleanId]
+    );
+    const row = res.rows[0];
+    if (
+      !row ||
+      row.is_ephemeral ||
+      row.space_status === "purged" ||
+      (row.kind && row.kind !== "direct")
+    ) {
+      return;
+    }
+
+    const events = Array.isArray(detail.events) ? detail.events : [];
+    const maxEventSeq = events.reduce((max, item) => (item.seq > max ? item.seq : max), 0);
+    const lastSeq = Math.max(
+      typeof detail.session?.lastSeq === "number" ? detail.session.lastSeq : 0,
+      maxEventSeq
+    );
+
+    const { spaceStatus: _ignoredSpaceStatus, snapshotUnavailable: _ignoredUnavailable, ...rest } =
+      detail;
+    const sanitizedDetail: SessionDetail = {
+      ...rest,
+      session: {
+        ...detail.session,
+        workspaceRoot: "",
+        lastSeq
+      },
+      events,
+      todos: Array.isArray(detail.todos) ? detail.todos : [],
+      diffs: Array.isArray(detail.diffs) ? detail.diffs : [],
+      artifacts: Array.isArray(detail.artifacts) ? detail.artifacts : [],
+      ...(Array.isArray(detail.checkpoints) ? { checkpoints: detail.checkpoints } : {})
+    };
+
+    await this.db.query(
+      `INSERT INTO cc_cloud_session_snapshots (session_id, org_id, last_seq, detail_json, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, NOW())
+       ON CONFLICT (session_id) DO UPDATE SET
+         last_seq = EXCLUDED.last_seq,
+         detail_json = EXCLUDED.detail_json,
+         updated_at = NOW()`,
+      [cleanId, row.org_id, lastSeq, JSON.stringify(sanitizedDetail)]
+    );
+  }
+
+  /**
+   * 从正在运行的沙箱端点采集完整会话详情并落盘到离线快照表（失败不抛出，避免阻塞主流程或停机）。
+   * @author ding.shichen
+   */
+  async captureSessionDetailSnapshotFromEndpoint(
+    sessionId: string,
+    endpoint: Pick<SandboxEndpointInfo, "serverUrl" | "internalToken">,
+    fallbackToken?: string,
+    options?: { preserveLastActiveAt?: boolean }
+  ): Promise<boolean> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const token = endpoint.internalToken || fallbackToken;
+    if (token) {
+      headers["x-harness-internal-token"] = token;
+    }
+    try {
+      const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `snap_${cleanId}_${Date.now()}`,
+          method: "session.get",
+          params: { sessionId: cleanId, afterSeq: 0 }
+        }),
+        signal: AbortSignal.timeout(4000)
+      });
+      if (!rpcRes.ok) return false;
+      const rpc = (await rpcRes.json()) as { result?: SessionDetail; error?: unknown };
+      const detail = rpc.result;
+      if (!detail || !detail.session || rpc.error) return false;
+      await this.syncSessionSummaryFromSandbox(cleanId, detail.session, {
+        preserveLastActiveAt: options?.preserveLastActiveAt
+      }).catch(() => {});
+      await this.saveSessionDetailSnapshot(cleanId, detail);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 读取休眠态云端会话的离线快照详情（不唤醒沙箱容器）；若存量会话尚无离线快照，返回带 snapshotUnavailable 标记的只读空壳。
+   * @author ding.shichen
+   */
+  async getDormantSessionDetail(
+    sessionId: string,
+    options?: { afterSeq?: number }
+  ): Promise<SessionDetail> {
+    const row = await this.getSessionRowOrThrow(sessionId);
+    if (row.space_status === "purged") {
+      throw new HttpError(410, "SESSION_SPACE_PURGED", "该会话空间已超过保留期并被清理。");
+    }
+    const effectiveSpaceStatus: CloudSessionSpaceStatus =
+      row.space_status === "running" ? "stopped" : row.space_status;
+    const afterSeq =
+      typeof options?.afterSeq === "number" && Number.isFinite(options.afterSeq)
+        ? Math.max(0, Math.floor(options.afterSeq))
+        : 0;
+
+    const snapRes = await this.db.query<{
+      last_seq: number;
+      detail_json: unknown;
+    }>(
+      "SELECT last_seq, detail_json FROM cc_cloud_session_snapshots WHERE session_id = $1",
+      [row.id]
+    );
+    const snapRow = snapRes.rows[0];
+    const baseSummary = mapRowToSessionSummary(row);
+    const normalizedBaseStatus: SessionStatus =
+      baseSummary.status === "running" ? "idle" : baseSummary.status;
+    const dormantEnv = buildDormantCloudEnvironment(row.sandbox_id);
+
+    if (!snapRow) {
+      return {
+        session: {
+          ...baseSummary,
+          status: normalizedBaseStatus,
+          workspaceRoot: ""
+        },
+        events: [],
+        todos: [],
+        diffs: [],
+        artifacts: [],
+        checkpoints: [],
+        environment: dormantEnv,
+        spaceStatus: effectiveSpaceStatus,
+        snapshotUnavailable: true
+      };
+    }
+
+    const rawSnap = parseJsonObject(snapRow.detail_json) as Partial<SessionDetail>;
+    const snapSession = rawSnap.session;
+    const allEvents = Array.isArray(rawSnap.events) ? rawSnap.events : [];
+    const filteredEvents =
+      afterSeq > 0 ? allEvents.filter((item) => item.seq > afterSeq) : allEvents;
+    const snapStatus =
+      snapSession?.status && snapSession.status !== "running"
+        ? snapSession.status
+        : normalizedBaseStatus;
+    const mergedLastSeq = Math.max(
+      Number(snapRow.last_seq ?? 0),
+      typeof snapSession?.lastSeq === "number" ? snapSession.lastSeq : 0
+    );
+
+    const mergedSession: SessionSummary = {
+      ...(snapSession ?? baseSummary),
+      id: row.id,
+      title: baseSummary.title,
+      status: snapStatus,
+      permissionMode: baseSummary.permissionMode,
+      workspaceRoot: "",
+      ...(baseSummary.modelId ? { modelId: baseSummary.modelId } : {}),
+      ...(baseSummary.reasoningEffort ? { reasoningEffort: baseSummary.reasoningEffort } : {}),
+      lastSeq: mergedLastSeq,
+      isUnread: baseSummary.isUnread,
+      isPinned: baseSummary.isPinned,
+      isArchived: baseSummary.isArchived,
+      ...(baseSummary.isEphemeral ? { isEphemeral: true } : {}),
+      ...(baseSummary.groupId ? { groupId: baseSummary.groupId } : {}),
+      createdAt: baseSummary.createdAt,
+      updatedAt: baseSummary.updatedAt
+    };
+    if (!baseSummary.groupId) {
+      delete mergedSession.groupId;
+    }
+
+    return {
+      session: mergedSession,
+      events: filteredEvents,
+      todos: Array.isArray(rawSnap.todos) ? rawSnap.todos : [],
+      diffs: Array.isArray(rawSnap.diffs) ? rawSnap.diffs : [],
+      artifacts: Array.isArray(rawSnap.artifacts) ? rawSnap.artifacts : [],
+      ...(Array.isArray(rawSnap.checkpoints) ? { checkpoints: rawSnap.checkpoints } : {}),
+      ...(rawSnap.context ? { context: rawSnap.context } : {}),
+      ...(rawSnap.usage ? { usage: rawSnap.usage } : {}),
+      environment: dormantEnv,
+      spaceStatus: effectiveSpaceStatus
+    };
+  }
+
+  /**
+   * 仅检查指定休眠会话是否存在离线快照（供离线导出等场景判断是否需要唤醒容器）。
+   * @author ding.shichen
+   */
+  async hasSessionDetailSnapshot(sessionId: string): Promise<boolean> {
+    const cleanId = assertValidCloudSessionId(sessionId);
+    const res = await this.db.query<{ session_id: string }>(
+      "SELECT session_id FROM cc_cloud_session_snapshots WHERE session_id = $1",
+      [cleanId]
+    );
+    return Boolean(res.rows[0]);
   }
 
   async getCloudPreferences(orgId: string, userId: string): Promise<CloudPreferences> {

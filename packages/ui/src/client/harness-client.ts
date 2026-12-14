@@ -40,11 +40,25 @@ const SUBSCRIPTION_WAKE_RPC_METHODS = new Set<string>([
   "session.regenerate",
   "session.steer",
   "session.abort",
+  "session.rewind",
+  "session.compact",
+  "session.sideChat",
+  "session.updateMode",
+  "session.takeoverControl",
   "session.resumeApproval",
   "session.resumeClarification",
   "session.resumeTakeover",
-  "session.get"
+  "workspace.readFile",
+  "workspace.previewFile",
+  "workspace.writeFile"
 ]);
+
+export interface SubscribeSessionOptions {
+  /** 初始即以休眠待机态挂起（不发起 WS/SSE 连接），等待后续主动交互再从断点恢复。 */
+  startDormant?: boolean;
+  /** 订阅休眠状态变化回调（true 表示进入休眠待机，false 表示已恢复实时连接）。 */
+  onDormantChange?: (dormant: boolean) => void;
+}
 const READONLY_RETRYABLE_RPC_PREFIXES = [
   "session.list",
   "session.get",
@@ -96,6 +110,7 @@ export class HarnessRpcClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private subscriptionDormant = false;
   private resumeSubscriptionFn: (() => void) | null = null;
+  private dormantChangeListener: ((dormant: boolean) => void) | null = null;
   private authOptions: HarnessClientAuthOptions;
 
   constructor(baseUrl: string, authOptions: HarnessClientAuthOptions = {}) {
@@ -210,10 +225,25 @@ export class HarnessRpcClient {
       }
       throw err;
     }
-    if (this.subscriptionDormant && SUBSCRIPTION_WAKE_RPC_METHODS.has(method)) {
-      const targetSessionId = paramSessionId ?? this.authOptions.getSessionId?.()?.trim();
-      if (!targetSessionId || targetSessionId === this.subscribedSessionId) {
-        this.resumeDormantSubscription(targetSessionId);
+    if (this.subscriptionDormant) {
+      const explicitWakeParam =
+        Boolean(params && typeof params === "object" && (params as { wake?: unknown }).wake === true);
+      const isRunningGetResult =
+        method === "session.get" &&
+        Boolean(
+          json.result &&
+            typeof json.result === "object" &&
+            (json.result as { spaceStatus?: unknown }).spaceStatus === "running"
+        );
+      const shouldResume =
+        SUBSCRIPTION_WAKE_RPC_METHODS.has(method) ||
+        (method === "session.get" && (explicitWakeParam || isRunningGetResult)) ||
+        (method === "workspace.tree" && explicitWakeParam);
+      if (shouldResume) {
+        const targetSessionId = paramSessionId ?? this.authOptions.getSessionId?.()?.trim();
+        if (!targetSessionId || targetSessionId === this.subscribedSessionId) {
+          this.resumeDormantSubscription(targetSessionId);
+        }
       }
     }
     return json.result as RpcResult<M>;
@@ -303,7 +333,14 @@ export class HarnessRpcClient {
         detail ? `文件上传失败 (${res.status})：${detail}` : `文件上传失败 (${res.status})`
       );
     }
-    return (await res.json()) as AttachmentRef;
+    const uploaded = (await res.json()) as AttachmentRef;
+    if (this.subscriptionDormant) {
+      const targetSessionId = input.sessionId?.trim() || this.authOptions.getSessionId?.()?.trim();
+      if (!targetSessionId || targetSessionId === this.subscribedSessionId) {
+        this.resumeDormantSubscription(targetSessionId);
+      }
+    }
+    return uploaded;
   }
 
   /**
@@ -370,15 +407,25 @@ export class HarnessRpcClient {
   subscribe(
     sessionId: string,
     afterSeq: number,
-    onEvent: (env: HarnessEventEnvelope) => void
+    onEvent: (env: HarnessEventEnvelope) => void,
+    options?: SubscribeSessionOptions
   ): () => void {
     this.disconnectWs();
     this.subscribedSessionId = sessionId;
     this.lastSeq = afterSeq;
     this.eventListener = onEvent;
-    this.subscriptionDormant = false;
+    this.dormantChangeListener = options?.onDormantChange ?? null;
+    this.subscriptionDormant = Boolean(options?.startDormant);
     let disposed = false;
     let consecutiveWsFailures = 0;
+
+    const setDormant = (next: boolean) => {
+      const changed = this.subscriptionDormant !== next;
+      this.subscriptionDormant = next;
+      if (changed) {
+        this.dormantChangeListener?.(next);
+      }
+    };
 
     const deliverEnvelope = (envelope: HarnessEventEnvelope) => {
       if (envelope.seq > this.lastSeq) {
@@ -423,7 +470,7 @@ export class HarnessRpcClient {
               .filter((line) => line.startsWith("event:"))
               .map((line) => line.slice(6).trim());
             if (eventLines.includes("space_idle")) {
-              this.subscriptionDormant = true;
+              setDormant(true);
               controller.abort();
               return;
             }
@@ -541,7 +588,7 @@ export class HarnessRpcClient {
           if (this.ws === socket) {
             this.ws = null;
           }
-          this.subscriptionDormant = true;
+          setDormant(true);
           return;
         }
         // 1012 (Service Restart) 表示服务端正在平滑切换槽位，不计入失败次数并带微抖动快速续连
@@ -570,17 +617,20 @@ export class HarnessRpcClient {
 
     this.resumeSubscriptionFn = () => {
       if (disposed || this.subscribedSessionId !== sessionId) return;
-      this.subscriptionDormant = false;
+      setDormant(false);
       consecutiveWsFailures = 0;
       void connect();
     };
 
-    void connect();
+    if (!options?.startDormant) {
+      void connect();
+    }
     return () => {
       disposed = true;
       if (this.subscribedSessionId === sessionId) {
         this.subscribedSessionId = null;
         this.eventListener = null;
+        this.dormantChangeListener = null;
         this.subscriptionDormant = false;
         this.resumeSubscriptionFn = null;
         this.disconnectWs();

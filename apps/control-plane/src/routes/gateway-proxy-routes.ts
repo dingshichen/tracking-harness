@@ -25,6 +25,7 @@ import {
   type ProviderConfig,
   type ReasoningEffort,
   type RoutineDefinition,
+  type SessionDetail,
   type SessionExportFormat,
   type SessionGroupReference,
   type SessionSearchParams,
@@ -41,7 +42,10 @@ import type { RoutineScheduler } from "../scheduler.js";
 import type { AuditService } from "../services/audit-service.js";
 import type { BrowserPoolService } from "../services/browser-pool-manager.js";
 import type { CloudConnectionService } from "../services/cloud-connection-service.js";
-import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
+import {
+  buildDormantCloudEnvironment,
+  type CloudSessionSpaceService
+} from "../services/cloud-session-space-service.js";
 import type { McpOAuthService } from "../services/mcp-oauth-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
@@ -383,8 +387,29 @@ const READONLY_EMPTY_LIST_METHODS = new Set([
   "mcp.listCapabilities",
   "plugin.list",
   "plugins.list",
-  "terminal.list",
-  "trace.listRuns"
+  "terminal.list"
+]);
+
+const DORMANT_READONLY_EMPTY_LIST_METHODS = new Set([
+  "skills.list",
+  "memories.list",
+  "memory.list",
+  "preset.list",
+  "mcp.listTools",
+  "mcp.listCapabilities",
+  "plugin.list",
+  "plugins.list",
+  "terminal.list"
+]);
+
+const SNAPSHOT_TRIGGER_EVENT_TYPES = new Set([
+  "run.completed",
+  "run.failed",
+  "run.aborted",
+  "session.rewound",
+  "interrupt.approval",
+  "interrupt.clarification",
+  "interrupt.takeover"
 ]);
 
 const CLOUD_BLOCKED_WS_MCP_METHODS = new Set([
@@ -596,6 +621,52 @@ function hydrateManagedSettings(
  */
 export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayProxyDeps): void {
   const mcpManager = new HarnessMcpManager();
+  const inFlightSnapshotCaptures = new Set<string>();
+  const scheduleBackgroundSnapshotCapture = (
+    sessionId: string,
+    endpoint: Pick<SandboxEndpointInfo, "serverUrl" | "internalToken">
+  ) => {
+    if (inFlightSnapshotCaptures.has(sessionId)) return;
+    inFlightSnapshotCaptures.add(sessionId);
+    void deps.cloudSessionSpaceService
+      .captureSessionDetailSnapshotFromEndpoint(sessionId, endpoint, undefined, {
+        preserveLastActiveAt: true
+      })
+      .catch(() => false)
+      .finally(() => {
+        inFlightSnapshotCaptures.delete(sessionId);
+      });
+  };
+  const buildCloudContextPreviewResult = async (
+    orgId: string,
+    userId: string,
+    params: Record<string, unknown>
+  ) => {
+    const [rawSettings, catalog] = await Promise.all([
+      deps.cloudSessionSpaceService.getUserCloudSettingsRaw(orgId, userId),
+      deps.providerModelService.getEffectiveCatalog(orgId, userId)
+    ]);
+    const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
+      orgId,
+      userId,
+      rawSettings
+    );
+    const hydrated = hydrateManagedSettings(rawSettings, catalog, effectiveCloudMcp);
+    const requestedModelId = typeof params.modelId === "string" ? params.modelId : hydrated.activeModelId;
+    const resolvedModel =
+      hydrated.models.find((m) => m.id === requestedModelId && m.enabled) ??
+      hydrated.models.find((m) => m.enabled);
+    return buildContextSnapshot(0, {
+      totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
+      autocompactThresholdRatio: hydrated.autocompactThresholdRatio,
+      autocompactBufferRatio: hydrated.autocompactBufferRatio,
+      systemPromptText: hydrated.systemInstructions || "",
+      systemToolDefsText: "",
+      mcpAssets: [],
+      skills: [],
+      memoryFiles: []
+    });
+  };
   // 受权触发后台 Routines 的 Webhook 端点（强制校验 webhookSecret 哈希）
   app.post("/webhooks/:routineId", async (req, reply) => {
     const { routineId } = req.params as { routineId: string };
@@ -1775,38 +1846,15 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
     // 5. 无活动会话时的只读空状态兜底（不唤醒容器）
     if (!targetSessionId) {
+      if (method === "trace.listRuns") {
+        return sendJsonRpcResult(reply, rpcId, { runs: [] });
+      }
       if (READONLY_EMPTY_LIST_METHODS.has(method)) {
         return sendJsonRpcResult(reply, rpcId, []);
       }
       if (method === "workspace.contextPreview") {
-        const [rawSettings, catalog] = await Promise.all([
-          deps.cloudSessionSpaceService.getUserCloudSettingsRaw(ctx.activeOrg.id, ctx.user.id),
-          deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id)
-        ]);
-        const effectiveCloudMcp = await deps.cloudSessionSpaceService.resolveEffectiveCloudMcpServers(
-          ctx.activeOrg.id,
-          ctx.user.id,
-          rawSettings
-        );
-        const hydrated = hydrateManagedSettings(rawSettings, catalog, effectiveCloudMcp);
-        const requestedModelId = typeof params.modelId === "string" ? params.modelId : hydrated.activeModelId;
-        const resolvedModel =
-          hydrated.models.find((m) => m.id === requestedModelId && m.enabled) ??
-          hydrated.models.find((m) => m.enabled);
-        return sendJsonRpcResult(
-          reply,
-          rpcId,
-          buildContextSnapshot(0, {
-            totalTokens: resolvedModel?.contextWindowTokens ?? 1_000_000,
-            autocompactThresholdRatio: hydrated.autocompactThresholdRatio,
-            autocompactBufferRatio: hydrated.autocompactBufferRatio,
-            systemPromptText: hydrated.systemInstructions || "",
-            systemToolDefsText: "",
-            mcpAssets: [],
-            skills: [],
-            memoryFiles: []
-          })
-        );
+        const snapshot = await buildCloudContextPreviewResult(ctx.activeOrg.id, ctx.user.id, params);
+        return sendJsonRpcResult(reply, rpcId, snapshot);
       }
       if (method === "trace.stats") {
         return sendJsonRpcResult(reply, rpcId, {
@@ -1978,6 +2026,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           return sendJsonRpcResult(reply, rpcId, readRes);
         }
 
+        if (method === "trace.listRuns") {
+          return sendJsonRpcResult(reply, rpcId, { runs: [] });
+        }
+
         if (READONLY_EMPTY_LIST_METHODS.has(method)) {
           return sendJsonRpcResult(reply, rpcId, []);
         }
@@ -2058,6 +2110,106 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           } catch (err) {
             return sendRpcException(reply, rpcId, err);
           }
+        }
+      }
+    }
+
+    // 7a. 休眠态只读懒加载拦截：查看历史会话、只读探测与离线导出绝不自动唤醒已停止的沙箱容器
+    const explicitWake = params.wake === true;
+    const isLazyDormantEligible =
+      (method === "session.get" && !explicitWake) ||
+      (method === "workspace.tree" && !explicitWake) ||
+      method === "workspace.env" ||
+      method === "trace.listRuns" ||
+      method === "trace.stats" ||
+      method === "workspace.storageStats" ||
+      method === "workspace.contextPreview" ||
+      method === "session.export" ||
+      DORMANT_READONLY_EMPTY_LIST_METHODS.has(method);
+
+    if (isLazyDormantEligible) {
+      const runningEndpoint = await deps.cloudSessionSpaceService
+        .getRunningSessionSpaceEndpoint(targetSessionId)
+        .catch(() => null);
+      if (!runningEndpoint) {
+        try {
+          if (method === "session.get") {
+            const afterSeq =
+              typeof params.afterSeq === "number" && Number.isFinite(params.afterSeq)
+                ? Math.max(0, Math.floor(params.afterSeq))
+                : 0;
+            const dormantDetail = await deps.cloudSessionSpaceService.getDormantSessionDetail(
+              targetSessionId,
+              { afterSeq }
+            );
+            if (!dormantDetail.session.isEphemeral) {
+              await deps.cloudSessionSpaceService
+                .recordLastActiveSessionId(ctx.activeOrg.id, ctx.user.id, targetSessionId)
+                .catch(() => {});
+            }
+            const serialized = JSON.stringify({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: dormantDetail
+            });
+            return reply
+              .status(200)
+              .type("application/json")
+              .send(rewriteVncUrls(serialized, req, targetSessionId));
+          }
+          if (method === "session.export") {
+            const hasSnap = await deps.cloudSessionSpaceService
+              .hasSessionDetailSnapshot(targetSessionId)
+              .catch(() => false);
+            if (hasSnap) {
+              const dormantDetail = await deps.cloudSessionSpaceService.getDormantSessionDetail(
+                targetSessionId,
+                { afterSeq: 0 }
+              );
+              const format: SessionExportFormat = params.format === "json" ? "json" : "markdown";
+              return sendJsonRpcResult(reply, rpcId, formatSessionExport(dormantDetail, format));
+            }
+          } else if (method === "workspace.env") {
+            const row = await deps.cloudSessionSpaceService
+              .getSessionRowOrThrow(targetSessionId)
+              .catch(() => null);
+            return sendJsonRpcResult(
+              reply,
+              rpcId,
+              buildDormantCloudEnvironment(row?.sandbox_id ?? null)
+            );
+          } else if (method === "workspace.tree") {
+            return sendJsonRpcResult(reply, rpcId, []);
+          } else if (method === "trace.listRuns") {
+            return sendJsonRpcResult(reply, rpcId, { runs: [] });
+          } else if (method === "trace.stats") {
+            return sendJsonRpcResult(reply, rpcId, {
+              totalRuns: 0,
+              totalSpans: 0,
+              payloadBytes: 0,
+              dbBytes: 0
+            });
+          } else if (method === "workspace.storageStats") {
+            return sendJsonRpcResult(reply, rpcId, {
+              totalBytes: 0,
+              workspaceBytes: 0,
+              dataBytes: 0,
+              dbBytes: 0,
+              attachmentsBytes: 0,
+              sessionCount: 0
+            });
+          } else if (method === "workspace.contextPreview") {
+            const snapshot = await buildCloudContextPreviewResult(
+              ctx.activeOrg.id,
+              ctx.user.id,
+              params
+            );
+            return sendJsonRpcResult(reply, rpcId, snapshot);
+          } else if (DORMANT_READONLY_EMPTY_LIST_METHODS.has(method)) {
+            return sendJsonRpcResult(reply, rpcId, []);
+          }
+        } catch (err) {
+          return sendRpcException(reply, rpcId, err);
         }
       }
     }
@@ -2157,7 +2309,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           }
         } else if (method === "session.get") {
           const parsed = JSON.parse(text) as {
-            result?: { session?: SessionSummary };
+            result?: SessionDetail;
             error?: unknown;
           };
           if (parsed.result?.session) {
@@ -2172,10 +2324,19 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
               workspaceRoot: "",
               ...(row?.group_id ? { groupId: row.group_id } : {})
             };
+            parsed.result.spaceStatus = "running";
+            delete parsed.result.snapshotUnavailable;
             if (row && !row.is_ephemeral) {
               await deps.cloudSessionSpaceService
                 .recordLastActiveSessionId(ctx.activeOrg.id, ctx.user.id, targetSessionId)
                 .catch(() => {});
+              const isFullDetailQuery =
+                (!params.afterSeq || params.afterSeq === 0) && !params.includeSeq;
+              if (isFullDetailQuery) {
+                await deps.cloudSessionSpaceService
+                  .saveSessionDetailSnapshot(targetSessionId, parsed.result)
+                  .catch(() => {});
+              }
             }
             text = JSON.stringify(parsed);
           }
@@ -2942,10 +3103,21 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       });
 
       upstreamWs.on("message", (buf) => {
+        const raw = buf.toString();
         if (clientSocket.readyState === 1) {
-          clientSocket.send(
-            rewriteVncUrls(buf.toString(), req, targetSessionId, endpoint.vncWsUrl)
-          );
+          clientSocket.send(rewriteVncUrls(raw, req, targetSessionId, endpoint.vncWsUrl));
+        }
+        try {
+          const frame = JSON.parse(raw) as {
+            type?: unknown;
+            envelope?: { event?: { type?: unknown } };
+          };
+          const evType = frame?.type === "event" ? frame.envelope?.event?.type : undefined;
+          if (typeof evType === "string" && SNAPSHOT_TRIGGER_EVENT_TYPES.has(evType)) {
+            scheduleBackgroundSnapshotCapture(targetSessionId, endpoint);
+          }
+        } catch {
+          // 忽略非 JSON 或格式异常帧
         }
       });
 

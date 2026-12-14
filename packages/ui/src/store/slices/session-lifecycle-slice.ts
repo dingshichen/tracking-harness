@@ -100,6 +100,9 @@ type SessionLifecycleSliceKeys =
   | "loadingSessionId"
   | "sessionLoadError"
   | "activeSessionStatus"
+  | "activeSessionSpaceStatus"
+  | "activeSessionSnapshotUnavailable"
+  | "wakingSessionSpace"
   | "activeEvents"
   | "checkpoints"
   | "pendingSessionReasoningEffort"
@@ -123,6 +126,7 @@ type SessionLifecycleSliceKeys =
   | "closeEphemeralSession"
   | "createNewSession"
   | "selectSession"
+  | "wakeActiveSessionSpace"
   | "searchSessions"
   | "clearPendingSearchTarget"
   | "highlightMessageTemporarily"
@@ -189,6 +193,12 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   sessionLoadError: null,
 
   activeSessionStatus: "idle",
+
+  activeSessionSpaceStatus: null,
+
+  activeSessionSnapshotUnavailable: false,
+
+  wakingSessionSpace: false,
 
   activeEvents: [],
 
@@ -441,7 +451,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     sessionId: string,
     pushHistory = true,
     locateTarget?: SessionLocateTarget,
-    options?: { backgroundRevalidate?: boolean }
+    options?: { backgroundRevalidate?: boolean; wake?: boolean }
   ) => {
     const reqSeq = ++storeRuntime.selectSessionSeq;
     storeRuntime.draftMaterializeSeq += 1;
@@ -520,7 +530,8 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         sessionId,
         ...(locateTarget?.targetSeq && locateTarget.targetSeq > 0
           ? { includeSeq: locateTarget.targetSeq }
-          : {})
+          : {}),
+        ...(options?.wake ? { wake: true } : {})
       });
     } catch (err) {
       if (reqSeq !== storeRuntime.selectSessionSeq || startEpoch !== storeRuntime.serverEpoch) return;
@@ -538,6 +549,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       if (isBackgroundRevalidate) {
         set((s) => ({
           loadingSessionId: null,
+          wakingSessionSpace: false,
           isShowingCachedBucket: false,
           ...(isCloudMode
             ? {
@@ -562,6 +574,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       }
       set((s) => ({
         loadingSessionId: null,
+        wakingSessionSpace: false,
         sessionLoadError: { sessionId, message: errMsg },
         ...(s.composerDraftSessionId === sessionId && s.activeSessionId !== sessionId
           ? buildComposerDraftSwitchPatch(s, s.activeSessionId)
@@ -637,6 +650,14 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       clearTimeout(storeRuntime.highlightMessageTimer);
       storeRuntime.highlightMessageTimer = null;
     }
+
+    const isImTargetSession = isBotOrGroupSession(detail.session);
+    const isDormantCloudSpace =
+      get().executionMode === "cloud" &&
+      !isImTargetSession &&
+      (detail.spaceStatus === "stopped" ||
+        detail.spaceStatus === "error" ||
+        detail.spaceStatus === "purged");
 
     // 切换或刷新会话时递增 Side Chat 请求序号，使在途旧请求失效并解除新会话锁定
     storeRuntime.sideChatReqSeq += 1;
@@ -767,6 +788,10 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         isShowingCachedBucket: false,
         activeEphemeralSession: isEphemeralTarget ? detail.session : null,
         activeSessionStatus: detail.session.status,
+        activeSessionSpaceStatus: detail.spaceStatus ?? null,
+        activeSessionSnapshotUnavailable: Boolean(detail.snapshotUnavailable),
+        wakingSessionSpace: false,
+        ...(isDormantCloudSpace ? { workspaceTree: [] } : {}),
         activeEvents: detail.events,
         checkpoints: detail.checkpoints ?? built.checkpoints,
         pendingSessionReasoningEffort: null,
@@ -982,21 +1007,49 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const prevRootKey = normalizeWorkspacePathKey(prevWorkspaceRoot);
     const nextRootKey = normalizeWorkspacePathKey(nextWorkspaceRoot);
     if (
-      prevWorktreePath !== nextWorktreePath ||
-      (prevRootKey && nextRootKey && prevRootKey !== nextRootKey)
+      !isDormantCloudSpace &&
+      (prevWorktreePath !== nextWorktreePath ||
+        (prevRootKey && nextRootKey && prevRootKey !== nextRootKey))
     ) {
       void get().refreshWorkspaceTree();
     }
-    void get().loadTraceRuns(sessionId);
+    if (!isDormantCloudSpace) {
+      void get().loadTraceRuns(sessionId);
+    }
 
     if (wasUnread) {
       void client.call("session.update", { sessionId, isUnread: false }).catch(() => {});
     }
 
     storeRuntime.clearActiveSubscription();
-    storeRuntime.activeUnsub = client.subscribe(sessionId, subscribeAfterSeq, (env) => {
-      get().applyEventEnvelope(env);
-    });
+    const isCloudDirectSession = get().executionMode === "cloud" && !isImTargetSession;
+    storeRuntime.activeUnsub = isCloudDirectSession
+      ? client.subscribe(
+          sessionId,
+          subscribeAfterSeq,
+          (env) => {
+            get().applyEventEnvelope(env);
+          },
+          {
+            startDormant: isDormantCloudSpace,
+            onDormantChange: (dormant) => {
+              const cur = get();
+              if (cur.activeSessionId !== sessionId || cur.executionMode !== "cloud") return;
+              if (dormant) {
+                set({ activeSessionSpaceStatus: "stopped", wakingSessionSpace: false });
+              } else {
+                set({
+                  activeSessionSpaceStatus: "running",
+                  activeSessionSnapshotUnavailable: false,
+                  wakingSessionSpace: false
+                });
+              }
+            }
+          }
+        )
+      : client.subscribe(sessionId, subscribeAfterSeq, (env) => {
+          get().applyEventEnvelope(env);
+        });
     if (built.pendingInterrupt?.kind === "takeover" && get().openPanels.includes("browser")) {
       void resolveTakeoverVncUrlIfNeeded(get, set, built.pendingInterrupt);
     }
@@ -1005,6 +1058,46 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       persistCloudLastActiveSession(get, set, sessionId, {
         force: prevActiveSession?.id !== sessionId
       });
+    }
+  },
+
+  wakeActiveSessionSpace: async (): Promise<boolean> => {
+    const state = get();
+    const targetSessionId = state.activeSessionId;
+    if (!targetSessionId || state.executionMode !== "cloud" || state.wakingSessionSpace) {
+      return false;
+    }
+    const activeSession = resolveActiveSession(state);
+    if (isBotOrGroupSession(activeSession)) {
+      return false;
+    }
+    set({ wakingSessionSpace: true });
+    try {
+      await get().selectSession(targetSessionId, false, undefined, {
+        backgroundRevalidate: true,
+        wake: true
+      });
+      const after = get();
+      if (after.activeSessionId !== targetSessionId) {
+        return false;
+      }
+      if (after.activeSessionSpaceStatus === "running") {
+        if (after.openPanels.includes("files")) {
+          void get().refreshWorkspaceTree();
+        }
+        return true;
+      }
+      const errMsg = after.cloudSyncError;
+      if (errMsg) {
+        after.showToast(`唤醒沙箱失败：${errMsg}`);
+      }
+      set({ wakingSessionSpace: false });
+      return false;
+    } catch (err) {
+      set({ wakingSessionSpace: false });
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`唤醒沙箱失败：${msg}`);
+      return false;
     }
   },
 

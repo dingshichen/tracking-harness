@@ -195,6 +195,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
     }
 
     const hadNoSession = !get().activeSessionId;
+    const wasDormantCloudSpace = Boolean(
+      preState.executionMode === "cloud" &&
+        preState.activeSessionId &&
+        preState.activeSessionSpaceStatus === "stopped"
+    );
     const preSessionAttachments = hadNoSession ? get().pendingAttachments : [];
     const initialTitle =
       (content.trim() || preSessionAttachments.map((a) => a.name).join(", ")).slice(0, 48) ||
@@ -374,6 +379,24 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
       });
       if (storeRuntime.inFlightOptimisticTurn === optimisticHandle) {
         storeRuntime.inFlightOptimisticTurn = null;
+      }
+      if (wasDormantCloudSpace && get().activeSessionId === activeSessionId) {
+        set({
+          activeSessionSpaceStatus: "running",
+          activeSessionSnapshotUnavailable: false,
+          wakingSessionSpace: false
+        });
+        void client
+          .call("workspace.env", { sessionId: activeSessionId })
+          .then((env) => {
+            if (get().activeSessionId === activeSessionId && env) {
+              set({ environment: env });
+            }
+          })
+          .catch(() => {});
+        if (get().openPanels.includes("files")) {
+          void get().refreshWorkspaceTree();
+        }
       }
 
       // 仅在 session.send RPC 成功后精确清除本次发送的附件与草稿文本/引用，避免失败时永久丢失

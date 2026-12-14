@@ -4,6 +4,8 @@ import {
 } from "@assistant-ui/react";
 import {
   AlertTriangle,
+  Loader2,
+  Play,
   RotateCcw
 } from "lucide-react";
 import type {
@@ -74,6 +76,10 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
 }) => {
   const messages = useHarnessStore((s) => s.messages);
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const activeSessionSpaceStatus = useHarnessStore((s) => s.activeSessionSpaceStatus);
+  const activeSessionSnapshotUnavailable = useHarnessStore((s) => s.activeSessionSnapshotUnavailable);
+  const wakingSessionSpace = useHarnessStore((s) => s.wakingSessionSpace);
+  const wakeActiveSessionSpace = useHarnessStore((s) => s.wakeActiveSessionSpace);
   const isImSession = useHarnessStore((s) => isBotOrGroupSession(resolveActiveSession(s)));
   const sessionsLoading = useHarnessStore((s) => s.sessionsLoading);
   const sessionsCount = useHarnessStore((s) => s.sessions.length);
@@ -111,6 +117,13 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sessionLoadError &&
       !isLoadingSessionDetail &&
       (sessionLoadError.sessionId !== activeSessionId || messages.length === 0)
+  );
+  const showDormantNoSnapshotCard = Boolean(
+    isEmptyThread &&
+      activeSessionId &&
+      !isImSession &&
+      activeSessionSnapshotUnavailable &&
+      (activeSessionSpaceStatus === "stopped" || activeSessionSpaceStatus === "error")
   );
   const allowViewportAutoScroll =
     !isEmptyThread &&
@@ -562,6 +575,40 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 >
                   <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>重试</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        ) : showDormantNoSnapshotCard ? (
+          <div className="mx-auto flex min-h-full w-full max-w-[740px] flex-col items-center justify-center py-12">
+            <div
+              data-testid="chat-dormant-no-snapshot"
+              className="w-full max-w-md rounded-2xl border border-subtle bg-elevated px-5 py-4 text-left"
+            >
+              <div className="text-sm font-medium text-fg">沙箱已休眠</div>
+              <div className="mt-1 text-xs leading-relaxed text-fg-secondary">
+                该历史会话暂无离线记录，可直接发送消息继续对话，或唤醒沙箱加载历史内容。
+              </div>
+              <div className="mt-3.5 flex items-center justify-end">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  data-testid="chat-wake-session-btn"
+                  disabled={wakingSessionSpace}
+                  onClick={() => void wakeActiveSessionSpace()}
+                >
+                  {wakingSessionSpace ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                      <span>唤醒中…</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>唤醒并加载</span>
+                    </>
+                  )}
                 </Button>
               </div>
             </div>

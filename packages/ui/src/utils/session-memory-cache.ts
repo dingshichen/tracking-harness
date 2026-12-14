@@ -1,5 +1,6 @@
 import type {
   ArtifactRecord,
+  CloudSessionSpaceStatus,
   ContextSnapshot,
   EnvironmentInfo,
   FileDiffRecord,
@@ -47,6 +48,8 @@ export interface CachedActiveSessionSnapshot {
   activeSessionControl: SessionControlState | null;
   lastSeenSeq: number;
   activeArtifactId: string | null;
+  spaceStatus?: CloudSessionSpaceStatus | null;
+  snapshotUnavailable?: boolean;
   cachedAt: number;
 }
 

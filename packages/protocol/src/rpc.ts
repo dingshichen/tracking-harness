@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CloudSessionSpaceStatusSchema } from "./control-center.js";
 import {
   McpPromptResultSchema,
   McpResourceContentBlockSchema,
@@ -215,7 +216,9 @@ export const SessionDetailSchema = z.object({
   pendingAttentions: z.array(BotTicketAttentionSchema).optional(),
   botProfile: SessionBotProfileSchema.optional(),
   libraryFiles: z.array(SessionLibraryFileRecordSchema).optional(),
-  hasMoreEvents: z.boolean().optional()
+  hasMoreEvents: z.boolean().optional(),
+  spaceStatus: CloudSessionSpaceStatusSchema.optional(),
+  snapshotUnavailable: z.boolean().optional()
 });
 /**
  * 会话完整详情响应类型。
@@ -341,7 +344,8 @@ export const RpcMethodSchemas = {
       sessionId: z.string(),
       afterSeq: z.number().int().nonnegative().optional(),
       limit: z.number().int().positive().max(1000).optional(),
-      includeSeq: z.number().int().positive().optional()
+      includeSeq: z.number().int().positive().optional(),
+      wake: z.boolean().optional()
     }),
     result: SessionDetailSchema
   },
@@ -591,7 +595,8 @@ export const RpcMethodSchemas = {
     params: z.object({
       sessionId: z.string().optional(),
       rootPath: z.string().optional(),
-      maxDepth: z.number().int().positive().max(8).default(3)
+      maxDepth: z.number().int().positive().max(8).default(3),
+      wake: z.boolean().optional()
     }),
     result: z.array(WorkspaceTreeNodeSchema)
   },

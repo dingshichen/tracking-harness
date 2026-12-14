@@ -6,6 +6,7 @@ import {
   type BotTicketAttention,
   type BotTicketCard,
   type BotTicketDetail,
+  type CloudSessionSpaceStatus,
   type ContextSnapshot,
   type FileDiffRecord,
   type HarnessEventEnvelope,
@@ -85,6 +86,9 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   backgroundRefreshError: null as { sessionId?: string | null; message: string } | null,
   activeEphemeralSession: null as SessionSummary | null,
   activeSessionStatus: "idle" as SessionStatus,
+  activeSessionSpaceStatus: null as CloudSessionSpaceStatus | null,
+  activeSessionSnapshotUnavailable: false,
+  wakingSessionSpace: false,
   activeEvents: [] as HarnessEventEnvelope[],
   checkpoints: [] as TurnCheckpoint[],
   pendingSessionReasoningEffort: null as ReasoningEffort | null,
@@ -245,6 +249,8 @@ export function buildCachedActiveSnapshotFromState(
     activeSessionControl: state.activeSessionControl,
     lastSeenSeq: state.lastSeenSeq,
     activeArtifactId: state.activeArtifactId,
+    spaceStatus: state.activeSessionSpaceStatus,
+    snapshotUnavailable: state.activeSessionSnapshotUnavailable,
     cachedAt: Date.now()
   };
 }
@@ -440,6 +446,9 @@ export function buildHydrationPatchFromBucket(
             loadingSessionId: null,
             sessionLoadError: null,
             activeSessionStatus: activeSnap.status,
+            activeSessionSpaceStatus: activeSnap.spaceStatus ?? null,
+            activeSessionSnapshotUnavailable: Boolean(activeSnap.snapshotUnavailable),
+            wakingSessionSpace: false,
             activeEvents: [...activeSnap.events],
             messages: [...activeSnap.messages],
             checkpoints: [...activeSnap.checkpoints],

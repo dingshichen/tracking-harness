@@ -58,6 +58,12 @@ export interface SessionSpaceIdleReaperOptions {
   purgeExpiredSpaces?: (orgId: string) => Promise<number>;
   /** 通知网关及跨实例槽位以 4408 断开该会话长连接，避免前端自动重连瞬间唤醒容器。 */
   onSessionSpaceIdleStopped?: (sessionId: string) => void | Promise<void>;
+  /** 在闲置容器已排空锁定、真正停机前采集离线会话详情快照（仅非临时会话）。 */
+  onBeforeIdleStopSessionSpace?: (
+    sessionId: string,
+    endpoint: SandboxEndpointInfo,
+    internalToken?: string
+  ) => void | Promise<void>;
 }
 
 export interface IdleReapTickResult {
@@ -117,6 +123,11 @@ export class SessionSpaceIdleReaper {
   private readonly isSpaceUpgrading?: (spaceId: string) => boolean;
   private readonly purgeExpiredSpaces?: (orgId: string) => Promise<number>;
   private readonly onSessionSpaceIdleStopped?: (sessionId: string) => void | Promise<void>;
+  private readonly onBeforeIdleStopSessionSpace?: (
+    sessionId: string,
+    endpoint: SandboxEndpointInfo,
+    internalToken?: string
+  ) => void | Promise<void>;
   private readonly lease: DistributedLeaseController | null;
 
   private readonly inFlightStops = new Map<string, Promise<void>>();
@@ -167,6 +178,7 @@ export class SessionSpaceIdleReaper {
     this.isSpaceUpgrading = options.isSpaceUpgrading;
     this.purgeExpiredSpaces = options.purgeExpiredSpaces;
     this.onSessionSpaceIdleStopped = options.onSessionSpaceIdleStopped;
+    this.onBeforeIdleStopSessionSpace = options.onBeforeIdleStopSessionSpace;
     this.lease = options.instanceId
       ? new DistributedLeaseController(this.db, {
           leaseKey: "sandbox_idle_reaper",
@@ -469,6 +481,12 @@ export class SessionSpaceIdleReaper {
             .catch(() => {});
           this.totalEphemeralCleaned += 1;
           return "cleaned_ephemeral" as const;
+        }
+
+        if (!row.is_ephemeral && this.onBeforeIdleStopSessionSpace) {
+          await Promise.resolve(
+            this.onBeforeIdleStopSessionSpace(row.id, liveSandbox, internalToken)
+          ).catch(() => {});
         }
 
         await this.sandboxManager.stopSandbox(spaceId);

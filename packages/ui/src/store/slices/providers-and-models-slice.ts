@@ -444,13 +444,26 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
     await get().updateSettings({ models: nextLocalModels, activeModelId });
   },
 
-  refreshWorkspaceTree: async () => {
-    const { client, activeSessionId } = get();
+  refreshWorkspaceTree: async (options?: { wake?: boolean }) => {
+    const { client, activeSessionId, executionMode, activeSessionSpaceStatus } = get();
     if (!client || typeof client.call !== "function") return;
+    if (
+      !options?.wake &&
+      executionMode === "cloud" &&
+      activeSessionId &&
+      (activeSessionSpaceStatus === "stopped" ||
+        activeSessionSpaceStatus === "error" ||
+        activeSessionSpaceStatus === "purged")
+    ) {
+      set({ workspaceTree: [] });
+      return;
+    }
     try {
       const tree = await client.call(
         "workspace.tree",
-        activeSessionId ? { sessionId: activeSessionId, maxDepth: 3 } : { maxDepth: 3 }
+        activeSessionId
+          ? { sessionId: activeSessionId, maxDepth: 3, ...(options?.wake ? { wake: true } : {}) }
+          : { maxDepth: 3 }
       );
       if (Array.isArray(tree)) {
         set({ workspaceTree: tree });
