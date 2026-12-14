@@ -1259,6 +1259,17 @@ export class DeterministicMockChatModel extends BaseChatModel {
             txt.includes("写入") ||
             txt.includes("整理") ||
             txt.includes("审核");
+          const addressed = typeof card.addressed === "string" ? card.addressed : undefined;
+          const hasExplicitAnswerIntent =
+            lowerTxt.includes("[sa-answer]") || /[?？]/.test(txt);
+          if (addressed === "open" && !wantsWorker && !hasExplicitAnswerIntent) {
+            routeDecisions.push({
+              kind: "ignore",
+              trigger_id: triggerId,
+              reason: "群内普通闲聊，无需介入"
+            });
+            continue;
+          }
           if (lowerTxt.includes("[sa-answer]") || !wantsWorker) {
             routeDecisions.push({
               kind: "answer",

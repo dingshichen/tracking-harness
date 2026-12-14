@@ -5,6 +5,7 @@ import {
   FolderPlus,
   Loader2,
   Monitor,
+  Users,
   WifiOff,
   X
 } from "lucide-react";
@@ -573,7 +574,17 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                 : "font-code block w-full truncate rounded-lg px-2.5 py-1.5 text-left"
             )}
           >
-            {cand.avatarKind ? (
+            {cand.avatarKind === "all" ? (
+              <>
+                <span
+                  aria-hidden="true"
+                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
+                >
+                  <Users className="h-3 w-3" aria-hidden="true" />
+                </span>
+                <span className="truncate font-medium text-fg">{cand.label}</span>
+              </>
+            ) : cand.avatarKind ? (
               <>
                 <ParticipantAvatarView
                   type={cand.avatarKind}

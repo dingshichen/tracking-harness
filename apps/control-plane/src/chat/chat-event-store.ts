@@ -3,6 +3,7 @@ import {
   extractMentionedNames,
   isExcludedLibraryFilePath,
   isFinalArtifact,
+  MENTION_ALL_NAME,
   type ChatNotificationEvent,
   type ChatNotificationKind,
   type HarnessEvent,
@@ -756,7 +757,7 @@ export class ChatEventStore {
         session.kind === "group"
           ? extractMentionedNames(ev.content, allParticipantNames)
           : new Set<string>();
-      const mentionAll = mentioned.has("所有人");
+      const mentionAll = mentioned.has(MENTION_ALL_NAME);
       const sessionTitle =
         session.kind === "user_dm" ? senderName : session.title || "群聊";
 
@@ -794,7 +795,7 @@ export class ChatEventStore {
         session.kind === "group"
           ? extractMentionedNames(ev.content, allParticipantNames)
           : new Set<string>();
-      const mentionAll = mentioned.has("所有人");
+      const mentionAll = mentioned.has(MENTION_ALL_NAME);
       const sessionTitle =
         session.kind === "bot_dm" ? senderName : session.title || "群聊";
 

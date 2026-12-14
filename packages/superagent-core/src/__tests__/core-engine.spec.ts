@@ -422,5 +422,73 @@ describe("@tracking-harness/superagent-core domain engine", () => {
     expect(card.text.length).toBe(600);
     expect(card.chars).toBe(800);
     expect(card.read).toBe(`trigger/${t1.id}`);
+    expect(card.addressed).toBe("direct");
+  });
+
+  it("admits group @all ('all') and open ('open') triggers with explicit strength and scoped candidate guidance", async () => {
+    const h = createTestHarness();
+    const mentionAll = h.makeTrigger({
+      addressed: "all",
+      conversation: { id: "sess_g_all", kind: "group", label: "群聊「研发群」" },
+      text: "@所有人 请各自汇总今天的风险项"
+    });
+    const openTask = h.makeTrigger({
+      addressed: "open",
+      conversation: { id: "sess_g_all", kind: "group", label: "群聊「研发群」" },
+      text: "谁能帮忙排查一下今天的登录报错？"
+    });
+    const openChatter = h.makeTrigger({
+      addressed: "open",
+      conversation: { id: "sess_g_all", kind: "group", label: "群聊「研发群」" },
+      text: "中午一起去食堂吧"
+    });
+
+    await h.engine.receive(mentionAll);
+    await h.engine.receive(openTask);
+    await h.engine.receive(openChatter);
+    await h.engine.evaluateDue();
+
+    expect(h.candidates).toHaveLength(3);
+    const allCard = buildCandidateCard({
+      candidate: h.candidates.find((c) => c.triggers[0]?.id === mentionAll.id)!,
+      dispositions: new Map()
+    });
+    expect(allCard.addressed).toBe("all");
+    expect(allCard.strength).toBe("explicit");
+    expect(allCard.next_action).toContain("@所有人");
+
+    const openCard = buildCandidateCard({
+      candidate: h.candidates.find((c) => c.triggers[0]?.id === openTask.id)!,
+      dispositions: new Map()
+    });
+    expect(openCard.addressed).toBe("open");
+    expect(openCard.strength).toBe("explicit");
+    expect(openCard.next_action).toContain("开放消息");
+
+    // 均允许 Router 执行完整的 accept / answer / ignore 动作
+    const acceptAll = await h.engine.decide(mentionAll.id, {
+      kind: "accept",
+      title: "汇总今日风险项",
+      scope: "整理当前项目的发布风险项",
+      reason: "全员广播涉及本 Bot 职责",
+      acknowledgement: "收到，我来整理风险项。"
+    });
+    expect(acceptAll.kind).toBe("accept");
+    expect(acceptAll.mandate?.basis).toMatchObject({ via: "addressed", addressed: "all" });
+
+    const acceptOpen = await h.engine.decide(openTask.id, {
+      kind: "accept",
+      title: "排查登录报错",
+      scope: "检查并定位今天的登录报错",
+      reason: "开放求助契合本 Bot 职责"
+    });
+    expect(acceptOpen.kind).toBe("accept");
+    expect(acceptOpen.mandate?.basis).toMatchObject({ via: "addressed", addressed: "open" });
+
+    const ignoreOpen = await h.engine.decide(openChatter.id, {
+      kind: "ignore",
+      reason: "群内日常闲聊，无需介入"
+    });
+    expect(ignoreOpen.kind).toBe("ignore");
   });
 });

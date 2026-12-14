@@ -31,7 +31,7 @@ describe("Super-agent Cloud Bot group mentions, addressing & quote replies", () 
       ["@周报助手 请看", [short.id]],
       ["@周报助手二", [long.id]],
       ["@周报助手二请看 @周报助手 也请看", [short.id, long.id]],
-      ["@李四请看 @所有人 请看 @周报助手XYZ", []]
+      ["@李四请看 @周报助手XYZ", []]
     ] as const) {
       const triggers = await buildChatTriggersForMessage({
         db, session, messageId: "msg", threadRootId: "msg", content, attachments: [],
@@ -41,6 +41,13 @@ describe("Super-agent Cloud Bot group mentions, addressing & quote replies", () 
       expect(triggers.filter(({ trigger }) => trigger.addressed === "mention").map(({ botId }) => botId).sort(), content)
         .toEqual([...expected].sort());
     }
+
+    const mentionAllTriggers = await buildChatTriggersForMessage({
+      db, session, messageId: "msg_all", threadRootId: "msg_all", content: "@所有人 请看下本周安排", attachments: [],
+      sender: { userId: alice.user.id, displayName: "张三" },
+      timestamp: new Date().toISOString()
+    });
+    expect(mentionAllTriggers.every(({ trigger }) => trigger.addressed === "all")).toBe(true);
   }, 30_000);
 
   it("exposes ownerUserId on group sessions (#363) and keeps main-timeline quote replies independent from worker threads (#361)", async () => {
@@ -237,18 +244,39 @@ describe("Super-agent Cloud Bot group mentions, addressing & quote replies", () 
       participantBotIds: [botShort.id, botLong.id]
     });
 
-    // 3. AC 3：群聊普通发言（无 @、无回复关系）时任何 Bot 都不得被点名并保持静默
+    // 3. AC 3：群聊普通开放闲聊（无 @、无回复关系）标记 addressed='open' 送达评估，Router 按克制规则静默 ignore
     const plainSend = await rpcCall<{ messageId: string }>(baseUrl, alice.accessToken, "session.send", {
       sessionId: group.id,
       content: "大家讨论一下发布排期，文本里提到助手和助手二但没有点名"
     });
-    expect(await getTriggerAddressed(botShort.id, plainSend.messageId)).toBeNull();
-    expect(await getTriggerAddressed(botLong.id, plainSend.messageId)).toBeNull();
-    await new Promise((r) => setTimeout(r, 600));
+    expect(await getTriggerAddressed(botShort.id, plainSend.messageId)).toBe("open");
+    expect(await getTriggerAddressed(botLong.id, plainSend.messageId)).toBe("open");
+    await new Promise((r) => setTimeout(r, 800));
     const groupAfterPlain = await rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", {
       sessionId: group.id
     });
     expect(groupAfterPlain.events.some((e) => e.event.type === "message.completed")).toBe(false);
+
+    // 3.5 仅 @ 人类成员（@李四）-> 任何 Bot 均不触达（Fast Path 拦截，addressed 为 null）
+    const humanMentionSend = await rpcCall<{ messageId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "@李四 [sa-answer] 下午两点会议室同步"
+      }
+    );
+    expect(await getTriggerAddressed(botShort.id, humanMentionSend.messageId)).toBeNull();
+    expect(await getTriggerAddressed(botLong.id, humanMentionSend.messageId)).toBeNull();
+    await new Promise((r) => setTimeout(r, 600));
+    const groupAfterHumanMention = await rpcCall<SessionDetail>(
+      baseUrl,
+      alice.accessToken,
+      "session.get",
+      { sessionId: group.id }
+    );
+    expect(groupAfterHumanMention.events.some((e) => e.event.type === "message.completed")).toBe(false);
 
     // 4. AC 2 & AC 4：@助手二 只点名后者，不误伤「助手」
     const mentionLongSend = await rpcCall<{ messageId: string }>(
@@ -360,4 +388,161 @@ describe("Super-agent Cloud Bot group mentions, addressing & quote replies", () 
     expect(getBotReplyEvents(groupFinal, botShort.id)).toHaveLength(1);
     expect(getBotReplyEvents(groupFinal, botLong.id)).toHaveLength(2);
   }, 40_000);
+
+  it("supports group @所有人 broadcast and unaddressed open messages end-to-end (direct answer, worker task, and idle chatter silence)", async () => {
+    const { baseUrl, db, alice, bob } = await setupSuperagentCluster();
+
+    const createBot = (name: string) =>
+      rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
+        name,
+        instructions: `${name}负责群聊协同与任务执行`
+      });
+
+    const { bot: botA } = await createBot("研发助手A");
+    const { bot: botB } = await createBot("测试助手B");
+
+    const group = await rpcCall<SessionSummary>(baseUrl, alice.accessToken, "session.create", {
+      kind: "group",
+      title: "全员与开放消息协同群",
+      participantUserIds: [bob.user.id],
+      participantBotIds: [botA.id, botB.id]
+    });
+
+    const getTriggerAddressed = async (botId: string, messageId: string): Promise<string | null> => {
+      const res = await db.query<{ addressed: string | null }>(
+        "SELECT addressed FROM sa_triggers WHERE id = $1 AND bot_id = $2 LIMIT 1",
+        [key("chat", botId, messageId), botId]
+      );
+      expect(res.rows).toHaveLength(1);
+      return res.rows[0]?.addressed ?? null;
+    };
+
+    const getRepliesForRoot = (detail: SessionDetail, threadRootId: string) =>
+      detail.events.filter(
+        (env) =>
+          env.event.type === "message.completed" &&
+          env.event.threadRootId === threadRootId &&
+          env.event.sender?.kind === "bot"
+      );
+
+    // 1. 群聊 @所有人 直答 -> 两个 Bot 均落库 addressed='all' 并回复
+    const atAllAnswer = await rpcCall<{ messageId: string; threadRootId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "@所有人 [sa-answer] 请汇报今天的准备情况"
+      }
+    );
+    expect(await getTriggerAddressed(botA.id, atAllAnswer.messageId)).toBe("all");
+    expect(await getTriggerAddressed(botB.id, atAllAnswer.messageId)).toBe("all");
+
+    const afterAtAllAnswer = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: group.id }),
+      (detail) => {
+        const senderIds = new Set(
+          getRepliesForRoot(detail, atAllAnswer.threadRootId).map((e) =>
+            e.event.type === "message.completed" ? e.event.sender?.id : ""
+          )
+        );
+        return senderIds.has(botA.id) && senderIds.has(botB.id);
+      }
+    );
+    expect(
+      new Set(
+        getRepliesForRoot(afterAtAllAnswer, atAllAnswer.threadRootId).map((e) =>
+          e.event.type === "message.completed" ? e.event.sender?.id : ""
+        )
+      )
+    ).toEqual(new Set([botA.id, botB.id]));
+
+    // 2. 群聊 @所有人 派发 Worker 任务 -> 两个 Bot 均以 explicit 授权创建工单并交付结果
+    const atAllTask = await rpcCall<{ messageId: string; threadRootId: string }>(
+      baseUrl,
+      bob.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "@所有人 [sa-task] 核对本周发布清单"
+      }
+    );
+    expect(await getTriggerAddressed(botA.id, atAllTask.messageId)).toBe("all");
+    expect(await getTriggerAddressed(botB.id, atAllTask.messageId)).toBe("all");
+
+    const afterAtAllTask = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, bob.accessToken, "session.get", { sessionId: group.id }),
+      (detail) => {
+        const ticketBotIds = new Set(
+          (detail.tickets ?? [])
+            .filter((t) => t.threadRootId === atAllTask.threadRootId && t.state === "completed")
+            .map((t) => t.botId)
+        );
+        return ticketBotIds.has(botA.id) && ticketBotIds.has(botB.id);
+      },
+      25_000
+    );
+    const completedAllTaskTickets = (afterAtAllTask.tickets ?? []).filter(
+      (t) => t.threadRootId === atAllTask.threadRootId && t.state === "completed"
+    );
+    expect(completedAllTaskTickets.map((t) => t.botId).sort()).toEqual([botA.id, botB.id].sort());
+
+    // 3. 无 @ 开放任务请求 -> 落库 addressed='open' 并允许建 Worker 完成交付
+    const openTask = await rpcCall<{ messageId: string; threadRootId: string }>(
+      baseUrl,
+      alice.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "请帮我排查今天的登录报错原因"
+      }
+    );
+    expect(await getTriggerAddressed(botA.id, openTask.messageId)).toBe("open");
+    expect(await getTriggerAddressed(botB.id, openTask.messageId)).toBe("open");
+
+    const afterOpenTask = await waitForCondition(
+      () => rpcCall<SessionDetail>(baseUrl, alice.accessToken, "session.get", { sessionId: group.id }),
+      (detail) =>
+        (detail.tickets ?? []).some(
+          (t) => t.threadRootId === openTask.threadRootId && t.state === "completed"
+        ),
+      25_000
+    );
+    expect(
+      (afterOpenTask.tickets ?? []).filter(
+        (t) => t.threadRootId === openTask.threadRootId && t.state === "completed"
+      ).length
+    ).toBeGreaterThanOrEqual(1);
+
+    // 4. 无 @ 普通闲聊 -> 落库 addressed='open'，但 Router 自主静默 ignore，不输出回复
+    const openChatter = await rpcCall<{ messageId: string; threadRootId: string }>(
+      baseUrl,
+      bob.accessToken,
+      "session.send",
+      {
+        sessionId: group.id,
+        content: "今天下午三点在三楼会议室同步一下进度"
+      }
+    );
+    expect(await getTriggerAddressed(botA.id, openChatter.messageId)).toBe("open");
+    expect(await getTriggerAddressed(botB.id, openChatter.messageId)).toBe("open");
+
+    await waitForCondition(
+      async () => {
+        const res = await db.query<{ kind: string }>(
+          `SELECT kind FROM sa_decisions WHERE thread_key = $1`,
+          [`chat:${group.id}:${openChatter.threadRootId}`]
+        );
+        return res.rows;
+      },
+      (rows) => rows.length >= 2 && rows.every((r) => r.kind === "ignore")
+    );
+    const afterOpenChatter = await rpcCall<SessionDetail>(
+      baseUrl,
+      bob.accessToken,
+      "session.get",
+      { sessionId: group.id }
+    );
+    expect(getRepliesForRoot(afterOpenChatter, openChatter.threadRootId)).toHaveLength(0);
+  }, 45_000);
 });

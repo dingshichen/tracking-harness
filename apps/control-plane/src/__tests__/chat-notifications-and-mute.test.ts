@@ -242,7 +242,7 @@ describe("Cloud chat realtime notifications & per-conversation mute (#402)", () 
       expect(mentionEvt?.mentioned).toBe(true);
       expect(JSON.stringify(mentionEvt)).not.toContain("SECRET_MENTION_BODY");
 
-      // 3. 群聊 @所有人：Charlie @所有人，Alice 与 Bob 均收到 group_mention
+      // 3. 群聊 @所有人 与 @all / 无空格中文边界：Alice 与 Bob 均收到 group_mention
       await rpcCall(baseUrl, charlie.accessToken, "session.send", {
         sessionId: group.id,
         content: "@所有人 周会开始了"
@@ -255,6 +255,20 @@ describe("Cloud chat realtime notifications & per-conversation mute (#402)", () 
         aliceStream.events.filter((e) => e.sessionId === group.id && e.kind === "group_mention")
           .length
       ).toBeGreaterThanOrEqual(2);
+
+      const bobMentionCountBeforeAllAlias = bobStream.events.filter(
+        (e) => e.sessionId === group.id && e.kind === "group_mention"
+      ).length;
+      await rpcCall(baseUrl, charlie.accessToken, "session.send", {
+        sessionId: group.id,
+        content: "@all 请确认今日发布项"
+      });
+      await waitForCondition(
+        async () => bobStream.events,
+        (evts) =>
+          evts.filter((e) => e.sessionId === group.id && e.kind === "group_mention").length >
+          bobMentionCountBeforeAllAlias
+      );
 
       // 4. 成员一对一消息：Bob 给 Alice 发消息，Alice 收到 user_dm_message
       await rpcCall(baseUrl, bob.accessToken, "session.send", {

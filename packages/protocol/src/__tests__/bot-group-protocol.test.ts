@@ -9,6 +9,7 @@ import {
   BotTicketDetailSchema,
   DEFAULT_BOT_AVATAR,
   HarnessEventSchema,
+  MENTION_ALL_NAME,
   OrgDirectoryMemberSchema,
   OrgDirectoryMembersPageSchema,
   OrganizationSummarySchema,
@@ -22,6 +23,7 @@ import {
   classifyLibraryCategoryFromPath,
   collapseLatestFinalArtifacts,
   collapseLatestFinalFiles,
+  extractMentionedNames,
   filterFinalArtifacts,
   isExcludedLibraryFilePath,
   isFinalArtifact,
@@ -538,5 +540,27 @@ describe("superagent bot & group chat protocol contracts", () => {
       sharedUserIds: ["usr_2"]
     });
     expect(withSharedUsers.success).toBe(false);
+  });
+
+  it("parses group @所有人 / @all mentions with Chinese boundary, email isolation, and literal All precedence", () => {
+    const members = ["张三", "助手", "助手二", "company"];
+
+    expect([...extractMentionedNames("@所有人 请同步一下进度", members)]).toEqual([MENTION_ALL_NAME]);
+    expect([...extractMentionedNames("@所有人请看一下这份文档", members)]).toEqual([MENTION_ALL_NAME]);
+    expect([...extractMentionedNames("@all 请核对今天发布清单", members)]).toEqual([MENTION_ALL_NAME]);
+    expect([...extractMentionedNames("@ALL请看下", members)]).toEqual([MENTION_ALL_NAME]);
+    expect([...extractMentionedNames("@all_bot @allow 不算全员", members)]).toEqual([]);
+    expect([...extractMentionedNames("联系邮箱 ops@company.com 或 dev@all.com", members)]).toEqual([]);
+    expect([...extractMentionedNames("请问@助手二 怎么看", members)]).toEqual(["助手二"]);
+    expect([...extractMentionedNames("@所有人 尤其是 @助手 请优先看", members)].sort()).toEqual(
+      ["助手", MENTION_ALL_NAME].sort()
+    );
+
+    // 若群内存在名为 All 的真实成员，@all 命中该成员而不误归一化为「所有人」
+    expect([...extractMentionedNames("@All 请看下", ["All", "张三"])]).toEqual(["all"]);
+    expect([...extractMentionedNames("@所有人 请看下", ["All", "张三"])]).toEqual([MENTION_ALL_NAME]);
+
+    // 若群内存在更长前缀成员「所有人员」，按长度降序优先命中成员名而不误触发「所有人」
+    expect([...extractMentionedNames("@所有人员 请确认", ["所有人员", "张三"])]).toEqual(["所有人员"]);
   });
 });

@@ -1682,4 +1682,129 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
     expect(proseBlocks[1]!.textContent).toBe("已写入 weekly-brief.md");
     expect(document.body.textContent).not.toMatch(/emit_artifact|write_file|artifactId|已完成：已完成操作/);
   });
+
+  it("群聊 @ 补全菜单首位展示「所有人」并支持 @all / @所 过滤与回车插入，单人空群不展示", async () => {
+    const origBootstrap = useHarnessStore.getState().bootstrapControlCenter;
+    const now = "2026-12-14T10:00:00.000Z";
+    const groupSession: SessionSummary = {
+      id: "sess_grp_at_all_ui",
+      title: "协同测试群",
+      kind: "group",
+      ownerUserId: "usr_me",
+      participants: [
+        { type: "user", id: "usr_me", name: "张三" },
+        { type: "user", id: "usr_peer", name: "李四" },
+        { type: "bot", id: "bot_duty", name: "值班助手" }
+      ],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: now,
+      updatedAt: now
+    };
+    const soloGroupSession: SessionSummary = {
+      id: "sess_grp_solo_ui",
+      title: "单人群",
+      kind: "group",
+      ownerUserId: "usr_me",
+      participants: [{ type: "user", id: "usr_me", name: "张三" }],
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "",
+      lastSeq: 1,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    try {
+      useHarnessStore.setState({
+        executionMode: "cloud",
+        authStatus: "authenticated",
+        connected: true,
+        currentUser: {
+          id: "usr_me",
+          email: "me@test.local",
+          displayName: "张三",
+          platformRole: "user",
+          status: "active",
+          createdAt: now
+        },
+        settings: baseSettings,
+        sessions: [groupSession, soloGroupSession],
+        activeSessionId: groupSession.id,
+        bots: [
+          {
+            id: "bot_duty",
+            name: "值班助手",
+            dmSessionId: "sess_dm_duty",
+            createdAt: now,
+            updatedAt: now
+          }
+        ],
+        orgMembers: [
+          { userId: "usr_me", displayName: "张三" },
+          { userId: "usr_peer", displayName: "李四" }
+        ],
+        messages: [],
+        composerText: "",
+        bootstrapControlCenter: vi.fn(async () => {})
+      });
+
+      const { rerender } = render(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+
+      const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+
+      // 1. 输入 @ -> 首位展示「所有人」，随后展示其他成员与 Bot
+      fireEvent.change(composerInput, { target: { value: "@" } });
+      const mentionMenu = await screen.findByTestId("group-mention-menu");
+      const optionButtons = within(mentionMenu).getAllByRole("button");
+      expect(optionButtons[0]?.getAttribute("data-testid")).toBe("group-mention-option-所有人");
+      expect(within(mentionMenu).getByTestId("group-mention-option-李四")).toBeTruthy();
+      expect(within(mentionMenu).getByTestId("group-mention-option-值班助手")).toBeTruthy();
+
+      // 2. 输入 @all -> 精准过滤出「所有人」，按 Enter 插入 "@所有人 "
+      fireEvent.change(composerInput, { target: { value: "请看下 @all" } });
+      const filteredByAll = await screen.findByTestId("group-mention-menu");
+      expect(within(filteredByAll).getAllByRole("button")).toHaveLength(1);
+      expect(within(filteredByAll).getByTestId("group-mention-option-所有人")).toBeTruthy();
+
+      fireEvent.keyDown(composerInput, { key: "Enter" });
+      await waitFor(() => {
+        expect(composerInput.value).toBe("请看下 @所有人 ");
+      });
+
+      // 3. 输入 @所 -> 点击选中同样插入 "@所有人 "
+      fireEvent.change(composerInput, { target: { value: "@所" } });
+      const filteredByCn = await screen.findByTestId("group-mention-menu");
+      fireEvent.click(within(filteredByCn).getByTestId("group-mention-option-所有人"));
+      await waitFor(() => {
+        expect(composerInput.value).toBe("@所有人 ");
+      });
+
+      // 4. 单人空群（仅有自己）输入 @ 不展示「所有人」菜单
+      act(() => {
+        useHarnessStore.setState({ activeSessionId: soloGroupSession.id, composerText: "" });
+      });
+      rerender(
+        <ContextMenuProvider>
+          <WorkbenchLayout platformBridge={defaultBridge} />
+        </ContextMenuProvider>
+      );
+      const soloInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      fireEvent.change(soloInput, { target: { value: "@" } });
+      expect(screen.queryByTestId("group-mention-menu")).toBeNull();
+    } finally {
+      useHarnessStore.setState({
+        bootstrapControlCenter: origBootstrap,
+        sessions: [],
+        activeSessionId: null,
+        composerText: ""
+      });
+    }
+  });
 });

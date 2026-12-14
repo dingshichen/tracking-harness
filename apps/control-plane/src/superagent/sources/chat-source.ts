@@ -1,5 +1,10 @@
-import { extractMentionedNames, type AttachmentRef, type BotTicketAttention } from "@tracking-harness/protocol";
-import { key, type ChannelRef, type Trigger } from "@tracking-harness/superagent-core";
+import {
+  extractMentionedNames,
+  MENTION_ALL_NAME,
+  type AttachmentRef,
+  type BotTicketAttention
+} from "@tracking-harness/protocol";
+import { key, type ChannelRef, type Trigger, type TriggerAddressing } from "@tracking-harness/superagent-core";
 import type { ControlPlaneDatabase } from "../../db/client.js";
 import { newId } from "../../errors.js";
 import type { BotDirectoryService } from "../../chat/bot-directory-service.js";
@@ -16,7 +21,11 @@ import type { OutboxChannelDeliverer } from "../outbox.js";
 /**
  * 内部聊天信源（ChatSource）与聊天写侧渠道（ChatChannel）：
  * - 将私聊/群聊中的每条消息按会话内各 Bot 成员视角转化为确定性 Trigger；
- * - 群聊仅显式 @Bot 或直接回复该 Bot 的消息标记 addressed='mention'（不依赖脆弱的中文关键词正则）；
+ * - 群聊按四档确定性触达语义标记 addressed：
+ *   1. 显式 @该Bot 或直接回复该 Bot 消息 -> 'mention'；
+ *   2. 显式 @所有人 / @all -> 'all'；
+ *   3. 严格无定向开放消息（未 @ 任何指定活跃成员且未回复/引用特定消息）-> 'open'；
+ *   4. 显式 @ 其他指定成员（人类或其它 Bot）或回复/引用其他消息 -> undefined（Fast Path 过滤）；
  * - 写侧将 Outbox 消息落入 cc_chat_events（带 threadRootId、ticketId），并在 attention 时同步发出结构化提问卡片事件。
  * @author ding.shichen
  */
@@ -70,8 +79,16 @@ export async function buildChatTriggersForMessage(params: {
     ...(a.path ? { path: a.path } : {})
   }));
 
+  const isMentionAll = session.kind === "group" && mentions.has(MENTION_ALL_NAME);
+  const hasExplicitNamedMention =
+    session.kind === "group" &&
+    Array.from(mentions).some((name) => name !== MENTION_ALL_NAME);
+  const hasReplyTarget = Boolean(replyToMessageId?.trim());
+  const isGroupOpen =
+    session.kind === "group" && !isMentionAll && !hasExplicitNamedMention && !hasReplyTarget;
+
   return bots.map((bot) => {
-    let addressed: "direct" | "mention" | undefined;
+    let addressed: TriggerAddressing | undefined;
     if (session.kind === "bot_dm") {
       addressed = "direct";
     } else if (
@@ -79,6 +96,10 @@ export async function buildChatTriggersForMessage(params: {
       (replyTargetBotId !== undefined && replyTargetBotId === bot.id)
     ) {
       addressed = "mention";
+    } else if (isMentionAll) {
+      addressed = "all";
+    } else if (isGroupOpen) {
+      addressed = "open";
     }
 
     const trigger: Trigger = {

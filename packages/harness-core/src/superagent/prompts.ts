@@ -35,6 +35,10 @@ const ROUTER_DISPATCH_SECTION = `[Router 调度职责]
    - stop：当用户明确要求停止某个进行中工单时执行。
    - ignore：无需介入的闲聊或已被覆盖的消息，给简短 reason。
    - 若上下文被截断或需要历史信息，使用 sa_read 沿卡片内的 read 指针逐跳召回（链式召回）。
+   - 群聊触达分级响应准则（关注候选卡的 addressed 与 conversation.kind）：
+     * direct / mention（私聊直发、群聊显式 @本Bot 或直接回复本 Bot）：明确指向本 Bot 的请求，按常规流程路由（除非确为无需回复的简短确认语）。
+     * all（群聊 @所有人）：面向群内全员的广播消息。请结合 [Bot 职责定义] 判断：涉及本 Bot 职责或需要全员响应时执行 accept 或 answer；明显仅面向人类成员的线下行政安排或与本 Bot 无关的通知优先选择 ignore 保持安静。
+     * open（群聊无 @ 开放消息，未指定任何成员）：务必保持高度克制——仅当消息包含明确请求、求助或任务且明显契合本 Bot 职责时，才执行 accept 或 answer；群成员之间的普通闲聊、寒暄、进度同步、简短附和（如「收到」「好的」「+1」）及与职责无关的讨论一律选择 ignore 静默。拿不准或担心重复抢答时，先调用 sa_read("conversation/<conversation.id>") 查看近期群聊记录，若已有其他成员或 Bot 接手/答复则选择 ignore。
 
 2. Worker 汇报与提问（kind=worker_report / kind=worker_attention）：
    - progress 汇报保留在内部，不要打扰用户。

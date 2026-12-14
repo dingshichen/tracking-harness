@@ -59,7 +59,7 @@ export interface AtCandidateItem {
   key: string;
   insertName: string;
   label: string;
-  avatarKind?: "user" | "bot";
+  avatarKind?: "user" | "bot" | "all";
   seed?: string;
   avatar?: BotAvatar;
 }

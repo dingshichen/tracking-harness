@@ -64,6 +64,16 @@ export function isoTime(value: string): string {
   return Number.isFinite(time) ? new Date(time).toISOString() : value;
 }
 
+/**
+ * 信源声明：发送者指向该 Bot 的触达方式：
+ * - direct：私聊直发或例行任务直达；
+ * - mention：群聊显式 @该Bot 或直接回复该 Bot 消息；
+ * - all：群聊显式 @所有人；
+ * - open：群聊无定向开放消息（未 @ 任何指定成员且未回复/引用特定消息）。
+ * @author ding.shichen
+ */
+export type TriggerAddressing = "direct" | "mention" | "all" | "open";
+
 /** 进入引擎的一条外部事件。核心不解释 meta，只消费声明好的字段。 */
 export interface Trigger {
   id: string;
@@ -73,8 +83,8 @@ export interface Trigger {
   actor: ActorRef;
   /** 信源声明：由真实人类发出（非 Bot、系统或例行任务）。 */
   human: boolean;
-  /** 信源声明：发送者是否直接指向该 Bot（群 @ 或私聊直发）。 */
-  addressed?: "mention" | "direct";
+  /** 信源声明：发送者指向该 Bot 的触达方式（私聊直发、群显式点名、@所有人 或群内开放消息）。 */
+  addressed?: TriggerAddressing;
   at: string;
   text: string;
   channel?: ChannelRef;
@@ -122,10 +132,10 @@ export type MandateBasis = {
   sender?: string;
   rules?: string[];
 } & (
-  | { via: "addressed"; addressed: "mention" | "direct" }
+  | { via: "addressed"; addressed: TriggerAddressing }
   | { via: "followup"; authority?: string }
   | { via: "routine"; routineId: string }
-  | { via: "admission"; addressed?: "mention" | "direct"; observation?: { mode: AcceptMode } }
+  | { via: "admission"; addressed?: TriggerAddressing; observation?: { mode: AcceptMode } }
 );
 
 /** 接单后产生的不可变授权；扩展范围必须创建新工单。 */

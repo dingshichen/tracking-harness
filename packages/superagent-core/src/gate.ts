@@ -15,7 +15,8 @@ export interface InternalGateContext {
 
 /**
  * 聊天消息准入。
- * 非人类或无使用权时拒绝；被点名，或话题上已有工单时，按 explicit 放行。
+ * 非人类或无使用权时拒绝；私聊直发（direct）、群聊显式点名/回复（mention）、群聊 @所有人（all）、
+ * 群聊无定向开放消息（open），或话题上已有工单时，按 explicit 放行。
  */
 export function chatGate(
   trigger: Trigger,

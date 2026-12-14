@@ -3,6 +3,7 @@ import { useAui } from "@assistant-ui/react";
 import {
   BUILTIN_SLASH_COMMAND_NAMES,
   filterCloudAllowedMcpServers,
+  MENTION_ALL_NAME,
   type BotSummary,
   type HarnessSettings,
   type OrgDirectoryMember,
@@ -226,8 +227,25 @@ export function useComposerDraftAndMenus({
     const q = (atMatch[1] ?? "").toLowerCase();
     if (isGroupChatSession) {
       const currentUserId = useHarnessStore.getState().currentUser?.id;
-      return (activeSession?.participants ?? [])
-        .filter((p) => !(p.type === "user" && currentUserId && p.id === currentUserId))
+      const otherParticipants = (activeSession?.participants ?? []).filter(
+        (p) => !(p.type === "user" && currentUserId && p.id === currentUserId)
+      );
+      const allCandidate: AtCandidateItem[] =
+        otherParticipants.length > 0 &&
+        (!q ||
+          MENTION_ALL_NAME.includes(q) ||
+          "all".startsWith(q) ||
+          "suoyouren".startsWith(q))
+          ? [
+              {
+                key: "special:all",
+                insertName: MENTION_ALL_NAME,
+                label: MENTION_ALL_NAME,
+                avatarKind: "all"
+              }
+            ]
+          : [];
+      const memberCandidates: AtCandidateItem[] = otherParticipants
         .map((p) => {
           const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
           const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
@@ -241,8 +259,8 @@ export function useComposerDraftAndMenus({
             avatar: p.type === "bot" ? (liveBot?.avatar ?? p.avatar) : (liveUser?.avatar ?? p.avatar)
           };
         })
-        .filter((cand) => cand.label.toLowerCase().includes(q))
-        .slice(0, 12);
+        .filter((cand) => cand.label.toLowerCase().includes(q));
+      return [...allCandidate, ...memberCandidates].slice(0, 12);
     }
     if (isCloudImSession) return [];
     return allPaths

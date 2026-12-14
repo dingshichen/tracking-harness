@@ -8,6 +8,7 @@ import {
   type Ticket,
   type TicketInput,
   type Trigger,
+  type TriggerAddressing,
   type TriggerDisposition
 } from "./model.js";
 import type { Candidate } from "./ports.js";
@@ -54,6 +55,7 @@ export interface TriggerMessageView {
   source: string;
   from: string;
   from_name?: string;
+  addressed?: TriggerAddressing;
   conversation: { id: string; kind: "bot_dm" | "group" | "routine"; label: string };
   thread: string;
   at: string;
@@ -82,6 +84,7 @@ export function triggerMessage(
     source: trigger.source,
     from: trigger.actor.id,
     ...(trigger.actor.name ? { from_name: trigger.actor.name } : {}),
+    ...(trigger.addressed ? { addressed: trigger.addressed } : {}),
     conversation: trigger.conversation,
     thread: trigger.threads[0] ? threadKey(trigger.threads[0]) : "",
     at: trigger.at,
@@ -385,6 +388,12 @@ export function buildCandidateCard(params: {
     }))
   );
   const others = params.candidate.triggers.filter((t) => t.id !== primary.id);
+  const nextAction =
+    primary.conversation.kind === "group" && primary.addressed === "all"
+      ? "群聊 @所有人 消息：请结合自身职责判断；涉及本 Bot 职责或需要全员响应时执行 accept 或 answer，与本 Bot 无关的纯人类通知选择 ignore。"
+      : primary.conversation.kind === "group" && primary.addressed === "open"
+        ? "群聊无 @ 开放消息（未指定具体成员）：请保持克制，仅当消息明确求助/布置任务且契合本 Bot 职责时执行 accept 或 answer；普通群内闲聊、简短附和或与职责无关的讨论一律选择 ignore 静默。"
+        : "使用 sa_route 决定：accept（需要工具或耗时执行的新任务）、answer（仅靠已有上下文可直接简洁答复）、attach（明确指向既有工单）、stop（明确叫停某工单）或 ignore（无需介入）。";
   return {
     kind: "candidate" as const,
     eval_id: params.candidate.evalId,
@@ -394,8 +403,7 @@ export function buildCandidateCard(params: {
     ...(handedBack.length ? { handed_back: handedBack } : {}),
     ...relatedTickets(params.candidate.tickets),
     ...(delivered.length ? { delivered_to: delivered } : {}),
-    next_action:
-      "使用 sa_route 决定：accept（需要工具或耗时执行的新任务）、answer（仅靠已有上下文可直接简洁答复）、attach（明确指向既有工单）、stop（明确叫停某工单）或 ignore（无需介入）。"
+    next_action: nextAction
   };
 }
 

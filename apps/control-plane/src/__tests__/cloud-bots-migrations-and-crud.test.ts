@@ -34,6 +34,7 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     expect(files).toContain("0020_cloud_one_click_connections.sql");
     expect(files).toContain("0023_chat_message_search.sql");
     expect(files).toContain("0027_remove_bot_sharing.sql");
+    expect(files).toContain("0035_sa_triggers_group_addressing.sql");
 
     for (const file of files) {
       const sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
@@ -82,6 +83,15 @@ describe("Super-agent Cloud Bot migrations, CRUD, avatars & admin governance", (
     expect(sql23).toContain("event_type");
     expect(sql23).toContain("search_text");
     expect(sql23).toContain("idx_cc_chat_events_searchable");
+
+    const sql35 = await fs.readFile(
+      path.join(migrationsDir, "0035_sa_triggers_group_addressing.sql"),
+      "utf8"
+    );
+    expect(sql35).toContain("ding.shichen");
+    expect(sql35).toContain("sa_triggers_addressed_check");
+    expect(sql35).toContain("'all'");
+    expect(sql35).toContain("'open'");
   });
 
   it("supports Router/Worker org model stratification, Bot CRUD/sharing/avatar ACL, idempotent DM creation, and P0 group/preference fixes", async () => {

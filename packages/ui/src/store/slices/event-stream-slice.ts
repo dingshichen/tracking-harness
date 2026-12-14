@@ -6,6 +6,7 @@ import {
   isExcludedLibraryFilePath,
   isFinalArtifact,
   isFinalProducedFile,
+  MENTION_ALL_NAME,
   normalizeLibraryFilePath,
   resolveArtifactDeliverableKey,
   resolveFileDeliverableKey,
@@ -557,7 +558,8 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         } else if (imSessionKind === "group") {
           const mentioned = extractMentionedNames(ev.content, participantNames);
           const isMentioned =
-            mentioned.has("所有人") || (Boolean(currentUserName) && mentioned.has(currentUserName));
+            mentioned.has(MENTION_ALL_NAME) ||
+            (Boolean(currentUserName) && mentioned.has(currentUserName));
           chatNotifyKind = isMentioned ? "group_mention" : "group_message";
         }
       } else if (ev.type === "message.completed" && ev.sender?.kind === "bot") {
@@ -565,7 +567,8 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         if (imSessionKind === "group") {
           const mentioned = extractMentionedNames(ev.content, participantNames);
           const isMentioned =
-            mentioned.has("所有人") || (Boolean(currentUserName) && mentioned.has(currentUserName));
+            mentioned.has(MENTION_ALL_NAME) ||
+            (Boolean(currentUserName) && mentioned.has(currentUserName));
           chatNotifyKind = isMentioned
             ? "group_mention"
             : ev.ticketId

@@ -1318,7 +1318,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
 
     await rpcCall(baseUrl, alice.accessToken, "session.send", {
       sessionId: group.id,
-      content: "发出群共享文件",
+      content: `@${bob.user.displayName} 发出群共享文件`,
       attachments: [groupAtt]
     });
 
@@ -1333,7 +1333,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
 
     await rpcCall(baseUrl, bob.accessToken, "session.send", {
       sessionId: group.id,
-      content: "引用群内已发送附件",
+      content: `@${alice.user.displayName} 引用群内已发送附件`,
       attachments: [groupAtt]
     });
 
@@ -1451,7 +1451,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
 
       await rpcCall(baseUrl, bob.accessToken, "session.send", {
         sessionId: group.id,
-        content: "引用群内 Bot 产出报告",
+        content: `@${alice.user.displayName} 引用群内 Bot 产出报告`,
         attachments: [
           {
             id: "file_group_408",

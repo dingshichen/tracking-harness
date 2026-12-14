@@ -14,10 +14,12 @@ import {
 import { buildChatTriggersForMessage, createChatChannelDeliverer } from "../superagent/sources/chat-source.js";
 
 /**
- * 内部聊天信源（ChatSource）与会话点名路由回归测试（#367）：
+ * 内部聊天信源（ChatSource）与会话点名路由回归测试（#367 + 群聊 @所有人 与无定向开放消息）：
  * - 验证 Bot 私聊消息固定生成 addressed='direct'；
  * - 验证群聊显式 @Bot、前缀重叠 Bot 名（如「助手」与「助手二」）、特殊字符与大小写隔离；
- * - 验证群聊普通发言、仅 @ 人类成员、@所有人、回复人类消息及 user_dm 不误点名任何 Bot；
+ * - 验证群聊 @所有人 / @all 触发全员 Bot（addressed='all'，同条中单独 @的 Bot 保持 'mention'）；
+ * - 验证群聊无 @ 指定成员且无回复关系的开放消息触发全员 Bot（addressed='open'）；
+ * - 验证仅 @ 人类成员、回复人类消息（无 @）及 user_dm 不误点名任何 Bot；
  * - 验证 ChatSessionService.sendChatMessage 对 thread / quote 模式下回复 Bot 消息写入 replyTargetBotId 并仅点名目标 Bot。
  * @author ding.shichen
  */
@@ -183,7 +185,7 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
     const { db, alice, botShort, botLong, botSpecial, botAlpha, groupSessionRow } =
       await setupChatSourceFixture();
 
-    const cases: Array<{ content: string; expectedMentionedBotIds: string[] }> = [
+    const cases: Array<{ content: string; expectedMentionedBotIds: string[]; expectOpenAll?: boolean }> = [
       // 「助手二」不得误匹配「助手」
       { content: "@助手二 请核对发布清单", expectedMentionedBotIds: [botLong.id] },
       { content: "请看下 @助手二", expectedMentionedBotIds: [botLong.id] },
@@ -202,11 +204,11 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
       { content: "@助手请看下", expectedMentionedBotIds: [botShort.id] },
       // 同时显式点名两者
       { content: "@助手二 和 @助手 一起看一下", expectedMentionedBotIds: [botShort.id, botLong.id] },
-      // 正则特殊字符与大小写边界
+      // 正则特殊字符与大小写边界（未命中任何群成员且无回复时回落为 group open，而非误匹配成 mention）
       { content: "@C++(v2) 看看构建输出", expectedMentionedBotIds: [botSpecial.id] },
-      { content: "@C++(v2)x 看看构建输出", expectedMentionedBotIds: [] },
+      { content: "@C++(v2)x 看看构建输出", expectedMentionedBotIds: [], expectOpenAll: true },
       { content: "@alpha_bot status", expectedMentionedBotIds: [botAlpha.id] },
-      { content: "@助手XYZ 请忽略", expectedMentionedBotIds: [] }
+      { content: "@助手XYZ 请忽略", expectedMentionedBotIds: [], expectOpenAll: true }
     ];
 
     for (const [idx, testCase] of cases.entries()) {
@@ -230,8 +232,12 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
 
       for (const item of triggers) {
         if (!testCase.expectedMentionedBotIds.includes(item.botId)) {
-          expect(item.trigger.addressed, `${testCase.content} -> ${item.botId}`).toBeUndefined();
-          expect("addressed" in item.trigger, `${testCase.content} -> ${item.botId}`).toBe(false);
+          if (testCase.expectOpenAll) {
+            expect(item.trigger.addressed, `${testCase.content} -> ${item.botId}`).toBe("open");
+          } else {
+            expect(item.trigger.addressed, `${testCase.content} -> ${item.botId}`).toBeUndefined();
+            expect("addressed" in item.trigger, `${testCase.content} -> ${item.botId}`).toBe(false);
+          }
         }
       }
     }
@@ -299,20 +305,20 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
     expect(findBotTrigger(mixedTriggers, botAlpha.id).addressed).toBeUndefined();
   }, 15_000);
 
-  it("keeps all bots unaddressed on plain group chatter, human @mentions, @所有人, and returns empty for user_dm", async () => {
-    const { db, alice, groupSessionRow, userDmSessionRow } = await setupChatSourceFixture();
+  it("routes @所有人 / @all as 'all', unaddressed open group messages as 'open', keeps human @mentions silent, and returns empty for user_dm", async () => {
+    const { db, alice, botShort, botLong, botSpecial, botAlpha, groupSessionRow, userDmSessionRow } =
+      await setupChatSourceFixture();
 
+    // 1. 仅 @ 人类成员（张三 / 李四）-> 任何 Bot 均不触达
     for (const [idx, content] of [
-      "今天下午三点同步排期，暂不点名助手和助手二",
       "@李四 下午两点会议室见",
-      "@张三 请同步最新进展",
-      "@所有人 同步一下本周日程"
+      "@张三 请同步最新进展"
     ].entries()) {
       const triggers = await buildChatTriggersForMessage({
         db,
         session: groupSessionRow,
-        messageId: `msg_plain_${idx}`,
-        threadRootId: `msg_plain_${idx}`,
+        messageId: `msg_human_mention_${idx}`,
+        threadRootId: `msg_human_mention_${idx}`,
         sender: { userId: alice.userId, displayName: alice.displayName },
         content,
         attachments: [],
@@ -324,6 +330,85 @@ describe("buildChatTriggersForMessage addressing rules (#367)", () => {
         expect(item.trigger.addressed, content).toBeUndefined();
         expect("addressed" in item.trigger, content).toBe(false);
       }
+    }
+
+    // 2. @所有人 / @所有人请看 / @all -> 全部活跃 Bot 标记 addressed='all'
+    for (const [idx, content] of [
+      "@所有人 同步一下本周日程",
+      "@所有人请同步一下本周日程",
+      "@all 请核对发布清单",
+      "@所有人 @李四 一起确认一下"
+    ].entries()) {
+      const triggers = await buildChatTriggersForMessage({
+        db,
+        session: groupSessionRow,
+        messageId: `msg_all_${idx}`,
+        threadRootId: `msg_all_${idx}`,
+        sender: { userId: alice.userId, displayName: alice.displayName },
+        content,
+        attachments: [],
+        timestamp: "2026-12-05T10:15:10.000Z"
+      });
+
+      expect(triggers).toHaveLength(4);
+      for (const item of triggers) {
+        expect(item.trigger.addressed, content).toBe("all");
+      }
+    }
+
+    // 3. @所有人 同时点名某 Bot -> 被单独 @ 的 Bot 保持 'mention'，其余 Bot 为 'all'
+    const allPlusSpecific = await buildChatTriggersForMessage({
+      db,
+      session: groupSessionRow,
+      messageId: "msg_all_plus_bot",
+      threadRootId: "msg_all_plus_bot",
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "@所有人 尤其是 @助手 请优先核对",
+      attachments: [],
+      timestamp: "2026-12-05T10:15:15.000Z"
+    });
+    expect(findBotTrigger(allPlusSpecific, botShort.id).addressed).toBe("mention");
+    for (const otherId of [botLong.id, botSpecial.id, botAlpha.id]) {
+      expect(findBotTrigger(allPlusSpecific, otherId).addressed).toBe("all");
+    }
+
+    // 4. 无 @ 任何指定成员且无回复关系的开放消息（含邮箱与 npm scope）-> 全部活跃 Bot 标记 addressed='open'
+    for (const [idx, content] of [
+      "谁能帮忙排查一下今天的登录报错？",
+      "今天下午三点同步排期，暂不点名助手和助手二",
+      "请把日志发到 ops@company.com 并查一下 @tracking-harness/protocol"
+    ].entries()) {
+      const triggers = await buildChatTriggersForMessage({
+        db,
+        session: groupSessionRow,
+        messageId: `msg_open_${idx}`,
+        threadRootId: `msg_open_${idx}`,
+        sender: { userId: alice.userId, displayName: alice.displayName },
+        content,
+        attachments: [],
+        timestamp: "2026-12-05T10:15:20.000Z"
+      });
+
+      expect(triggers).toHaveLength(4);
+      for (const item of triggers) {
+        expect(item.trigger.addressed, content).toBe("open");
+      }
+    }
+
+    // 5. 回复人类消息且正文显式 @所有人 -> 全部活跃 Bot 仍标记 addressed='all'
+    const replyHumanMentionAll = await buildChatTriggersForMessage({
+      db,
+      session: groupSessionRow,
+      messageId: "msg_reply_human_all",
+      threadRootId: "msg_human_root",
+      replyToMessageId: "msg_human_root",
+      sender: { userId: alice.userId, displayName: alice.displayName },
+      content: "@所有人 大家看下这条通知",
+      attachments: [],
+      timestamp: "2026-12-05T10:15:30.000Z"
+    });
+    for (const item of replyHumanMentionAll) {
+      expect(item.trigger.addressed).toBe("all");
     }
 
     const userDmTriggers = await buildChatTriggersForMessage({
@@ -441,7 +526,8 @@ describe("ChatSessionService.sendChatMessage -> chat-source trigger routing (#36
     expect(findBotTrigger(botReplyQuoteEntry.triggers, botShort.id).addressed).toBe("mention");
     expect(findBotTrigger(botReplyQuoteEntry.triggers, botLong.id).addressed).toBeUndefined();
 
-    // 3. 群聊普通消息（无 @ 无回复）与回复人类成员消息 -> replyTargetBotId 均为 undefined，任何 Bot 均不点名
+    // 3. 群聊无定向开放消息（无 @ 无回复）-> 全部活跃 Bot 标记 addressed='open'；
+    //    回复人类成员消息且无 @ -> replyTargetBotId 为 undefined，任何 Bot 均不触达
     const humanSeed = await chatSessions.sendChatMessage(orgId, alice, {
       sessionId: groupSessionRow.id,
       content: "今天大家先同步一下各自进度，助手和助手二先不用插话"
@@ -449,7 +535,7 @@ describe("ChatSessionService.sendChatMessage -> chat-source trigger routing (#36
     const plainEntry = captured[captured.length - 1]!;
     expect(plainEntry.replyTargetBotId).toBeUndefined();
     for (const item of plainEntry.triggers) {
-      expect(item.trigger.addressed).toBeUndefined();
+      expect(item.trigger.addressed).toBe("open");
     }
 
     await chatSessions.sendChatMessage(orgId, bob, {
@@ -462,6 +548,16 @@ describe("ChatSessionService.sendChatMessage -> chat-source trigger routing (#36
     expect(humanReplyEntry.replyTargetBotId).toBeUndefined();
     for (const item of humanReplyEntry.triggers) {
       expect(item.trigger.addressed).toBeUndefined();
+    }
+
+    // 3.5 群聊 @所有人 -> 全部活跃 Bot 标记 addressed='all'
+    await chatSessions.sendChatMessage(orgId, alice, {
+      sessionId: groupSessionRow.id,
+      content: "@所有人 汇报一下当前进展"
+    });
+    const mentionAllEntry = captured[captured.length - 1]!;
+    for (const item of mentionAllEntry.triggers) {
+      expect(item.trigger.addressed).toBe("all");
     }
 
     // 4. 群聊显式 @助手二 与 @助手 -> 精准隔离点名
