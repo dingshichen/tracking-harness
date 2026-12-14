@@ -617,6 +617,7 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
       failedEffects: 0,
       pendingEffects: 0
     })),
+    listBotOptions: vi.fn(async () => []),
     listBots: vi.fn(async () => ({ items: [] as AdminBotSummary[], total: 0 })),
     getBotProfile: vi.fn(async (botId: string): Promise<AdminBotProfile> => ({
       id: botId,

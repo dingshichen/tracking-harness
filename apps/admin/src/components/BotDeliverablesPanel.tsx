@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Check,
   Code2,
@@ -21,8 +21,16 @@ import type {
 } from "@tracking-harness/protocol";
 import { Button, Input, Switch } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { AdminModal, PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
+import {
+  AdminModal,
+  PanelCard,
+  StatusBadge,
+  TablePagination,
+  formatDateTime
+} from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
+
+const DELIVERABLES_PAGE_SIZE = 20;
 
 type DeliverableCategoryFilter = "all" | "docs" | "code_web" | "files";
 
@@ -187,6 +195,7 @@ export const BotDeliverablesPanel: React.FC<{
   const [category, setCategory] = useState<DeliverableCategoryFilter>("all");
   const [includeIntermediate, setIncludeIntermediate] = useState(false);
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
   const [previewState, setPreviewState] = useState<ActivePreviewState | null>(null);
   const [renderMode, setRenderMode] = useState<"render" | "source">("render");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -212,6 +221,21 @@ export const BotDeliverablesPanel: React.FC<{
       return true;
     });
   }, [deliverables, includeIntermediate, category, search]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [category, includeIntermediate, search]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / DELIVERABLES_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedDeliverables = useMemo(
+    () =>
+      filtered.slice(
+        (safePage - 1) * DELIVERABLES_PAGE_SIZE,
+        safePage * DELIVERABLES_PAGE_SIZE
+      ),
+    [filtered, safePage]
+  );
 
   const openDeliverablePreview = async (item: AdminBotDeliverableItem) => {
     setRenderMode("render");
@@ -418,7 +442,7 @@ export const BotDeliverablesPanel: React.FC<{
           <div data-testid="bot-deliverables-empty" className="py-3" />
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {filtered.map((item) => {
+            {pagedDeliverables.map((item) => {
               const sizeLabel = formatFileSize(item.sizeBytes);
               const canAccessContent = item.kind === "artifact" ? typeof item.content === "string" : sandboxOnline;
               const isDownloading = downloadingId === item.id;
@@ -514,6 +538,15 @@ export const BotDeliverablesPanel: React.FC<{
             })}
           </div>
         )}
+
+        <TablePagination
+          testId="bot-deliverables-pagination"
+          page={safePage}
+          pageSize={DELIVERABLES_PAGE_SIZE}
+          total={filtered.length}
+          itemCount={pagedDeliverables.length}
+          onPageChange={setPage}
+        />
       </PanelCard>
 
       {/* 产物安全预览弹窗 */}

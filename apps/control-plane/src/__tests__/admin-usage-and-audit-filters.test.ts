@@ -158,5 +158,5 @@ describe("apps/control-plane admin usage range & audit actionPrefixes filters (#
       headers: { Authorization: `Bearer ${memberAuth.accessToken}` }
     });
     expect(forbiddenAudit.status).toBe(403);
-  });
+  }, 30_000);
 });

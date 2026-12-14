@@ -40,7 +40,11 @@ export function resolveBotWorkMood(input: {
   if (
     input.healthIssue === "error" ||
     input.healthIssue === "offline" ||
-    (rt && (rt.errorTicketCount > 0 || rt.failedEffectCount > 0 || rt.sandboxStatus === "error"))
+    (rt &&
+      (rt.errorTicketCount > 0 ||
+        rt.failedEffectCount > 0 ||
+        rt.droppedOutboxCount > 0 ||
+        rt.sandboxStatus === "error"))
   ) {
     return "error";
   }

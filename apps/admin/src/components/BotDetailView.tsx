@@ -59,6 +59,7 @@ import {
   AdminModal,
   PanelCard,
   StatusBadge,
+  TablePagination,
   formatDateTime,
   formatTokens,
   useBusyGuard
@@ -72,6 +73,7 @@ import { BotDeliverablesPanel } from "./BotDeliverablesPanel.js";
 import { BotEmployeeDesk, resolveBotMoodMeta } from "./BotEmployeeDesk.js";
 
 const AUTO_REFRESH_INTERVAL_MS = 10_000;
+const EFFECTS_PAGE_SIZE = 20;
 
 const PRESET_ICON_MAP = {
   spark: Sparkles,
@@ -532,6 +534,7 @@ export const BotDetailView: React.FC<{
   const [pendingDeliverablePreviewId, setPendingDeliverablePreviewId] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [traceOnlyErrors, setTraceOnlyErrors] = useState(false);
+  const [effectsPage, setEffectsPage] = useState(1);
 
   const [selectedTicketDetail, setSelectedTicketDetail] = useState<AdminBotTicketDetail | null>(null);
   const [ticketDetailLoading, setTicketDetailLoading] = useState(false);
@@ -544,14 +547,16 @@ export const BotDetailView: React.FC<{
   const busy = useBusyGuard();
   const toast = useAdminToast();
 
-  const loadDetail = async (silent = false) => {
+  const loadDetail = async (silent = false, isRefresh = false) => {
     const seq = ++reqSeqRef.current;
     if (!silent) {
       setLoading(true);
       setError(null);
     }
     try {
-      const res = await client.getBotRuntimeDetail(botId);
+      const res = isRefresh
+        ? await client.getBotRuntimeDetail(botId, { refresh: true })
+        : await client.getBotRuntimeDetail(botId);
       if (seq !== reqSeqRef.current) return;
       setDetail(res);
       setError(null);
@@ -589,8 +594,9 @@ export const BotDetailView: React.FC<{
     setPendingConfirm(null);
     setPendingDeliverablePreviewId(null);
     setActivityFilter("all");
+    setEffectsPage(1);
     setActiveTab(initialTab);
-    void loadDetail(false);
+    void loadDetail(false, false);
     if (typeof client.listModels === "function") {
       void client
         .listModels()
@@ -608,7 +614,7 @@ export const BotDetailView: React.FC<{
     if (!autoRefresh) return;
     const timer = window.setInterval(() => {
       if (pendingConfirm || busy.isBusy(botId)) return;
-      void loadDetail(true);
+      void loadDetail(true, true);
     }, AUTO_REFRESH_INTERVAL_MS);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -632,7 +638,7 @@ export const BotDetailView: React.FC<{
       try {
         await client.stopBotTicket(botId, ticket.ticketId);
         toast.success(`已停止任务「${ticket.title}」`);
-        await loadDetail(true);
+        await loadDetail(true, true);
         if (selectedTicketDetail?.ticketId === ticket.ticketId) {
           await openTicketDetail(ticket.ticketId);
         }
@@ -649,7 +655,7 @@ export const BotDetailView: React.FC<{
       try {
         await client.retryBotTicket(botId, ticket.ticketId);
         toast.success(`已重新调度任务「${ticket.title}」`);
-        await loadDetail(true);
+        await loadDetail(true, true);
         if (selectedTicketDetail?.ticketId === ticket.ticketId) {
           await openTicketDetail(ticket.ticketId);
         }
@@ -666,7 +672,7 @@ export const BotDetailView: React.FC<{
       try {
         await client.retryBotEffect(botId, eff.kind, eff.key);
         toast.success(`已重置并重试队列项（${formatBotEffectKindLabel(eff.kind)}）`);
-        await loadDetail(true);
+        await loadDetail(true, true);
         if (selectedTicketDetail) {
           await openTicketDetail(selectedTicketDetail.ticketId);
         }
@@ -683,7 +689,7 @@ export const BotDetailView: React.FC<{
       try {
         await client.discardBotEffect(botId, eff.kind, eff.key);
         toast.success(`已丢弃队列项（${formatBotEffectKindLabel(eff.kind)}）`);
-        await loadDetail(true);
+        await loadDetail(true, true);
         if (selectedTicketDetail) {
           await openTicketDetail(selectedTicketDetail.ticketId);
         }
@@ -700,7 +706,7 @@ export const BotDetailView: React.FC<{
       try {
         await client.stopBotSandbox(botId);
         toast.success("已停止 Bot 沙箱实例");
-        await loadDetail(true);
+        await loadDetail(true, true);
         onBotMutated();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -714,7 +720,7 @@ export const BotDetailView: React.FC<{
       try {
         await client.restartBotSandbox(botId);
         toast.success("已重启 Bot 沙箱实例");
-        await loadDetail(true);
+        await loadDetail(true, true);
         onBotMutated();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -728,7 +734,7 @@ export const BotDetailView: React.FC<{
       try {
         const res = await client.stopBotRouter(botId);
         toast.success(res.stopped ? "已中止正在运行的 Router 会话" : "当前无运行中的 Router 会话");
-        await loadDetail(true);
+        await loadDetail(true, true);
         onBotMutated();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -743,7 +749,7 @@ export const BotDetailView: React.FC<{
         await client.disableBot(botId);
         setPendingConfirm(null);
         toast.success(`已停用 Bot「${detail.profile.name}」`);
-        await loadDetail(true);
+        await loadDetail(true, true);
         onBotMutated();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -757,7 +763,7 @@ export const BotDetailView: React.FC<{
       try {
         await client.enableBot(botId);
         toast.success(`已重新启用 Bot「${detail.profile.name}」`);
-        await loadDetail(true);
+        await loadDetail(true, true);
         onBotMutated();
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
@@ -787,16 +793,29 @@ export const BotDetailView: React.FC<{
     (detail?.tickets ?? []).filter((t) => isCompletedState(t.state)).length;
   const activeTaskCount =
     (detail?.runtime.workingTicketCount ?? 0) + (detail?.runtime.queuedTicketCount ?? 0);
+  const droppedOutboxCount = detail?.runtime.droppedOutboxCount ?? 0;
   const alertCount =
-    (detail?.runtime.errorTicketCount ?? 0) + (detail?.runtime.failedEffectCount ?? 0);
+    (detail?.runtime.errorTicketCount ?? 0) +
+    (detail?.runtime.failedEffectCount ?? 0) +
+    droppedOutboxCount;
+  const hasHeaderAttention =
+    detail?.profile.status === "active" && detail.runtime.attentionTicketCount > 0;
 
   const filteredTraces = (detail?.sandboxDiagnostics.recentEvents ?? []).filter((ev) =>
     traceOnlyErrors ? ev.level === "error" || ev.level === "warn" : true
   );
 
+  const effectsList = detail?.effects ?? [];
+  const effectsTotalPages = Math.max(1, Math.ceil(effectsList.length / EFFECTS_PAGE_SIZE));
+  const safeEffectsPage = Math.min(effectsPage, effectsTotalPages);
+  const pagedEffects = effectsList.slice(
+    (safeEffectsPage - 1) * EFFECTS_PAGE_SIZE,
+    safeEffectsPage * EFFECTS_PAGE_SIZE
+  );
+
   const tabs: Array<{ id: BotDetailTabId; label: string; count?: number }> = [
     { id: "activity", label: "工作动态与完成事项", count: detail?.tickets.length },
-    { id: "deliverables", label: "产物库", count: finalDeliverableCount || deliverables.length },
+    { id: "deliverables", label: "产物库", count: finalDeliverableCount },
     { id: "profile", label: "档案与配置" },
     {
       id: "ops",
@@ -841,15 +860,16 @@ export const BotDetailView: React.FC<{
           {detail?.profile.status === "disabled" && (
             <StatusBadge tone="neutral" label={formatAdminBotStatusLabel("disabled")} />
           )}
-          {detail?.profile.status === "active" && detail.runtime.isWorking && (
-            <StatusBadge tone="accent" label="工作中" />
-          )}
           {detail?.profile.status === "active" && detail.profile.healthIssue && (
             <StatusBadge
               tone="danger"
               label={formatAdminBotHealthIssueLabel(detail.profile.healthIssue)}
             />
           )}
+          {hasHeaderAttention && <StatusBadge tone="warn" label="举手待确认" />}
+          {detail?.profile.status === "active" &&
+            !hasHeaderAttention &&
+            detail.runtime.isWorking && <StatusBadge tone="accent" label="工作中" />}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -865,7 +885,7 @@ export const BotDetailView: React.FC<{
             variant="secondary"
             size="md"
             disabled={loading}
-            onClick={() => void loadDetail(false)}
+            onClick={() => void loadDetail(false, true)}
             className="px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -1019,6 +1039,7 @@ export const BotDetailView: React.FC<{
                     {alertCount > 0 && (
                       <div className="mt-0.5 text-[10px] text-fg-muted">
                         异常任务 {detail.runtime.errorTicketCount} · 队列 {detail.runtime.failedEffectCount}
+                        {droppedOutboxCount > 0 ? ` · 投递丢弃 ${droppedOutboxCount}` : ""}
                       </div>
                     )}
                   </button>
@@ -1397,7 +1418,7 @@ export const BotDetailView: React.FC<{
                           </tr>
                         </thead>
                         <tbody>
-                          {detail.effects.map((eff) => {
+                          {pagedEffects.map((eff) => {
                             const effBusy = busy.isBusy(`effect:${eff.kind}:${eff.key}`);
                             return (
                               <tr
@@ -1466,6 +1487,14 @@ export const BotDetailView: React.FC<{
                           })}
                         </tbody>
                       </table>
+                      <TablePagination
+                        testId="bot-effects-pagination"
+                        page={safeEffectsPage}
+                        pageSize={EFFECTS_PAGE_SIZE}
+                        total={effectsList.length}
+                        itemCount={pagedEffects.length}
+                        onPageChange={setEffectsPage}
+                      />
                     </div>
                   )}
                 </PanelCard>
@@ -1826,6 +1855,14 @@ export const BotDetailView: React.FC<{
                           ))}
                         </tbody>
                       </table>
+                      <TablePagination
+                        testId="bot-effects-pagination"
+                        page={safeEffectsPage}
+                        pageSize={EFFECTS_PAGE_SIZE}
+                        total={effectsList.length}
+                        itemCount={pagedEffects.length}
+                        onPageChange={setEffectsPage}
+                      />
                     </div>
                   )}
                 </PanelCard>

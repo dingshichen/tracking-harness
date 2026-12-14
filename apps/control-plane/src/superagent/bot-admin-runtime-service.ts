@@ -11,6 +11,7 @@ import {
   type AdminBotEffectItem,
   type AdminBotEffectKind,
   type AdminBotHealthIssue,
+  type AdminBotOption,
   type AdminBotOutboxItem,
   type AdminBotRoutineItem,
   type AdminBotRuntimeDetail,
@@ -175,6 +176,9 @@ interface DeliverableEventQueryRow extends Record<string, unknown> {
 }
 
 export class BotAdminRuntimeService {
+  private readonly runtimeInspectAuditSeenAt = new Map<string, number>();
+  private static readonly RUNTIME_INSPECT_AUDIT_DEDUP_MS = 5 * 60 * 1000;
+
   constructor(
     private readonly db: ControlPlaneDatabase,
     private readonly sandboxManager: ISandboxLifecycleManager,
@@ -364,8 +368,7 @@ export class BotAdminRuntimeService {
                  AND p.participant_id = ANY($2::text[])
              )
            )
-         ORDER BY e.timestamp DESC, e.seq DESC
-         LIMIT 2000`,
+         ORDER BY e.timestamp DESC, e.seq DESC`,
         [orgId, botIds]
       )
       .catch(() => ({ rows: [] as DeliverableEventQueryRow[] }));
@@ -575,7 +578,7 @@ export class BotAdminRuntimeService {
       }
 
       merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      result.set(botId, merged.slice(0, 200));
+      result.set(botId, merged);
     }
 
     return result;
@@ -613,7 +616,7 @@ export class BotAdminRuntimeService {
         .query<{ bot_id: string; dropped_reason: string | null; created_at: unknown }>(
           `SELECT bot_id, dropped_reason, created_at
            FROM sa_outbox
-           WHERE bot_id = ANY($1::text[]) AND status = 'dropped' AND dropped_reason IS NOT NULL AND dropped_reason <> 'withdrawn'
+           WHERE bot_id = ANY($1::text[]) AND status = 'dropped' AND COALESCE(dropped_reason, '') <> 'withdrawn'
            ORDER BY created_at DESC`,
           [botIds]
         )
@@ -653,9 +656,9 @@ export class BotAdminRuntimeService {
       Array<{ reason: string; at: string }>
     >();
     for (const row of outboxRes.rows) {
-      if (!row.dropped_reason) continue;
+      const reason = row.dropped_reason?.trim() || "投递失败";
       const list = droppedOutboxByBot.get(row.bot_id) ?? [];
-      list.push({ reason: row.dropped_reason, at: toIso(row.created_at) });
+      list.push({ reason, at: toIso(row.created_at) });
       droppedOutboxByBot.set(row.bot_id, list);
     }
 
@@ -769,7 +772,7 @@ export class BotAdminRuntimeService {
       if (!disabled) {
         if (sandboxStatus === "error") {
           healthIssue = "offline";
-        } else if (failedEffects.length > 0 || errorTicketCount > 0) {
+        } else if (failedEffects.length > 0 || errorTicketCount > 0 || droppedOutbox.length > 0) {
           healthIssue = "error";
         }
       }
@@ -861,6 +864,22 @@ export class BotAdminRuntimeService {
   }
 
   /**
+   * 组织内全部 Bot 轻量筛选项列表（供任务视角按 Bot 筛选使用，不受名单分页与名单筛选影响）。
+   * @author ding.shichen
+   */
+  async listOrgBotOptions(orgId: string): Promise<AdminBotOption[]> {
+    const bots = await this.loadOrgBotRows(orgId);
+    return bots.map((row) => ({
+      id: row.id,
+      name: row.name,
+      ownerUserId: row.owner_user_id,
+      ownerDisplayName: row.owner_display_name || row.owner_email || row.owner_user_id,
+      ownerEmail: row.owner_email,
+      status: isBotDisabled(row) ? "disabled" : "active"
+    }));
+  }
+
+  /**
    * 组织内 Bot 分页名单（附实时运行态摘要，支持按名称/所属人/治理状态/运行态筛选）。
    * @author ding.shichen
    */
@@ -891,7 +910,14 @@ export class BotAdminRuntimeService {
       const rt = runtimeByBot.get(row.id);
       const health = healthByBot.get(row.id);
       if (runtimeFilter === "working" && !rt?.isWorking) return false;
-      if (runtimeFilter === "error" && !health && !(rt && (rt.errorTicketCount > 0 || rt.failedEffectCount > 0))) {
+      if (
+        runtimeFilter === "error" &&
+        !health &&
+        !(
+          rt &&
+          (rt.errorTicketCount > 0 || rt.failedEffectCount > 0 || rt.droppedOutboxCount > 0)
+        )
+      ) {
         return false;
       }
       return true;
@@ -999,7 +1025,8 @@ export class BotAdminRuntimeService {
   async getBotRuntimeDetail(
     orgId: string,
     botId: string,
-    actor: AdminActor
+    actor: AdminActor,
+    _options?: { isRefresh?: boolean }
   ): Promise<AdminBotRuntimeDetail> {
     const bot = await this.loadEnrichedBotRow(orgId, botId);
     const { runtimeByBot, healthByBot, allTicketsByBot, deliverablesByBot } =
@@ -1028,7 +1055,9 @@ export class BotAdminRuntimeService {
         .catch(() => ({ rows: [] as BotRuntimeConfigRow[] })),
       this.db
         .query<EffectRow>(
-          `SELECT * FROM sa_effects WHERE bot_id = $1 ORDER BY seq DESC LIMIT 100`,
+          `SELECT * FROM sa_effects
+           WHERE bot_id = $1
+           ORDER BY (CASE WHEN last_error IS NOT NULL THEN 0 ELSE 1 END) ASC, seq DESC`,
           [bot.id]
         )
         .catch(() => ({ rows: [] as EffectRow[] })),
@@ -1078,8 +1107,7 @@ export class BotAdminRuntimeService {
         const bOpen = !b.ended ? 0 : 1;
         if (aOpen !== bOpen) return aOpen - bOpen;
         return b.updatedAt.localeCompare(a.updatedAt);
-      })
-      .slice(0, 100);
+      });
 
     const cfgRow = runtimeCfgRes.rows[0];
     const routines: AdminBotRoutineItem[] = routinesRes.rows.map((r) => ({
@@ -1111,17 +1139,38 @@ export class BotAdminRuntimeService {
         (runtime.isWorking || liveRouterRunning || liveWorkerRunning)
     };
 
-    await this.audit.record({
-      orgId,
-      actorUserId: actor.userId,
-      actorEmail: actor.email,
-      action: "bot.runtime.inspect",
-      targetType: "bot",
-      targetId: bot.id,
-      sourceIp: actor.sourceIp,
-      result: "success",
-      detail: { name: bot.name, ownerUserId: bot.owner_user_id }
-    });
+    const inspectKey = `${orgId}:${actor.userId}:${bot.id}`;
+    const nowMs = Date.now();
+    const lastSeenMs = this.runtimeInspectAuditSeenAt.get(inspectKey);
+    const hasActiveInspectWindow =
+      lastSeenMs !== undefined &&
+      nowMs - lastSeenMs < BotAdminRuntimeService.RUNTIME_INSPECT_AUDIT_DEDUP_MS;
+
+    if (this.runtimeInspectAuditSeenAt.size > 1000) {
+      for (const [k, ts] of this.runtimeInspectAuditSeenAt.entries()) {
+        if (nowMs - ts >= BotAdminRuntimeService.RUNTIME_INSPECT_AUDIT_DEDUP_MS) {
+          this.runtimeInspectAuditSeenAt.delete(k);
+        }
+      }
+    }
+
+    if (hasActiveInspectWindow) {
+      // 同一管理员持续查看同一 Bot 详情（含自动/手动刷新）时续期去重窗口，避免按 10 秒节奏刷屏审计日志
+      this.runtimeInspectAuditSeenAt.set(inspectKey, nowMs);
+    } else {
+      this.runtimeInspectAuditSeenAt.set(inspectKey, nowMs);
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "bot.runtime.inspect",
+        targetType: "bot",
+        targetId: bot.id,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: { name: bot.name, ownerUserId: bot.owner_user_id }
+      });
+    }
 
     return {
       profile: {
@@ -1193,7 +1242,9 @@ export class BotAdminRuntimeService {
         .catch(() => ({ rows: [] as Array<{ thread_key: string; context: boolean; bound: boolean }> })),
       this.db
         .query<EffectRow>(
-          `SELECT * FROM sa_effects WHERE bot_id = $1 ORDER BY seq DESC LIMIT 200`,
+          `SELECT * FROM sa_effects
+           WHERE bot_id = $1
+           ORDER BY (CASE WHEN last_error IS NOT NULL THEN 0 ELSE 1 END) ASC, seq DESC`,
           [bot.id]
         )
         .catch(() => ({ rows: [] as EffectRow[] })),
