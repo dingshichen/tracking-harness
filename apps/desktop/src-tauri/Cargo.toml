@@ -1,6 +1,6 @@
 [package]
 name = "tracking-harness-desktop"
-version = "0.1.10"
+version = "0.1.11"
 description = "Tracking Harness Desktop Shell (Tauri v2 for Windows & macOS)"
 authors = ["Tracking Harness"]
 edition = "2021"
