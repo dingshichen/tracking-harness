@@ -414,23 +414,8 @@ export const BotDeliverablesPanel: React.FC<{
           </div>
         </div>
 
-        {!sandboxOnline && deliverables.some((d) => d.kind === "file") && (
-          <div className="mb-3 rounded-xl border border-subtle bg-sidebar px-3 py-2 text-[11px] text-fg-secondary">
-            当前沙箱未运行：结构化产物可直接在线预览与导出；沙箱磁盘文件保留元信息，不主动唤醒休眠沙箱。
-          </div>
-        )}
-
         {filtered.length === 0 ? (
-          <div
-            data-testid="bot-deliverables-empty"
-            className="rounded-xl border border-dashed border-subtle bg-sidebar/50 py-8 text-center text-xs text-fg-muted"
-          >
-            {deliverables.length === 0
-              ? "这位员工目前还没有沉淀产物"
-              : finalCount === 0 && !includeIntermediate && intermediateCount > 0
-                ? "暂无最终交付物，可开启右上角「包含过程文件」查看中间产物"
-                : "暂无匹配的产物"}
-          </div>
+          <div data-testid="bot-deliverables-empty" className="py-3" />
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {filtered.map((item) => {
@@ -496,14 +481,10 @@ export const BotDeliverablesPanel: React.FC<{
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-subtle pt-2.5">
-                    {!canAccessContent ? (
+                    {!canAccessContent && (
                       <span className="text-[11px] text-fg-muted">沙箱未运行，暂不可读</span>
-                    ) : (
-                      <span className="text-[11px] text-fg-muted">
-                        {item.kind === "artifact" ? "云端已存档，随时可读" : "沙箱在线可读"}
-                      </span>
                     )}
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="ml-auto flex shrink-0 items-center gap-1.5">
                       <Button
                         variant="secondary"
                         size="xs"
@@ -669,7 +650,7 @@ export const BotDeliverablesPanel: React.FC<{
               <div className="space-y-1.5">
                 {previewState.filePreview.truncated && (
                   <div className="text-[11px] text-fg-muted">
-                    内容较长，已截断展示前部片段；如需完整文件请点击上方「下载」。
+                    内容较长，仅展示前部片段
                   </div>
                 )}
                 <pre
@@ -681,7 +662,7 @@ export const BotDeliverablesPanel: React.FC<{
               </div>
             ) : (
               <div className="rounded-xl border border-subtle bg-sidebar px-4 py-6 text-center text-fg-muted">
-                {previewState.filePreview?.reason || "该二进制文件暂不支持在线预览，请点击右上角「下载」查看。"}
+                {previewState.filePreview?.reason || "暂不支持在线预览"}
               </div>
             )}
           </div>

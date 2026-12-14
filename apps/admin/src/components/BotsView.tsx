@@ -37,6 +37,7 @@ import {
 import {
   PanelCard,
   StatusBadge,
+  TableEmptyState,
   TablePagination,
   formatDateTime,
   formatPaginatedTitle,
@@ -120,6 +121,7 @@ export const BotsView: React.FC<{
   const [ticketBotFilter, setTicketBotFilter] = useState("");
   const [ticketStateGroup, setTicketStateGroup] = useState<TicketStateGroup>(initialTicketStateGroup);
   const [ticketsLoading, setTicketsLoading] = useState(false);
+  const [hasLoadedTickets, setHasLoadedTickets] = useState(false);
   const [ticketsError, setTicketsError] = useState<string | null>(null);
   const [selectedTicketDetail, setSelectedTicketDetail] = useState<AdminBotTicketDetail | null>(null);
   const [ticketDetailLoading, setTicketDetailLoading] = useState(false);
@@ -215,7 +217,10 @@ export const BotsView: React.FC<{
     nextGroup = ticketStateGroup,
     silent = false
   ) => {
-    if (typeof client.listBotTickets !== "function") return;
+    if (typeof client.listBotTickets !== "function") {
+      setHasLoadedTickets(true);
+      return;
+    }
     const seq = ++ticketReqSeqRef.current;
     if (!silent) {
       setTicketsLoading(true);
@@ -240,8 +245,11 @@ export const BotsView: React.FC<{
         setTicketsError(err instanceof Error ? err.message : String(err));
       }
     } finally {
-      if (seq === ticketReqSeqRef.current && !silent) {
-        setTicketsLoading(false);
+      if (seq === ticketReqSeqRef.current) {
+        setHasLoadedTickets(true);
+        if (!silent) {
+          setTicketsLoading(false);
+        }
       }
     }
   };
@@ -639,7 +647,7 @@ export const BotsView: React.FC<{
             key: "attention-tickets",
             label: "待你回答 / 待验收",
             value: overview.attentionTickets,
-            hint: overview.attentionTickets > 0 ? "点击查看待处理任务" : "暂无待处理任务",
+            hint: undefined,
             valueClass: overview.attentionTickets > 0 ? "text-status-warn-fg" : "text-fg",
             active: isAttentionTicketsActive,
             onClick: () => {
@@ -662,7 +670,7 @@ export const BotsView: React.FC<{
             hint:
               totalAlertCount > 0
                 ? `异常任务 ${overview.errorTickets} · 失败队列 ${overview.failedEffects}`
-                : "运行正常",
+                : undefined,
             valueClass: totalAlertCount > 0 ? "text-danger" : "text-status-success-fg",
             active: isAlertActive,
             onClick: () => {
@@ -707,25 +715,29 @@ export const BotsView: React.FC<{
                     : "border-subtle bg-elevated hover:border-accent/50 hover:bg-hover/40"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
-                  <span className="truncate">{card.label}</span>
-                  <ArrowUpRight
-                    aria-hidden="true"
-                    className={`h-3.5 w-3.5 shrink-0 transition ${
-                      card.active
-                        ? "text-accent"
-                        : "text-fg-muted group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
-                    }`}
-                  />
+                <div>
+                  <div className="flex items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
+                    <span className="truncate">{card.label}</span>
+                    <ArrowUpRight
+                      aria-hidden="true"
+                      className={`h-3.5 w-3.5 shrink-0 transition ${
+                        card.active
+                          ? "text-accent"
+                          : "text-fg-muted group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
+                      }`}
+                    />
+                  </div>
+                  <div
+                    className={`font-code mt-1.5 text-2xl font-semibold tracking-tight ${card.valueClass}`}
+                  >
+                    {card.value}
+                  </div>
                 </div>
-                <div
-                  className={`font-code mt-1.5 text-2xl font-semibold tracking-tight ${card.valueClass}`}
-                >
-                  {card.value}
-                </div>
-                <div className="mt-1 text-[11px] text-fg-muted">
-                  {card.active ? "当前已筛选 · 再次点击重置" : card.hint}
-                </div>
+                {card.hint ? (
+                  <div className="mt-1 text-[11px] text-fg-muted">{card.hint}</div>
+                ) : (
+                  <div className="mt-1 h-4" aria-hidden="true" />
+                )}
               </button>
             ))}
           </div>
@@ -911,7 +923,16 @@ export const BotsView: React.FC<{
             </form>
 
             {bots.length === 0 ? (
-              <div data-testid="bots-empty-state" className="py-3" />
+              loading ? (
+                <div
+                  data-testid="bots-loading-state"
+                  className="py-6 text-center text-xs text-fg-muted"
+                >
+                  加载中...
+                </div>
+              ) : (
+                <TableEmptyState testId="bots-empty-state" />
+              )
             ) : layoutMode === "office" ? (
               <div
                 data-testid="admin-bots-office-grid"
@@ -1082,9 +1103,10 @@ export const BotsView: React.FC<{
                                   setPage(1);
                                   void loadBots(1, query, b.ownerUserId, statusFilter, runtimeFilter);
                                 }}
-                                className="font-code inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-subtle bg-sidebar px-1.5 py-0.5 text-[10px] font-medium text-accent transition hover:border-accent hover:bg-accent-soft/40"
+                                className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-subtle bg-sidebar px-1.5 py-0.5 text-[10px] font-medium text-accent transition hover:border-accent hover:bg-accent-soft/40"
                               >
-                                <span>{b.ownerBotCount}</span>
+                                <span className="font-code">{b.ownerBotCount}</span>
+                                <span>只 Bot</span>
                                 <ArrowUpRight className="h-2.5 w-2.5 opacity-75" aria-hidden="true" />
                               </button>
                             </div>
@@ -1531,7 +1553,16 @@ export const BotsView: React.FC<{
             </form>
 
             {tickets.length === 0 ? (
-              <div data-testid="bot-tickets-empty-state" className="py-3" />
+              ticketsLoading || !hasLoadedTickets ? (
+                <div
+                  data-testid="bot-tickets-loading-state"
+                  className="py-6 text-center text-xs text-fg-muted"
+                >
+                  加载中...
+                </div>
+              ) : (
+                <TableEmptyState testId="bot-tickets-empty-state" />
+              )
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">

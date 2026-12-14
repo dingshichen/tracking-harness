@@ -388,7 +388,7 @@ describe("apps/admin anthropomorphic Bot office view, activity timeline & delive
     fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-working")).getByRole("button", { name: "查看员工 研发小李 详情" }));
     const detailView = await screen.findByTestId("admin-bot-detail-view");
     expect(within(detailView).getByTestId("bot-detail-hero")).toBeTruthy();
-    expect(within(detailView).getByTestId("bot-achievements-banner").textContent).toContain("累计已完成 1 项任务");
+    expect(within(detailView).queryByTestId("bot-achievements-banner")).toBeNull();
 
     // 默认首屏显示工作成果摘要与关联产物标签，并支持按「已完成事项」筛选
     expect(within(detailView).getByText(/已定位并发刷新导致令牌失效问题/)).toBeTruthy();
@@ -455,10 +455,11 @@ describe("apps/admin anthropomorphic Bot office view, activity timeline & delive
     const detailView = await screen.findByTestId("admin-bot-detail-view");
     expect(within(detailView).queryByRole("button", { name: /停止任务|重试任务/ })).toBeNull();
 
-    // 切到产物库：休眠沙箱时结构化产物依然可读，磁盘文件按钮禁用且不会发起唤醒请求
+    // 切到产物库：休眠沙箱时结构化产物依然可读，磁盘文件按钮禁用且不会发起唤醒请求，且不再展示讲解横幅 (#573)
     fireEvent.click(within(detailView).getByTestId("bot-detail-tab-deliverables"));
     const deliverablesTab = await screen.findByTestId("admin-bot-deliverables-tab");
-    expect(within(deliverablesTab).getByText(/不主动唤醒休眠沙箱/)).toBeTruthy();
+    expect(within(deliverablesTab).queryByText(/不主动唤醒休眠沙箱/)).toBeNull();
+    expect(within(deliverablesTab).getByText("沙箱未运行，暂不可读")).toBeTruthy();
 
     const csvPreviewBtn = within(deliverablesTab).getByRole("button", {
       name: "预览产物 latency-metrics.csv"
