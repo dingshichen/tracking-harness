@@ -168,6 +168,12 @@ export type UiTimelineSegment =
     }
   | {
       id: string;
+      kind: "todo";
+      items: TodoItem[];
+      updatedAt: string;
+    }
+  | {
+      id: string;
       kind: "text";
       text: string;
     };

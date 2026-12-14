@@ -68,24 +68,25 @@ describe("packages/ui Workbench", () => {
       patch: "@@ -0,0 +1,3 @@\n+# Note",
       timestamp
     };
-    const events: HarnessEventEnvelope[] = [
-      { seq: 1, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-todo", content: "Plan architecture", attachments: [] } },
-      { seq: 2, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-todo", delta: "Planning." } },
-      { seq: 3, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-todo", toolName: "write_todos", args: {}, category: "planning" } },
-      { seq: 4, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-artifact", content: "Produce artifact", attachments: [] } },
-      { seq: 5, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-artifact", delta: "Creating artifact." } },
-      { seq: 6, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-artifact", toolName: "emit_artifact", args: {}, category: "system" } },
-      { seq: 7, sessionId: session.id, runId: "run-1", timestamp, event: { type: "artifact.emitted", artifact } },
-      { seq: 8, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-file", content: "Write file", attachments: [] } },
-      { seq: 9, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-file", delta: "Writing file." } },
-      { seq: 10, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-file", toolName: "write_file", args: {}, category: "filesystem" } },
-      { seq: 11, sessionId: session.id, runId: "run-1", timestamp, event: { type: "diff.recorded", diff } },
-      { seq: 12, sessionId: session.id, runId: "run-1", timestamp, event: { type: "session.status", status: "idle" } }
-    ];
     const todos = [
       { id: "todo-1", content: "Inspect workspace structure", status: "completed" as const },
       { id: "todo-2", content: "Prepare summary artifact", status: "in_progress" as const },
       { id: "todo-3", content: "Review final changes", status: "pending" as const }
+    ];
+    const events: HarnessEventEnvelope[] = [
+      { seq: 1, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-todo", content: "Plan architecture", attachments: [] } },
+      { seq: 2, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-todo", delta: "Planning." } },
+      { seq: 3, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-todo", toolName: "write_todos", args: {}, category: "planning" } },
+      { seq: 4, sessionId: session.id, runId: "run-1", timestamp, event: { type: "todo.updated", items: todos } },
+      { seq: 5, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-artifact", content: "Produce artifact", attachments: [] } },
+      { seq: 6, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-artifact", delta: "Creating artifact." } },
+      { seq: 7, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-artifact", toolName: "emit_artifact", args: {}, category: "system" } },
+      { seq: 8, sessionId: session.id, runId: "run-1", timestamp, event: { type: "artifact.emitted", artifact } },
+      { seq: 9, sessionId: session.id, runId: "run-1", timestamp, event: { type: "message.user", messageId: "u-file", content: "Write file", attachments: [] } },
+      { seq: 10, sessionId: session.id, runId: "run-1", timestamp, event: { type: "reasoning.delta", messageId: "ast-file", delta: "Writing file." } },
+      { seq: 11, sessionId: session.id, runId: "run-1", timestamp, event: { type: "tool.started", toolCallId: "tc-file", toolName: "write_file", args: {}, category: "filesystem" } },
+      { seq: 12, sessionId: session.id, runId: "run-1", timestamp, event: { type: "diff.recorded", diff } },
+      { seq: 13, sessionId: session.id, runId: "run-1", timestamp, event: { type: "session.status", status: "idle" } }
     ];
     const fakeClient = {
       call: vi.fn(async (method: string) => {
@@ -112,7 +113,6 @@ describe("packages/ui Workbench", () => {
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    await screen.findByRole("region", { name: "待办清单" });
 
     act(() => {
       for (const event of events) {
@@ -120,6 +120,7 @@ describe("packages/ui Workbench", () => {
       }
     });
     await waitFor(() => expect(document.querySelectorAll("[data-message-id]")).toHaveLength(3));
+    await screen.findByRole("region", { name: "待办清单" });
 
     const rows = document.querySelectorAll("[data-message-id]");
     const todoRow = document.querySelector('[data-message-id="ast-todo"]')!;
@@ -152,17 +153,22 @@ describe("packages/ui Workbench", () => {
     );
     expect(within(document.querySelector('[data-message-id="ast-file"]') as HTMLElement).getByText("/autopilot-e2e-note.md")).toBeTruthy();
 
-    // 执行清单不属于消息滚动视口，默认收起展示当前事项与进度，可一键展开再收起。
-    const plan = screen.getByRole("region", { name: "待办清单" });
-    expect(plan.closest(".overflow-y-auto")).toBeNull();
+    // 待办清单内联在对应助手消息滚动视口内，未全部完成时默认展开，顶部仅显示极简标题与进度，支持一键收起与展开。
+    const plan = within(document.querySelector('[data-message-id="ast-todo"]') as HTMLElement).getByRole(
+      "region",
+      { name: "待办清单" }
+    );
+    expect(plan.closest(".overflow-y-auto")).not.toBeNull();
+    expect(document.querySelector("[data-live-todo-container]")).toBeNull();
     expect(screen.queryByText(/实时执行计划/)).toBeNull();
-    expect(screen.queryByText("Inspect workspace structure")).toBeNull();
-    const expandPlan = screen.getByRole("button", { name: "展开待办清单" });
-    expect(within(expandPlan).getByText("1/3")).toBeTruthy();
-    fireEvent.click(expandPlan);
-    expect(screen.getByText("Inspect workspace structure")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "收起待办清单" }));
-    expect(screen.queryByText("Inspect workspace structure")).toBeNull();
+    expect(within(plan).getByText("Inspect workspace structure")).toBeTruthy();
+    const collapsePlan = within(plan).getByRole("button", { name: "收起待办清单" });
+    expect(within(collapsePlan).getByText("1/3")).toBeTruthy();
+    expect(collapsePlan.textContent).not.toContain("Prepare summary artifact");
+    fireEvent.click(collapsePlan);
+    expect(within(plan).queryByText("Inspect workspace structure")).toBeNull();
+    fireEvent.click(within(plan).getByRole("button", { name: "展开待办清单" }));
+    expect(within(plan).getByText("Inspect workspace structure")).toBeTruthy();
   });
 
   it("renders LeftSidebar, Center Chat, RightInspector, and switches modes & density", async () => {

@@ -50,6 +50,9 @@ import {
   reduceLiveMessageAndStatusEvent
 } from "../helpers/live-message-event-reducer.js";
 import {
+  upsertTodoSegmentInMessages
+} from "../helpers/message-segment-reducers.js";
+import {
   resolveTakeoverVncUrlIfNeeded
 } from "../helpers/auth-and-takeover-helpers.js";
 
@@ -219,7 +222,13 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
       set((s) => ({
         lastSeenSeq: env.seq,
         activeEvents: [...s.activeEvents, env],
-        todos: ev.items
+        todos: ev.items,
+        messages: upsertTodoSegmentInMessages(s.messages, ev.items, {
+          timestamp: env.timestamp,
+          seq: env.seq,
+          runId: env.runId,
+          turnUserMessageId: findLatestUserIdInMessages(s.messages)
+        })
       }));
       return;
     }

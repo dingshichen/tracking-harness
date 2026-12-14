@@ -82,6 +82,9 @@ import {
   MessageCopyActionButton
 } from "./MessagePrimitives.js";
 import {
+  InlineTodoCard
+} from "./InlineTodoCard.js";
+import {
   ToolCallCapsule
 } from "./ToolCallCapsule.js";
 
@@ -125,6 +128,7 @@ export function resolveRunTraceDisplayTarget(params: {
       if (
         isAgentActivityBarVisible({
           toolCalls: segTools,
+          reasoning: seg.reasoning,
           isAwaitingMessage: awaitingMessageId === m.id,
           viewDensity,
           allowSummaryHide: true
@@ -649,7 +653,7 @@ export const AssistantMessageRow: React.FC = () => {
               const seg = timelineSegments[segIdx]!;
               if (seg.kind === "activity") {
                 blocks.push({ kind: "activity", seg, segIdx });
-              } else if (seg.text.trim()) {
+              } else if (seg.kind === "text" && seg.text.trim()) {
                 const prev = blocks[blocks.length - 1];
                 if (prev && prev.kind === "textGroup") {
                   prev.texts.push(seg);
@@ -789,6 +793,20 @@ export const AssistantMessageRow: React.FC = () => {
                   traceRun={attachInlineTrace ? runTraceSummary : null}
                   onOpenTrace={attachInlineTrace ? handleOpenTrace : undefined}
                   renderToolCapsule={renderCapsuleForTool}
+                />
+              );
+            }
+            if (seg.kind === "todo") {
+              const isTurnActiveTodo =
+                activeSessionStatus === "running" &&
+                !hasSubsequentTurns &&
+                (Boolean(storeMsg.isStreaming) || isTurnTail);
+              return (
+                <InlineTodoCard
+                  key={`${activeSessionId ?? "draft"}:${message.id}:${seg.id}`}
+                  segmentId={seg.id}
+                  items={seg.items}
+                  isRunning={isTurnActiveTodo}
                 />
               );
             }

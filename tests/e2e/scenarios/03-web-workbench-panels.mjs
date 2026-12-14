@@ -14,10 +14,10 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       await composerInput.click({ timeout: 8_000 });
       await composerInput.fill("[todo] Plan architecture review");
       await composerInput.press("Enter");
-      await page.locator('[data-testid="live-todo-strip"]').waitFor({ state: "visible", timeout: 15_000 });
-      const liveTodoText = (await page.locator('[data-testid="live-todo-strip"]').textContent()) || "";
+      await page.locator('[data-testid="inline-todo-card"]').first().waitFor({ state: "visible", timeout: 15_000 });
+      const liveTodoText = (await page.locator('[data-testid="inline-todo-card"]').first().textContent()) || "";
       if (liveTodoText.includes("实时执行计划")) {
-        throw new Error(`工作台待办条不应出现「实时执行计划」(#384): ${liveTodoText}`);
+        throw new Error(`工作台待办清单不应出现「实时执行计划」(#384): ${liveTodoText}`);
       }
       const enterState = await page.evaluate(() => {
         const el = document.querySelector('textarea[placeholder="输入消息..."]');

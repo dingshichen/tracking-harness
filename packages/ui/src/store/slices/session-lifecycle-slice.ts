@@ -53,6 +53,9 @@ import {
   buildMessagesFromEvents
 } from "../helpers/history-event-replay.js";
 import {
+  attachFallbackTodosToMessages
+} from "../helpers/message-segment-reducers.js";
+import {
   refreshBaselineContext,
   resolveTakeoverVncUrlIfNeeded,
   persistCloudLastActiveSession,
@@ -775,7 +778,11 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         messages:
           preserveOptimisticTurn && storeRuntime.inFlightOptimisticTurn
             ? [storeRuntime.inFlightOptimisticTurn.userMsg, storeRuntime.inFlightOptimisticTurn.astMsg]
-            : built.messages,
+            : attachFallbackTodosToMessages(
+                built.messages,
+                detail.todos,
+                detail.session.updatedAt
+              ),
         pendingAttachments: targetDraft.pendingAttachments,
         todos: detail.todos,
         diffs: detail.diffs,

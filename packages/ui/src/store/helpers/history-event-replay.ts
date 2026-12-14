@@ -43,6 +43,7 @@ import {
   joinReasoningDelta,
   appendToolToSegments,
   appendTextToSegments,
+  upsertTodoSegmentInMessages,
   finalizeSegmentsOnComplete,
   settleMessagesOnTerminate,
   findToolCallInCurrentTurn,
@@ -533,6 +534,15 @@ export function buildMessagesFromEvents(
           });
           msg.segments = appendToolToSegments(msg.segments, ev.toolCallId, env.timestamp);
         }
+        break;
+      }
+      case "todo.updated": {
+        messages = upsertTodoSegmentInMessages(messages, ev.items, {
+          timestamp: env.timestamp,
+          seq: env.seq,
+          runId: env.runId,
+          turnUserMessageId: findLatestUserIdInMessages(messages)
+        });
         break;
       }
       case "diff.recorded": {

@@ -1766,7 +1766,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(doneBar.getAttribute("data-activity-state")).toBe("complete");
     expect(doneBar.getAttribute("data-activity-error")).toBeNull();
     expect(screen.getByTestId("agent-activity-label").textContent).toBe(
-      "浏览了目录 · 更新了执行计划 · 匹配了文件"
+      "浏览了目录 · 匹配了文件"
     );
     expect(doneToggle.className).not.toContain("text-diff-del-fg");
     expect(doneToggle.querySelector("svg.text-diff-del-fg")).toBeNull();
@@ -1786,11 +1786,17 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(
       container.querySelector('[data-tool-call-id="tc-483-ls"]')?.getAttribute("data-tool-status")
     ).toBe("complete");
-    expect(
-      container.querySelector('[data-tool-call-id="tc-483-todos"]')?.getAttribute("data-tool-status")
-    ).toBe("complete");
+    // normal 密度下 write_todos 隐藏于过程区，仅在 verbose 排障视图中可见
+    expect(container.querySelector('[data-tool-call-id="tc-483-todos"]')).toBeNull();
     expect(
       container.querySelector('[data-tool-call-id="tc-483-glob"]')?.getAttribute("data-tool-status")
+    ).toBe("complete");
+
+    act(() => {
+      useHarnessStore.setState({ viewDensity: "verbose" });
+    });
+    expect(
+      container.querySelector('[data-tool-call-id="tc-483-todos"]')?.getAttribute("data-tool-status")
     ).toBe("complete");
   });
 

@@ -38,24 +38,70 @@ export interface AgentActivityBarProps {
 }
 
 /**
- * 判断过程行在给定视图密度下是否会实际渲染（`summary` 密度仅在存在失败或待人工确认工具时保留）。
+ * 判断工具调用是否属于由内联待办清单直接呈现的 `write_todos`。
+ *
+ * @author ding.shichen
+ */
+export function isInlineTodoToolCall(tc: Pick<UiToolCallRecord, "toolName">): boolean {
+  return tc.toolName === "write_todos";
+}
+
+/**
+ * 过滤过程区可见工具调用：在非 `verbose` 视图密度下隐藏由内联待办清单直接呈现的 `write_todos`
+ * （除非处于失败或待人工确认异常态），仅在 `verbose` 详细排障模式中完整保留。
+ *
+ * @author ding.shichen
+ */
+export function filterActivityBarToolCalls(
+  toolCalls: readonly UiToolCallRecord[],
+  effectiveDensity: ViewDensity,
+  isAwaitingMessage: boolean
+): UiToolCallRecord[] {
+  if (effectiveDensity === "verbose") {
+    return [...toolCalls];
+  }
+  return toolCalls.filter((tc) => {
+    if (!isInlineTodoToolCall(tc)) return true;
+    const isAwaiting = isAwaitingMessage && tc.status === "running";
+    return isAwaiting || isUiToolCallFailed(tc, isAwaiting);
+  });
+}
+
+/**
+ * 判断过程行在给定视图密度下是否会实际渲染：
+ * - `summary` 密度仅在存在失败或待人工确认工具时保留；
+ * - `normal` 密度下若分段原本仅包含被隐藏的 `write_todos` 且无思考内容，则隐藏空过程行。
  *
  * @author ding.shichen
  */
 export function isAgentActivityBarVisible(params: {
   toolCalls: readonly UiToolCallRecord[];
+  reasoning?: string;
   isAwaitingMessage: boolean;
   viewDensity: ViewDensity;
   allowSummaryHide?: boolean;
 }): boolean {
   const effectiveDensity = params.allowSummaryHide === false ? "normal" : params.viewDensity;
-  if (effectiveDensity !== "summary") {
-    return true;
+  const visibleTools = filterActivityBarToolCalls(
+    params.toolCalls,
+    effectiveDensity,
+    params.isAwaitingMessage
+  );
+  if (effectiveDensity === "summary") {
+    return visibleTools.some((tc) => {
+      const isAwaiting = params.isAwaitingMessage && tc.status === "running";
+      return isAwaiting || isUiToolCallFailed(tc, isAwaiting);
+    });
   }
-  return params.toolCalls.some((tc) => {
-    const isAwaiting = params.isAwaitingMessage && tc.status === "running";
-    return isAwaiting || isUiToolCallFailed(tc, isAwaiting);
-  });
+  if (
+    effectiveDensity === "normal" &&
+    params.toolCalls.length > 0 &&
+    visibleTools.length === 0 &&
+    !(params.reasoning && params.reasoning.trim().length > 0)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function InlineTraceDurationButton({
@@ -637,10 +683,14 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
   const density = useHarnessStore((s) => s.viewDensity);
   const effectiveDensity = allowSummaryHide ? density : "normal";
   const pendingSearchToolCallId = useHarnessStore((s) => s.pendingSearchTarget?.toolCallId);
+  const visibleToolCalls = useMemo(
+    () => filterActivityBarToolCalls(toolCalls, effectiveDensity, isAwaitingMessage),
+    [effectiveDensity, isAwaitingMessage, toolCalls]
+  );
   const [expanded, setExpanded] = useState(() =>
     Boolean(
       pendingSearchToolCallId &&
-        toolCalls.some((tc) => tc.toolCallId === pendingSearchToolCallId)
+        visibleToolCalls.some((tc) => tc.toolCallId === pendingSearchToolCallId)
     )
   );
 
@@ -648,33 +698,33 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
   useEffect(() => {
     if (
       pendingSearchToolCallId &&
-      toolCalls.some((tc) => tc.toolCallId === pendingSearchToolCallId)
+      visibleToolCalls.some((tc) => tc.toolCallId === pendingSearchToolCallId)
     ) {
       setExpanded(true);
     }
-  }, [pendingSearchToolCallId, toolCalls]);
+  }, [pendingSearchToolCallId, visibleToolCalls]);
 
   const surfacedToolCalls = useMemo(
     () =>
-      toolCalls.filter((tc) => {
+      visibleToolCalls.filter((tc) => {
         const isAwaiting = isAwaitingMessage && tc.status === "running";
         return isAwaiting || isUiToolCallFailed(tc, isAwaiting);
       }),
-    [isAwaitingMessage, toolCalls]
+    [isAwaitingMessage, visibleToolCalls]
   );
 
   const activeRunningTool = useMemo(() => {
-    for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
-      if (toolCalls[i]!.status === "running") {
-        return toolCalls[i]!;
+    for (let i = visibleToolCalls.length - 1; i >= 0; i -= 1) {
+      if (visibleToolCalls[i]!.status === "running") {
+        return visibleToolCalls[i]!;
       }
     }
     return null;
-  }, [toolCalls]);
+  }, [visibleToolCalls]);
 
   const { succeededToolCalls, trailingFailedToolCalls } = useMemo(() => {
     const succeeded: UiToolCallRecord[] = [];
-    for (const tc of toolCalls) {
+    for (const tc of visibleToolCalls) {
       const isAwaiting = isAwaitingMessage && tc.status === "running";
       if (tc.status !== "running" && !isUiToolCallFailed(tc, isAwaiting)) {
         succeeded.push(tc);
@@ -684,8 +734,8 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     // 仅当当前没有运行中步骤且末尾停在失败态时，才将整段摘要标为失败 (#483)
     const trailingFailed: UiToolCallRecord[] = [];
     if (!activeRunningTool) {
-      for (let i = toolCalls.length - 1; i >= 0; i -= 1) {
-        const tc = toolCalls[i]!;
+      for (let i = visibleToolCalls.length - 1; i >= 0; i -= 1) {
+        const tc = visibleToolCalls[i]!;
         const isAwaiting = isAwaitingMessage && tc.status === "running";
         if (isUiToolCallFailed(tc, isAwaiting)) {
           trailingFailed.unshift(tc);
@@ -699,13 +749,13 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
       succeededToolCalls: succeeded,
       trailingFailedToolCalls: trailingFailed
     };
-  }, [activeRunningTool, isAwaitingMessage, toolCalls]);
+  }, [activeRunningTool, isAwaitingMessage, visibleToolCalls]);
 
   const isTerminalError = trailingFailedToolCalls.length > 0;
 
   const isAwaitingBar = Boolean(isAwaitingMessage && activeRunningTool);
   const isLive = Boolean((isSegmentActive || activeRunningTool) && !isAwaitingBar);
-  const hasDetails = reasoning.trim().length > 0 || toolCalls.length > 0;
+  const hasDetails = reasoning.trim().length > 0 || visibleToolCalls.length > 0;
   const isExpanded = effectiveDensity === "verbose" || expanded;
   const pendingInterruptKind = pendingInterrupt?.kind;
   const pendingInterruptReason =
@@ -738,7 +788,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     }
 
     if (isSegmentActive) {
-      if (toolCalls.length > 0) {
+      if (visibleToolCalls.length > 0) {
         return isTerminalError
           ? formatTerminalErrorSummary()
           : summarizeCompletedTools(succeededToolCalls);
@@ -779,13 +829,14 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     reasoning,
     startedAt,
     succeededToolCalls,
-    toolCalls.length,
+    visibleToolCalls.length,
     trailingFailedToolCalls
   ]);
 
   if (
     !isAgentActivityBarVisible({
       toolCalls,
+      reasoning,
       isAwaitingMessage,
       viewDensity: density,
       allowSummaryHide
@@ -794,7 +845,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     return null;
   }
 
-  const displayedTools = effectiveDensity === "summary" ? surfacedToolCalls : toolCalls;
+  const displayedTools = effectiveDensity === "summary" ? surfacedToolCalls : visibleToolCalls;
   const displayedDetails =
     effectiveDensity === "summary"
       ? displayedTools.length > 0

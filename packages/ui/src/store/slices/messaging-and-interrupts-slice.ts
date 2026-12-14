@@ -33,6 +33,9 @@ import {
   buildMessagesFromEvents
 } from "../helpers/history-event-replay.js";
 import {
+  attachFallbackTodosToMessages
+} from "../helpers/message-segment-reducers.js";
+import {
   needsLocalDaemonRuntimeContextRefresh,
   submitInterruptAction
 } from "../helpers/auth-and-takeover-helpers.js";
@@ -567,7 +570,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
           checkpoints: res.detail.checkpoints ?? built.checkpoints,
-          messages: built.messages,
+          messages: attachFallbackTodosToMessages(
+            built.messages,
+            res.detail.todos,
+            res.detail.session.updatedAt
+          ),
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -644,7 +651,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
           checkpoints: res.detail.checkpoints ?? built.checkpoints,
-          messages: built.messages,
+          messages: attachFallbackTodosToMessages(
+            built.messages,
+            res.detail.todos,
+            res.detail.session.updatedAt
+          ),
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -745,7 +756,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
           checkpoints: res.detail.checkpoints ?? built.checkpoints,
-          messages: built.messages,
+          messages: attachFallbackTodosToMessages(
+            built.messages,
+            res.detail.todos,
+            res.detail.session.updatedAt
+          ),
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,

@@ -14,7 +14,6 @@ import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import { type SessionSummary } from "@tracking-harness/protocol";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
-import { LiveTodoStrip } from "../components/ChatThread.js";
 import { ComposerDock } from "../components/ComposerDock.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
@@ -201,7 +200,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
     }
   });
 
-  it("hides LiveTodoStrip, compaction banner, inline diff pills, and terminal context menu in bot_dm and group while keeping them in direct sessions (#264)", () => {
+  it("hides inline todo card, compaction banner, inline diff pills, and terminal context menu in bot_dm and group while keeping them in direct sessions (#264)", () => {
     const directSession: SessionSummary = {
       id: "sess_direct_proc",
       title: "普通工作台会话",
@@ -268,6 +267,25 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
           }
         ],
         artifacts: [],
+        segments: [
+          {
+            id: "seg_todo_sample",
+            kind: "todo" as const,
+            items: [
+              {
+                id: "todo_1",
+                content: "收集本周提交记录",
+                status: "in_progress" as const
+              }
+            ],
+            updatedAt: "2026-12-03T02:10:04.000Z"
+          },
+          {
+            id: "seg_txt_sample",
+            kind: "text" as const,
+            text: "本周核心进展已整理完毕。"
+          }
+        ],
         createdAt: "2026-12-03T02:10:05.000Z",
         isStreaming: false
       }
@@ -305,10 +323,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
 
     try {
       const { container, rerender } = render(
-        <>
-          <WorkbenchLayout platformBridge={defaultBridge} />
-          <LiveTodoStrip />
-        </>
+        <WorkbenchLayout platformBridge={defaultBridge} />
       );
 
       // bot_dm 会话不渲染待办清单、上下文压缩条与 Diff 胶囊
@@ -329,26 +344,16 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       act(() => {
         useHarnessStore.setState({ activeSessionId: grpSession.id });
       });
-      rerender(
-        <>
-          <WorkbenchLayout platformBridge={defaultBridge} />
-          <LiveTodoStrip />
-        </>
-      );
+      rerender(<WorkbenchLayout platformBridge={defaultBridge} />);
       expect(screen.queryByRole("region", { name: "待办清单" })).toBeNull();
       expect(screen.queryByTestId("chat-compaction-banner")).toBeNull();
       expect(container.querySelector('[data-pill-kind="diff"]')).toBeNull();
 
-      // 切回普通 direct 会话后，待办清单、上下文压缩提示与 Diff 胶囊均正常显示
+      // 切回普通 direct 会话后，内联待办清单、上下文压缩提示与 Diff 胶囊均正常显示
       act(() => {
         useHarnessStore.setState({ activeSessionId: directSession.id });
       });
-      rerender(
-        <>
-          <WorkbenchLayout platformBridge={defaultBridge} />
-          <LiveTodoStrip />
-        </>
-      );
+      rerender(<WorkbenchLayout platformBridge={defaultBridge} />);
       expect(screen.getAllByRole("region", { name: "待办清单" }).length).toBeGreaterThan(0);
       const banner = screen.getByTestId("chat-compaction-banner");
       expect(banner.textContent).toContain("上下文已自动压缩");

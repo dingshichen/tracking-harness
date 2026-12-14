@@ -1,6 +1,7 @@
 import type {
   BotTicketCard,
-  HarnessEventEnvelope
+  HarnessEventEnvelope,
+  TodoItem
 } from "@tracking-harness/protocol";
 import type {
   UiTimelineSegment,
@@ -364,6 +365,194 @@ export function appendTextToSegments(
     kind: "text",
     text: cleanedInitial
   });
+  return next;
+}
+
+function buildBaselineSegmentsForTodoFallback(msg: UiChatMessage): UiTimelineSegment[] {
+  if (msg.segments && msg.segments.length > 0) {
+    return [...msg.segments];
+  }
+  const derived: UiTimelineSegment[] = [];
+  if ((msg.reasoning && msg.reasoning.length > 0) || msg.toolCalls.length > 0) {
+    derived.push({
+      id: `${msg.id}_act_0`,
+      kind: "activity",
+      reasoning: msg.reasoning ?? "",
+      toolCallIds: msg.toolCalls.map((tc) => tc.toolCallId),
+      startedAt: msg.createdAt,
+      ...(msg.isStreaming ? {} : { completedAt: msg.createdAt })
+    });
+  }
+  if (msg.text && msg.text.trim().length > 0) {
+    derived.push({
+      id: `${msg.id}_txt_0`,
+      kind: "text",
+      text: msg.text
+    });
+  }
+  return derived;
+}
+
+/**
+ * 将 `todo.updated` 归约到当前用户回合内的助手消息时间线：
+ * - 若当前回合内已存在 `todo` 分段，则保持其首次插入位置不变，仅就地刷新清单条目；
+ * - 若当前回合尚未创建 `todo` 分段，则按首次到达时机插入当前助手消息的时间线中（并收口前导活动段）。
+ *
+ * @author ding.shichen
+ */
+export function upsertTodoSegmentInMessages(
+  messages: UiChatMessage[],
+  items: readonly TodoItem[],
+  options: {
+    timestamp: string;
+    seq: number;
+    runId?: string;
+    turnUserMessageId?: string;
+  }
+): UiChatMessage[] {
+  const clonedItems = items.map((item) => ({ ...item }));
+
+  // 1. 优先在当前用户回合内查找已有 todo 分段并就地刷新
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i]!;
+    if (m.role === "user") break;
+    if (m.role !== "assistant" || m.isNotice || !m.segments) continue;
+    const todoSegIdx = m.segments.findIndex((seg) => seg.kind === "todo");
+    if (todoSegIdx < 0) continue;
+
+    const next = [...messages];
+    const nextSegments =
+      clonedItems.length === 0
+        ? m.segments.filter((seg) => seg.kind !== "todo")
+        : m.segments.map((seg, idx) =>
+            idx === todoSegIdx && seg.kind === "todo"
+              ? { ...seg, items: clonedItems, updatedAt: options.timestamp }
+              : seg
+          );
+    next[i] = { ...m, segments: nextSegments };
+    return next;
+  }
+
+  if (clonedItems.length === 0) {
+    return messages;
+  }
+
+  // 2. 当前回合尚无 todo 分段：优先落入同 runId 或当前回合最新的非通知助手消息
+  let targetIdx = -1;
+  if (options.runId) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (m.role === "user") break;
+      if (m.role === "assistant" && !m.isNotice && m.runId === options.runId) {
+        targetIdx = i;
+        break;
+      }
+    }
+  }
+  if (targetIdx < 0) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i]!;
+      if (m.role === "user") break;
+      if (m.role === "assistant" && !m.isNotice) {
+        targetIdx = i;
+        break;
+      }
+    }
+  }
+
+  if (targetIdx >= 0) {
+    const target = messages[targetIdx]!;
+    const baseSegments = buildBaselineSegmentsForTodoFallback(target);
+    const lastSeg = baseSegments[baseSegments.length - 1];
+    if (lastSeg && lastSeg.kind === "activity" && !lastSeg.completedAt) {
+      baseSegments[baseSegments.length - 1] = {
+        ...lastSeg,
+        completedAt: options.timestamp
+      };
+    }
+    baseSegments.push({
+      id: `seg_todo_${options.seq}_${baseSegments.length}`,
+      kind: "todo",
+      items: clonedItems,
+      updatedAt: options.timestamp
+    });
+    const next = [...messages];
+    next[targetIdx] = {
+      ...target,
+      ...(options.runId && !target.runId ? { runId: options.runId } : {}),
+      segments: baseSegments
+    };
+    return next;
+  }
+
+  // 3. 若 todo.updated 先于首条助手消息到达，创建可被后续正式消息收编的流式占位消息
+  const placeholder: UiChatMessage = {
+    id: `ast_implicit_${options.timestamp}_${options.seq}`,
+    role: "assistant",
+    text: "",
+    toolCalls: [],
+    diffs: [],
+    artifacts: [],
+    segments: [
+      {
+        id: `seg_todo_${options.seq}_0`,
+        kind: "todo",
+        items: clonedItems,
+        updatedAt: options.timestamp
+      }
+    ],
+    createdAt: options.timestamp,
+    isStreaming: true,
+    seq: options.seq,
+    turnUserMessageId: options.turnUserMessageId,
+    ...(options.runId ? { runId: options.runId } : {})
+  };
+  return [...messages, placeholder];
+}
+
+/**
+ * 兼容仅在 `detail.todos` 中持有快照、但历史事件流未记录 `todo.updated` 的旧会话数据：
+ * 仅当所有消息均未包含 `todo` 分段时，将快照挂载至最后一条非通知助手消息的正文之前。
+ *
+ * @author ding.shichen
+ */
+export function attachFallbackTodosToMessages(
+  messages: UiChatMessage[],
+  todos: readonly TodoItem[] | undefined,
+  timestamp?: string
+): UiChatMessage[] {
+  if (!todos || todos.length === 0) return messages;
+  const hasAnyTodoSegment = messages.some(
+    (m) => m.role === "assistant" && Boolean(m.segments?.some((seg) => seg.kind === "todo"))
+  );
+  if (hasAnyTodoSegment) return messages;
+
+  let targetIdx = -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i]!;
+    if (m.role === "assistant" && !m.isNotice) {
+      targetIdx = i;
+      break;
+    }
+  }
+  if (targetIdx < 0) return messages;
+
+  const target = messages[targetIdx]!;
+  const baseSegments = buildBaselineSegmentsForTodoFallback(target);
+  const todoSeg: UiTimelineSegment = {
+    id: `seg_todo_fallback_${target.id}`,
+    kind: "todo",
+    items: todos.map((item) => ({ ...item })),
+    updatedAt: timestamp ?? target.createdAt
+  };
+  const firstTextIdx = baseSegments.findIndex((seg) => seg.kind === "text");
+  if (firstTextIdx >= 0) {
+    baseSegments.splice(firstTextIdx, 0, todoSeg);
+  } else {
+    baseSegments.push(todoSeg);
+  }
+  const next = [...messages];
+  next[targetIdx] = { ...target, segments: baseSegments };
   return next;
 }
 

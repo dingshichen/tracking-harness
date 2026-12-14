@@ -49,9 +49,6 @@ import {
   AssistantMessageRow
 } from "./chat-thread/AssistantMessageRow.js";
 import {
-  LiveTodoStrip
-} from "./chat-thread/LiveTodoStrip.js";
-import {
   PendingInterruptCard
 } from "./chat-thread/PendingInterruptCard.js";
 import {
@@ -64,7 +61,7 @@ import {
 } from "./chat-thread/EmptySessionWelcome.js";
 
 export { ToolCallCapsule, type ToolCallCapsuleProps } from "./chat-thread/ToolCallCapsule.js";
-export { LiveTodoStrip } from "./chat-thread/LiveTodoStrip.js";
+export { InlineTodoCard, type InlineTodoCardProps } from "./chat-thread/InlineTodoCard.js";
 export { PendingInterruptCard } from "./chat-thread/PendingInterruptCard.js";
 export {
   BotActivityStatusBar,
@@ -617,7 +614,6 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         )}
       </ThreadPrimitive.Viewport>
-      {!isImSession && <LiveTodoStrip />}
     </ThreadPrimitive.Root>
     {actionDialog && (
       <MessageActionConfirmDialog

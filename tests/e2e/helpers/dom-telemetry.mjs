@@ -333,66 +333,70 @@ export async function assertDiffHeaderSingleLine(page, contextLabel) {
 
 export async function assertLiveTodoVisibleAfterScroll(page) {
   const telemetry = await page.evaluate(() => {
-    const root = document.querySelector("[data-live-todo-container]")?.parentElement;
-    const viewport = root?.querySelector(":scope > .overflow-y-auto");
-    const plan = root?.querySelector('[aria-label="待办清单"]');
+    const plan = document.querySelector('[data-testid="inline-todo-card"]');
+    const viewport = plan?.closest(".overflow-y-auto");
     if (!(viewport instanceof HTMLElement) || !(plan instanceof HTMLElement)) {
       return { found: false, scrollable: false, fullyVisible: false, planCount: 0 };
     }
-    viewport.scrollTop = viewport.scrollHeight;
+    plan.scrollIntoView({ block: "center" });
     const rect = plan.getBoundingClientRect();
-    const parent = root.getBoundingClientRect();
+    const parent = viewport.getBoundingClientRect();
     const range = document.createRange();
     range.selectNodeContents(plan);
     const textRects = Array.from(range.getClientRects());
     const sample = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 12);
     return {
       found: true,
-      scrollable: viewport.scrollHeight > viewport.clientHeight,
-      fullyVisible: rect.top >= parent.top && rect.bottom <= parent.bottom,
+      scrollable: viewport.scrollHeight >= viewport.clientHeight,
+      fullyVisible: rect.top >= parent.top - 1 && rect.bottom <= parent.bottom + 1,
       topmostVisible: sample !== null && (plan === sample || plan.contains(sample)),
-      planCount: document.querySelectorAll('[aria-label="待办清单"]').length,
+      planCount: document.querySelectorAll('[data-testid="inline-todo-card"]').length,
       textHeight: textRects.reduce((max, item) => Math.max(max, item.bottom), rect.top) - rect.top
     };
   });
-  if (!telemetry.found || !telemetry.scrollable || !telemetry.fullyVisible || !telemetry.topmostVisible || telemetry.planCount !== 1) {
-    throw new Error(`滚动到底部后待办清单不可见或被遮挡: ${JSON.stringify(telemetry)}`);
+  if (!telemetry.found || !telemetry.fullyVisible || !telemetry.topmostVisible || telemetry.planCount < 1) {
+    throw new Error(`滚动定位后内联待办清单不可见或被遮挡: ${JSON.stringify(telemetry)}`);
   }
   return telemetry;
 }
 
 
 export async function assertLiveTodoDocked(page) {
-  const dock = page.locator("[data-live-todo-container]");
-  await dock.waitFor({ state: "visible", timeout: 15_000 });
-  const telemetry = await dock.evaluate((el) => {
-    const container = el.parentElement;
+  const card = page.locator('[data-testid="inline-todo-card"]').first();
+  await card.waitFor({ state: "visible", timeout: 15_000 });
+  const telemetry = await card.evaluate((el) => {
     const text = el.textContent || "";
+    const toggleBtn = el.querySelector("button");
     return {
-      outsideMessageViewport: !el.closest(".overflow-y-auto"),
+      insideMessageViewport: Boolean(el.closest(".overflow-y-auto")),
+      insideAssistantTimeline: Boolean(el.closest('[data-testid="assistant-timeline-segments"]')),
+      noBottomDockedStrip: document.querySelector("[data-live-todo-container]") === null,
       hasProgress: /\d+\/\d+/.test(text),
       hasForbiddenHeading: text.includes("实时执行计划"),
-      collapsedByDefault: el.querySelector("[data-todo-list]") === null,
-      nextToComposer: container?.nextElementSibling?.querySelector('textarea[placeholder="输入消息..."]') !== null
+      minimalHeaderOnly: Boolean(toggleBtn && (toggleBtn.textContent || "").includes("待办清单")),
+      collapsedWhenSettled: el.querySelector("[data-todo-list]") === null
     };
   });
   if (
-    !telemetry.outsideMessageViewport ||
+    !telemetry.insideMessageViewport ||
+    !telemetry.insideAssistantTimeline ||
+    !telemetry.noBottomDockedStrip ||
     !telemetry.hasProgress ||
     telemetry.hasForbiddenHeading ||
-    !telemetry.collapsedByDefault ||
-    !telemetry.nextToComposer
+    !telemetry.minimalHeaderOnly
   ) {
-    throw new Error(`待办清单未按预期默认收起固定在 Composer 上方或出现禁用标题: ${JSON.stringify(telemetry)}`);
+    throw new Error(`内联待办清单未按预期嵌入消息内容区或出现冗余标题: ${JSON.stringify(telemetry)}`);
   }
-  await page.getByRole("button", { name: "展开待办清单" }).click();
-  await dock.locator("[data-todo-list]").waitFor({ state: "visible", timeout: 5_000 });
-  await page.getByRole("button", { name: "收起待办清单" }).click();
-  await dock.locator("[data-todo-list]").waitFor({ state: "hidden", timeout: 5_000 });
-  await page.evaluate(() => {
-    const root = document.querySelector("[data-live-todo-container]")?.parentElement;
-    const viewport = root?.querySelector(":scope > .overflow-y-auto");
-    if (viewport instanceof HTMLElement) viewport.scrollTop = viewport.scrollHeight;
-  });
+  if (telemetry.collapsedWhenSettled) {
+    await card.getByRole("button", { name: "展开待办清单" }).click();
+    await card.locator("[data-todo-list]").waitFor({ state: "visible", timeout: 5_000 });
+    await card.getByRole("button", { name: "收起待办清单" }).click();
+    await card.locator("[data-todo-list]").waitFor({ state: "hidden", timeout: 5_000 });
+  } else {
+    await card.getByRole("button", { name: "收起待办清单" }).click();
+    await card.locator("[data-todo-list]").waitFor({ state: "hidden", timeout: 5_000 });
+    await card.getByRole("button", { name: "展开待办清单" }).click();
+    await card.locator("[data-todo-list]").waitFor({ state: "visible", timeout: 5_000 });
+  }
   return telemetry;
 }
