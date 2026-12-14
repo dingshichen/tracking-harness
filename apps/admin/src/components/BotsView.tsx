@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import type {
   AdminBotEffectItem,
+  AdminBotOption,
   AdminBotProfile,
   AdminBotsOverview,
   AdminBotStatus,
@@ -89,13 +90,17 @@ export const BotsView: React.FC<{
   initialViewMode?: BotsViewMode;
   initialRuntimeFilter?: BotRuntimeFilter;
   initialTicketStateGroup?: TicketStateGroup;
+  selectedBotId?: string | null;
+  onSelectedBotIdChange?: (botId: string | null, options?: { replace?: boolean }) => void;
 }> = ({
   client,
   canWrite,
   initialOwner = null,
   initialViewMode = "bots",
   initialRuntimeFilter = "all",
-  initialTicketStateGroup = "all"
+  initialTicketStateGroup = "all",
+  selectedBotId,
+  onSelectedBotIdChange
 }) => {
   const [viewMode, setViewMode] = useState<BotsViewMode>(initialViewMode);
   const [layoutMode, setLayoutMode] = useState<BotsLayoutMode>("office");
@@ -103,9 +108,12 @@ export const BotsView: React.FC<{
 
   const [overview, setOverview] = useState<AdminBotsOverview | null>(null);
   const [bots, setBots] = useState<AdminBotSummary[]>([]);
+  const [botOptions, setBotOptions] = useState<AdminBotOption[]>([]);
+  const [knownBots, setKnownBots] = useState<Array<{ id: string; name: string }>>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [page, setPage] = useState(1);
   const [query, setQuery] = useState("");
+  const [appliedQuery, setAppliedQuery] = useState("");
   const [ownerFilter, setOwnerFilter] = useState(() => initialOwner?.userId ?? "");
   const [statusFilter, setStatusFilter] = useState<"" | AdminBotStatus>("");
   const [runtimeFilter, setRuntimeFilter] = useState<BotRuntimeFilter>(initialRuntimeFilter);
@@ -118,6 +126,7 @@ export const BotsView: React.FC<{
   const [ticketsTotal, setTicketsTotal] = useState<number | null>(null);
   const [ticketsPage, setTicketsPage] = useState(1);
   const [ticketQuery, setTicketQuery] = useState("");
+  const [appliedTicketQuery, setAppliedTicketQuery] = useState("");
   const [ticketBotFilter, setTicketBotFilter] = useState("");
   const [ticketStateGroup, setTicketStateGroup] = useState<TicketStateGroup>(initialTicketStateGroup);
   const [ticketsLoading, setTicketsLoading] = useState(false);
@@ -127,15 +136,37 @@ export const BotsView: React.FC<{
   const [ticketDetailLoading, setTicketDetailLoading] = useState(false);
 
   // 二级详情页选中目标（若仅 mock getBotProfile 的降级场景则展示 fallbackProfile）
-  const [selectedDetail, setSelectedDetail] = useState<SelectedDetailTarget | null>(null);
+  const [selectedDetail, setSelectedDetail] = useState<SelectedDetailTarget | null>(() =>
+    selectedBotId && typeof client.getBotRuntimeDetail === "function"
+      ? { botId: selectedBotId, initialTab: "activity", initialTicketId: null }
+      : null
+  );
   const [fallbackProfile, setFallbackProfile] = useState<AdminBotProfile | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmState | null>(null);
 
   const reqSeqRef = useRef(0);
   const ticketReqSeqRef = useRef(0);
   const ticketDetailSeqRef = useRef(0);
+  const hasMountedOwnerEffectRef = useRef(false);
   const botBusy = useBusyGuard();
   const toast = useAdminToast();
+
+  const rememberBots = (entries: Array<{ id: string; name: string }>) => {
+    if (entries.length === 0) return;
+    setKnownBots((prev) => {
+      const map = new Map(prev.map((item) => [item.id, item.name]));
+      let changed = false;
+      for (const entry of entries) {
+        if (!entry.id) continue;
+        if (map.get(entry.id) !== entry.name) {
+          map.set(entry.id, entry.name);
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+    });
+  };
 
   const loadOverview = async () => {
     if (typeof client.getBotsOverview !== "function") return;
@@ -149,7 +180,7 @@ export const BotsView: React.FC<{
 
   const loadOwners = async () => {
     try {
-      const res = await client.listUsers({ limit: 100, offset: 0 });
+      const res = await client.listUsers();
       const normalized = normalizePaginatedResult(res);
       setOwners(normalized.items);
     } catch {
@@ -157,9 +188,21 @@ export const BotsView: React.FC<{
     }
   };
 
+  const loadBotOptions = async () => {
+    if (typeof client.listBotOptions !== "function") return;
+    try {
+      const list = await client.listBotOptions();
+      if (Array.isArray(list)) {
+        setBotOptions(list);
+      }
+    } catch {
+      // 忽略 Bot 筛选项非致命加载失败
+    }
+  };
+
   const loadBots = async (
     nextPage = page,
-    nextQuery = query,
+    nextQuery = appliedQuery,
     nextOwner = ownerFilter,
     nextStatus = statusFilter,
     nextRuntimeFilter = runtimeFilter,
@@ -196,6 +239,7 @@ export const BotsView: React.FC<{
         return;
       }
       setBots(normalized.items);
+      rememberBots(normalized.items.map((b) => ({ id: b.id, name: b.name })));
       setTotal(normalized.total);
       setError(null);
     } catch (err) {
@@ -212,7 +256,7 @@ export const BotsView: React.FC<{
 
   const loadTickets = async (
     nextPage = ticketsPage,
-    nextQuery = ticketQuery,
+    nextQuery = appliedTicketQuery,
     nextBotId = ticketBotFilter,
     nextGroup = ticketStateGroup,
     silent = false
@@ -237,6 +281,7 @@ export const BotsView: React.FC<{
       if (seq !== ticketReqSeqRef.current) return;
       const normalized = normalizePaginatedResult(res);
       setTickets(normalized.items);
+      rememberBots(normalized.items.map((t) => ({ id: t.botId, name: t.botName })));
       setTicketsTotal(normalized.total);
       setTicketsError(null);
     } catch (err) {
@@ -285,6 +330,7 @@ export const BotsView: React.FC<{
         initialTab: opts?.tab ?? "activity",
         initialTicketId: opts?.ticketId ?? null
       });
+      onSelectedBotIdChange?.(bot.id);
       return;
     }
     try {
@@ -298,22 +344,42 @@ export const BotsView: React.FC<{
   useEffect(() => {
     void loadOwners();
     void loadOverview();
+    void loadBotOptions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (selectedBotId === undefined) return;
+    if (!selectedBotId) {
+      setSelectedDetail(null);
+      return;
+    }
+    if (typeof client.getBotRuntimeDetail !== "function") return;
+    setSelectedDetail((prev) =>
+      prev?.botId === selectedBotId
+        ? prev
+        : { botId: selectedBotId, initialTab: "activity", initialTicketId: null }
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedBotId]);
 
   useEffect(() => {
     const nextOwnerId = initialOwner?.userId ?? "";
     setOwnerFilter(nextOwnerId);
     setPage(1);
     setPendingConfirm(null);
-    setSelectedDetail(null);
-    void loadBots(1, query, nextOwnerId, statusFilter, runtimeFilter);
+    if (hasMountedOwnerEffectRef.current) {
+      setSelectedDetail(null);
+      onSelectedBotIdChange?.(null);
+    }
+    hasMountedOwnerEffectRef.current = true;
+    void loadBots(1, appliedQuery, nextOwnerId, statusFilter, runtimeFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOwner?.userId]);
 
   useEffect(() => {
     if (viewMode === "tickets") {
-      void loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup);
+      void loadTickets(ticketsPage, appliedTicketQuery, ticketBotFilter, ticketStateGroup);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode]);
@@ -324,9 +390,9 @@ export const BotsView: React.FC<{
       if (pendingConfirm) return;
       void loadOverview();
       if (viewMode === "bots") {
-        void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter, true);
+        void loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter, true);
       } else {
-        void loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup, true);
+        void loadTickets(ticketsPage, appliedTicketQuery, ticketBotFilter, ticketStateGroup, true);
       }
     }, AUTO_REFRESH_INTERVAL_MS);
     return () => window.clearInterval(timer);
@@ -337,12 +403,12 @@ export const BotsView: React.FC<{
     pendingConfirm,
     viewMode,
     page,
-    query,
+    appliedQuery,
     ownerFilter,
     statusFilter,
     runtimeFilter,
     ticketsPage,
-    ticketQuery,
+    appliedTicketQuery,
     ticketBotFilter,
     ticketStateGroup
   ]);
@@ -362,10 +428,11 @@ export const BotsView: React.FC<{
 
   const handleRefreshAll = () => {
     void loadOverview();
+    void loadBotOptions();
     if (viewMode === "bots") {
-      void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter);
+      void loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter);
     } else {
-      void loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup);
+      void loadTickets(ticketsPage, appliedTicketQuery, ticketBotFilter, ticketStateGroup);
     }
   };
 
@@ -377,7 +444,8 @@ export const BotsView: React.FC<{
         setPendingConfirm((prev) => (prev?.botId === bot.id ? null : prev));
         await Promise.all([
           loadOverview(),
-          loadBots(page, query, ownerFilter, statusFilter, runtimeFilter)
+          loadBotOptions(),
+          loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter)
         ]);
         toast.success(`已停用 Bot「${bot.name}」`);
       } catch (err) {
@@ -394,7 +462,8 @@ export const BotsView: React.FC<{
         setPendingConfirm((prev) => (prev?.botId === bot.id ? null : prev));
         await Promise.all([
           loadOverview(),
-          loadBots(page, query, ownerFilter, statusFilter, runtimeFilter)
+          loadBotOptions(),
+          loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter)
         ]);
         toast.success(`已重新启用 Bot「${bot.name}」`);
       } catch (err) {
@@ -409,9 +478,11 @@ export const BotsView: React.FC<{
       try {
         await client.deleteBot(bot.id);
         setPendingConfirm((prev) => (prev?.botId === bot.id ? null : prev));
+        setKnownBots((prev) => prev.filter((item) => item.id !== bot.id));
         await Promise.all([
           loadOverview(),
-          loadBots(page, query, ownerFilter, statusFilter, runtimeFilter)
+          loadBotOptions(),
+          loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter)
         ]);
         toast.success(`已删除 Bot「${bot.name}」`);
       } catch (err) {
@@ -430,7 +501,7 @@ export const BotsView: React.FC<{
         toast.success(`已停止任务「${ticket.title}」`);
         await Promise.all([
           loadOverview(),
-          loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup, true)
+          loadTickets(ticketsPage, appliedTicketQuery, ticketBotFilter, ticketStateGroup, true)
         ]);
         if (selectedTicketDetail?.ticketId === ticket.ticketId) {
           await openTicketDetail(ticket.botId, ticket.ticketId);
@@ -451,7 +522,7 @@ export const BotsView: React.FC<{
         toast.success(`已重新调度任务「${ticket.title}」`);
         await Promise.all([
           loadOverview(),
-          loadTickets(ticketsPage, ticketQuery, ticketBotFilter, ticketStateGroup, true)
+          loadTickets(ticketsPage, appliedTicketQuery, ticketBotFilter, ticketStateGroup, true)
         ]);
         if (selectedTicketDetail?.ticketId === ticket.ticketId) {
           await openTicketDetail(ticket.botId, ticket.ticketId);
@@ -506,17 +577,24 @@ export const BotsView: React.FC<{
         canWrite={canWrite}
         onBack={() => {
           setSelectedDetail(null);
+          onSelectedBotIdChange?.(null);
           void loadOverview();
-          void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter, true);
+          void loadBotOptions();
+          void loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter, true);
         }}
         onBotMutated={() => {
           void loadOverview();
-          void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter, true);
+          void loadBotOptions();
+          void loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter, true);
         }}
         onBotDeleted={() => {
+          const deletedId = selectedDetail.botId;
           setSelectedDetail(null);
+          onSelectedBotIdChange?.(null, { replace: true });
+          setKnownBots((prev) => prev.filter((item) => item.id !== deletedId));
           void loadOverview();
-          void loadBots(page, query, ownerFilter, statusFilter, runtimeFilter);
+          void loadBotOptions();
+          void loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter);
         }}
       />
     );
@@ -541,6 +619,14 @@ export const BotsView: React.FC<{
         : initialOwner.email
     });
   }
+  for (const b of botOptions) {
+    if (seenOwnerIds.has(b.ownerUserId)) continue;
+    seenOwnerIds.add(b.ownerUserId);
+    ownerOptions.push({
+      value: b.ownerUserId,
+      label: b.ownerDisplayName ? `${b.ownerDisplayName} (${b.ownerEmail})` : b.ownerEmail
+    });
+  }
   for (const b of bots) {
     if (seenOwnerIds.has(b.ownerUserId)) continue;
     seenOwnerIds.add(b.ownerUserId);
@@ -551,16 +637,41 @@ export const BotsView: React.FC<{
   }
 
   const botFilterOptions: Array<{ value: string; label: string }> = [
-    { value: "", label: "全部 Bot" },
-    ...bots.map((b) => ({ value: b.id, label: b.name }))
+    { value: "", label: "全部 Bot" }
   ];
+  const seenBotIds = new Set<string>();
+  const appendBotOption = (id: string, name: string) => {
+    if (!id || seenBotIds.has(id)) return;
+    seenBotIds.add(id);
+    botFilterOptions.push({ value: id, label: name || id });
+  };
+  for (const b of botOptions) {
+    appendBotOption(b.id, b.name);
+  }
+  for (const b of knownBots) {
+    appendBotOption(b.id, b.name);
+  }
+  for (const b of bots) {
+    appendBotOption(b.id, b.name);
+  }
+  for (const t of tickets) {
+    appendBotOption(t.botId, t.botName);
+  }
+  if (ticketBotFilter && !seenBotIds.has(ticketBotFilter)) {
+    appendBotOption(ticketBotFilter, ticketBotFilter);
+  }
 
   const showOverviewCards =
     overview !== null &&
     (overview.totalBots > 0 ||
       overview.runningTickets > 0 ||
+      overview.queuedTickets > 0 ||
+      overview.attentionTickets > 0 ||
       overview.errorTickets > 0 ||
       overview.failedEffects > 0);
+  const ticketTabBadgeCount = overview
+    ? overview.runningTickets + overview.queuedTickets + overview.errorTickets
+    : 0;
   const totalAlertCount = overview
     ? overview.errorBots + overview.offlineBots + overview.errorTickets + overview.failedEffects
     : 0;
@@ -614,12 +725,12 @@ export const BotsView: React.FC<{
               if (isWorkingActive) {
                 setRuntimeFilter("all");
                 setPage(1);
-                void loadBots(1, query, ownerFilter, statusFilter, "all");
+                void loadBots(1, appliedQuery, ownerFilter, statusFilter, "all");
               } else {
                 setViewMode("bots");
                 setRuntimeFilter("working");
                 setPage(1);
-                void loadBots(1, query, ownerFilter, statusFilter, "working");
+                void loadBots(1, appliedQuery, ownerFilter, statusFilter, "working");
               }
             }
           },
@@ -634,12 +745,12 @@ export const BotsView: React.FC<{
               if (isActiveTicketsActive) {
                 setTicketStateGroup("all");
                 setTicketsPage(1);
-                void loadTickets(1, ticketQuery, ticketBotFilter, "all");
+                void loadTickets(1, appliedTicketQuery, ticketBotFilter, "all");
               } else {
                 setViewMode("tickets");
                 setTicketStateGroup("active");
                 setTicketsPage(1);
-                void loadTickets(1, ticketQuery, ticketBotFilter, "active");
+                void loadTickets(1, appliedTicketQuery, ticketBotFilter, "active");
               }
             }
           },
@@ -654,12 +765,12 @@ export const BotsView: React.FC<{
               if (isAttentionTicketsActive) {
                 setTicketStateGroup("all");
                 setTicketsPage(1);
-                void loadTickets(1, ticketQuery, ticketBotFilter, "all");
+                void loadTickets(1, appliedTicketQuery, ticketBotFilter, "all");
               } else {
                 setViewMode("tickets");
                 setTicketStateGroup("attention");
                 setTicketsPage(1);
-                void loadTickets(1, ticketQuery, ticketBotFilter, "attention");
+                void loadTickets(1, appliedTicketQuery, ticketBotFilter, "attention");
               }
             }
           },
@@ -678,22 +789,22 @@ export const BotsView: React.FC<{
                 if (viewMode === "tickets") {
                   setTicketStateGroup("all");
                   setTicketsPage(1);
-                  void loadTickets(1, ticketQuery, ticketBotFilter, "all");
+                  void loadTickets(1, appliedTicketQuery, ticketBotFilter, "all");
                 } else {
                   setRuntimeFilter("all");
                   setPage(1);
-                  void loadBots(1, query, ownerFilter, statusFilter, "all");
+                  void loadBots(1, appliedQuery, ownerFilter, statusFilter, "all");
                 }
               } else if (overview.errorTickets > 0) {
                 setViewMode("tickets");
                 setTicketStateGroup("error");
                 setTicketsPage(1);
-                void loadTickets(1, ticketQuery, ticketBotFilter, "error");
+                void loadTickets(1, appliedTicketQuery, ticketBotFilter, "error");
               } else {
                 setViewMode("bots");
                 setRuntimeFilter("error");
                 setPage(1);
-                void loadBots(1, query, ownerFilter, statusFilter, "error");
+                void loadBots(1, appliedQuery, ownerFilter, statusFilter, "error");
               }
             }
           }
@@ -777,9 +888,9 @@ export const BotsView: React.FC<{
           }`}
         >
           <span>全部任务 / 异常</span>
-          {overview && overview.runningTickets + overview.errorTickets > 0 && (
+          {ticketTabBadgeCount > 0 && (
             <span className="font-code ml-1.5 text-[11px] opacity-80">
-              {overview.runningTickets + overview.queuedTickets + overview.errorTickets}
+              {ticketTabBadgeCount}
             </span>
           )}
         </button>
@@ -836,8 +947,10 @@ export const BotsView: React.FC<{
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const nextQuery = query.trim();
+                setAppliedQuery(nextQuery);
                 setPage(1);
-                void loadBots(1, query, ownerFilter, statusFilter, runtimeFilter);
+                void loadBots(1, nextQuery, ownerFilter, statusFilter, runtimeFilter);
               }}
               className="mb-3 flex flex-wrap items-center gap-2"
             >
@@ -859,6 +972,7 @@ export const BotsView: React.FC<{
                     aria-label="清空 Bot 名称搜索"
                     onClick={() => {
                       setQuery("");
+                      setAppliedQuery("");
                       setPage(1);
                       void loadBots(1, "", ownerFilter, statusFilter, runtimeFilter);
                     }}
@@ -877,7 +991,7 @@ export const BotsView: React.FC<{
                 onValueChange={(val) => {
                   setOwnerFilter(val);
                   setPage(1);
-                  void loadBots(1, query, val, statusFilter, runtimeFilter);
+                  void loadBots(1, appliedQuery, val, statusFilter, runtimeFilter);
                 }}
                 options={ownerOptions}
               />
@@ -891,7 +1005,7 @@ export const BotsView: React.FC<{
                   const next = val as "" | AdminBotStatus;
                   setStatusFilter(next);
                   setPage(1);
-                  void loadBots(1, query, ownerFilter, next, runtimeFilter);
+                  void loadBots(1, appliedQuery, ownerFilter, next, runtimeFilter);
                 }}
                 options={[
                   { value: "", label: "全部状态" },
@@ -909,7 +1023,7 @@ export const BotsView: React.FC<{
                   const next = val as BotRuntimeFilter;
                   setRuntimeFilter(next);
                   setPage(1);
-                  void loadBots(1, query, ownerFilter, statusFilter, next);
+                  void loadBots(1, appliedQuery, ownerFilter, statusFilter, next);
                 }}
                 options={[
                   { value: "all", label: "全部运行态" },
@@ -950,6 +1064,7 @@ export const BotsView: React.FC<{
                   const completedCount = rt?.completedTicketCount ?? 0;
                   const deliverableCount = rt?.deliverableCount ?? 0;
                   const activeCount = (rt?.workingTicketCount ?? 0) + (rt?.queuedTicketCount ?? 0);
+                  const hasAttention = b.status === "active" && (rt?.attentionTicketCount ?? 0) > 0;
 
                   return (
                     <div
@@ -959,11 +1074,13 @@ export const BotsView: React.FC<{
                       className={`group relative flex flex-col overflow-hidden rounded-2xl border transition ${
                         b.status === "disabled"
                           ? "border-subtle bg-sidebar/40"
-                          : b.healthIssue
+                          : b.healthIssue || moodMeta.mood === "error"
                             ? "border-danger/35 bg-elevated hover:border-danger/60"
-                            : rt?.isWorking
-                              ? "border-accent/35 bg-elevated hover:border-accent/70"
-                              : "border-subtle bg-elevated hover:border-accent/50"
+                            : hasAttention
+                              ? "border-warn/40 bg-elevated hover:border-warn/70"
+                              : rt?.isWorking
+                                ? "border-accent/35 bg-elevated hover:border-accent/70"
+                                : "border-subtle bg-elevated hover:border-accent/50"
                       }`}
                     >
                       {/* 右上角收纳管理菜单（仅管理员可见，点击不冒泡） */}
@@ -1068,18 +1185,24 @@ export const BotsView: React.FC<{
                                   label={formatAdminBotStatusLabel("disabled")}
                                 />
                               )}
-                              {b.status === "active" && rt?.isWorking && (
-                                <StatusBadge tone="accent" label="工作中" />
-                              )}
                               {b.status === "active" && b.healthIssue && (
                                 <StatusBadge
                                   tone="danger"
                                   label={formatAdminBotHealthIssueLabel(b.healthIssue)}
                                 />
                               )}
-                              {b.status === "active" && !rt?.isWorking && !b.healthIssue && (
-                                <StatusBadge tone={moodMeta.badgeTone} label={moodMeta.label} />
+                              {hasAttention && (
+                                <StatusBadge tone="warn" label="举手待确认" />
                               )}
+                              {b.status === "active" && !hasAttention && rt?.isWorking && (
+                                <StatusBadge tone="accent" label="工作中" />
+                              )}
+                              {b.status === "active" &&
+                                !hasAttention &&
+                                !rt?.isWorking &&
+                                !b.healthIssue && (
+                                  <StatusBadge tone={moodMeta.badgeTone} label={moodMeta.label} />
+                                )}
                             </div>
                           </div>
 
@@ -1101,7 +1224,7 @@ export const BotsView: React.FC<{
                                 onClick={() => {
                                   setOwnerFilter(b.ownerUserId);
                                   setPage(1);
-                                  void loadBots(1, query, b.ownerUserId, statusFilter, runtimeFilter);
+                                  void loadBots(1, appliedQuery, b.ownerUserId, statusFilter, runtimeFilter);
                                 }}
                                 className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-subtle bg-sidebar px-1.5 py-0.5 text-[10px] font-medium text-accent transition hover:border-accent hover:bg-accent-soft/40"
                               >
@@ -1159,6 +1282,17 @@ export const BotsView: React.FC<{
                                 <Activity className="h-3.5 w-3.5" aria-hidden="true" />
                                 <span>进行中</span>
                                 <span className="font-code font-medium">{activeCount}</span>
+                              </span>
+                            )}
+                            {(rt?.droppedOutboxCount ?? 0) > 0 && (
+                              <span
+                                className="inline-flex items-center gap-1 text-danger"
+                                title="消息投递丢弃数"
+                              >
+                                <span>投递丢弃</span>
+                                <span className="font-code font-medium">
+                                  {rt!.droppedOutboxCount}
+                                </span>
                               </span>
                             )}
                           </div>
@@ -1219,9 +1353,11 @@ export const BotsView: React.FC<{
                           rt.activeTicketCount > 0 ||
                           rt.errorTicketCount > 0 ||
                           rt.failedEffectCount > 0 ||
+                          rt.droppedOutboxCount > 0 ||
                           Boolean(rt.lastError) ||
                           rt.sandboxStatus === "running" ||
                           rt.sandboxStatus === "error");
+                      const hasAttention = b.status === "active" && (rt?.attentionTicketCount ?? 0) > 0;
 
                       return (
                         <React.Fragment key={b.id}>
@@ -1246,14 +1382,17 @@ export const BotsView: React.FC<{
                                     label={formatAdminBotStatusLabel("disabled")}
                                   />
                                 )}
-                                {b.status === "active" && rt?.isWorking && (
-                                  <StatusBadge tone="accent" label="工作中" />
-                                )}
                                 {b.status === "active" && b.healthIssue && (
                                   <StatusBadge
                                     tone="danger"
                                     label={formatAdminBotHealthIssueLabel(b.healthIssue)}
                                   />
+                                )}
+                                {hasAttention && (
+                                  <StatusBadge tone="warn" label="举手待确认" />
+                                )}
+                                {b.status === "active" && !hasAttention && rt?.isWorking && (
+                                  <StatusBadge tone="accent" label="工作中" />
                                 )}
                               </div>
                             </td>
@@ -1280,6 +1419,11 @@ export const BotsView: React.FC<{
                                     {(rt.errorTicketCount > 0 || rt.failedEffectCount > 0) && (
                                       <span className="font-code text-danger">
                                         · 异常 {rt.errorTicketCount + rt.failedEffectCount}
+                                      </span>
+                                    )}
+                                    {rt.droppedOutboxCount > 0 && (
+                                      <span className="font-code text-danger">
+                                        · 投递丢弃 {rt.droppedOutboxCount}
                                       </span>
                                     )}
                                   </div>
@@ -1314,7 +1458,7 @@ export const BotsView: React.FC<{
                                 onClick={() => {
                                   setOwnerFilter(b.ownerUserId);
                                   setPage(1);
-                                  void loadBots(1, query, b.ownerUserId, statusFilter, runtimeFilter);
+                                  void loadBots(1, appliedQuery, b.ownerUserId, statusFilter, runtimeFilter);
                                 }}
                                 className="font-code inline-flex cursor-pointer items-center gap-1 rounded-full border border-subtle bg-sidebar px-2 py-0.5 text-xs font-medium text-accent transition hover:border-accent hover:bg-accent-soft/40"
                               >
@@ -1425,7 +1569,7 @@ export const BotsView: React.FC<{
               loading={loading}
               onPageChange={(nextPage) => {
                 setPage(nextPage);
-                void loadBots(nextPage, query, ownerFilter, statusFilter, runtimeFilter);
+                void loadBots(nextPage, appliedQuery, ownerFilter, statusFilter, runtimeFilter);
               }}
             />
           </PanelCard>
@@ -1482,8 +1626,10 @@ export const BotsView: React.FC<{
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const nextQuery = ticketQuery.trim();
+                setAppliedTicketQuery(nextQuery);
                 setTicketsPage(1);
-                void loadTickets(1, ticketQuery, ticketBotFilter, ticketStateGroup);
+                void loadTickets(1, nextQuery, ticketBotFilter, ticketStateGroup);
               }}
               className="mb-3 flex flex-wrap items-center gap-2"
             >
@@ -1505,6 +1651,7 @@ export const BotsView: React.FC<{
                     aria-label="清空任务搜索"
                     onClick={() => {
                       setTicketQuery("");
+                      setAppliedTicketQuery("");
                       setTicketsPage(1);
                       void loadTickets(1, "", ticketBotFilter, ticketStateGroup);
                     }}
@@ -1523,7 +1670,7 @@ export const BotsView: React.FC<{
                 onValueChange={(val) => {
                   setTicketBotFilter(val);
                   setTicketsPage(1);
-                  void loadTickets(1, ticketQuery, val, ticketStateGroup);
+                  void loadTickets(1, appliedTicketQuery, val, ticketStateGroup);
                 }}
                 options={botFilterOptions}
               />
@@ -1537,7 +1684,7 @@ export const BotsView: React.FC<{
                   const next = val as TicketStateGroup;
                   setTicketStateGroup(next);
                   setTicketsPage(1);
-                  void loadTickets(1, ticketQuery, ticketBotFilter, next);
+                  void loadTickets(1, appliedTicketQuery, ticketBotFilter, next);
                 }}
                 options={[
                   { value: "all", label: "全部状态" },
@@ -1696,7 +1843,7 @@ export const BotsView: React.FC<{
               loading={ticketsLoading}
               onPageChange={(nextPage) => {
                 setTicketsPage(nextPage);
-                void loadTickets(nextPage, ticketQuery, ticketBotFilter, ticketStateGroup);
+                void loadTickets(nextPage, appliedTicketQuery, ticketBotFilter, ticketStateGroup);
               }}
             />
           </PanelCard>

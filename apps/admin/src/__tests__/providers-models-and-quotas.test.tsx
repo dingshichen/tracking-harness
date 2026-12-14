@@ -187,9 +187,11 @@ describe("apps/admin providers, model catalog & quotas", () => {
 
     cleanup();
     render(<App initialClient={mockClient} />);
+    // #589: 刷新（重挂载）后保持停留在刷新前的菜单（配额与用量），地址同步保留 ?tab=quotas
     await waitFor(() => {
-      expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
+      expect(screen.getByTestId("admin-quotas-usage-view")).toBeTruthy();
     });
+    expect(window.location.search).toBe("?tab=quotas");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
     expect(screen.getByRole("button", { name: "浅色" })).toBeTruthy();
@@ -346,6 +348,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
 
     // 验证只读审计员在空态下仅见只读提示且不渲染任何写操作按钮
     cleanup();
+    window.history.replaceState({}, "", "/");
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-auditor-146-providers"
@@ -586,6 +589,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
 
     // 审计员仅只读查看，不可保存
     cleanup();
+    window.history.replaceState({}, "", "/");
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-auditor-bot-model"
@@ -751,6 +755,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
 
     // 4. 审计员只读隔离：不渲染编辑与启停按钮
     cleanup();
+    window.history.replaceState({}, "", "/");
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-auditor-provider-edit"

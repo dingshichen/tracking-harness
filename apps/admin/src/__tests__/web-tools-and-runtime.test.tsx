@@ -218,6 +218,7 @@ describe("apps/admin web tools, runtime & overview", () => {
 
     // 切换为 auditor：导航可见，但所有写按钮隐藏
     cleanup();
+    window.history.replaceState({}, "", "/");
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-auditor-web-tools"
@@ -396,6 +397,7 @@ describe("apps/admin web tools, runtime & overview", () => {
 
     // 3. auditor 只读模式下 3 个开关与回退芯片切换为 cursor-default opacity-75 且写操作不可见
     cleanup();
+    window.history.replaceState({}, "", "/");
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-auditor-154-web-tools"
@@ -679,6 +681,7 @@ describe("apps/admin web tools, runtime & overview", () => {
 
     // 5. auditor 只读角色在列表为空时仅见只读引导文案，不含操作按钮与 Search & Fetch
     cleanup();
+    window.history.replaceState({}, "", "/");
     savePersistedAdminSession({
       controlCenterUrl: resolveDefaultAdminControlCenterUrl(),
       refreshToken: "rt-auditor-161-web-tools"

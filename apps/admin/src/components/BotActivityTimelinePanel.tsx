@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CalendarClock,
@@ -23,7 +23,9 @@ import {
   formatBotTicketStateLabel,
   getBotTicketStateTone
 } from "../utils/labels.js";
-import { PanelCard, StatusBadge, formatDateTime } from "./AdminPrimitives.js";
+import { PanelCard, StatusBadge, TablePagination, formatDateTime } from "./AdminPrimitives.js";
+
+const ACTIVITY_PAGE_SIZE = 20;
 
 export type ActivityFilterGroup = "all" | "completed" | "active" | "attention_error";
 
@@ -136,6 +138,11 @@ export const BotActivityTimelinePanel: React.FC<{
   onOpenDeliverable
 }) => {
   const [includeExtras, setIncludeExtras] = useState(true);
+  const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    setPage(1);
+  }, [filter, includeExtras]);
 
   const deliverablesByTicket = useMemo(() => {
     const map = new Map<string, AdminBotDeliverableItem[]>();
@@ -161,7 +168,7 @@ export const BotActivityTimelinePanel: React.FC<{
     [tickets]
   );
 
-  const groupedTimeline = useMemo(() => {
+  const timelineEntries = useMemo(() => {
     const entries: TimelineEntry[] = [];
 
     for (const ticket of tickets) {
@@ -201,10 +208,24 @@ export const BotActivityTimelinePanel: React.FC<{
     }
 
     entries.sort((a, b) => b.at.localeCompare(a.at));
+    return entries;
+  }, [tickets, routines, outbox, filter, includeExtras]);
 
+  const totalPages = Math.max(1, Math.ceil(timelineEntries.length / ACTIVITY_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pagedEntries = useMemo(
+    () =>
+      timelineEntries.slice(
+        (safePage - 1) * ACTIVITY_PAGE_SIZE,
+        safePage * ACTIVITY_PAGE_SIZE
+      ),
+    [timelineEntries, safePage]
+  );
+
+  const groupedTimeline = useMemo(() => {
     const buckets: Array<{ key: string; label: string; items: TimelineEntry[] }> = [];
     const byKey = new Map<string, { key: string; label: string; items: TimelineEntry[] }>();
-    for (const entry of entries) {
+    for (const entry of pagedEntries) {
       const bucketInfo = formatDayBucketLabel(entry.at);
       let bucket = byKey.get(bucketInfo.key);
       if (!bucket) {
@@ -215,7 +236,7 @@ export const BotActivityTimelinePanel: React.FC<{
       bucket.items.push(entry);
     }
     return buckets;
-  }, [tickets, routines, outbox, filter, includeExtras]);
+  }, [pagedEntries]);
 
   const filterButtons: Array<{ id: ActivityFilterGroup; label: string; count: number }> = [
     { id: "all", label: "全部工作记录", count: tickets.length },
@@ -481,6 +502,15 @@ export const BotActivityTimelinePanel: React.FC<{
             ))}
           </div>
         )}
+
+        <TablePagination
+          testId="bot-activity-pagination"
+          page={safePage}
+          pageSize={ACTIVITY_PAGE_SIZE}
+          total={timelineEntries.length}
+          itemCount={pagedEntries.length}
+          onPageChange={setPage}
+        />
       </PanelCard>
     </div>
   );
