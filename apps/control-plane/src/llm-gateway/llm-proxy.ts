@@ -1,6 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { LlmProviderIdSchema, type LlmProviderId } from "@tracking-harness/protocol";
-import { normalizeOpenAICompletionsMessages } from "@tracking-harness/harness-core";
+import {
+  buildOpenAIPromptCacheKey,
+  isOfficialOpenAIEndpoint,
+  normalizeOpenAICompletionsMessages
+} from "@tracking-harness/harness-core";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError, newId } from "../errors.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
@@ -97,22 +101,48 @@ function buildUpstreamUrl(
   return qs ? `${target}?${qs}` : target;
 }
 
+function applyOfficialOpenAIPromptCacheKey(
+  protocol: Exclude<LlmProviderId, "mock">,
+  obj: Record<string, unknown>,
+  options?: { sessionId?: string | null; upstreamBaseUrl?: string | null }
+): void {
+  if (protocol !== "openai" && protocol !== "openai-responses") return;
+  if (obj.prompt_cache_key !== undefined) return;
+  if (!isOfficialOpenAIEndpoint(options?.upstreamBaseUrl)) return;
+  const cacheKey = buildOpenAIPromptCacheKey(options?.sessionId);
+  if (cacheKey) {
+    obj.prompt_cache_key = cacheKey;
+  }
+}
+
 function prepareOutboundBody(
   protocol: Exclude<LlmProviderId, "mock">,
   wildcardPath: string,
   rawBody: unknown,
-  effectiveMaxOutputTokens?: number | null
+  effectiveMaxOutputTokens?: number | null,
+  cacheOptions?: { sessionId?: string | null; upstreamBaseUrl?: string | null }
 ): { body?: string | Uint8Array; isStreamingRequest: boolean } {
   if (rawBody === undefined || rawBody === null) {
     return { isStreamingRequest: false };
   }
+  const shouldInjectCacheKey =
+    (protocol === "openai" || protocol === "openai-responses") &&
+    Boolean(cacheOptions?.sessionId) &&
+    isOfficialOpenAIEndpoint(cacheOptions?.upstreamBaseUrl);
+
   if (typeof rawBody === "string" || Buffer.isBuffer(rawBody)) {
-    if (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) {
+    if (
+      (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) ||
+      shouldInjectCacheKey
+    ) {
       try {
         const parsed = JSON.parse(typeof rawBody === "string" ? rawBody : rawBody.toString("utf8"));
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const obj = { ...(parsed as Record<string, unknown>) };
-          applyOutputTokenCap(protocol, obj, effectiveMaxOutputTokens);
+          applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
+          if (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) {
+            applyOutputTokenCap(protocol, obj, effectiveMaxOutputTokens);
+          }
           return { body: JSON.stringify(obj), isStreamingRequest: obj.stream === true };
         }
       } catch {
@@ -140,6 +170,7 @@ function prepareOutboundBody(
         obj.stream_options = { include_usage: true };
       }
     }
+    applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
     if (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) {
       applyOutputTokenCap(protocol, obj, effectiveMaxOutputTokens);
     }
@@ -311,7 +342,10 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       }
 
       const { body } = hasBody
-        ? prepareOutboundBody(protocol, wildcard, req.body, reservation.effectiveMaxOutputTokens)
+        ? prepareOutboundBody(protocol, wildcard, req.body, reservation.effectiveMaxOutputTokens, {
+            sessionId,
+            upstreamBaseUrl: resolved.provider.baseUrl
+          })
         : { body: undefined };
       if (hasBody && body && !outboundHeaders.has("content-type")) {
         outboundHeaders.set("content-type", "application/json");
@@ -473,6 +507,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             ttftMs,
             inputTokens: usage.inputTokens,
             cachedInputTokens: usage.cachedInputTokens,
+            cacheCreationInputTokens: usage.cacheCreationInputTokens,
             outputTokens: usage.outputTokens
           });
           await deps.quotaUsageService
@@ -492,6 +527,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               inputTokens: usage.inputTokens,
               outputTokens: usage.outputTokens,
               cachedInputTokens: usage.cachedInputTokens,
+              cacheCreationInputTokens: usage.cacheCreationInputTokens,
               reasoningTokens: usage.reasoningTokens,
               inputPricePerMtok: resolved.model.inputPricePerMtok,
               outputPricePerMtok: resolved.model.outputPricePerMtok,
@@ -547,6 +583,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         inputTokens: 0,
         outputTokens: 0,
         cachedInputTokens: 0,
+        cacheCreationInputTokens: 0,
         reasoningTokens: 0
       };
       if (upstream.ok && contentType.toLowerCase().includes("application/json")) {
@@ -558,6 +595,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               inputTokens: parsed.inputTokens ?? 0,
               outputTokens: parsed.outputTokens ?? 0,
               cachedInputTokens: parsed.cachedInputTokens ?? 0,
+              cacheCreationInputTokens: parsed.cacheCreationInputTokens ?? 0,
               reasoningTokens: parsed.reasoningTokens ?? 0
             };
           }
@@ -578,6 +616,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         ttftMs: null,
         inputTokens: extracted.inputTokens,
         cachedInputTokens: extracted.cachedInputTokens,
+        cacheCreationInputTokens: extracted.cacheCreationInputTokens,
         outputTokens: extracted.outputTokens
       });
 
@@ -598,6 +637,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           inputTokens: extracted.inputTokens,
           outputTokens: extracted.outputTokens,
           cachedInputTokens: extracted.cachedInputTokens,
+          cacheCreationInputTokens: extracted.cacheCreationInputTokens,
           reasoningTokens: extracted.reasoningTokens,
           inputPricePerMtok: resolved.model.inputPricePerMtok,
           outputPricePerMtok: resolved.model.outputPricePerMtok,
@@ -677,6 +717,7 @@ function logGatewayTrace(fields: {
   ttftMs: number | null;
   inputTokens: number;
   cachedInputTokens: number;
+  cacheCreationInputTokens?: number;
   outputTokens: number;
 }): void {
   const envLevel = process.env.HARNESS_LOG_LEVEL?.trim().toLowerCase();
@@ -702,6 +743,7 @@ function logGatewayTrace(fields: {
     ...(fields.ttftMs !== null ? [`ttftMs=${fields.ttftMs}`] : []),
     `inTok=${fields.inputTokens}`,
     `cachedTok=${fields.cachedInputTokens}`,
+    ...(fields.cacheCreationInputTokens ? [`cacheCreateTok=${fields.cacheCreationInputTokens}`] : []),
     `outTok=${fields.outputTokens}`
   ];
   console.log(`${ts} [llm-gateway] ${parts.join(" ")}`);

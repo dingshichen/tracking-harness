@@ -21,7 +21,11 @@ import {
   matchCatalogModels,
   queryModelCatalog
 } from "../models/model-catalog-sync.js";
-import { fetchProviderModels, type ModelFactoryOptions } from "../models/provider-factory.js";
+import {
+  buildOpenAIPromptCacheKey,
+  fetchProviderModels,
+  type ModelFactoryOptions
+} from "../models/provider-factory.js";
 import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import type { ResolvedModelExecutionTarget } from "./engine-types.js";
 import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
@@ -162,11 +166,16 @@ export class ModelAndCatalogService {
     traceRunId?: string,
     resolveGatewayToken?: GatewayTokenResolver
   ): ModelFactoryOptions {
+    const promptCacheKey = buildOpenAIPromptCacheKey(sessionId);
     if (!target.viaControlPlaneGateway) {
-      return this.modelFactoryOptions;
+      return {
+        ...this.modelFactoryOptions,
+        ...(promptCacheKey ? { promptCacheKey } : {})
+      };
     }
     return {
       ...this.modelFactoryOptions,
+      ...(promptCacheKey ? { promptCacheKey } : {}),
       gatewayRetry: true,
       resolveGatewayToken:
         resolveGatewayToken ??

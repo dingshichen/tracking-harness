@@ -403,10 +403,11 @@ function normalizeDiscoveredResources(
       description: res.description?.trim() ?? "",
       ...(res.mimeType?.trim() ? { mimeType: res.mimeType.trim() } : {})
     });
-    if (out.length >= MAX_DISCOVERED_ITEMS) return out;
+    if (out.length >= MAX_DISCOVERED_ITEMS) break;
   }
 
   for (const tpl of templates) {
+    if (out.length >= MAX_DISCOVERED_ITEMS) break;
     const uri = typeof tpl.uriTemplate === "string" ? tpl.uriTemplate.trim() : "";
     if (!uri || seenUris.has(uri)) continue;
     seenUris.add(uri);
@@ -421,6 +422,11 @@ function normalizeDiscoveredResources(
     if (out.length >= MAX_DISCOVERED_ITEMS) break;
   }
 
+  out.sort(
+    (a, b) =>
+      Number(Boolean(a.isTemplate)) - Number(Boolean(b.isTemplate)) ||
+      a.uri.localeCompare(b.uri)
+  );
   return out;
 }
 
@@ -896,11 +902,13 @@ export class HarnessMcpManager {
         const extraSecrets = [dynamicAuth, ...resolvedSecrets];
         let settled = false;
         try {
-          const srvTools = (await withTimeout(
-            adapter.listTools(),
-            timeoutMs,
-            `连接超时（${timeoutMs}ms）。`
-          )) as unknown as StructuredToolInterface[];
+          const srvTools = (
+            (await withTimeout(
+              adapter.listTools(),
+              timeoutMs,
+              `连接超时（${timeoutMs}ms）。`
+            )) as unknown as StructuredToolInterface[]
+          ).sort((a, b) => a.name.localeCompare(b.name));
           settled = true;
 
           const client = await adapter.getClient(srv.id).catch(() => undefined);

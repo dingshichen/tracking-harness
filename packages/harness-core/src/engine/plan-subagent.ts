@@ -8,7 +8,6 @@
  * @author ding.shichen
  */
 import {
-  SystemMessage,
   ToolMessage,
   type BaseMessage
 } from "@langchain/core/messages";
@@ -25,6 +24,7 @@ import {
   createEnhancedFilesystemMiddleware,
   FileReadStateTracker
 } from "../middleware/enhanced-filesystem.js";
+import { appendTransientNoteToTailMessage } from "../middleware/prompt-caching.js";
 import { extractTextContent } from "../utils/tokens.js";
 
 /** 规划模式专用调研子代理的固定名称。 */
@@ -230,30 +230,12 @@ function countToolMessages(messages: readonly BaseMessage[] | undefined): number
   return count;
 }
 
-function appendSystemGuidance(systemMessage: SystemMessage, guidance: string): SystemMessage {
-  const existing = systemMessage.content;
-  if (typeof existing === "string") {
-    return new SystemMessage({
-      content: existing ? `${existing}\n\n${guidance}` : guidance
-    });
-  }
-  if (Array.isArray(existing)) {
-    return new SystemMessage({
-      content: [
-        ...existing,
-        {
-          type: "text",
-          text: existing.length > 0 ? `\n\n${guidance}` : guidance
-        }
-      ]
-    });
-  }
-  return new SystemMessage({ content: guidance });
-}
+const PLAN_LOW_BUDGET_WARNING_THRESHOLD = 3;
 
 /**
  * 构建 `plan` 子代理内部只读强防线中间件：
  * - 在 `wrapModelCall` 层剔除一切非白名单工具（含写计划文件工具）及被组织/用户禁用的只读工具，并在到达步数预算时强制收敛结论；
+ * - 严禁向 `systemMessage` 写入每步递减的剩余次数以保障多轮前缀缓存命中，仅在低预算/耗尽时通过尾消息瞬态提示；
  * - 在 `wrapToolCall` 层对任何越权、禁用或超预算工具调用直接返回简短中文错误消息。
  *
  * @author ding.shichen
@@ -269,8 +251,8 @@ export function createPlanReadOnlyGuardMiddleware(options: PlanReadOnlyGuardOpti
         return handler({
           ...request,
           tools: [],
-          systemMessage: appendSystemGuidance(
-            request.systemMessage,
+          messages: appendTransientNoteToTailMessage(
+            request.messages,
             `[Planning research budget reached (${toolCallCount}/${PLAN_MAX_TOOL_CALLS})] Stop calling tools now and return your concise, plan-ready synthesis based on verified findings.`
           )
         });
@@ -282,13 +264,20 @@ export function createPlanReadOnlyGuardMiddleware(options: PlanReadOnlyGuardOpti
         return isPlanToolPermitted(name, options).allowed;
       });
 
+      if (remaining <= PLAN_LOW_BUDGET_WARNING_THRESHOLD && toolCallCount > 0) {
+        return handler({
+          ...request,
+          tools: filteredTools,
+          messages: appendTransientNoteToTailMessage(
+            request.messages,
+            `[Planning research budget low: ${remaining}/${PLAN_MAX_TOOL_CALLS} read-only tool call(s) remaining. Wrap up research soon and prepare your concise synthesis.]`
+          )
+        });
+      }
+
       return handler({
         ...request,
-        tools: filteredTools,
-        systemMessage: appendSystemGuidance(
-          request.systemMessage,
-          `[Planning research mode | Read-only tool calls remaining: ${remaining}/${PLAN_MAX_TOOL_CALLS}]`
-        )
+        tools: filteredTools
       });
     },
     wrapToolCall: async (request, handler) => {

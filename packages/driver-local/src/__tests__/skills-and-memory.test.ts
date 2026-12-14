@@ -647,4 +647,20 @@ describe("driver-local skills & memory discovery and editing", () => {
     expect(byId.get("duplicate-display-b")?.name).toBe("相同显示名");
     expect(collected.filter((s) => s.name === "相同显示名")).toHaveLength(2);
   });
+
+  it("collectSkillsFromDirectories 按目录名确定性排序以保持 LLM 前缀缓存稳定", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-skill-sort-"));
+    resources.trackDir(base);
+    const skillsDir = path.join(base, "skills");
+    for (const name of ["zeta-skill", "alpha-skill", "middle-skill"]) {
+      await fs.mkdir(path.join(skillsDir, name), { recursive: true });
+      await fs.writeFile(
+        path.join(skillsDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: Skill ${name}\n---\n# ${name}\n`,
+        "utf8"
+      );
+    }
+    const collected = await collectSkillsFromDirectories([{ dir: skillsDir, scope: "project" }]);
+    expect(collected.map((s) => s.id)).toEqual(["alpha-skill", "middle-skill", "zeta-skill"]);
+  });
 });

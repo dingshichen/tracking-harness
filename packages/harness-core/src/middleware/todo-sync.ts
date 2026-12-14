@@ -3,6 +3,7 @@ import { StateSchema } from "@langchain/langgraph";
 import { TODO_LIST_MIDDLEWARE_SYSTEM_PROMPT, createMiddleware, todoListMiddleware } from "langchain";
 import { z } from "zod";
 import type { TodoItem } from "@tracking-harness/protocol";
+import { appendTransientNoteToTailMessage } from "./prompt-caching.js";
 
 const DEFAULT_TOOL_COUNT_KEY = "__all__";
 const EXEMPT_TOOL_COUNT_PREFIX = "__exempt__:";
@@ -317,11 +318,14 @@ function buildTodoDriftReminder(
         "name" in tool &&
         (tool as { name?: unknown }).name === WRITE_TODOS_TOOL_NAME
     );
-  if (!hasWriteTodosTool || !request.systemMessage) {
+  if (!hasWriteTodosTool) {
     return null;
   }
 
   const messages = Array.isArray(request.messages) ? request.messages : [];
+  if (messages.length === 0) {
+    return null;
+  }
   const todos = resolveCurrentTodos(request.state, messages);
   if (todos.length === 0 || !hasIncompleteTodos(todos)) {
     return null;
@@ -348,7 +352,7 @@ function buildTodoDriftReminder(
  * - 复用官方 `write_todos` 工具、`todos` 状态槽位与并发调用守卫；
  * - 注入强化后的实时同步系统指令；
  * - 凭借自身 `todos` 状态槽位与消息历史兜底，在模型连续多轮工具调用未更新计划或触达业务工具限额时，
- *   瞬态向本次请求的 `systemMessage` 追加当前计划快照与同步提醒，不污染持久化对话历史。
+ *   瞬态将当前计划快照与同步提醒附加到尾消息，保持 `systemMessage` 与前缀缓存绝对稳定，不污染持久化对话历史。
  * @author ding.shichen
  */
 export function createHarnessTodoListMiddleware(options: TodoProgressMiddlewareOptions = {}) {
@@ -371,9 +375,7 @@ export function createHarnessTodoListMiddleware(options: TodoProgressMiddlewareO
       return innerWrapModelCall(request, (enrichedRequest) =>
         handler({
           ...enrichedRequest,
-          systemMessage: enrichedRequest.systemMessage
-            ? enrichedRequest.systemMessage.concat(reminderText)
-            : enrichedRequest.systemMessage
+          messages: appendTransientNoteToTailMessage(enrichedRequest.messages, reminderText)
         })
       );
     }) as typeof innerWrapModelCall;
@@ -397,12 +399,12 @@ export function createTodoProgressMiddleware(options: TodoProgressMiddlewareOpti
         reminderAfterModelSteps,
         reminderAfterToolCalls
       );
-      if (!reminderText || !request.systemMessage) {
+      if (!reminderText) {
         return handler(request);
       }
       return handler({
         ...request,
-        systemMessage: request.systemMessage.concat(reminderText)
+        messages: appendTransientNoteToTailMessage(request.messages, reminderText)
       });
     }
   });
@@ -478,9 +480,6 @@ export function createToolCallLimitMiddleware(options: HarnessToolCallLimitOptio
     stateSchema: toolCallLimitStateSchema,
     beforeAgent: () => ({ runToolCallCount: {} }),
     wrapModelCall: (request, handler) => {
-      if (!request.systemMessage) {
-        return handler(request);
-      }
       const stateRec = request.state as
         | {
             threadToolCallCount?: Record<string, number>;
@@ -503,11 +502,11 @@ export function createToolCallLimitMiddleware(options: HarnessToolCallLimitOptio
         ? " You may still call `write_todos` once to reconcile open plan items before writing your final answer."
         : "";
       const limitNote = hitThread
-        ? `\n\n[Tool Call Budget Exhausted]\nThis session has reached its cumulative action tool limit (${currentThreadCount}/${options.threadLimit}). Do NOT call any action tools.${todoNote} Summarize your completed work, verified findings, and remaining steps directly.`
-        : `\n\n[Tool Call Budget Exhausted]\nThis run has reached its per-run action tool limit (${currentRunCount}/${options.runLimit}). Do NOT call any action tools.${todoNote} Summarize your completed work, verified findings, and remaining steps so the user can continue in a follow-up message.`;
+        ? `[Tool Call Budget Exhausted]\nThis session has reached its cumulative action tool limit (${currentThreadCount}/${options.threadLimit}). Do NOT call any action tools.${todoNote} Summarize your completed work, verified findings, and remaining steps directly.`
+        : `[Tool Call Budget Exhausted]\nThis run has reached its per-run action tool limit (${currentRunCount}/${options.runLimit}). Do NOT call any action tools.${todoNote} Summarize your completed work, verified findings, and remaining steps so the user can continue in a follow-up message.`;
       return handler({
         ...request,
-        systemMessage: request.systemMessage.concat(limitNote)
+        messages: appendTransientNoteToTailMessage(request.messages, limitNote)
       });
     },
     afterModel: {

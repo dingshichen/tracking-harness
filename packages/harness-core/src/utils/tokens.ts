@@ -114,17 +114,26 @@ export function extractTokenUsageFromMessage(message: unknown): RawTokenCounts |
       const outDetails = (usage.completion_tokens_details ??
         usage.output_tokens_details ??
         {}) as Record<string, unknown>;
-      const inputTokens =
+      const rawInputTokens =
         asNonNegInt(usage.prompt_tokens) ||
         asNonNegInt(usage.input_tokens) ||
         asNonNegInt(usage.inputTokens);
+      const anthropicCacheRead = asNonNegInt(usage.cache_read_input_tokens);
+      const anthropicCacheCreation = asNonNegInt(usage.cache_creation_input_tokens);
+      const isAnthropicRawUsage =
+        usage.prompt_tokens === undefined &&
+        (usage.cache_read_input_tokens !== undefined ||
+          usage.cache_creation_input_tokens !== undefined);
+      const inputTokens = isAnthropicRawUsage
+        ? rawInputTokens + anthropicCacheRead + anthropicCacheCreation
+        : rawInputTokens;
       const outputTokens =
         asNonNegInt(usage.completion_tokens) ||
         asNonNegInt(usage.output_tokens) ||
         asNonNegInt(usage.outputTokens);
       const cachedInputTokens =
         asNonNegInt(inDetails.cached_tokens) ||
-        asNonNegInt(usage.cache_read_input_tokens) ||
+        anthropicCacheRead ||
         asNonNegInt(usage.prompt_cache_hit_tokens);
       const reasoningTokens = asNonNegInt(outDetails.reasoning_tokens);
       const rawTotal = asNonNegInt(usage.total_tokens);
@@ -407,14 +416,88 @@ export function estimateTextTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 3.4));
 }
 
-/** 粗估一条消息及其附加信息占用的 Token。 */
+const MEDIA_BLOCK_ESTIMATED_TOKENS = 1200;
+const MAX_CONTENT_ESTIMATE_DEPTH = 8;
+
+/**
+ * 递归估算结构化消息内容块的 Token 占用，将图片/PDF/音视频等 base64 媒体负载按固定近似值折算，
+ * 并忽略加密签名与缓存控制元数据，避免单张截图把估算值拉爆从而误触发自动压缩并摧毁前缀缓存。
+ * @author ding.shichen
+ */
+function estimateContentValueTokens(value: unknown, depth = 0): number {
+  if (value === null || value === undefined || depth > MAX_CONTENT_ESTIMATE_DEPTH) {
+    return 0;
+  }
+  if (typeof value === "string") {
+    if (value.startsWith("data:") && value.includes(";base64,")) {
+      return MEDIA_BLOCK_ESTIMATED_TOKENS;
+    }
+    return estimateTextTokens(value);
+  }
+  if (typeof value === "number" || typeof value === "boolean") {
+    return 1;
+  }
+  if (Array.isArray(value)) {
+    let sum = 0;
+    for (const item of value) {
+      sum += estimateContentValueTokens(item, depth + 1);
+    }
+    return sum;
+  }
+  if (typeof value === "object") {
+    const obj = value as Record<string, unknown>;
+    if (
+      obj.type === "image" ||
+      obj.type === "image_url" ||
+      obj.type === "audio" ||
+      obj.type === "video"
+    ) {
+      return MEDIA_BLOCK_ESTIMATED_TOKENS;
+    }
+    if (
+      typeof obj.data === "string" &&
+      (obj.type === "file" ||
+        obj.type === "document" ||
+        typeof obj.mimeType === "string" ||
+        typeof obj.mime_type === "string" ||
+        typeof obj.media_type === "string")
+    ) {
+      return MEDIA_BLOCK_ESTIMATED_TOKENS;
+    }
+    if (
+      typeof obj.file_data === "string" &&
+      (obj.file_data.startsWith("data:") || obj.file_data.length > 512)
+    ) {
+      return MEDIA_BLOCK_ESTIMATED_TOKENS;
+    }
+    if (
+      obj.source &&
+      typeof obj.source === "object" &&
+      (obj.source as Record<string, unknown>).type === "base64"
+    ) {
+      return MEDIA_BLOCK_ESTIMATED_TOKENS;
+    }
+    if (typeof obj.text === "string" && (obj.type === "text" || obj.type === "thinking")) {
+      return estimateTextTokens(obj.text);
+    }
+    let sum = 0;
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === "type" || k === "cache_control" || k === "signature") continue;
+      sum += estimateContentValueTokens(v, depth + 1);
+    }
+    return sum;
+  }
+  return 0;
+}
+
+/** 粗估一条消息及其附加信息占用的 Token（对多模态 base64 媒体块按近似视觉 Token 折算）。 */
 export function estimateMessageTokens(message: BaseMessage): number {
-  const content =
-    typeof message.content === "string"
-      ? message.content
-      : JSON.stringify(message.content ?? "");
-  const extra = message.additional_kwargs ? JSON.stringify(message.additional_kwargs) : "";
-  return estimateTextTokens(content) + (extra.length > 2 ? estimateTextTokens(extra) : 0) + 6;
+  const contentTokens = estimateContentValueTokens(message.content);
+  const extraTokens =
+    message.additional_kwargs && Object.keys(message.additional_kwargs).length > 0
+      ? estimateContentValueTokens(message.additional_kwargs)
+      : 0;
+  return contentTokens + extraTokens + 6;
 }
 
 /** 粗估一组消息的总 Token，供压缩阈值和上下文快照使用。 */

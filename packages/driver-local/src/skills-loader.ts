@@ -247,7 +247,9 @@ export async function collectSkillsFromDirectories(
   const seenIds = new Set<string>();
 
   for (const { dir: baseDir, scope } of normalizeScopedDirs(dirs)) {
-    const entries = await fs.readdir(baseDir, { withFileTypes: true }).catch(() => []);
+    const entries = (await fs.readdir(baseDir, { withFileTypes: true }).catch(() => [])).sort(
+      (a, b) => a.name.localeCompare(b.name)
+    );
     for (const entry of entries) {
       if (seenIds.has(entry.name)) continue;
       const validDir = await isSkillDirectoryEntry(

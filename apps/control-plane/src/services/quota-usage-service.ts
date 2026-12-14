@@ -52,6 +52,7 @@ interface UsageLogRow extends Record<string, unknown> {
   input_tokens: number;
   output_tokens: number;
   cached_input_tokens: number;
+  cache_creation_input_tokens?: number;
   reasoning_tokens: number;
   total_tokens: number;
   cost_usd: unknown;
@@ -97,6 +98,7 @@ function mapUsageLogRow(row: UsageLogRow): UsageLogRecord {
     inputTokens: Number(row.input_tokens),
     outputTokens: Number(row.output_tokens),
     cachedInputTokens: Number(row.cached_input_tokens),
+    cacheCreationInputTokens: Number(row.cache_creation_input_tokens ?? 0),
     reasoningTokens: Number(row.reasoning_tokens),
     totalTokens: Number(row.total_tokens),
     costUsd: toNum(row.cost_usd),
@@ -304,6 +306,7 @@ export interface RecordUsageInput {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens?: number;
+  cacheCreationInputTokens?: number;
   reasoningTokens?: number;
   inputPricePerMtok?: number;
   outputPricePerMtok?: number;
@@ -312,6 +315,85 @@ export interface RecordUsageInput {
   httpStatus: number;
   status: "ok" | "error" | "quota_rejected";
   errorCode?: string | null;
+}
+
+/** 各模型供应商的提示词缓存读写单价倍率（相对标准输入单价）。 */
+export interface CachePricingMultipliers {
+  /** 缓存命中读取倍率（如 Anthropic/DeepSeek/Gemini 2.5 为 0.1x，OpenAI GPT-4o 为 0.5x）。 */
+  cacheReadMultiplier: number;
+  /** 缓存写入倍率（如 Anthropic 5m ephemeral 为 1.25x，其余默认 1.0x）。 */
+  cacheWriteMultiplier: number;
+}
+
+/**
+ * 解析指定供应商与模型在标准输入单价基础上的提示词缓存读写倍率。
+ * @author ding.shichen
+ */
+export function resolveCachePricingMultipliers(
+  providerType: LlmProviderId,
+  modelKey: string
+): CachePricingMultipliers {
+  const lowerModel = modelKey.trim().toLowerCase();
+  if (providerType === "anthropic") {
+    return { cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.25 };
+  }
+  if (providerType === "deepseek") {
+    return { cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.0 };
+  }
+  if (providerType === "google-genai") {
+    if (/(?:^|[-/])gemini-2\.0\b/.test(lowerModel)) {
+      return { cacheReadMultiplier: 0.25, cacheWriteMultiplier: 1.0 };
+    }
+    return { cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.0 };
+  }
+  if (providerType === "openai" || providerType === "openai-responses") {
+    if (/(?:^|[-/])gpt-5\b/.test(lowerModel)) {
+      return { cacheReadMultiplier: 0.1, cacheWriteMultiplier: 1.0 };
+    }
+    if (/(?:^|[-/])(?:gpt-4\.1|o4-mini)\b/.test(lowerModel)) {
+      return { cacheReadMultiplier: 0.25, cacheWriteMultiplier: 1.0 };
+    }
+    return { cacheReadMultiplier: 0.5, cacheWriteMultiplier: 1.0 };
+  }
+  return { cacheReadMultiplier: 1.0, cacheWriteMultiplier: 1.0 };
+}
+
+/**
+ * 结合提示词缓存读取折扣与缓存写入加价计算单次 LLM 调用费用（USD）。
+ * 约定 `inputTokens` 为包含未缓存、缓存命中与缓存写入在内的总输入 Token 数。
+ * @author ding.shichen
+ */
+export function calculateLlmUsageCostUsd(params: {
+  providerType: LlmProviderId;
+  modelKey: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  inputPricePerMtok?: number;
+  outputPricePerMtok?: number;
+}): number {
+  const inputTokens = Math.max(0, Math.floor(params.inputTokens));
+  const outputTokens = Math.max(0, Math.floor(params.outputTokens));
+  const rawCachedRead = Math.max(0, Math.floor(params.cachedInputTokens ?? 0));
+  const rawCacheWrite = Math.max(0, Math.floor(params.cacheCreationInputTokens ?? 0));
+  const inPrice = Math.max(0, params.inputPricePerMtok ?? 0);
+  const outPrice = Math.max(0, params.outputPricePerMtok ?? 0);
+
+  const cachedRead = Math.min(inputTokens, rawCachedRead);
+  const cacheWrite = Math.min(Math.max(0, inputTokens - cachedRead), rawCacheWrite);
+  const uncachedInput = Math.max(0, inputTokens - cachedRead - cacheWrite);
+
+  const { cacheReadMultiplier, cacheWriteMultiplier } = resolveCachePricingMultipliers(
+    params.providerType,
+    params.modelKey
+  );
+  const effectiveInputTokens =
+    uncachedInput + cachedRead * cacheReadMultiplier + cacheWrite * cacheWriteMultiplier;
+
+  return Number(
+    ((effectiveInputTokens * inPrice) / 1_000_000 + (outputTokens * outPrice) / 1_000_000).toFixed(6)
+  );
 }
 
 /**
@@ -726,14 +808,20 @@ export class QuotaUsageService {
     const inputTokens = Math.max(0, Math.floor(input.inputTokens));
     const outputTokens = Math.max(0, Math.floor(input.outputTokens));
     const cached = Math.max(0, Math.floor(input.cachedInputTokens ?? 0));
+    const cacheCreation = Math.max(0, Math.floor(input.cacheCreationInputTokens ?? 0));
     const reasoning = Math.max(0, Math.floor(input.reasoningTokens ?? 0));
     const totalTokens = inputTokens + outputTokens;
 
-    const inPrice = input.inputPricePerMtok ?? 0;
-    const outPrice = input.outputPricePerMtok ?? 0;
-    const costUsd = Number(
-      ((inputTokens * inPrice) / 1_000_000 + (outputTokens * outPrice) / 1_000_000).toFixed(6)
-    );
+    const costUsd = calculateLlmUsageCostUsd({
+      providerType: input.providerType,
+      modelKey: input.modelKey,
+      inputTokens,
+      outputTokens,
+      cachedInputTokens: cached,
+      cacheCreationInputTokens: cacheCreation,
+      inputPricePerMtok: input.inputPricePerMtok,
+      outputPricePerMtok: input.outputPricePerMtok
+    });
 
     const id = newId("ul");
     return this.db.transaction(async (tx) => {
@@ -741,8 +829,8 @@ export class QuotaUsageService {
         `INSERT INTO cc_llm_usage_logs
          (id, request_id, org_id, user_id, workspace_id, session_id, run_id, provider_id, model_id,
           provider_type, model_key, billing_source, call_source, input_tokens, output_tokens,
-          cached_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, ttft_ms, http_status, status, error_code)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+          cached_input_tokens, cache_creation_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, ttft_ms, http_status, status, error_code)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
          ON CONFLICT (request_id) DO NOTHING
          RETURNING *`,
         [
@@ -762,6 +850,7 @@ export class QuotaUsageService {
           inputTokens,
           outputTokens,
           cached,
+          cacheCreation,
           reasoning,
           totalTokens,
           costUsd,

@@ -4,6 +4,7 @@ export interface ExtractedTokenUsage {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
+  cacheCreationInputTokens: number;
   reasoningTokens: number;
 }
 
@@ -91,34 +92,43 @@ export function extractUsageFromJsonObject(
       const u = (rec.message as Record<string, unknown>).usage;
       if (u && typeof u === "object") {
         const usage = u as Record<string, unknown>;
-        const cached =
-          asNonNegInt(usage.cache_read_input_tokens) +
-          asNonNegInt(usage.cache_creation_input_tokens);
+        const cacheRead = asNonNegInt(usage.cache_read_input_tokens);
+        const cacheCreation = asNonNegInt(usage.cache_creation_input_tokens);
         return {
-          inputTokens: asNonNegInt(usage.input_tokens) + cached,
+          inputTokens: asNonNegInt(usage.input_tokens) + cacheRead + cacheCreation,
           outputTokens: asNonNegInt(usage.output_tokens),
-          cachedInputTokens: asNonNegInt(usage.cache_read_input_tokens)
+          cachedInputTokens: cacheRead,
+          cacheCreationInputTokens: cacheCreation
         };
       }
     }
-    // message_delta: { type: "message_delta", usage: { output_tokens } }
+    // message_delta: { type: "message_delta", usage: { output_tokens, [input_tokens, cache_read_input_tokens, cache_creation_input_tokens] } }
     if (rec.type === "message_delta" && rec.usage && typeof rec.usage === "object") {
       const usage = rec.usage as Record<string, unknown>;
+      const hasInput = usage.input_tokens !== undefined;
+      const hasCacheRead = usage.cache_read_input_tokens !== undefined;
+      const hasCacheCreation = usage.cache_creation_input_tokens !== undefined;
+      const cacheRead = asNonNegInt(usage.cache_read_input_tokens);
+      const cacheCreation = asNonNegInt(usage.cache_creation_input_tokens);
       return {
         outputTokens: asNonNegInt(usage.output_tokens),
-        ...(usage.input_tokens !== undefined ? { inputTokens: asNonNegInt(usage.input_tokens) } : {})
+        ...(hasInput || hasCacheRead || hasCacheCreation
+          ? { inputTokens: asNonNegInt(usage.input_tokens) + cacheRead + cacheCreation }
+          : {}),
+        ...(hasCacheRead ? { cachedInputTokens: cacheRead } : {}),
+        ...(hasCacheCreation ? { cacheCreationInputTokens: cacheCreation } : {})
       };
     }
     // 非流式 Anthropic 响应: { usage: { input_tokens, output_tokens, ... } }
     if (rec.usage && typeof rec.usage === "object") {
       const usage = rec.usage as Record<string, unknown>;
-      const cached =
-        asNonNegInt(usage.cache_read_input_tokens) +
-        asNonNegInt(usage.cache_creation_input_tokens);
+      const cacheRead = asNonNegInt(usage.cache_read_input_tokens);
+      const cacheCreation = asNonNegInt(usage.cache_creation_input_tokens);
       return {
-        inputTokens: asNonNegInt(usage.input_tokens) + cached,
+        inputTokens: asNonNegInt(usage.input_tokens) + cacheRead + cacheCreation,
         outputTokens: asNonNegInt(usage.output_tokens),
-        cachedInputTokens: asNonNegInt(usage.cache_read_input_tokens)
+        cachedInputTokens: cacheRead,
+        cacheCreationInputTokens: cacheCreation
       };
     }
     return null;
@@ -134,6 +144,7 @@ export function extractUsageFromJsonObject(
       inputTokens: asNonNegInt(meta.promptTokenCount),
       outputTokens: asNonNegInt(meta.candidatesTokenCount),
       cachedInputTokens: asNonNegInt(meta.cachedContentTokenCount),
+      cacheCreationInputTokens: 0,
       reasoningTokens: asNonNegInt(meta.thoughtsTokenCount)
     };
   }
@@ -161,6 +172,9 @@ export function extractUsageFromJsonObject(
       outputTokens,
       cachedInputTokens:
         asNonNegInt(inputDetails.cached_tokens) || asNonNegInt(rawUsage.prompt_cache_hit_tokens),
+      cacheCreationInputTokens:
+        asNonNegInt(inputDetails.cache_write_tokens) ||
+        asNonNegInt(inputDetails.cache_creation_input_tokens),
       reasoningTokens: asNonNegInt(outputDetails.reasoning_tokens)
     };
   }
@@ -177,6 +191,7 @@ export class SseUsageAccumulator {
   private inputTokens = 0;
   private outputTokens = 0;
   private cachedInputTokens = 0;
+  private cacheCreationInputTokens = 0;
   private reasoningTokens = 0;
   private streamError: SseStreamError | null = null;
 
@@ -201,6 +216,7 @@ export class SseUsageAccumulator {
       inputTokens: this.inputTokens,
       outputTokens: this.outputTokens,
       cachedInputTokens: this.cachedInputTokens,
+      cacheCreationInputTokens: this.cacheCreationInputTokens,
       reasoningTokens: this.reasoningTokens
     };
   }
@@ -230,6 +246,12 @@ export class SseUsageAccumulator {
       }
       if (u.cachedInputTokens !== undefined && u.cachedInputTokens > 0) {
         this.cachedInputTokens = Math.max(this.cachedInputTokens, u.cachedInputTokens);
+      }
+      if (u.cacheCreationInputTokens !== undefined && u.cacheCreationInputTokens > 0) {
+        this.cacheCreationInputTokens = Math.max(
+          this.cacheCreationInputTokens,
+          u.cacheCreationInputTokens
+        );
       }
       if (u.reasoningTokens !== undefined && u.reasoningTokens > 0) {
         this.reasoningTokens = Math.max(this.reasoningTokens, u.reasoningTokens);

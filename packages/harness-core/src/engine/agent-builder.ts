@@ -62,6 +62,10 @@ import {
   type GitHubGitProxyRouteHandle
 } from "../mcp/github-git-proxy.js";
 import { createPlanModeMiddleware } from "../middleware/plan-mode.js";
+import {
+  createAnthropicCacheBreakpointMiddleware,
+  createSelectedSkillTurnMiddleware
+} from "../middleware/prompt-caching.js";
 import { createSteeringMiddleware } from "../middleware/steering.js";
 import { createHarnessTodoListMiddleware, createToolCallLimitMiddleware } from "../middleware/todo-sync.js";
 import {
@@ -310,7 +314,7 @@ export class SessionAgentBuilder {
         ? `\n\n[Available MCP Resources]\nWhen helpful, call the listed \`<serverId>__read_mcp_resource\` tool by URI or resource name:\n${mcpResourcesPromptLines.join("\n")}`
         : "";
 
-    const systemPrompt = `${buildSystemPrompt(managedCtx, settings, groupCtx, { includeReferences: true, permissionMode: session.permissionMode })}${selectedSkillPromptBlock}${mcpResourcesPromptBlock}`;
+    const systemPrompt = `${buildSystemPrompt(managedCtx, settings, groupCtx, { includeReferences: true, permissionMode: session.permissionMode })}${mcpResourcesPromptBlock}`;
     const telemetrySystemPromptText = buildSystemPrompt(managedCtx, settings, groupCtx, {
       includeReferences: false,
       permissionMode: session.permissionMode
@@ -630,9 +634,13 @@ export class SessionAgentBuilder {
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
       }),
       dynamicAssetsRefreshMiddleware,
+      ...(selectedSkillPromptBlock
+        ? [createSelectedSkillTurnMiddleware(selectedSkillPromptBlock)]
+        : []),
       createHarnessTodoListMiddleware(),
       ...this.buildOptionalToolCallLimitMiddleware(),
       ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels)] : []),
+      createAnthropicCacheBreakpointMiddleware(),
       createAutoCompactionMiddleware({
         model,
         totalTokens: modelConfig.contextWindowTokens,
@@ -673,10 +681,10 @@ export class SessionAgentBuilder {
       createExecutionTracerMiddleware(() => this.runtimeState.activeRunTracers.get(session.id))
     ];
 
-    const subagentFallbackMiddleware =
-      fallbackModels.length > 0
-        ? [modelFallbackMiddleware(...fallbackModels) as never]
-        : undefined;
+    const subagentExtraMiddleware = [
+      ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels) as never] : []),
+      createAnthropicCacheBreakpointMiddleware() as never
+    ];
 
     const subagents: SubAgent[] = [
       createExploreSubagent({
@@ -684,7 +692,7 @@ export class SessionAgentBuilder {
         rules: normalizedRules,
         orgDeniedTools,
         interruptOn,
-        extraMiddleware: subagentFallbackMiddleware
+        extraMiddleware: subagentExtraMiddleware
       }),
       ...(session.permissionMode === "plan"
         ? [
@@ -693,7 +701,7 @@ export class SessionAgentBuilder {
               rules: normalizedRules,
               orgDeniedTools,
               interruptOn,
-              extraMiddleware: subagentFallbackMiddleware
+              extraMiddleware: subagentExtraMiddleware
             })
           ]
         : []),
@@ -701,7 +709,7 @@ export class SessionAgentBuilder {
         name: "code-reviewer",
         description: "Reviews code changes, diffs, and test results in an isolated context.",
         systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions.",
-        ...(subagentFallbackMiddleware ? { middleware: subagentFallbackMiddleware } : {})
+        middleware: subagentExtraMiddleware
       }
     ];
 
@@ -981,6 +989,7 @@ export class SessionAgentBuilder {
         : []),
       createHarnessTodoListMiddleware(),
       ...this.buildOptionalToolCallLimitMiddleware(),
+      createAnthropicCacheBreakpointMiddleware(),
       createAutoCompactionMiddleware({
         model,
         totalTokens: modelConfig.contextWindowTokens,
@@ -1008,16 +1017,19 @@ export class SessionAgentBuilder {
       })
     ];
 
+    const workerSubagentCacheMiddleware = [createAnthropicCacheBreakpointMiddleware() as never];
     const subagents: SubAgent[] = [
       createExploreSubagent({
         backend: compositeBackend,
         rules: normalizedRules,
-        orgDeniedTools
+        orgDeniedTools,
+        extraMiddleware: workerSubagentCacheMiddleware
       }),
       {
         name: "code-reviewer",
         description: "Reviews code changes, diffs, and test results in an isolated context.",
-        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions."
+        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions.",
+        middleware: workerSubagentCacheMiddleware
       }
     ];
 

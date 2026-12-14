@@ -326,6 +326,7 @@ function createInMemoryDriver(): IHarnessDriver & { files: Map<string, string> }
 class ScriptedChatModel extends BaseChatModel {
   private step = 0;
   readonly observedSystemPrompts: string[] = [];
+  readonly observedTailMessages: string[] = [];
   readonly observedToolMessages: ToolMessage[][] = [];
 
   constructor(
@@ -348,6 +349,14 @@ class ScriptedChatModel extends BaseChatModel {
       .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
       .join("\n");
     this.observedSystemPrompts.push(sysText);
+    const tailMsg = messages[messages.length - 1];
+    this.observedTailMessages.push(
+      tailMsg
+        ? typeof tailMsg.content === "string"
+          ? tailMsg.content
+          : JSON.stringify(tailMsg.content)
+        : ""
+    );
     this.observedToolMessages.push(
       messages.filter((m): m is ToolMessage => m.getType?.() === "tool")
     );
@@ -577,12 +586,15 @@ describe("HarnessEngine live todo sync & completion reconciliation", () => {
     await engine.sendMessage({ sessionId: session.id, content: "审查长期记忆实现" });
     await waitForStatus(engine, session.id, ["idle"]);
 
-    // 验证第 4 步（已连续 2 轮工具步骤未更新 todo）注入了瞬态同步提醒
+    // 验证第 4 步（已连续 2 轮工具步骤未更新 todo）通过尾消息注入瞬态同步提醒，同时 systemMessage 保持完全稳定以命中前缀缓存
     expect(model.observedSystemPrompts).toHaveLength(4);
-    expect(model.observedSystemPrompts[1]).not.toContain("[Live Execution Plan Sync Reminder]");
-    expect(model.observedSystemPrompts[3]).toContain("[Live Execution Plan Sync Reminder]");
-    expect(model.observedSystemPrompts[3]).toContain("1. [in_progress] 定位长期记忆入口");
-    expect(model.observedSystemPrompts[3]).toContain("2. [pending] 追踪上下文注入路径");
+    expect(model.observedSystemPrompts[1]).toBe(model.observedSystemPrompts[0]);
+    expect(model.observedSystemPrompts[2]).toBe(model.observedSystemPrompts[0]);
+    expect(model.observedSystemPrompts[3]).toBe(model.observedSystemPrompts[0]);
+    expect(model.observedTailMessages[1]).not.toContain("[Live Execution Plan Sync Reminder]");
+    expect(model.observedTailMessages[3]).toContain("[Live Execution Plan Sync Reminder]");
+    expect(model.observedTailMessages[3]).toContain("1. [in_progress] 定位长期记忆入口");
+    expect(model.observedTailMessages[3]).toContain("2. [pending] 追踪上下文注入路径");
 
     // 验证任务正常完成后，遗留未更新的 todo 被自动收敛为全部 completed，且事件流无卡死状态
     const detail = await engine.getSessionDetail(session.id);
@@ -682,9 +694,10 @@ describe("HarnessEngine live todo sync & completion reconciliation", () => {
       expect(blockedLs.event.result).toContain("write_todos");
     }
 
-    // 验证第 3 步系统提示注入了触达限额后的同步提醒，且 write_todos 成功执行未被拦截
-    expect(model.observedSystemPrompts[2]).toContain("[Live Execution Plan Sync Reminder]");
-    expect(model.observedSystemPrompts[2]).toContain("exempt from the action tool limit");
+    // 验证第 3 步通过尾消息注入触达限额后的同步提醒且不污染 systemMessage，且 write_todos 成功执行未被拦截
+    expect(model.observedSystemPrompts[2]).toBe(model.observedSystemPrompts[0]);
+    expect(model.observedTailMessages[2]).toContain("[Live Execution Plan Sync Reminder]");
+    expect(model.observedTailMessages[2]).toContain("exempt from the action tool limit");
 
     const finalTodoCall = detail.events.find(
       (e) => e.event.type === "tool.completed" && e.event.toolCallId === "c_todo_done"
@@ -935,9 +948,10 @@ describe("HarnessEngine tool call limit resilience & default budgets", () => {
       expect(blockedCall.event.result).toContain("Tool call limit exceeded");
     }
 
-    // 第 4 步必须被调用，且系统提示中包含预算耗尽引导，前端拿到最终 assistant 回复而非被静音阻断
+    // 第 4 步必须被调用，通过尾消息收到预算耗尽引导且 systemMessage 保持稳定，前端拿到最终 assistant 回复而非被静音阻断
     expect(model.observedSystemPrompts).toHaveLength(4);
-    expect(model.observedSystemPrompts[3]).toContain("[Tool Call Budget Exhausted]");
+    expect(model.observedSystemPrompts[3]).toBe(model.observedSystemPrompts[0]);
+    expect(model.observedTailMessages[3]).toContain("[Tool Call Budget Exhausted]");
     const completedMessages = detail.events.filter((e) => e.event.type === "message.completed");
     const lastMessage = completedMessages[completedMessages.length - 1];
     expect(lastMessage?.event.type).toBe("message.completed");

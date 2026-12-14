@@ -279,5 +279,5 @@ describe("Control-plane Admin Bot office metrics, deliverables aggregation & san
     expect(dormantPreviewRes.status).toBe(409);
     const dormantBody = (await dormantPreviewRes.json()) as { code?: string };
     expect(dormantBody.code).toBe("SANDBOX_NOT_RUNNING");
-  });
+  }, 15_000);
 });

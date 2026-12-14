@@ -61,6 +61,34 @@ export interface ModelFactoryOptions {
   transientRetry?: TransientModelRetryOptions;
   /** 中控网关模式下的动态短期执行令牌解析器（长回合自动续期 + 401 无感刷新重放）。 */
   resolveGatewayToken?: GatewayTokenResolver;
+  /** OpenAI / OpenAI Responses 官方端点用于提升多轮缓存路由亲和度的稳定会话键（第三方代理不自动注入）。 */
+  promptCacheKey?: string;
+}
+
+/**
+ * 判断 OpenAI 协议目标地址是否为官方 OpenAI 端点（未自定义 baseUrl 或指向 api.openai.com）。
+ * 仅对官方端点下发 `prompt_cache_key`，防止第三方兼容网关（GLM/vLLM/Ollama 等）因未知字段返回 400。
+ * @author ding.shichen
+ */
+export function isOfficialOpenAIEndpoint(baseUrl?: string | null): boolean {
+  const trimmed = baseUrl?.trim();
+  if (!trimmed) return true;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.hostname.toLowerCase() === "api.openai.com";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 为指定会话生成稳定的 OpenAI `prompt_cache_key`（最长 64 字符）。
+ * @author ding.shichen
+ */
+export function buildOpenAIPromptCacheKey(sessionId?: string | null): string | undefined {
+  const cleaned = sessionId?.trim();
+  if (!cleaned) return undefined;
+  return `th:${cleaned.slice(0, 60)}`;
 }
 
 /** 向供应商列举模型时需要的协议类型和连接信息。 */
@@ -1238,6 +1266,9 @@ export function createChatModel(
             : config.temperature,
         maxTokens: config.maxOutputTokens,
         streaming: true,
+        ...(options.promptCacheKey && isOfficialOpenAIEndpoint(baseUrl)
+          ? { promptCacheKey: options.promptCacheKey }
+          : {}),
         reasoning:
           reasoningEnabled && effectiveEffort
             ? {

@@ -5,7 +5,7 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { MemorySaver } from "@langchain/langgraph";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
-import { createAgent } from "langchain";
+import { anthropicPromptCachingMiddleware, createAgent } from "langchain";
 import {
   buildCloudGitHubMcpServerConfig,
   CLOUD_ONE_CLICK_GITHUB_ID,
@@ -38,6 +38,7 @@ import {
 } from "@tracking-harness/superagent-core";
 import type { TakeoverInterruptPayload } from "../middleware/browser-takeover.js";
 import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
+import { createAnthropicCacheBreakpointMiddleware } from "../middleware/prompt-caching.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
 import { isRetryableTransientModelError } from "../models/provider-factory.js";
 import {
@@ -1067,7 +1068,15 @@ export class SuperagentAgentHost {
               tools: routerTools,
               systemPrompt,
               checkpointer: this.getCheckpointer(),
-              middleware: [steeringMiddleware, compactionMiddleware]
+              middleware: [
+                steeringMiddleware,
+                compactionMiddleware,
+                anthropicPromptCachingMiddleware({
+                  unsupportedModelBehavior: "ignore",
+                  minMessagesToCache: 1
+                }),
+                createAnthropicCacheBreakpointMiddleware()
+              ]
             });
 
             this.recordTrace({

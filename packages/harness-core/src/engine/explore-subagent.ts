@@ -9,7 +9,6 @@
 import {
   AIMessage,
   HumanMessage,
-  SystemMessage,
   ToolMessage,
   type BaseMessage
 } from "@langchain/core/messages";
@@ -26,6 +25,7 @@ import {
   createEnhancedFilesystemMiddleware,
   FileReadStateTracker
 } from "../middleware/enhanced-filesystem.js";
+import { appendTransientNoteToTailMessage } from "../middleware/prompt-caching.js";
 import { extractTextContent } from "../utils/tokens.js";
 
 /** 只读代码探索子代理的固定名称，主代理通过 `task` 按这个名字派发。 */
@@ -264,30 +264,12 @@ function resolveExploreStateMeta(messages: readonly BaseMessage[] | undefined): 
   };
 }
 
-function appendSystemGuidance(systemMessage: SystemMessage, guidance: string): SystemMessage {
-  const existing = systemMessage.content;
-  if (typeof existing === "string") {
-    return new SystemMessage({
-      content: existing ? `${existing}\n\n${guidance}` : guidance
-    });
-  }
-  if (Array.isArray(existing)) {
-    return new SystemMessage({
-      content: [
-        ...existing,
-        {
-          type: "text",
-          text: existing.length > 0 ? `\n\n${guidance}` : guidance
-        }
-      ]
-    });
-  }
-  return new SystemMessage({ content: guidance });
-}
+const EXPLORE_LOW_BUDGET_WARNING_THRESHOLD = 3;
 
 /**
  * 构建 `explore` 子代理内部只读强防线中间件：
  * - 在 `wrapModelCall` 层剔除一切非白名单工具及被组织/用户禁用的只读工具，并在到达深度预算时强制收敛输出；
+ * - 严禁向 `systemMessage` 写入每步递减的剩余次数以保障多轮前缀缓存命中，仅在低预算/耗尽时通过尾消息瞬态提示；
  * - 在 `wrapToolCall` 层对任何越权、禁用或超预算工具调用直接返回简短中文错误消息。
  *
  * @author ding.shichen
@@ -304,8 +286,8 @@ export function createExploreReadOnlyGuardMiddleware(options: ExploreReadOnlyGua
         return handler({
           ...request,
           tools: [],
-          systemMessage: appendSystemGuidance(
-            request.systemMessage,
+          messages: appendTransientNoteToTailMessage(
+            request.messages,
             `[Exploration budget reached (${toolCallCount}/${maxToolCalls} for "${thoroughness}")] Stop calling tools now and return your concise exploration summary based on verified findings.`
           )
         });
@@ -317,13 +299,20 @@ export function createExploreReadOnlyGuardMiddleware(options: ExploreReadOnlyGua
         return isExploreToolPermitted(name, options).allowed;
       });
 
+      if (remaining <= EXPLORE_LOW_BUDGET_WARNING_THRESHOLD && toolCallCount > 0) {
+        return handler({
+          ...request,
+          tools: filteredTools,
+          messages: appendTransientNoteToTailMessage(
+            request.messages,
+            `[Exploration budget low: ${remaining}/${maxToolCalls} read-only tool call(s) remaining for "${thoroughness}". Wrap up searches soon and prepare your concise summary.]`
+          )
+        });
+      }
+
       return handler({
         ...request,
-        tools: filteredTools,
-        systemMessage: appendSystemGuidance(
-          request.systemMessage,
-          `[Exploration depth: ${thoroughness} | Read-only tool calls remaining: ${remaining}/${maxToolCalls}]`
-        )
+        tools: filteredTools
       });
     },
     wrapToolCall: async (request, handler) => {
