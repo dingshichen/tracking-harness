@@ -1703,6 +1703,10 @@ export const AdminBotRuntimeSummarySchema = z.object({
   queuedTicketCount: z.number().int().nonnegative(),
   attentionTicketCount: z.number().int().nonnegative(),
   errorTicketCount: z.number().int().nonnegative(),
+  completedTicketCount: z.number().int().nonnegative().optional(),
+  deliverableCount: z.number().int().nonnegative().optional(),
+  currentTaskTitle: z.string().nullable().optional(),
+  currentTaskState: z.string().nullable().optional(),
   failedEffectCount: z.number().int().nonnegative(),
   pendingEffectCount: z.number().int().nonnegative(),
   droppedOutboxCount: z.number().int().nonnegative(),
@@ -1722,6 +1726,7 @@ export const AdminBotSummarySchema = z.object({
   orgId: z.string().min(1),
   name: z.string().min(1),
   avatar: BotAvatarSchema.optional(),
+  instructionsSummary: z.string().optional(),
   ownerUserId: z.string().min(1),
   ownerDisplayName: z.string().min(1),
   ownerEmail: z.string(),
@@ -1932,7 +1937,47 @@ export const AdminBotRoutineItemSchema = z.object({
 export type AdminBotRoutineItem = z.infer<typeof AdminBotRoutineItemSchema>;
 
 /**
- * 中控台单个 Bot 完整运行态与故障排查详情 Schema（含透明审计数据：长期记忆、工单、队列、发件箱、决策、LLM 日志与沙箱诊断）。
+ * 中控台 Bot 产物库条目 Schema（统一聚合结构化产物与沙箱生成文件）。
+ * @author ding.shichen
+ */
+export const AdminBotDeliverableItemSchema = z.object({
+  id: z.string().min(1),
+  kind: z.enum(["artifact", "file"]),
+  title: z.string().min(1),
+  deliveryRole: z.enum(["final", "intermediate"]),
+  ticketId: z.string().nullable().optional(),
+  ticketTitle: z.string().nullable().optional(),
+  sessionId: z.string().nullable().optional(),
+  artifactKind: z.enum(["markdown", "html", "react", "svg", "chart", "code", "json"]).optional(),
+  language: z.string().optional(),
+  content: z.string().optional(),
+  version: z.number().int().positive().optional(),
+  filePath: z.string().optional(),
+  fileCategory: z.string().optional(),
+  mimeType: z.string().optional(),
+  sizeBytes: z.number().int().nonnegative().optional(),
+  createdAt: z.string()
+});
+export type AdminBotDeliverableItem = z.infer<typeof AdminBotDeliverableItemSchema>;
+
+/**
+ * 中控台代理下载 Bot 沙箱文件响应 Schema。
+ * @author ding.shichen
+ */
+export const AdminBotDeliverableDownloadResultSchema = z.object({
+  path: z.string().min(1),
+  name: z.string().min(1),
+  content: z.string(),
+  encoding: z.enum(["utf8", "base64"]),
+  mimeType: z.string().optional(),
+  sizeBytes: z.number().int().nonnegative().optional()
+});
+export type AdminBotDeliverableDownloadResult = z.infer<
+  typeof AdminBotDeliverableDownloadResultSchema
+>;
+
+/**
+ * 中控台单个 Bot 完整运行态与故障排查详情 Schema（含透明审计数据：长期记忆、工单、产物、队列、发件箱、决策、LLM 日志与沙箱诊断）。
  * @author ding.shichen
  */
 export const AdminBotRuntimeDetailSchema = z.object({
@@ -1952,6 +1997,7 @@ export const AdminBotRuntimeDetailSchema = z.object({
   }),
   runtime: AdminBotRuntimeSummarySchema,
   tickets: z.array(AdminBotTicketItemSchema),
+  deliverables: z.array(AdminBotDeliverableItemSchema).optional(),
   effects: z.array(AdminBotEffectItemSchema),
   outbox: z.array(AdminBotOutboxItemSchema),
   decisions: z.array(AdminBotDecisionItemSchema),

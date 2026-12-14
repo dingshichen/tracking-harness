@@ -123,6 +123,44 @@
   --bot-avatar-slate-fg: #334155;
   --bot-avatar-slate-swatch: #475569;
 
+  /* 拟人化 Bot 卡通工位语义色（浅色暖纸主题） */
+  --desk-wall-bg: #f5f2ea;
+  --desk-wall-accent: #ebe6da;
+  --desk-window-bg: #e7f0f7;
+  --desk-window-sky: #f7fafc;
+  --desk-window-frame: #d8d1c2;
+  --desk-wood-top: #e2caa7;
+  --desk-wood-front: #cfa97c;
+  --desk-wood-leg: #b38b5d;
+  --desk-chair-bg: #d9d3c7;
+  --desk-chair-stroke: #b5aea0;
+  --desk-monitor-frame: #363431;
+  --desk-monitor-stand: #57534e;
+  --desk-screen-on: #232220;
+  --desk-screen-off: #3f3d39;
+  --desk-screen-line-1: #e8b382;
+  --desk-screen-line-2: #8ecae6;
+  --desk-screen-line-3: #95d5b2;
+  --desk-screen-error: #f87171;
+  --desk-screen-warn: #fbbf24;
+  --desk-keyboard-bg: #d6d0c4;
+  --desk-skin-0: #f6d3b3;
+  --desk-skin-1: #e9ba93;
+  --desk-skin-2: #d69c72;
+  --desk-hair-0: #2f2a27;
+  --desk-hair-1: #5a3e2b;
+  --desk-hair-2: #3d405b;
+  --desk-hair-3: #6c464f;
+  --desk-eye: #252220;
+  --desk-cheek: rgba(224, 122, 95, 0.34);
+  --desk-mug-bg: #ffffff;
+  --desk-plant-pot: #c97c5d;
+  --desk-plant-leaf: #529471;
+  --desk-note-bg: #fde68a;
+  --desk-lamp-bg: #d4a373;
+  --desk-smoke: rgba(120, 113, 108, 0.48);
+  --desk-steam: rgba(168, 162, 158, 0.65);
+
   --font-serif: "Newsreader", "Source Serif 4", "Georgia", "Noto Serif SC", serif;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
@@ -201,6 +239,44 @@
   --bot-avatar-slate-bg: rgba(148, 163, 184, 0.2);
   --bot-avatar-slate-fg: #cbd5e1;
   --bot-avatar-slate-swatch: #94a3b8;
+
+  /* 拟人化 Bot 卡通工位语义色（深色主题） */
+  --desk-wall-bg: #1e1d1a;
+  --desk-wall-accent: #292723;
+  --desk-window-bg: #1e293b;
+  --desk-window-sky: #334155;
+  --desk-window-frame: #3f3c36;
+  --desk-wood-top: #7c5c3e;
+  --desk-wood-front: #614730;
+  --desk-wood-leg: #4a3523;
+  --desk-chair-bg: #3b3934;
+  --desk-chair-stroke: #57534c;
+  --desk-monitor-frame: #121110;
+  --desk-monitor-stand: #3f3d39;
+  --desk-screen-on: #191c22;
+  --desk-screen-off: #272624;
+  --desk-screen-line-1: #f0a875;
+  --desk-screen-line-2: #7dd3fc;
+  --desk-screen-line-3: #86efac;
+  --desk-screen-error: #fca5a5;
+  --desk-screen-warn: #fcd34d;
+  --desk-keyboard-bg: #3a3833;
+  --desk-skin-0: #e8be9a;
+  --desk-skin-1: #d4a37b;
+  --desk-skin-2: #b9825a;
+  --desk-hair-0: #161413;
+  --desk-hair-1: #473021;
+  --desk-hair-2: #2d3247;
+  --desk-hair-3: #57363e;
+  --desk-eye: #171514;
+  --desk-cheek: rgba(235, 134, 108, 0.36);
+  --desk-mug-bg: #e7e5e0;
+  --desk-plant-pot: #a96348;
+  --desk-plant-leaf: #4e9972;
+  --desk-note-bg: #eab308;
+  --desk-lamp-bg: #b88b58;
+  --desk-smoke: rgba(180, 175, 168, 0.42);
+  --desk-steam: rgba(214, 211, 204, 0.48);
 }
 
 .bot-avatar-tone-terracotta {
@@ -375,10 +451,112 @@ select option {
   animation: harness-skeleton-fade-in 120ms ease-out both;
 }
 
+/* 拟人化 Bot 卡通工位细腻微动效 */
+@keyframes bot-desk-breathe {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-1.6px);
+  }
+}
+
+@keyframes bot-desk-typing-left {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes bot-desk-typing-right {
+  0%,
+  100% {
+    transform: translateY(-2.5px);
+  }
+  50% {
+    transform: translateY(0px);
+  }
+}
+
+@keyframes bot-desk-hand-wave {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-10deg);
+  }
+}
+
+@keyframes bot-desk-float-up {
+  0% {
+    opacity: 0.2;
+    transform: translateY(3px) scale(0.92);
+  }
+  50% {
+    opacity: 0.85;
+    transform: translateY(-3px) scale(1.04);
+  }
+  100% {
+    opacity: 0.15;
+    transform: translateY(-8px) scale(1.1);
+  }
+}
+
+@keyframes bot-desk-screen-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.bot-desk-breathe {
+  animation: bot-desk-breathe 3.4s ease-in-out infinite;
+}
+
+.bot-desk-typing-left {
+  animation: bot-desk-typing-left 0.42s ease-in-out infinite;
+}
+
+.bot-desk-typing-right {
+  animation: bot-desk-typing-right 0.42s ease-in-out infinite;
+}
+
+.bot-desk-hand-wave {
+  transform-origin: 140px 88px;
+  animation: bot-desk-hand-wave 1.1s ease-in-out infinite;
+}
+
+.bot-desk-float-up {
+  animation: bot-desk-float-up 2.2s ease-in-out infinite;
+}
+
+.bot-desk-float-up-delay {
+  animation: bot-desk-float-up 2.2s ease-in-out 0.7s infinite;
+}
+
+.bot-desk-screen-pulse {
+  animation: bot-desk-screen-pulse 1.5s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .skeleton-block,
   .skeleton-block-composer,
-  .skeleton-fade-in {
+  .skeleton-fade-in,
+  .bot-desk-breathe,
+  .bot-desk-typing-left,
+  .bot-desk-typing-right,
+  .bot-desk-hand-wave,
+  .bot-desk-float-up,
+  .bot-desk-float-up-delay,
+  .bot-desk-screen-pulse {
     animation: none;
   }
 

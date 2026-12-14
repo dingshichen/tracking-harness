@@ -1,4 +1,5 @@
 import type {
+  AdminBotDeliverableDownloadResult,
   AdminBotEffectKind,
   AdminBotProfile,
   AdminBotRuntimeDetail,
@@ -58,6 +59,7 @@ import type {
   UsageLogRecord,
   AuthUser,
   UserStatus,
+  WorkspaceFilePreviewResult,
   WebToolLogStatus,
   WebToolName,
   WebToolProviderCheckResult,
@@ -672,6 +674,25 @@ export class AdminControlCenterClient {
   getBotRuntimeDetail(botId: string): Promise<AdminBotRuntimeDetail> {
     return this.rawRequest<AdminBotRuntimeDetail>(
       `/api/admin/bots/${encodeURIComponent(botId)}/runtime`,
+      { method: "GET" }
+    );
+  }
+
+  previewBotDeliverableFile(botId: string, path: string): Promise<WorkspaceFilePreviewResult> {
+    const qs = new URLSearchParams({ path });
+    return this.rawRequest<WorkspaceFilePreviewResult>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/deliverables/preview?${qs.toString()}`,
+      { method: "GET" }
+    );
+  }
+
+  downloadBotDeliverableFile(
+    botId: string,
+    path: string
+  ): Promise<AdminBotDeliverableDownloadResult> {
+    const qs = new URLSearchParams({ path });
+    return this.rawRequest<AdminBotDeliverableDownloadResult>(
+      `/api/admin/bots/${encodeURIComponent(botId)}/deliverables/download?${qs.toString()}`,
       { method: "GET" }
     );
   }

@@ -541,14 +541,20 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     selectCustomSelectOption(screen.getByLabelText("按状态筛选 Bot"), "");
     await screen.findByTestId("admin-bot-row-bot-1");
 
-    // 查看宽屏二级详情页：展示职责且无编辑框，返回列表后继续操作
+    // 查看宽屏二级详情页：切换至「档案与配置」展示职责且无编辑框，返回列表后继续操作
     fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "详情" }));
+    const detailView = await screen.findByTestId("admin-bot-detail-view");
+    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-profile"));
     const profilePanel = await screen.findByTestId("admin-bot-profile-panel");
     expect(within(profilePanel).getByText("负责核对发布清单与变更记录。")).toBeTruthy();
     expect(within(profilePanel).queryByText(/可见范围|分享|全组织|指定成员/)).toBeNull();
     expect(within(profilePanel).queryByRole("textbox")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "返回 Bot 列表" }));
     await screen.findByTestId("admin-bot-row-bot-1");
+
+    // 切回紧凑列表视图测试行内停用/启用/删除两步确认，同时也验证工位与列表视图切换
+    fireEvent.click(screen.getByTestId("bots-layout-table"));
+    await screen.findByTestId("admin-bots-table-view");
 
     // 行内停用确认（点明名称和所属人，支持 Esc 取消，确认后停用）
     fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "停用 Bot 巡检官" }));
@@ -616,6 +622,8 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     expect(screen.queryByRole("button", { name: /启用 Bot/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /删除 Bot/ })).toBeNull();
     fireEvent.click(within(screen.getByTestId("admin-bot-row-bot-1")).getByRole("button", { name: "详情" }));
+    const auditorDetailView = await screen.findByTestId("admin-bot-detail-view");
+    fireEvent.click(within(auditorDetailView).getByTestId("bot-detail-tab-profile"));
     const auditorProfile = await screen.findByTestId("admin-bot-profile-panel");
     await within(auditorProfile).findByText("负责核对发布清单与变更记录。");
     expect(within(auditorProfile).queryByRole("button", { name: /在资料页|停止沙箱|重启沙箱|中止 Router/ })).toBeNull();
@@ -746,6 +754,8 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
         name: "详情"
       })
     );
+    const quietDetailView = await screen.findByTestId("admin-bot-detail-view");
+    fireEvent.click(within(quietDetailView).getByTestId("bot-detail-tab-profile"));
     const profilePanel = await screen.findByTestId("admin-bot-profile-panel");
     expect(within(profilePanel).queryByTestId("admin-bot-profile-instructions")).toBeNull();
     expect(within(profilePanel).queryByTestId("admin-bot-profile-memory")).toBeNull();

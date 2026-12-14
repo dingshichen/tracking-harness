@@ -1,6 +1,13 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
 import {
+  isExcludedLibraryFilePath,
+  isFinalArtifact,
+  normalizeLibraryFilePath,
   resolveRoutineTimezone,
   type AdminBotDecisionItem,
+  type AdminBotDeliverableDownloadResult,
+  type AdminBotDeliverableItem,
   type AdminBotEffectItem,
   type AdminBotEffectKind,
   type AdminBotHealthIssue,
@@ -13,7 +20,8 @@ import {
   type AdminBotTicketDetail,
   type AdminBotTicketItem,
   type AdminBotsOverview,
-  type SandboxStatus
+  type SandboxStatus,
+  type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import {
   latestReport,
@@ -133,6 +141,37 @@ function pickLatestIso(...values: Array<string | null | undefined>): string | nu
     if (!latest || v > latest) latest = v;
   }
   return latest;
+}
+
+function summarizeBotInstructions(raw?: string | null): string | undefined {
+  if (!raw) return undefined;
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return undefined;
+  const normalized = firstLine.replace(/\s+/g, " ");
+  return normalized.length > 84 ? `${normalized.slice(0, 81)}...` : normalized;
+}
+
+function getCurrentTaskPriority(state: string): number {
+  if (state === "working") return 1;
+  if (isAttentionState(state)) return 2;
+  if (isErrorState(state)) return 3;
+  if (state === "working/queued") return 4;
+  return 99;
+}
+
+function isCompletedTicketState(state: string): boolean {
+  return state === "completed" || state === "merged";
+}
+
+interface DeliverableEventQueryRow extends Record<string, unknown> {
+  session_id: string;
+  session_bot_id: string | null;
+  seq: number | string;
+  timestamp: unknown;
+  event_json: unknown;
 }
 
 export class BotAdminRuntimeService {
@@ -281,16 +320,284 @@ export class BotAdminRuntimeService {
     return row;
   }
 
-  private async computeBotRuntimeMetrics(bots: EnrichedBotRow[]): Promise<{
+  /**
+   * 聚合组织内指定 Bot 在私聊与群聊中产出的结构化产物（artifact.emitted）与磁盘文件（bot.file.produced）。
+   * 自动过滤系统内部排除路径、按产物 ID/路径去重，并关联对应工单标题。
+   * @author ding.shichen
+   */
+  private async loadOrgDeliverablesByBot(
+    orgId: string,
+    bots: EnrichedBotRow[],
+    allTicketsByBot: Map<string, Ticket[]>
+  ): Promise<Map<string, AdminBotDeliverableItem[]>> {
+    const result = new Map<string, AdminBotDeliverableItem[]>();
+    if (bots.length === 0) return result;
+
+    const botIds = bots.map((b) => b.id);
+    const botIdSet = new Set(botIds);
+    const ticketOwnerMap = new Map<string, { botId: string; title: string }>();
+    for (const [botId, tickets] of allTicketsByBot.entries()) {
+      for (const t of tickets) {
+        ticketOwnerMap.set(t.id, { botId, title: t.title });
+      }
+    }
+
+    const res = await this.db
+      .query<DeliverableEventQueryRow>(
+        `SELECT e.session_id,
+                s.bot_id AS session_bot_id,
+                e.seq,
+                e.timestamp,
+                e.event_json
+         FROM cc_chat_events e
+         JOIN cc_cloud_sessions s ON s.id = e.session_id
+         WHERE s.org_id = $1
+           AND e.event_json->>'type' IN ('bot.file.produced', 'artifact.emitted')
+           AND (
+             s.bot_id = ANY($2::text[])
+             OR e.event_json->'file'->>'botId' = ANY($2::text[])
+             OR EXISTS (
+               SELECT 1
+               FROM cc_session_participants p
+               WHERE p.session_id = e.session_id
+                 AND p.participant_type = 'bot'
+                 AND p.participant_id = ANY($2::text[])
+             )
+           )
+         ORDER BY e.timestamp DESC, e.seq DESC
+         LIMIT 2000`,
+        [orgId, botIds]
+      )
+      .catch(() => ({ rows: [] as DeliverableEventQueryRow[] }));
+
+    const artifactsByBot = new Map<string, Map<string, AdminBotDeliverableItem>>();
+    const filesByBot = new Map<string, Map<string, AdminBotDeliverableItem>>();
+
+    const getArtifactBucket = (botId: string) => {
+      let m = artifactsByBot.get(botId);
+      if (!m) {
+        m = new Map();
+        artifactsByBot.set(botId, m);
+      }
+      return m;
+    };
+    const getFileBucket = (botId: string) => {
+      let m = filesByBot.get(botId);
+      if (!m) {
+        m = new Map();
+        filesByBot.set(botId, m);
+      }
+      return m;
+    };
+
+    for (const row of res.rows) {
+      const ev = parseJsonValue<Record<string, unknown>>(row.event_json, {});
+      const evType = typeof ev.type === "string" ? ev.type : "";
+      const eventTs = toIso(row.timestamp);
+
+      if (evType === "artifact.emitted") {
+        const artifact =
+          ev.artifact && typeof ev.artifact === "object"
+            ? (ev.artifact as Record<string, unknown>)
+            : null;
+        if (!artifact) continue;
+        const ticketId = typeof ev.ticketId === "string" && ev.ticketId.trim() ? ev.ticketId.trim() : null;
+        const ticketInfo = ticketId ? ticketOwnerMap.get(ticketId) : undefined;
+        const resolvedBotId =
+          ticketInfo?.botId ??
+          (row.session_bot_id && botIdSet.has(row.session_bot_id) ? row.session_bot_id : null);
+        if (!resolvedBotId || !botIdSet.has(resolvedBotId)) continue;
+
+        const rawPath = typeof artifact.filePath === "string" ? artifact.filePath : undefined;
+        const normPath = rawPath ? normalizeLibraryFilePath(rawPath) : undefined;
+        if (normPath && isExcludedLibraryFilePath(normPath)) continue;
+
+        const artifactId =
+          typeof artifact.artifactId === "string" && artifact.artifactId.trim()
+            ? artifact.artifactId.trim()
+            : `seq_${row.session_id}_${row.seq}`;
+        const title =
+          typeof artifact.title === "string" && artifact.title.trim()
+            ? artifact.title.trim()
+            : normPath
+              ? path.basename(normPath)
+              : "未命名产物";
+        const rawKind = typeof artifact.kind === "string" ? artifact.kind : "markdown";
+        const artifactKind = (
+          ["markdown", "html", "react", "svg", "chart", "code", "json"].includes(rawKind)
+            ? rawKind
+            : "markdown"
+        ) as AdminBotDeliverableItem["artifactKind"];
+        const version =
+          typeof artifact.version === "number" && Number.isFinite(artifact.version) && artifact.version > 0
+            ? Math.floor(artifact.version)
+            : 1;
+        const rawRole =
+          artifact.deliveryRole === "intermediate" || artifact.deliveryRole === "final"
+            ? artifact.deliveryRole
+            : undefined;
+        const deliveryRole: "final" | "intermediate" = isFinalArtifact({ deliveryRole: rawRole })
+          ? "final"
+          : "intermediate";
+        const createdAt =
+          typeof artifact.createdAt === "string" && artifact.createdAt.trim()
+            ? artifact.createdAt
+            : eventTs;
+
+        const bucket = getArtifactBucket(resolvedBotId);
+        const existing = bucket.get(artifactId);
+        if (existing && (existing.version ?? 1) >= version) {
+          continue;
+        }
+        bucket.set(artifactId, {
+          id: `artifact:${artifactId}`,
+          kind: "artifact",
+          title,
+          deliveryRole,
+          ticketId,
+          ticketTitle: ticketInfo?.title ?? null,
+          sessionId: row.session_id,
+          artifactKind,
+          ...(typeof artifact.language === "string" && artifact.language.trim()
+            ? { language: artifact.language.trim() }
+            : {}),
+          ...(typeof artifact.content === "string" ? { content: artifact.content } : {}),
+          version,
+          ...(normPath ? { filePath: normPath } : {}),
+          createdAt
+        });
+      } else if (evType === "bot.file.produced") {
+        const file =
+          ev.file && typeof ev.file === "object"
+            ? (ev.file as Record<string, unknown>)
+            : null;
+        if (!file) continue;
+        const rawFilePath = typeof file.path === "string" ? file.path : "";
+        const normPath = normalizeLibraryFilePath(rawFilePath);
+        if (!normPath || isExcludedLibraryFilePath(normPath)) continue;
+
+        const ticketId =
+          typeof file.ticketId === "string" && file.ticketId.trim()
+            ? file.ticketId.trim()
+            : typeof ev.ticketId === "string" && ev.ticketId.trim()
+              ? ev.ticketId.trim()
+              : null;
+        const ticketInfo = ticketId ? ticketOwnerMap.get(ticketId) : undefined;
+        const fileBotId = typeof file.botId === "string" && file.botId.trim() ? file.botId.trim() : null;
+        const resolvedBotId =
+          (fileBotId && botIdSet.has(fileBotId) ? fileBotId : null) ??
+          ticketInfo?.botId ??
+          (row.session_bot_id && botIdSet.has(row.session_bot_id) ? row.session_bot_id : null);
+        if (!resolvedBotId || !botIdSet.has(resolvedBotId)) continue;
+
+        const fileId =
+          typeof file.fileId === "string" && file.fileId.trim()
+            ? file.fileId.trim()
+            : `path_${normPath}`;
+        const name =
+          typeof file.name === "string" && file.name.trim()
+            ? file.name.trim()
+            : path.basename(normPath) || normPath;
+        const deliveryRole: "final" | "intermediate" =
+          file.deliveryRole === "final" ? "final" : "intermediate";
+        const createdAt =
+          typeof file.createdAt === "string" && file.createdAt.trim()
+            ? file.createdAt
+            : eventTs;
+
+        const bucket = getFileBucket(resolvedBotId);
+        const existing = bucket.get(normPath);
+        if (existing) {
+          // 如果历史同路径存在 intermediate 与 final，优先升级为 final
+          if (existing.deliveryRole !== "final" && deliveryRole === "final") {
+            existing.deliveryRole = "final";
+          }
+          continue;
+        }
+        bucket.set(normPath, {
+          id: `file:${fileId}`,
+          kind: "file",
+          title: name,
+          deliveryRole,
+          ticketId,
+          ticketTitle: ticketInfo?.title ?? null,
+          sessionId: row.session_id,
+          filePath: normPath,
+          ...(typeof file.category === "string" && file.category.trim()
+            ? { fileCategory: file.category.trim() }
+            : {}),
+          ...(typeof file.mimeType === "string" && file.mimeType.trim()
+            ? { mimeType: file.mimeType.trim() }
+            : {}),
+          ...(typeof file.sizeBytes === "number" && Number.isFinite(file.sizeBytes) && file.sizeBytes >= 0
+            ? { sizeBytes: Math.floor(file.sizeBytes) }
+            : {}),
+          createdAt
+        });
+      }
+    }
+
+    for (const botId of botIds) {
+      const artifactMap = artifactsByBot.get(botId);
+      const fileMap = filesByBot.get(botId);
+      const merged: AdminBotDeliverableItem[] = [];
+      const artifactPaths = new Map<string, AdminBotDeliverableItem>();
+
+      if (artifactMap) {
+        for (const item of artifactMap.values()) {
+          merged.push(item);
+          if (item.filePath) {
+            artifactPaths.set(item.filePath, item);
+          }
+        }
+      }
+      if (fileMap) {
+        for (const [normPath, fileItem] of fileMap.entries()) {
+          const matchedArtifact = artifactPaths.get(normPath);
+          if (matchedArtifact) {
+            // 将同路径磁盘文件的元信息合并至结构化产物，避免列表出现重复条目
+            if (!matchedArtifact.mimeType && fileItem.mimeType) {
+              matchedArtifact.mimeType = fileItem.mimeType;
+            }
+            if (matchedArtifact.sizeBytes === undefined && fileItem.sizeBytes !== undefined) {
+              matchedArtifact.sizeBytes = fileItem.sizeBytes;
+            }
+            if (!matchedArtifact.fileCategory && fileItem.fileCategory) {
+              matchedArtifact.fileCategory = fileItem.fileCategory;
+            }
+            if (matchedArtifact.deliveryRole !== "final" && fileItem.deliveryRole === "final") {
+              matchedArtifact.deliveryRole = "final";
+            }
+            continue;
+          }
+          merged.push(fileItem);
+        }
+      }
+
+      merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      result.set(botId, merged.slice(0, 200));
+    }
+
+    return result;
+  }
+
+  private async computeBotRuntimeMetrics(
+    orgId: string,
+    bots: EnrichedBotRow[]
+  ): Promise<{
     runtimeByBot: Map<string, AdminBotRuntimeSummary>;
     healthByBot: Map<string, AdminBotHealthIssue | null>;
     openTicketsByBot: Map<string, Ticket[]>;
+    allTicketsByBot: Map<string, Ticket[]>;
+    deliverablesByBot: Map<string, AdminBotDeliverableItem[]>;
   }> {
     const runtimeByBot = new Map<string, AdminBotRuntimeSummary>();
     const healthByBot = new Map<string, AdminBotHealthIssue | null>();
     const openTicketsByBot = new Map<string, Ticket[]>();
+    const allTicketsByBot = new Map<string, Ticket[]>();
+    const deliverablesByBot = new Map<string, AdminBotDeliverableItem[]>();
     if (bots.length === 0) {
-      return { runtimeByBot, healthByBot, openTicketsByBot };
+      return { runtimeByBot, healthByBot, openTicketsByBot, allTicketsByBot, deliverablesByBot };
     }
 
     const botIds = bots.map((b) => b.id);
@@ -357,8 +664,23 @@ export class BotAdminRuntimeService {
 
     for (const bot of bots) {
       const repo = this.orchestrator.getBotRepositoryForAdmin(bot.id);
-      const openTickets = await repo.tickets.open().catch(() => [] as Ticket[]);
-      openTicketsByBot.set(bot.id, openTickets);
+      const allTickets = await repo.tickets.list().catch(() => [] as Ticket[]);
+      allTicketsByBot.set(bot.id, allTickets);
+      openTicketsByBot.set(
+        bot.id,
+        allTickets.filter((t) => !t.ended)
+      );
+    }
+
+    const loadedDeliverables = await this.loadOrgDeliverablesByBot(orgId, bots, allTicketsByBot);
+    for (const [botId, items] of loadedDeliverables.entries()) {
+      deliverablesByBot.set(botId, items);
+    }
+
+    for (const bot of bots) {
+      const allTickets = allTicketsByBot.get(bot.id) ?? [];
+      const openTickets = openTicketsByBot.get(bot.id) ?? [];
+      const deliverables = deliverablesByBot.get(bot.id) ?? [];
 
       const sb = sandboxBySpace.get(bot.runtime_space_id);
       const sandboxStatus = normalizeSandboxStatus(sb?.status);
@@ -372,9 +694,14 @@ export class BotAdminRuntimeService {
       let queuedTicketCount = 0;
       let attentionTicketCount = 0;
       let errorTicketCount = 0;
+      let completedTicketCount = 0;
       let lastActivityAt: string | null = null;
       let latestErrMsg: string | null = null;
       let latestErrAt: string | null = null;
+      let currentTaskTitle: string | null = null;
+      let currentTaskState: string | null = null;
+      let currentTaskPriority = 999;
+      let currentTaskUpdatedAt = "";
 
       const considerError = (msg: string | null | undefined, at: string | null | undefined) => {
         if (!msg) return;
@@ -385,13 +712,31 @@ export class BotAdminRuntimeService {
         }
       };
 
-      for (const t of openTickets) {
+      for (const t of allTickets) {
         lastActivityAt = pickLatestIso(lastActivityAt, t.updatedAt);
+        const state = ticketCardState(t);
+        if (isCompletedTicketState(state)) {
+          completedTicketCount += 1;
+        }
+      }
+
+      for (const t of openTickets) {
         const state = ticketCardState(t);
         if (state === "working") workingTicketCount += 1;
         else if (state === "working/queued") queuedTicketCount += 1;
         else if (isAttentionState(state)) attentionTicketCount += 1;
         else if (isErrorState(state)) errorTicketCount += 1;
+
+        const prio = getCurrentTaskPriority(state);
+        if (
+          prio < currentTaskPriority ||
+          (prio === currentTaskPriority && t.updatedAt > currentTaskUpdatedAt)
+        ) {
+          currentTaskPriority = prio;
+          currentTaskUpdatedAt = t.updatedAt;
+          currentTaskTitle = t.title;
+          currentTaskState = state;
+        }
 
         if (t.delivery?.error) {
           considerError(t.delivery.error, t.delivery.at);
@@ -430,6 +775,8 @@ export class BotAdminRuntimeService {
       }
       healthByBot.set(bot.id, healthIssue);
 
+      const deliverableCount = deliverables.filter((d) => d.deliveryRole === "final").length;
+
       runtimeByBot.set(bot.id, {
         sandboxStatus,
         isWorking,
@@ -439,6 +786,10 @@ export class BotAdminRuntimeService {
         queuedTicketCount,
         attentionTicketCount,
         errorTicketCount,
+        completedTicketCount,
+        deliverableCount,
+        currentTaskTitle,
+        currentTaskState,
         failedEffectCount: failedEffects.length,
         pendingEffectCount: effects.length,
         droppedOutboxCount: droppedOutbox.length,
@@ -449,7 +800,7 @@ export class BotAdminRuntimeService {
       });
     }
 
-    return { runtimeByBot, healthByBot, openTicketsByBot };
+    return { runtimeByBot, healthByBot, openTicketsByBot, allTicketsByBot, deliverablesByBot };
   }
 
   /**
@@ -458,7 +809,7 @@ export class BotAdminRuntimeService {
    */
   async getBotsOverview(orgId: string): Promise<AdminBotsOverview> {
     const bots = await this.loadOrgBotRows(orgId);
-    const { runtimeByBot, healthByBot } = await this.computeBotRuntimeMetrics(bots);
+    const { runtimeByBot, healthByBot } = await this.computeBotRuntimeMetrics(orgId, bots);
 
     let activeBots = 0;
     let disabledBots = 0;
@@ -525,7 +876,7 @@ export class BotAdminRuntimeService {
     } = {}
   ): Promise<{ items: AdminBotSummary[]; total: number }> {
     const allBots = await this.loadOrgBotRows(orgId);
-    const { runtimeByBot, healthByBot } = await this.computeBotRuntimeMetrics(allBots);
+    const { runtimeByBot, healthByBot } = await this.computeBotRuntimeMetrics(orgId, allBots);
 
     const search = query.query?.trim().toLowerCase() ?? "";
     const ownerUserId = query.ownerUserId?.trim() ?? "";
@@ -553,21 +904,25 @@ export class BotAdminRuntimeService {
     const pageRows = filtered.slice(offset, offset + limit);
 
     return {
-      items: pageRows.map((row) => ({
-        id: row.id,
-        orgId: row.org_id,
-        name: row.name,
-        avatar: mapBotAvatar(row),
-        ownerUserId: row.owner_user_id,
-        ownerDisplayName: row.owner_display_name || row.owner_email || row.owner_user_id,
-        ownerEmail: row.owner_email,
-        ownerBotCount: Number(row.owner_bot_count ?? 0),
-        status: isBotDisabled(row) ? "disabled" : "active",
-        healthIssue: healthByBot.get(row.id) ?? null,
-        runtime: runtimeByBot.get(row.id),
-        createdAt: toIso(row.created_at),
-        updatedAt: toIso(row.updated_at)
-      })),
+      items: pageRows.map((row) => {
+        const instructionsSummary = summarizeBotInstructions(row.instructions);
+        return {
+          id: row.id,
+          orgId: row.org_id,
+          name: row.name,
+          avatar: mapBotAvatar(row),
+          ...(instructionsSummary ? { instructionsSummary } : {}),
+          ownerUserId: row.owner_user_id,
+          ownerDisplayName: row.owner_display_name || row.owner_email || row.owner_user_id,
+          ownerEmail: row.owner_email,
+          ownerBotCount: Number(row.owner_bot_count ?? 0),
+          status: isBotDisabled(row) ? "disabled" : "active",
+          healthIssue: healthByBot.get(row.id) ?? null,
+          runtime: runtimeByBot.get(row.id),
+          createdAt: toIso(row.created_at),
+          updatedAt: toIso(row.updated_at)
+        };
+      }),
       total: filtered.length
     };
   }
@@ -647,13 +1002,14 @@ export class BotAdminRuntimeService {
     actor: AdminActor
   ): Promise<AdminBotRuntimeDetail> {
     const bot = await this.loadEnrichedBotRow(orgId, botId);
-    const { runtimeByBot, healthByBot } = await this.computeBotRuntimeMetrics([bot]);
+    const { runtimeByBot, healthByBot, allTicketsByBot, deliverablesByBot } =
+      await this.computeBotRuntimeMetrics(orgId, [bot]);
     const runtime = runtimeByBot.get(bot.id)!;
     const healthIssue = healthByBot.get(bot.id) ?? null;
+    const tickets = allTicketsByBot.get(bot.id) ?? [];
+    const deliverables = deliverablesByBot.get(bot.id) ?? [];
 
-    const repo = this.orchestrator.getBotRepositoryForAdmin(bot.id);
     const [
-      tickets,
       runtimeCfgRes,
       effectsRes,
       outboxRes,
@@ -663,7 +1019,6 @@ export class BotAdminRuntimeService {
       llmUsageRes,
       sandboxDiagnostics
     ] = await Promise.all([
-      repo.tickets.list().catch(() => [] as Ticket[]),
       this.db
         .query<BotRuntimeConfigRow>(
           `SELECT bot_id, router_session_id, policy_version, paused, updated_at
@@ -801,6 +1156,7 @@ export class BotAdminRuntimeService {
       },
       runtime: mergedRuntime,
       tickets: ticketItems,
+      deliverables,
       effects: effectsRes.rows.map((r) => this.mapEffectRow(r)),
       outbox: outboxRes.rows.map((r) => this.mapOutboxRow(r)),
       decisions: decisionsRes.rows.map((r) => this.mapDecisionRow(r)),
@@ -1146,5 +1502,211 @@ export class BotAdminRuntimeService {
       }
     });
     return res;
+  }
+
+  /**
+   * 校验文件路径是否合法且属于指定 Bot 真实产出的产物清单（防止越权读取沙箱内任意文件）。
+   * @author ding.shichen
+   */
+  private async resolveAuthorizedBotDeliverablePath(
+    orgId: string,
+    bot: EnrichedBotRow,
+    rawPath: string
+  ): Promise<{ normPath: string; deliverable: AdminBotDeliverableItem }> {
+    const normPath = normalizeLibraryFilePath(rawPath);
+    if (!normPath || isExcludedLibraryFilePath(normPath)) {
+      throw new HttpError(400, "INVALID_FILE_PATH", "文件路径无效或不允许访问。");
+    }
+    const repo = this.orchestrator.getBotRepositoryForAdmin(bot.id);
+    const tickets = await repo.tickets.list().catch(() => [] as Ticket[]);
+    const deliverablesByBot = await this.loadOrgDeliverablesByBot(
+      orgId,
+      [bot],
+      new Map([[bot.id, tickets]])
+    );
+    const items = deliverablesByBot.get(bot.id) ?? [];
+    const matched = items.find((item) => item.filePath === normPath);
+    if (!matched) {
+      throw new HttpError(404, "DELIVERABLE_NOT_FOUND", "未找到该 Bot 对应的产物文件记录。");
+    }
+    return { normPath, deliverable: matched };
+  }
+
+  private resolveLegacyNestedWorkPath(normPath: string): string | null {
+    const match = /^\/work\/([^/]+)\/(.+)$/.exec(normPath);
+    if (!match) return null;
+    const [, shortName, rest] = match;
+    if (!shortName || !rest) return null;
+    if (rest === `work/${shortName}` || rest.startsWith(`work/${shortName}/`)) {
+      return null;
+    }
+    return `/work/${shortName}/work/${shortName}/${rest}`;
+  }
+
+  /**
+   * 仅向当前运行中的 Bot 沙箱发起只读文件 RPC，绝不唤醒已停止/休眠的沙箱。
+   * @author ding.shichen
+   */
+  private async callRunningBotSandboxFileRpc<TResult>(
+    bot: EnrichedBotRow,
+    method: string,
+    params: Record<string, unknown>,
+    failureCode: string,
+    failureMessage: string
+  ): Promise<TResult> {
+    const endpoint = await this.sandboxManager.getSandbox(bot.runtime_space_id);
+    if (endpoint?.status !== "running") {
+      throw new HttpError(
+        409,
+        "SANDBOX_NOT_RUNNING",
+        "Bot 沙箱当前未运行，暂无法读取沙箱文件内容（不会自动唤醒休眠沙箱）。"
+      );
+    }
+
+    const invoke = async (targetParams: Record<string, unknown>): Promise<TResult> => {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (endpoint.internalToken) {
+        headers["x-harness-internal-token"] = endpoint.internalToken;
+      }
+      const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: `rpc_${randomUUID().slice(0, 12)}`,
+          method,
+          params: targetParams
+        }),
+        signal: AbortSignal.timeout(15_000)
+      });
+      const payload = (await rpcRes.json()) as {
+        result?: TResult;
+        error?: { message?: string };
+      };
+      if (!rpcRes.ok || payload.error || !payload.result) {
+        throw new HttpError(502, failureCode, payload.error?.message || failureMessage);
+      }
+      return payload.result;
+    };
+
+    try {
+      return await invoke(params);
+    } catch (err) {
+      const rawPath = typeof params.path === "string" ? params.path : "";
+      const legacyNestedPath = rawPath ? this.resolveLegacyNestedWorkPath(rawPath) : null;
+      const isNotFoundErr =
+        err instanceof HttpError &&
+        (err.message.includes("文件不存在或已被移除") ||
+          /\bENOENT\b/i.test(err.message) ||
+          /no such file or directory/i.test(err.message));
+      if (legacyNestedPath && isNotFoundErr) {
+        return invoke({ ...params, path: legacyNestedPath });
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * 管理员/审计员只读在线预览 Bot 沙箱产物文件（白名单校验、不唤醒休眠沙箱、写入审计日志）。
+   * @author ding.shichen
+   */
+  async previewBotDeliverableFile(
+    orgId: string,
+    botId: string,
+    rawPath: string,
+    actor: AdminActor
+  ): Promise<WorkspaceFilePreviewResult> {
+    const bot = await this.loadEnrichedBotRow(orgId, botId);
+    const { normPath, deliverable } = await this.resolveAuthorizedBotDeliverablePath(
+      orgId,
+      bot,
+      rawPath
+    );
+    const preview = await this.callRunningBotSandboxFileRpc<WorkspaceFilePreviewResult>(
+      bot,
+      "workspace.previewFile",
+      { path: normPath, maxLines: 1000, maxBytes: 512 * 1024 },
+      "PREVIEW_FAILED",
+      "暂时无法预览该产物文件内容。"
+    );
+    await this.audit.record({
+      orgId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      action: "bot.deliverable.preview",
+      targetType: "bot",
+      targetId: bot.id,
+      sourceIp: actor.sourceIp,
+      result: "success",
+      detail: {
+        botName: bot.name,
+        path: normPath,
+        title: deliverable.title,
+        ticketId: deliverable.ticketId ?? null
+      }
+    });
+    return preview;
+  }
+
+  /**
+   * 管理员/审计员只读下载 Bot 沙箱产物文件（白名单校验、不唤醒休眠沙箱、写入审计日志）。
+   * @author ding.shichen
+   */
+  async downloadBotDeliverableFile(
+    orgId: string,
+    botId: string,
+    rawPath: string,
+    actor: AdminActor
+  ): Promise<AdminBotDeliverableDownloadResult> {
+    const bot = await this.loadEnrichedBotRow(orgId, botId);
+    const { normPath, deliverable } = await this.resolveAuthorizedBotDeliverablePath(
+      orgId,
+      bot,
+      rawPath
+    );
+    const fileRes = await this.callRunningBotSandboxFileRpc<{
+      path: string;
+      content: string;
+      encoding?: "utf8" | "base64";
+      contentBase64?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+    }>(
+      bot,
+      "workspace.readFile",
+      { path: normPath, encoding: "base64" },
+      "READ_FAILED",
+      "暂时无法读取该产物文件内容。"
+    );
+    await this.audit.record({
+      orgId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      action: "bot.deliverable.download",
+      targetType: "bot",
+      targetId: bot.id,
+      sourceIp: actor.sourceIp,
+      result: "success",
+      detail: {
+        botName: bot.name,
+        path: normPath,
+        title: deliverable.title,
+        ticketId: deliverable.ticketId ?? null
+      }
+    });
+    const name = path.basename(normPath) || deliverable.title || "deliverable";
+    const encoding: "utf8" | "base64" = fileRes.encoding === "utf8" ? "utf8" : "base64";
+    return {
+      path: normPath,
+      name,
+      content: encoding === "base64" ? (fileRes.contentBase64 ?? fileRes.content) : fileRes.content,
+      encoding,
+      ...(fileRes.mimeType ?? deliverable.mimeType
+        ? { mimeType: fileRes.mimeType ?? deliverable.mimeType }
+        : {}),
+      ...(fileRes.sizeBytes ?? deliverable.sizeBytes !== undefined
+        ? { sizeBytes: fileRes.sizeBytes ?? deliverable.sizeBytes }
+        : {})
+    };
   }
 }

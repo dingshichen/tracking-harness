@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Activity,
   ArrowUpRight,
+  CheckCircle2,
+  LayoutGrid,
+  List,
+  MoreHorizontal,
+  Package,
   Power,
   PowerOff,
   RefreshCw,
@@ -19,7 +25,7 @@ import type {
   AdminBotTicketItem,
   OrgMemberSummary
 } from "@tracking-harness/protocol";
-import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
+import { Button, DropdownButton, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
   formatAdminBotHealthIssueLabel,
@@ -42,14 +48,17 @@ import {
   BotBadgeIcon,
   BotDetailView,
   BotTicketDetailPanel,
-  InlineBotConfirmBar
+  InlineBotConfirmBar,
+  type BotDetailTabId
 } from "./BotDetailView.js";
+import { BotEmployeeDesk, resolveBotMoodMeta } from "./BotEmployeeDesk.js";
 
 const BOT_PAGE_SIZE = 20;
 const TICKET_PAGE_SIZE = 20;
 const AUTO_REFRESH_INTERVAL_MS = 10_000;
 
 type BotsViewMode = "bots" | "tickets";
+type BotsLayoutMode = "office" | "table";
 type BotRuntimeFilter = "all" | "working" | "error";
 type TicketStateGroup = "all" | "active" | "attention" | "error" | "ended";
 
@@ -61,7 +70,7 @@ interface PendingConfirmState {
 interface SelectedDetailTarget {
   botId: string;
   botName?: string;
-  initialTab?: "overview" | "tickets" | "queues" | "diagnostics";
+  initialTab?: BotDetailTabId;
   initialTicketId?: string | null;
 }
 
@@ -88,6 +97,7 @@ export const BotsView: React.FC<{
   initialTicketStateGroup = "all"
 }) => {
   const [viewMode, setViewMode] = useState<BotsViewMode>(initialViewMode);
+  const [layoutMode, setLayoutMode] = useState<BotsLayoutMode>("office");
   const [autoRefresh, setAutoRefresh] = useState(true);
 
   const [overview, setOverview] = useState<AdminBotsOverview | null>(null);
@@ -256,7 +266,7 @@ export const BotsView: React.FC<{
 
   const openBotDetail = async (
     bot: Pick<AdminBotSummary, "id" | "name">,
-    opts?: { tab?: "overview" | "tickets" | "queues" | "diagnostics"; ticketId?: string | null }
+    opts?: { tab?: BotDetailTabId; ticketId?: string | null }
   ) => {
     setPendingConfirm(null);
     if (typeof client.getBotRuntimeDetail === "function") {
@@ -264,7 +274,7 @@ export const BotsView: React.FC<{
       setSelectedDetail({
         botId: bot.id,
         botName: bot.name,
-        initialTab: opts?.tab ?? "overview",
+        initialTab: opts?.tab ?? "activity",
         initialTicketId: opts?.ticketId ?? null
       });
       return;
@@ -772,7 +782,45 @@ export const BotsView: React.FC<{
             </div>
           )}
 
-          <PanelCard title={formatPaginatedTitle("Bot 名单", total)}>
+          <PanelCard
+            title={formatPaginatedTitle("Bot 名单", total)}
+            actions={
+              <div
+                role="group"
+                aria-label="Bot 展示视图切换"
+                className="inline-flex items-center rounded-lg border border-subtle bg-sidebar p-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={layoutMode === "office"}
+                  data-testid="bots-layout-office"
+                  onClick={() => setLayoutMode("office")}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    layoutMode === "office"
+                      ? "bg-elevated text-fg shadow-xs"
+                      : "text-fg-secondary hover:text-fg"
+                  }`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>工位</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={layoutMode === "table"}
+                  data-testid="bots-layout-table"
+                  onClick={() => setLayoutMode("table")}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    layoutMode === "table"
+                      ? "bg-elevated text-fg shadow-xs"
+                      : "text-fg-secondary hover:text-fg"
+                  }`}
+                >
+                  <List className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>列表</span>
+                </button>
+              </div>
+            }
+          >
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -864,14 +912,275 @@ export const BotsView: React.FC<{
 
             {bots.length === 0 ? (
               <div data-testid="bots-empty-state" className="py-3" />
+            ) : layoutMode === "office" ? (
+              <div
+                data-testid="admin-bots-office-grid"
+                className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3"
+              >
+                {bots.map((b) => {
+                  const rowBusy = botBusy.isBusy(b.id);
+                  const rowConfirm = pendingConfirm?.botId === b.id ? pendingConfirm : null;
+                  const rt = b.runtime;
+                  const moodMeta = resolveBotMoodMeta({
+                    status: b.status,
+                    healthIssue: b.healthIssue,
+                    runtime: rt
+                  });
+                  const completedCount = rt?.completedTicketCount ?? 0;
+                  const deliverableCount = rt?.deliverableCount ?? 0;
+                  const activeCount = (rt?.workingTicketCount ?? 0) + (rt?.queuedTicketCount ?? 0);
+
+                  return (
+                    <div
+                      key={b.id}
+                      data-testid={`admin-bot-row-${b.id}`}
+                      data-layout="office"
+                      className={`group relative flex flex-col overflow-hidden rounded-2xl border transition ${
+                        b.status === "disabled"
+                          ? "border-subtle bg-sidebar/40"
+                          : b.healthIssue
+                            ? "border-danger/35 bg-elevated hover:border-danger/60"
+                            : rt?.isWorking
+                              ? "border-accent/35 bg-elevated hover:border-accent/70"
+                              : "border-subtle bg-elevated hover:border-accent/50"
+                      }`}
+                    >
+                      {/* 右上角收纳管理菜单（仅管理员可见，点击不冒泡） */}
+                      {canWrite && (
+                        <div
+                          className="absolute top-2.5 right-2.5 z-20"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <DropdownButton
+                            variant="secondary"
+                            size="xs"
+                            hideChevron
+                            placement="bottom-end"
+                            data-testid={`admin-bot-more-${b.id}`}
+                            menuTestId={`admin-bot-more-menu-${b.id}`}
+                            aria-label={`更多操作 ${b.name}`}
+                            menuAriaLabel={`Bot ${b.name} 更多操作`}
+                            triggerClassName="h-7 w-7 justify-center rounded-full border-subtle bg-elevated/90 px-0 backdrop-blur-xs"
+                            icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                            groups={[
+                              {
+                                id: "bot-actions",
+                                items: [
+                                  b.status === "active"
+                                    ? {
+                                        id: "disable",
+                                        label: "停用 Bot",
+                                        ariaLabel: `停用 Bot ${b.name}`,
+                                        icon: <PowerOff className="h-3.5 w-3.5" />,
+                                        tone: "danger" as const,
+                                        disabled: rowBusy,
+                                        onSelect: () =>
+                                          setPendingConfirm({
+                                            botId: b.id,
+                                            action: "disable"
+                                          })
+                                      }
+                                    : {
+                                        id: "enable",
+                                        label: "启用 Bot",
+                                        ariaLabel: `启用 Bot ${b.name}`,
+                                        icon: <Power className="h-3.5 w-3.5" />,
+                                        disabled: rowBusy,
+                                        onSelect: () => void handleEnable(b)
+                                      },
+                                  {
+                                    id: "delete",
+                                    label: "删除 Bot",
+                                    ariaLabel: `删除 Bot ${b.name}`,
+                                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                                    tone: "danger" as const,
+                                    disabled: rowBusy,
+                                    onSelect: () =>
+                                      setPendingConfirm({
+                                        botId: b.id,
+                                        action: "delete"
+                                      })
+                                  }
+                                ]
+                              }
+                            ]}
+                          />
+                        </div>
+                      )}
+
+                      {/* 拟人化卡通员工工位画布（点击进入员工详情） */}
+                      <button
+                        type="button"
+                        aria-label={`查看员工 ${b.name} 详情`}
+                        onClick={() => void openBotDetail(b)}
+                        className="block w-full cursor-pointer text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <BotEmployeeDesk
+                          botId={b.id}
+                          botName={b.name}
+                          avatar={b.avatar}
+                          status={b.status}
+                          healthIssue={b.healthIssue}
+                          runtime={rt}
+                          variant="card"
+                        />
+                      </button>
+
+                      {/* 员工名片信息区 */}
+                      <div className="flex flex-1 flex-col justify-between gap-3 p-3.5 text-xs">
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <BotBadgeIcon avatar={b.avatar} />
+                              <button
+                                type="button"
+                                onClick={() => void openBotDetail(b)}
+                                className="truncate text-left text-sm font-semibold text-fg transition hover:text-accent"
+                              >
+                                {b.name}
+                              </button>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center gap-1">
+                              {b.status === "disabled" && (
+                                <StatusBadge
+                                  tone="neutral"
+                                  label={formatAdminBotStatusLabel("disabled")}
+                                />
+                              )}
+                              {b.status === "active" && rt?.isWorking && (
+                                <StatusBadge tone="accent" label="工作中" />
+                              )}
+                              {b.status === "active" && b.healthIssue && (
+                                <StatusBadge
+                                  tone="danger"
+                                  label={formatAdminBotHealthIssueLabel(b.healthIssue)}
+                                />
+                              )}
+                              {b.status === "active" && !rt?.isWorking && !b.healthIssue && (
+                                <StatusBadge tone={moodMeta.badgeTone} label={moodMeta.label} />
+                              )}
+                            </div>
+                          </div>
+
+                          {b.instructionsSummary && (
+                            <p
+                              className="line-clamp-2 text-[11px] leading-relaxed text-fg-secondary"
+                              title={b.instructionsSummary}
+                            >
+                              {b.instructionsSummary}
+                            </p>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate">所属人：{b.ownerDisplayName}</span>
+                              <button
+                                type="button"
+                                aria-label={`筛选 ${b.ownerDisplayName} 的 Bot（${b.ownerBotCount}）`}
+                                onClick={() => {
+                                  setOwnerFilter(b.ownerUserId);
+                                  setPage(1);
+                                  void loadBots(1, query, b.ownerUserId, statusFilter, runtimeFilter);
+                                }}
+                                className="font-code inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-full border border-subtle bg-sidebar px-1.5 py-0.5 text-[10px] font-medium text-accent transition hover:border-accent hover:bg-accent-soft/40"
+                              >
+                                <span>{b.ownerBotCount}</span>
+                                <ArrowUpRight className="h-2.5 w-2.5 opacity-75" aria-hidden="true" />
+                              </button>
+                            </div>
+                            {rt?.lastActivityAt && (
+                              <span className="shrink-0 text-[10px] text-fg-muted">
+                                {formatDateTime(rt.lastActivityAt)}
+                              </span>
+                            )}
+                          </div>
+
+                          {rt?.lastError && !moodMeta.bubbleText.includes(rt.lastError) && (
+                            <div
+                              className="truncate rounded-lg border border-danger/25 bg-danger/10 px-2 py-1 font-code text-[11px] text-danger"
+                              title={rt.lastError}
+                            >
+                              {rt.lastError}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 底部业绩微指标与进入工位详情入口 */}
+                        <div className="flex items-center justify-between gap-2 border-t border-subtle pt-2.5">
+                          <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-fg-secondary">
+                            <span
+                              className="inline-flex items-center gap-1"
+                              title="累计已完成任务数"
+                            >
+                              <CheckCircle2
+                                className="h-3.5 w-3.5 text-status-success-fg"
+                                aria-hidden="true"
+                              />
+                              <span>完成</span>
+                              <span className="font-code font-medium text-fg">{completedCount}</span>
+                            </span>
+                            <span
+                              className="inline-flex items-center gap-1"
+                              title="最终交付产物数"
+                            >
+                              <Package className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
+                              <span>产物</span>
+                              <span className="font-code font-medium text-fg">
+                                {deliverableCount}
+                              </span>
+                            </span>
+                            {activeCount > 0 && (
+                              <span
+                                className="inline-flex items-center gap-1 text-accent"
+                                title="进行中任务数"
+                              >
+                                <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>进行中</span>
+                                <span className="font-code font-medium">{activeCount}</span>
+                              </span>
+                            )}
+                          </div>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => void openBotDetail(b)}
+                            className="shrink-0 gap-1 whitespace-nowrap font-normal"
+                          >
+                            <span>详情</span>
+                            <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                          </Button>
+                        </div>
+
+                        {canWrite && rowConfirm && (
+                          <InlineBotConfirmBar
+                            bot={b}
+                            action={rowConfirm.action}
+                            busy={rowBusy}
+                            testId={`bot-${rowConfirm.action}-confirm-${b.id}`}
+                            onConfirm={() => {
+                              if (rowConfirm.action === "delete") {
+                                void handleDelete(b);
+                              } else {
+                                void handleDisable(b);
+                              }
+                            }}
+                            onCancel={() => setPendingConfirm(null)}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="overflow-x-auto" data-testid="admin-bots-table-view">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-subtle text-fg-muted">
                       <th className="py-2 pr-3 font-medium">Bot</th>
                       <th className="py-2 pr-3 font-medium">所属人</th>
                       <th className="py-2 pr-3 font-medium">运行与任务</th>
+                      <th className="py-2 pr-3 font-medium">成果 / 产物</th>
                       <th className="py-2 pr-3 font-medium">所属人 Bot 数</th>
                       <th className="py-2 pr-3 font-medium">创建时间</th>
                       <th className="py-2 font-medium">操作</th>
@@ -894,7 +1203,11 @@ export const BotsView: React.FC<{
 
                       return (
                         <React.Fragment key={b.id}>
-                          <tr data-testid={`admin-bot-row-${b.id}`} className="border-b border-subtle">
+                          <tr
+                            data-testid={`admin-bot-row-${b.id}`}
+                            data-layout="table"
+                            className="border-b border-subtle"
+                          >
                             <td className="py-2.5 pr-3">
                               <div className="flex flex-wrap items-center gap-2">
                                 <BotBadgeIcon avatar={b.avatar} />
@@ -960,6 +1273,17 @@ export const BotsView: React.FC<{
                               ) : (
                                 <span className="text-fg-muted">—</span>
                               )}
+                            </td>
+                            <td className="py-2.5 pr-3 whitespace-nowrap text-[11px] text-fg-secondary">
+                              <span>完成 </span>
+                              <span className="font-code font-medium text-fg">
+                                {rt?.completedTicketCount ?? 0}
+                              </span>
+                              <span className="mx-1 text-fg-muted">·</span>
+                              <span>产物 </span>
+                              <span className="font-code font-medium text-fg">
+                                {rt?.deliverableCount ?? 0}
+                              </span>
                             </td>
                             <td className="py-2.5 pr-3">
                               <button
@@ -1044,7 +1368,7 @@ export const BotsView: React.FC<{
                           </tr>
                           {canWrite && rowConfirm && (
                             <tr className="border-b border-subtle">
-                              <td colSpan={6} className="py-2">
+                              <td colSpan={7} className="py-2">
                                 <InlineBotConfirmBar
                                   bot={b}
                                   action={rowConfirm.action}
@@ -1248,7 +1572,7 @@ export const BotsView: React.FC<{
                               onClick={() =>
                                 void openBotDetail(
                                   { id: t.botId, name: t.botName },
-                                  { tab: "tickets", ticketId: t.ticketId }
+                                  { tab: "activity", ticketId: t.ticketId }
                                 )
                               }
                               className="text-left font-medium text-fg hover:text-accent hover:underline"

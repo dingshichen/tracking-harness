@@ -671,6 +671,10 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
         queuedTicketCount: 0,
         attentionTicketCount: 0,
         errorTicketCount: 0,
+        completedTicketCount: 0,
+        deliverableCount: 0,
+        currentTaskTitle: null,
+        currentTaskState: null,
         failedEffectCount: 0,
         pendingEffectCount: 0,
         droppedOutboxCount: 0,
@@ -680,6 +684,7 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
         lastActivityAt: null
       },
       tickets: [],
+      deliverables: [],
       effects: [],
       outbox: [],
       decisions: [],
@@ -694,6 +699,22 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
         backgroundJobs: [],
         recentEvents: []
       }
+    })),
+    previewBotDeliverableFile: vi.fn(async (_botId: string, path: string) => ({
+      path,
+      name: path.split("/").pop() || "file.txt",
+      kind: "text" as const,
+      mimeType: "text/plain",
+      sizeBytes: 12,
+      textContent: "sample text"
+    })),
+    downloadBotDeliverableFile: vi.fn(async (_botId: string, path: string) => ({
+      path,
+      name: path.split("/").pop() || "file.txt",
+      content: "c2FtcGxl",
+      encoding: "base64" as const,
+      mimeType: "text/plain",
+      sizeBytes: 6
     })),
     listBotTickets: vi.fn(async () => ({ items: [] as AdminBotTicketItem[], total: 0 })),
     getBotTicketDetail: vi.fn(async (botId: string, ticketId: string): Promise<AdminBotTicketDetail> => ({

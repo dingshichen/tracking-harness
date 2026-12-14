@@ -386,6 +386,49 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     });
   });
 
+  app.get("/api/admin/bots/:botId/deliverables/preview", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    const q = (req.query ?? {}) as { path?: string };
+    const filePath = typeof q.path === "string" ? q.path.trim() : "";
+    if (!filePath) {
+      throw new HttpError(400, "INVALID_INPUT", "缺少产物文件路径参数。");
+    }
+    return deps.botAdminRuntimeService.previewBotDeliverableFile(ctx.activeOrg.id, botId, filePath, {
+      userId: ctx.user.id,
+      email: ctx.user.email,
+      sourceIp: ctx.sourceIp
+    });
+  });
+
+  app.get("/api/admin/bots/:botId/deliverables/download", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (!deps.botAdminRuntimeService) {
+      throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
+    }
+    const { botId } = req.params as { botId: string };
+    const q = (req.query ?? {}) as { path?: string };
+    const filePath = typeof q.path === "string" ? q.path.trim() : "";
+    if (!filePath) {
+      throw new HttpError(400, "INVALID_INPUT", "缺少产物文件路径参数。");
+    }
+    return deps.botAdminRuntimeService.downloadBotDeliverableFile(
+      ctx.activeOrg.id,
+      botId,
+      filePath,
+      {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      }
+    );
+  });
+
   app.get("/api/admin/bots/:botId/tickets/:ticketId", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);

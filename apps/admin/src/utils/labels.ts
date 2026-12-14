@@ -762,6 +762,8 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "bot.disable": "停用 Bot",
   "bot.runtime.inspect": "巡检 Bot 运行状态",
   "bot.ticket.inspect": "查看 Bot 工单详情",
+  "bot.deliverable.preview": "预览 Bot 产物文件",
+  "bot.deliverable.download": "下载 Bot 产物文件",
   "bot.ticket.stop": "停止 Bot 工单",
   "bot.ticket.retry": "重试 Bot 工单",
   "bot.effect.retry": "重试 Bot 队列任务",

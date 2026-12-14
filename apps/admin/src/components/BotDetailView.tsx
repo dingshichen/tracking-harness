@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import {
   formatRoutineTimezoneLabel,
+  type AdminBotDeliverableItem,
   type AdminBotEffectItem,
   type AdminBotRuntimeDetail,
   type AdminBotSummary,
@@ -32,7 +33,7 @@ import {
   type BotAvatar,
   type ControlModelSummary
 } from "@tracking-harness/protocol";
-import { Button, DropdownButton, Select, Switch } from "@tracking-harness/ui/primitives";
+import { Button, DropdownButton, Switch } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
   formatAdminBotHealthIssueLabel,
@@ -57,13 +58,18 @@ import {
 import {
   AdminModal,
   PanelCard,
-  StatCard,
   StatusBadge,
   formatDateTime,
   formatTokens,
   useBusyGuard
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
+import {
+  BotActivityTimelinePanel,
+  type ActivityFilterGroup
+} from "./BotActivityTimelinePanel.js";
+import { BotDeliverablesPanel } from "./BotDeliverablesPanel.js";
+import { BotEmployeeDesk, resolveBotMoodMeta } from "./BotEmployeeDesk.js";
 
 const AUTO_REFRESH_INTERVAL_MS = 10_000;
 
@@ -485,29 +491,16 @@ export const BotTicketDetailPanel: React.FC<{
   );
 };
 
-type BotDetailTabId = "overview" | "tickets" | "queues" | "diagnostics";
-type TicketFilterGroup = "all" | "active" | "attention" | "error" | "ended";
+export type BotDetailTabId = "activity" | "deliverables" | "profile" | "ops";
 
-function matchesTicketGroup(state: string, group: TicketFilterGroup): boolean {
-  if (group === "all") return true;
-  if (group === "attention") return state === "person/answer" || state === "person/review";
-  if (group === "error") {
-    return state === "person/failed" || state === "person/blocked" || state === "person/delivery";
-  }
-  if (group === "ended") {
-    return (
-      state === "completed" ||
-      state === "merged" ||
-      state === "closed" ||
-      state === "dropped" ||
-      state === "stopped"
-    );
-  }
-  return !matchesTicketGroup(state, "ended");
+function isCompletedState(state: string): boolean {
+  return state === "completed" || state === "merged";
 }
 
 /**
- * 单个 Bot 宽屏二级运行态与故障排查视图（4 个 Tab：概览与资料 / 任务工单 / 队列与决策 / 沙箱与模型诊断）。
+ * 单个 Bot 拟人化员工主页与详情视图：
+ * - 顶部：放大版卡通员工实时工位横幅 + 职责简介 + 业绩指标卡；
+ * - 4 个主题 Tab：工作动态与完成事项（默认）/ 产物库 / 档案与配置 / 运行与排障。
  * @author ding.shichen
  */
 export const BotDetailView: React.FC<{
@@ -524,7 +517,7 @@ export const BotDetailView: React.FC<{
   client,
   botId,
   initialBotName,
-  initialTab = "overview",
+  initialTab = "activity",
   initialTicketId = null,
   canWrite,
   onBack,
@@ -535,8 +528,9 @@ export const BotDetailView: React.FC<{
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<BotDetailTabId>(initialTab);
+  const [activityFilter, setActivityFilter] = useState<ActivityFilterGroup>("all");
+  const [pendingDeliverablePreviewId, setPendingDeliverablePreviewId] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [ticketGroup, setTicketGroup] = useState<TicketFilterGroup>("all");
   const [traceOnlyErrors, setTraceOnlyErrors] = useState(false);
 
   const [selectedTicketDetail, setSelectedTicketDetail] = useState<AdminBotTicketDetail | null>(null);
@@ -593,6 +587,8 @@ export const BotDetailView: React.FC<{
   useEffect(() => {
     setSelectedTicketDetail(null);
     setPendingConfirm(null);
+    setPendingDeliverablePreviewId(null);
+    setActivityFilter("all");
     setActiveTab(initialTab);
     void loadDetail(false);
     if (typeof client.listModels === "function") {
@@ -602,7 +598,7 @@ export const BotDetailView: React.FC<{
         .catch(() => {});
     }
     if (initialTicketId) {
-      setActiveTab("tickets");
+      setActiveTab("activity");
       void openTicketDetail(initialTicketId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -784,23 +780,45 @@ export const BotDetailView: React.FC<{
   };
 
   const botName = detail?.profile.name ?? initialBotName ?? "Bot 详情";
-  const filteredTickets = (detail?.tickets ?? []).filter((t) =>
-    matchesTicketGroup(t.state, ticketGroup)
-  );
+  const deliverables: AdminBotDeliverableItem[] = detail?.deliverables ?? [];
+  const finalDeliverableCount = deliverables.filter((d) => d.deliveryRole === "final").length;
+  const completedCount =
+    detail?.runtime.completedTicketCount ??
+    (detail?.tickets ?? []).filter((t) => isCompletedState(t.state)).length;
+  const activeTaskCount =
+    (detail?.runtime.workingTicketCount ?? 0) + (detail?.runtime.queuedTicketCount ?? 0);
+  const alertCount =
+    (detail?.runtime.errorTicketCount ?? 0) + (detail?.runtime.failedEffectCount ?? 0);
+
   const filteredTraces = (detail?.sandboxDiagnostics.recentEvents ?? []).filter((ev) =>
     traceOnlyErrors ? ev.level === "error" || ev.level === "warn" : true
   );
 
   const tabs: Array<{ id: BotDetailTabId; label: string; count?: number }> = [
-    { id: "overview", label: "概览与资料" },
-    { id: "tickets", label: "任务工单", count: detail?.tickets.length },
+    { id: "activity", label: "工作动态与完成事项", count: detail?.tickets.length },
+    { id: "deliverables", label: "产物库", count: finalDeliverableCount || deliverables.length },
+    { id: "profile", label: "档案与配置" },
     {
-      id: "queues",
-      label: "队列与决策",
-      count: detail ? detail.effects.length + detail.outbox.filter((o) => o.status !== "sent").length : undefined
-    },
-    { id: "diagnostics", label: "沙箱与模型诊断" }
+      id: "ops",
+      label: "运行与排障",
+      count: detail
+        ? detail.effects.length + detail.outbox.filter((o) => o.status !== "sent").length
+        : undefined
+    }
   ];
+
+  const handleOpenDeliverableFromTimeline = (item: AdminBotDeliverableItem) => {
+    setPendingDeliverablePreviewId(item.id);
+    setActiveTab("deliverables");
+  };
+
+  const heroMoodMeta = detail
+    ? resolveBotMoodMeta({
+        status: detail.profile.status,
+        healthIssue: detail.profile.healthIssue,
+        runtime: detail.runtime
+      })
+    : null;
 
   return (
     <div className="space-y-4" data-testid="admin-bot-detail-view">
@@ -864,7 +882,7 @@ export const BotDetailView: React.FC<{
 
       {loading && !detail ? (
         <PanelCard>
-          <div className="py-8 text-center text-xs text-fg-muted">加载 Bot 运行态与排障数据中...</div>
+          <div className="py-8 text-center text-xs text-fg-muted">加载 Bot 员工档案与工作记录中...</div>
         </PanelCard>
       ) : (
         detail && (
@@ -883,50 +901,130 @@ export const BotDetailView: React.FC<{
               />
             )}
 
-            {/* 顶部 4 指标概览 */}
-            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-              <StatCard
-                label="沙箱状态"
-                value={formatSandboxStatusLabel(detail.runtime.sandboxStatus)}
-                hint={detail.runtime.routerRunning ? "Router 正在评估" : "Router 待命"}
-                tone={
-                  detail.runtime.sandboxStatus === "error"
-                    ? "danger"
-                    : detail.runtime.sandboxStatus === "running"
-                      ? "success"
-                      : "default"
-                }
-              />
-              <StatCard
-                label="进行中任务"
-                value={detail.runtime.workingTicketCount + detail.runtime.queuedTicketCount}
-                hint={
-                  detail.runtime.attentionTicketCount > 0
-                    ? `活跃 ${detail.runtime.activeTicketCount} · 待处理 ${detail.runtime.attentionTicketCount}`
-                    : `活跃 ${detail.runtime.activeTicketCount} · 并发上限 ${detail.runtimeConfig.maxWorkers}`
-                }
-                tone={detail.runtime.workingTicketCount > 0 ? "accent" : "default"}
-              />
-              <StatCard
-                label="异常告警"
-                value={detail.runtime.errorTicketCount + detail.runtime.failedEffectCount}
-                hint={
-                  detail.runtime.droppedOutboxCount > 0
-                    ? `异常任务 ${detail.runtime.errorTicketCount} · 失败队列 ${detail.runtime.failedEffectCount} · 丢弃 ${detail.runtime.droppedOutboxCount}`
-                    : `异常任务 ${detail.runtime.errorTicketCount} · 失败队列 ${detail.runtime.failedEffectCount}`
-                }
-                tone={
-                  detail.runtime.errorTicketCount > 0 || detail.runtime.failedEffectCount > 0
-                    ? "danger"
-                    : "default"
-                }
-              />
-              <StatCard
-                label="例行任务"
-                value={detail.runtime.activeRoutineCount}
-                hint={`诊断服务：${detail.sandboxDiagnostics.reachable ? "在线" : "离线"}`}
-                tone={detail.sandboxDiagnostics.reachable ? "success" : "default"}
-              />
+            {/* 拟人化员工主页头部横幅 */}
+            <div
+              data-testid="bot-detail-hero"
+              className="grid grid-cols-1 gap-4 rounded-2xl border border-subtle bg-elevated p-4 lg:grid-cols-12"
+            >
+              <div className="lg:col-span-5">
+                <BotEmployeeDesk
+                  botId={detail.profile.id}
+                  botName={detail.profile.name}
+                  avatar={detail.profile.avatar}
+                  status={detail.profile.status}
+                  healthIssue={detail.profile.healthIssue}
+                  runtime={detail.runtime}
+                  variant="hero"
+                />
+              </div>
+
+              <div className="flex flex-col justify-between gap-4 lg:col-span-7">
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {heroMoodMeta && (
+                        <StatusBadge tone={heroMoodMeta.badgeTone} label={heroMoodMeta.label} />
+                      )}
+                      <span className="text-xs text-fg-secondary">
+                        所属人：<span className="font-medium text-fg">{detail.profile.ownerDisplayName}</span>
+                      </span>
+                      <span className="text-xs text-fg-muted">
+                        · 沙箱 {formatSandboxStatusLabel(detail.runtime.sandboxStatus)}
+                      </span>
+                    </div>
+                    {detail.runtime.lastActivityAt && (
+                      <span className="text-[11px] text-fg-muted">
+                        最近活跃：{formatDateTime(detail.runtime.lastActivityAt)}
+                      </span>
+                    )}
+                  </div>
+
+                  {detail.profile.instructions?.trim() && (
+                    <p className="line-clamp-2 text-xs leading-relaxed text-fg-secondary">
+                      {detail.profile.instructions.trim()}
+                    </p>
+                  )}
+                </div>
+
+                {/* 4 项业绩与运行指标卡（点击联动跳转对应分区） */}
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivityFilter("completed");
+                      setActiveTab("activity");
+                    }}
+                    className="cursor-pointer rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                  >
+                    <div className="text-[11px] text-fg-muted">累计完成</div>
+                    <div className="font-code mt-1 text-xl font-semibold text-status-success-fg">
+                      {completedCount}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-fg-muted">项已完成任务</div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("deliverables")}
+                    className="cursor-pointer rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                  >
+                    <div className="text-[11px] text-fg-muted">交付产物</div>
+                    <div className="font-code mt-1 text-xl font-semibold text-fg">
+                      {finalDeliverableCount}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-fg-muted">
+                      {deliverables.length > finalDeliverableCount
+                        ? `含过程文件共 ${deliverables.length}`
+                        : "文档与文件产出"}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivityFilter("active");
+                      setActiveTab("activity");
+                    }}
+                    className="cursor-pointer rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                  >
+                    <div className="text-[11px] text-fg-muted">进行中任务</div>
+                    <div
+                      className={`font-code mt-1 text-xl font-semibold ${
+                        activeTaskCount > 0 ? "text-status-accent-fg" : "text-fg"
+                      }`}
+                    >
+                      {activeTaskCount}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-fg-muted">
+                      {detail.runtime.attentionTicketCount > 0
+                        ? `待你确认 ${detail.runtime.attentionTicketCount}`
+                        : `并发上限 ${detail.runtimeConfig.maxWorkers}`}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (alertCount > 0) setActiveTab("ops");
+                    }}
+                    className="cursor-pointer rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                  >
+                    <div className="text-[11px] text-fg-muted">异常告警</div>
+                    <div
+                      className={`font-code mt-1 text-xl font-semibold ${
+                        alertCount > 0 ? "text-danger" : "text-fg"
+                      }`}
+                    >
+                      {alertCount}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-fg-muted">
+                      {alertCount > 0
+                        ? `异常任务 ${detail.runtime.errorTicketCount} · 队列 ${detail.runtime.failedEffectCount}`
+                        : "当前运行平稳"}
+                    </div>
+                  </button>
+                </div>
+              </div>
             </div>
 
             {detail.runtime.lastError && (
@@ -951,7 +1049,7 @@ export const BotDetailView: React.FC<{
               </div>
             )}
 
-            {/* 4 个分段 Tab */}
+            {/* 4 个主题 Tab */}
             <div
               role="tablist"
               aria-label="Bot 详情分区"
@@ -967,7 +1065,7 @@ export const BotDetailView: React.FC<{
                     aria-selected={active}
                     data-testid={`bot-detail-tab-${tab.id}`}
                     onClick={() => setActiveTab(tab.id)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`cursor-pointer rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
                       active
                         ? "bg-accent-soft text-accent"
                         : "text-fg-secondary hover:bg-hover hover:text-fg"
@@ -982,8 +1080,39 @@ export const BotDetailView: React.FC<{
               })}
             </div>
 
-            {/* Tab 1: 概览与资料 */}
-            {activeTab === "overview" && (() => {
+            {/* Tab 1: 工作动态与完成事项（默认首屏） */}
+            {activeTab === "activity" && (
+              <BotActivityTimelinePanel
+                botStatus={detail.profile.status}
+                tickets={detail.tickets}
+                deliverables={deliverables}
+                routines={detail.routines}
+                outbox={detail.outbox}
+                canWrite={canWrite}
+                isBusy={(key) => busy.isBusy(key)}
+                filter={activityFilter}
+                onFilterChange={setActivityFilter}
+                onInspectTicket={(ticketId) => void openTicketDetail(ticketId)}
+                onStopTicket={(t) => void handleStopTicket(t)}
+                onRetryTicket={(t) => void handleRetryTicket(t)}
+                onOpenDeliverable={handleOpenDeliverableFromTimeline}
+              />
+            )}
+
+            {/* Tab 2: 产物库 */}
+            {activeTab === "deliverables" && (
+              <BotDeliverablesPanel
+                client={client}
+                botId={botId}
+                deliverables={deliverables}
+                sandboxStatus={detail.runtime.sandboxStatus}
+                initialPreviewItemId={pendingDeliverablePreviewId}
+                onInspectTicket={(ticketId) => void openTicketDetail(ticketId)}
+              />
+            )}
+
+            {/* Tab 3: 档案与配置 */}
+            {activeTab === "profile" && (() => {
               const resolveModelLabel = (rawId: string | null | undefined): { display: string; raw: string } => {
                 if (!rawId) return { display: "默认", raw: "默认" };
                 const matched = orgModels.find(
@@ -1200,164 +1329,59 @@ export const BotDetailView: React.FC<{
                     </div>
                   )}
                 </PanelCard>
+
+                <PanelCard title={`绑定的例行任务（${detail.routines.length}）`}>
+                  {detail.routines.length === 0 ? (
+                    <div className="py-3 text-xs text-fg-muted">暂无绑定的例行任务</div>
+                  ) : (
+                    <div className="space-y-2 text-xs">
+                      {detail.routines.map((r) => (
+                        <div
+                          key={r.id}
+                          className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-medium text-fg">{r.name}</span>
+                            <div className="flex items-center gap-1.5">
+                              <StatusBadge
+                                tone={r.enabled ? "success" : "neutral"}
+                                label={r.enabled ? "已启用" : "已停用"}
+                              />
+                              <StatusBadge
+                                tone={
+                                  r.lastStatus === "failed" || r.lastStatus === "error"
+                                    ? "danger"
+                                    : r.lastStatus === "running"
+                                      ? "accent"
+                                      : "neutral"
+                                }
+                                label={formatBotRoutineStatusLabel(r.lastStatus)}
+                              />
+                            </div>
+                          </div>
+                          <div className="mt-1 text-[11px] text-fg-muted">
+                            {r.scheduleCron
+                              ? `Cron：${r.scheduleCron}（${formatRoutineTimezoneLabel(r.scheduleTimezone ?? undefined)}）`
+                              : "一次性 / 手动触发"}
+                            {r.webhookEnabled ? " · 已开启 Webhook" : ""}
+                          </div>
+                          {r.nextRunAt && (
+                            <div className="mt-0.5 text-[11px] text-fg-muted">
+                              下次运行：{formatDateTime(r.nextRunAt)}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </PanelCard>
               </div>
               );
             })()}
 
-            {/* Tab 2: 任务工单 */}
-            {activeTab === "tickets" && (
-              <div className="space-y-4" data-testid="admin-bot-tickets-tab">
-                <PanelCard
-                  title={`任务工单（${filteredTickets.length}）`}
-                  actions={
-                    <Select
-                      aria-label="按任务状态筛选"
-                      surface="composer"
-                      controlSize="sm"
-                      alignWidth="content"
-                      value={ticketGroup}
-                      onValueChange={(v) => setTicketGroup(v as TicketFilterGroup)}
-                      options={[
-                        { value: "all", label: "全部状态" },
-                        { value: "active", label: "进行中" },
-                        { value: "attention", label: "待回答 / 待验收" },
-                        { value: "error", label: "异常 / 失败" },
-                        { value: "ended", label: "已结束" }
-                      ]}
-                    />
-                  }
-                >
-                  {filteredTickets.length === 0 ? (
-                    <div className="py-4 text-xs text-fg-muted">暂无匹配的任务工单</div>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead>
-                          <tr className="border-b border-subtle text-fg-muted">
-                            <th className="py-2 pr-3 font-medium">任务</th>
-                            <th className="py-2 pr-3 font-medium">状态</th>
-                            <th className="py-2 pr-3 font-medium">进展 / 报错</th>
-                            <th className="py-2 pr-3 font-medium">轮次</th>
-                            <th className="py-2 pr-3 font-medium">更新时间</th>
-                            <th className="py-2 font-medium">操作</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {filteredTickets.map((t) => {
-                            const rowBusy = busy.isBusy(`ticket:${t.ticketId}`);
-                            return (
-                              <tr
-                                key={t.ticketId}
-                                data-testid={`bot-detail-ticket-row-${t.ticketId}`}
-                                className="border-b border-subtle"
-                              >
-                                <td className="py-2.5 pr-3">
-                                  <button
-                                    type="button"
-                                    onClick={() => void openTicketDetail(t.ticketId)}
-                                    className="text-left font-medium text-fg hover:text-accent hover:underline"
-                                  >
-                                    {t.title}
-                                  </button>
-                                  <div className="font-code text-[11px] text-fg-muted">
-                                    {t.shortName} · {t.ticketId}
-                                  </div>
-                                </td>
-                                <td className="py-2.5 pr-3">
-                                  <StatusBadge
-                                    tone={getBotTicketStateTone(t.state)}
-                                    label={formatBotTicketStateLabel(t.state)}
-                                  />
-                                </td>
-                                <td className="max-w-xs py-2.5 pr-3">
-                                  {t.deliveryError ? (
-                                    <div className="truncate font-code text-[11px] text-danger" title={t.deliveryError.error}>
-                                      {t.deliveryError.error}
-                                    </div>
-                                  ) : t.attention ? (
-                                    <div className="truncate text-warn" title={t.attention.question}>
-                                      {t.attention.question}
-                                    </div>
-                                  ) : t.preview ? (
-                                    <div className="truncate text-fg-secondary" title={t.preview}>
-                                      {t.preview}
-                                    </div>
-                                  ) : (
-                                    <span className="text-fg-muted">—</span>
-                                  )}
-                                </td>
-                                <td className="font-code py-2.5 pr-3 text-fg-secondary">
-                                  {t.assignmentCount}
-                                </td>
-                                <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
-                                  {formatDateTime(t.updatedAt)}
-                                </td>
-                                <td className="py-2.5 whitespace-nowrap">
-                                  <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                                    <Button
-                                      variant="secondary"
-                                      size="xs"
-                                      onClick={() => void openTicketDetail(t.ticketId)}
-                                      className="shrink-0 whitespace-nowrap font-normal"
-                                    >
-                                      排查
-                                    </Button>
-                                    {canWrite && !t.ended && (
-                                      <Button
-                                        variant="secondary"
-                                        size="xs"
-                                        disabled={rowBusy}
-                                        aria-label={`停止任务 ${t.title}`}
-                                        onClick={() => void handleStopTicket(t)}
-                                        className="shrink-0 whitespace-nowrap font-normal text-status-warn-fg"
-                                      >
-                                        停止
-                                      </Button>
-                                    )}
-                                    {canWrite && t.canRetry && detail.profile.status === "active" && (
-                                      <Button
-                                        variant="secondary"
-                                        size="xs"
-                                        disabled={rowBusy}
-                                        aria-label={`重试任务 ${t.title}`}
-                                        onClick={() => void handleRetryTicket(t)}
-                                        className="shrink-0 whitespace-nowrap font-normal text-accent"
-                                      >
-                                        重试
-                                      </Button>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </PanelCard>
-
-                <BotTicketDetailPanel
-                  detail={selectedTicketDetail}
-                  loading={ticketDetailLoading}
-                  canWrite={canWrite}
-                  busy={
-                    selectedTicketDetail
-                      ? busy.isBusy(`ticket:${selectedTicketDetail.ticketId}`)
-                      : false
-                  }
-                  onClose={() => setSelectedTicketDetail(null)}
-                  onStop={(t) => void handleStopTicket(t)}
-                  onRetry={(t) => void handleRetryTicket(t)}
-                  onRetryEffect={(e) => void handleRetryEffect(e)}
-                  onDiscardEffect={(e) => void handleDiscardEffect(e)}
-                />
-              </div>
-            )}
-
-            {/* Tab 3: 队列与决策 */}
-            {activeTab === "queues" && (
-              <div className="space-y-4" data-testid="admin-bot-queues-tab">
+            {/* Tab 4: 运行与排障（合并队列、发件箱、Router 决策与沙箱/LLM 诊断） */}
+            {activeTab === "ops" && (
+              <div className="space-y-4" data-testid="admin-bot-ops-tab">
                 <PanelCard title={`副作用队列（${detail.effects.length}）`}>
                   {detail.effects.length === 0 ? (
                     <div className="py-3 text-xs text-fg-muted">队列为空</div>
@@ -1494,100 +1518,47 @@ export const BotDetailView: React.FC<{
                   )}
                 </PanelCard>
 
-                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                  <PanelCard title={`Router 近期决策（${detail.decisions.length}）`}>
-                    {detail.decisions.length === 0 ? (
-                      <div className="py-3 text-xs text-fg-muted">暂无决策记录</div>
-                    ) : (
-                      <div className="space-y-2 text-xs">
-                        {detail.decisions.map((d) => (
-                          <div
-                            key={d.id}
-                            className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5">
-                                <StatusBadge
-                                  tone={
-                                    d.kind === "accept"
-                                      ? "accent"
-                                      : d.kind === "unavailable"
-                                        ? "danger"
-                                        : d.kind === "stop"
-                                          ? "warn"
-                                          : "neutral"
-                                  }
-                                  label={formatBotDecisionKindLabel(d.kind)}
-                                />
-                                <span className="font-code truncate text-[11px] text-fg-muted">
-                                  {d.threadKey}
-                                </span>
-                              </div>
-                              <span className="text-[11px] text-fg-muted">{formatDateTime(d.at)}</span>
-                            </div>
-                            {(d.summary || d.reason) && (
-                              <div className="mt-1 text-fg-secondary">
-                                {d.summary || d.reason}
-                              </div>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </PanelCard>
-
-                  <PanelCard title={`绑定的例行任务（${detail.routines.length}）`}>
-                    {detail.routines.length === 0 ? (
-                      <div className="py-3 text-xs text-fg-muted">暂无绑定的例行任务</div>
-                    ) : (
-                      <div className="space-y-2 text-xs">
-                        {detail.routines.map((r) => (
-                          <div
-                            key={r.id}
-                            className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-medium text-fg">{r.name}</span>
-                              <div className="flex items-center gap-1.5">
-                                <StatusBadge
-                                  tone={r.enabled ? "success" : "neutral"}
-                                  label={r.enabled ? "已启用" : "已停用"}
-                                />
-                                <StatusBadge
-                                  tone={
-                                    r.lastStatus === "failed" || r.lastStatus === "error"
+                <PanelCard title={`Router 近期决策（${detail.decisions.length}）`}>
+                  {detail.decisions.length === 0 ? (
+                    <div className="py-3 text-xs text-fg-muted">暂无决策记录</div>
+                  ) : (
+                    <div className="space-y-2 text-xs">
+                      {detail.decisions.map((d) => (
+                        <div
+                          key={d.id}
+                          className="rounded-xl border border-subtle bg-sidebar px-3 py-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <StatusBadge
+                                tone={
+                                  d.kind === "accept"
+                                    ? "accent"
+                                    : d.kind === "unavailable"
                                       ? "danger"
-                                      : r.lastStatus === "running"
-                                        ? "accent"
+                                      : d.kind === "stop"
+                                        ? "warn"
                                         : "neutral"
-                                  }
-                                  label={formatBotRoutineStatusLabel(r.lastStatus)}
-                                />
-                              </div>
+                                }
+                                label={formatBotDecisionKindLabel(d.kind)}
+                              />
+                              <span className="font-code truncate text-[11px] text-fg-muted">
+                                {d.threadKey}
+                              </span>
                             </div>
-                            <div className="mt-1 text-[11px] text-fg-muted">
-                              {r.scheduleCron
-                                ? `Cron：${r.scheduleCron}（${formatRoutineTimezoneLabel(r.scheduleTimezone ?? undefined)}）`
-                                : "一次性 / 手动触发"}
-                              {r.webhookEnabled ? " · 已开启 Webhook" : ""}
-                            </div>
-                            {r.nextRunAt && (
-                              <div className="mt-0.5 text-[11px] text-fg-muted">
-                                下次运行：{formatDateTime(r.nextRunAt)}
-                              </div>
-                            )}
+                            <span className="text-[11px] text-fg-muted">{formatDateTime(d.at)}</span>
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </PanelCard>
-                </div>
-              </div>
-            )}
+                          {(d.summary || d.reason) && (
+                            <div className="mt-1 text-fg-secondary">
+                              {d.summary || d.reason}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </PanelCard>
 
-            {/* Tab 4: 沙箱与模型诊断 */}
-            {activeTab === "diagnostics" && (
-              <div className="space-y-4" data-testid="admin-bot-diagnostics-tab">
                 <PanelCard
                   title="沙箱实时快照"
                   actions={
@@ -1861,6 +1832,23 @@ export const BotDetailView: React.FC<{
                 </PanelCard>
               </div>
             )}
+
+            {/* 全局任务排障详情弹窗（工作动态与产物库均可触发） */}
+            <BotTicketDetailPanel
+              detail={selectedTicketDetail}
+              loading={ticketDetailLoading}
+              canWrite={canWrite}
+              busy={
+                selectedTicketDetail
+                  ? busy.isBusy(`ticket:${selectedTicketDetail.ticketId}`)
+                  : false
+              }
+              onClose={() => setSelectedTicketDetail(null)}
+              onStop={(t) => void handleStopTicket(t)}
+              onRetry={(t) => void handleRetryTicket(t)}
+              onRetryEffect={(e) => void handleRetryEffect(e)}
+              onDiscardEffect={(e) => void handleDiscardEffect(e)}
+            />
           </>
         )
       )}

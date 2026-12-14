@@ -406,8 +406,18 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
       })
     );
 
-    // 4. Tab 1：概览与资料（操作分层收纳：重启沙箱 + 更多操作菜单，#566）
+    // 4. 默认进入 Tab 1「工作动态与完成事项」（停止运行中任务 + 重试失败任务）
     const detailView = await screen.findByTestId("admin-bot-detail-view");
+    expect(within(detailView).getByTestId("bot-detail-hero")).toBeTruthy();
+    const runRow = await screen.findByTestId("bot-detail-ticket-row-tkt-run-1");
+    fireEvent.click(within(runRow).getByRole("button", { name: "停止任务 排查线上 502 告警" }));
+    await waitFor(() => expect(stopTicketSpy).toHaveBeenCalledWith("bot-ops-1", "tkt-run-1"));
+    const failedRow = screen.getByTestId("bot-detail-ticket-row-tkt-err-1");
+    fireEvent.click(within(failedRow).getByRole("button", { name: "重试任务 夜间构建任务失败" }));
+    await waitFor(() => expect(retryTicketSpy).toHaveBeenCalledWith("bot-ops-1", "tkt-err-1"));
+
+    // 5. Tab 3：档案与配置（操作分层收纳：重启沙箱 + 更多操作菜单，#566）
+    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-profile"));
     expect(within(detailView).getByTestId("admin-bot-profile-memory").textContent).toContain(
       "优先核对中控配额"
     );
@@ -422,35 +432,23 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "停止沙箱 发布巡检官" }));
     await waitFor(() => expect(stopSandboxSpy).toHaveBeenCalledWith("bot-ops-1"));
 
-    // 5. Tab 2：任务工单（停止运行中任务 + 重试失败任务）
-    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-tickets"));
-    const runRow = await screen.findByTestId("bot-detail-ticket-row-tkt-run-1");
-    fireEvent.click(within(runRow).getByRole("button", { name: "停止任务 排查线上 502 告警" }));
-    await waitFor(() => expect(stopTicketSpy).toHaveBeenCalledWith("bot-ops-1", "tkt-run-1"));
-    const failedRow = screen.getByTestId("bot-detail-ticket-row-tkt-err-1");
-    fireEvent.click(within(failedRow).getByRole("button", { name: "重试任务 夜间构建任务失败" }));
-    await waitFor(() => expect(retryTicketSpy).toHaveBeenCalledWith("bot-ops-1", "tkt-err-1"));
-
-    // 6. Tab 3：队列与决策（重试与丢弃死信队列项、查看发件箱与决策）
-    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-queues"));
-    const effRow = await screen.findByTestId("bot-effect-row-delivery-tkt-err-1");
+    // 6. Tab 4：运行与排障（合并队列、发件箱、决策与沙箱/模型诊断）
+    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-ops"));
+    const opsTab = await screen.findByTestId("admin-bot-ops-tab");
+    const effRow = await within(opsTab).findByTestId("bot-effect-row-delivery-tkt-err-1");
     expect(within(effRow).getByText("死信")).toBeTruthy();
     fireEvent.click(within(effRow).getByRole("button", { name: "重试队列项 tkt-err-1" }));
     await waitFor(() => expect(retryEffectSpy).toHaveBeenCalledWith("bot-ops-1", "delivery", "tkt-err-1"));
     fireEvent.click(within(effRow).getByRole("button", { name: "丢弃队列项 tkt-err-1" }));
     await waitFor(() => expect(discardEffectSpy).toHaveBeenCalledWith("bot-ops-1", "delivery", "tkt-err-1"));
-    expect(within(detailView).getByText("夜间构建失败，请检查依赖配置")).toBeTruthy();
-    expect(within(detailView).getByText("受理夜间构建任务")).toBeTruthy();
-
-    // 7. Tab 4：沙箱与模型诊断（实时 Router/Worker、后台作业、轨迹筛选与 LLM 配额错误）
-    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-diagnostics"));
-    const diagTab = await screen.findByTestId("admin-bot-diagnostics-tab");
-    expect(within(diagTab).getByText("curl -I http://upstream/health")).toBeTruthy();
-    expect(within(diagTab).getByText(/HTTP 429 · QUOTA_EXCEEDED/)).toBeTruthy();
-    expect(within(diagTab).getByText("Router 调用 sa_route (45ms)")).toBeTruthy();
-    fireEvent.click(within(diagTab).getByRole("switch", { name: "仅查看警告与错误轨迹" }));
-    expect(within(diagTab).queryByText("Router 调用 sa_route (45ms)")).toBeNull();
-    expect(within(diagTab).getByText("Worker 执行失败：HTTP 429 配额超限")).toBeTruthy();
+    expect(within(opsTab).getByText("夜间构建失败，请检查依赖配置")).toBeTruthy();
+    expect(within(opsTab).getByText("受理夜间构建任务")).toBeTruthy();
+    expect(within(opsTab).getByText("curl -I http://upstream/health")).toBeTruthy();
+    expect(within(opsTab).getByText(/HTTP 429 · QUOTA_EXCEEDED/)).toBeTruthy();
+    expect(within(opsTab).getByText("Router 调用 sa_route (45ms)")).toBeTruthy();
+    fireEvent.click(within(opsTab).getByRole("switch", { name: "仅查看警告与错误轨迹" }));
+    expect(within(opsTab).queryByText("Router 调用 sa_route (45ms)")).toBeNull();
+    expect(within(opsTab).getByText("Worker 执行失败：HTTP 429 配额超限")).toBeTruthy();
   });
 
   it("hides all write/troubleshooting controls for auditor role while preserving full read-only transparency", async () => {
@@ -475,13 +473,14 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
     );
 
     const detailView = await screen.findByTestId("admin-bot-detail-view");
+    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-profile"));
     expect(within(detailView).getByTestId("admin-bot-profile-memory").textContent).toContain(
       "优先核对中控配额"
     );
     expect(within(detailView).queryByTestId("bot-detail-more-actions")).toBeNull();
     expect(within(detailView).queryByRole("button", { name: /停止沙箱|重启沙箱|中止 Router/ })).toBeNull();
 
-    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-queues"));
+    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-ops"));
     await screen.findByTestId("bot-effect-row-delivery-tkt-err-1");
     expect(within(detailView).queryByRole("button", { name: /重试队列项|丢弃队列项/ })).toBeNull();
   });
