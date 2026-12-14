@@ -109,6 +109,7 @@ export const RuntimeView: React.FC<{
   initialWorkspaceId?: string | null;
 }> = ({ client, canWrite, initialWorkspaceId }) => {
   const [spaces, setSpaces] = useState<CloudSessionSpaceSummary[]>([]);
+  const [spacesLoaded, setSpacesLoaded] = useState(false);
   const [selectedSessionId, setSelectedSessionId] = useState(initialWorkspaceId ?? "");
   const [detail, setDetail] = useState<CloudSessionSpaceRuntimeDetail | null>(null);
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
@@ -160,6 +161,8 @@ export const RuntimeView: React.FC<{
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSpacesLoaded(true);
     }
   };
 
@@ -278,6 +281,8 @@ export const RuntimeView: React.FC<{
             controlSize="md"
             alignWidth="content"
             searchable
+            disabled={spaces.length === 0}
+            placeholder={spacesLoaded ? "暂无会话空间" : "加载中..."}
             searchPlaceholder="搜索空间标题、成员姓名或邮箱..."
             searchAriaLabel="搜索会话空间"
             searchEmptyText="未找到匹配的会话空间"
@@ -352,6 +357,17 @@ export const RuntimeView: React.FC<{
             </Button>
           </div>
         </div>
+      )}
+
+      {spacesLoaded && !loading && !error && spaces.length === 0 && (
+        <PanelCard>
+          <div
+            data-testid="admin-runtime-empty-state"
+            className="py-6 text-center text-xs text-fg-muted"
+          >
+            暂无会话空间
+          </div>
+        </PanelCard>
       )}
 
       {detail && (

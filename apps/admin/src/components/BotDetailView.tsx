@@ -954,29 +954,28 @@ export const BotDetailView: React.FC<{
                       setActivityFilter("completed");
                       setActiveTab("activity");
                     }}
-                    className="cursor-pointer rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                    className="flex cursor-pointer flex-col rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
                   >
                     <div className="text-[11px] text-fg-muted">累计完成</div>
                     <div className="font-code mt-1 text-xl font-semibold text-status-success-fg">
                       {completedCount}
                     </div>
-                    <div className="mt-0.5 text-[10px] text-fg-muted">项已完成任务</div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setActiveTab("deliverables")}
-                    className="cursor-pointer rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                    className="flex cursor-pointer flex-col rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
                   >
                     <div className="text-[11px] text-fg-muted">交付产物</div>
                     <div className="font-code mt-1 text-xl font-semibold text-fg">
                       {finalDeliverableCount}
                     </div>
-                    <div className="mt-0.5 text-[10px] text-fg-muted">
-                      {deliverables.length > finalDeliverableCount
-                        ? `含过程文件共 ${deliverables.length}`
-                        : "文档与文件产出"}
-                    </div>
+                    {deliverables.length > finalDeliverableCount && (
+                      <div className="mt-0.5 text-[10px] text-fg-muted">
+                        含过程文件共 {deliverables.length}
+                      </div>
+                    )}
                   </button>
 
                   <button
@@ -985,7 +984,7 @@ export const BotDetailView: React.FC<{
                       setActivityFilter("active");
                       setActiveTab("activity");
                     }}
-                    className="cursor-pointer rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                    className="flex cursor-pointer flex-col rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
                   >
                     <div className="text-[11px] text-fg-muted">进行中任务</div>
                     <div
@@ -995,11 +994,11 @@ export const BotDetailView: React.FC<{
                     >
                       {activeTaskCount}
                     </div>
-                    <div className="mt-0.5 text-[10px] text-fg-muted">
-                      {detail.runtime.attentionTicketCount > 0
-                        ? `待你确认 ${detail.runtime.attentionTicketCount}`
-                        : `并发上限 ${detail.runtimeConfig.maxWorkers}`}
-                    </div>
+                    {detail.runtime.attentionTicketCount > 0 && (
+                      <div className="mt-0.5 text-[10px] text-fg-muted">
+                        待你确认 {detail.runtime.attentionTicketCount}
+                      </div>
+                    )}
                   </button>
 
                   <button
@@ -1007,7 +1006,7 @@ export const BotDetailView: React.FC<{
                     onClick={() => {
                       if (alertCount > 0) setActiveTab("ops");
                     }}
-                    className="cursor-pointer rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                    className="flex cursor-pointer flex-col rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
                   >
                     <div className="text-[11px] text-fg-muted">异常告警</div>
                     <div
@@ -1017,11 +1016,11 @@ export const BotDetailView: React.FC<{
                     >
                       {alertCount}
                     </div>
-                    <div className="mt-0.5 text-[10px] text-fg-muted">
-                      {alertCount > 0
-                        ? `异常任务 ${detail.runtime.errorTicketCount} · 队列 ${detail.runtime.failedEffectCount}`
-                        : "当前运行平稳"}
-                    </div>
+                    {alertCount > 0 && (
+                      <div className="mt-0.5 text-[10px] text-fg-muted">
+                        异常任务 {detail.runtime.errorTicketCount} · 队列 {detail.runtime.failedEffectCount}
+                      </div>
+                    )}
                   </button>
                 </div>
               </div>

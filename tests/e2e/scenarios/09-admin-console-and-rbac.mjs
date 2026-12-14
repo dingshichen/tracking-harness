@@ -264,20 +264,21 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           await botDeleteConfirm.cancel();
         } else {
           const emptyBotsEl = adminPage.locator('[data-testid="bots-empty-state"]');
-          await emptyBotsEl.waitFor({ state: "attached", timeout: 10_000 });
-          const botsViewText = (await adminPage.locator('[data-testid="admin-bots-view"]').textContent()) || "";
-          if (/暂无 Bot|没有匹配的结果|共 0 条/.test(botsViewText)) {
-            throw new Error(`16 Bot 空名单应保持安静 (#376): ${botsViewText}`);
+          await emptyBotsEl.waitFor({ state: "visible", timeout: 10_000 });
+          const emptyBotsText = (await emptyBotsEl.textContent())?.trim() || "";
+          if (emptyBotsText !== "没有匹配的结果") {
+            throw new Error(`16 Bot 空名单应使用统一空态「没有匹配的结果」(#576): ${emptyBotsText}`);
           }
         }
-        // #376: 筛选无结果同样保持安静
+        // #576: 筛选无结果使用统一空态「没有匹配的结果」
         const botSearchInput16 = adminPage.getByLabel("按名称搜索 Bot");
         await botSearchInput16.fill("__no_such_bot_376__");
         await botSearchInput16.press("Enter");
-        await adminPage.locator('[data-testid="bots-empty-state"]').waitFor({ state: "attached", timeout: 10_000 });
-        const filteredBotsText = (await adminPage.locator('[data-testid="admin-bots-view"]').textContent()) || "";
-        if (/暂无 Bot|没有匹配的结果|共 0 条/.test(filteredBotsText)) {
-          throw new Error(`16 Bot 筛选无结果应保持安静 (#376): ${filteredBotsText}`);
+        const filteredEmptyBotsEl = adminPage.locator('[data-testid="bots-empty-state"]');
+        await filteredEmptyBotsEl.waitFor({ state: "visible", timeout: 10_000 });
+        const filteredEmptyText = (await filteredEmptyBotsEl.textContent())?.trim() || "";
+        if (filteredEmptyText !== "没有匹配的结果") {
+          throw new Error(`16 Bot 筛选无结果应使用统一空态「没有匹配的结果」(#576): ${filteredEmptyText}`);
         }
         await adminPage.getByLabel("清空 Bot 名称搜索").click();
 

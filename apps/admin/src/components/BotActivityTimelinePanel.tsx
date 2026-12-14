@@ -7,7 +7,6 @@ import {
   MessageSquareText,
   Package,
   RotateCcw,
-  Sparkles,
   StopCircle
 } from "lucide-react";
 import {
@@ -227,39 +226,6 @@ export const BotActivityTimelinePanel: React.FC<{
 
   return (
     <div className="space-y-4" data-testid="admin-bot-activity-tab">
-      {/* 已完成成果摘要横条 */}
-      {completedTickets.length > 0 && (
-        <div
-          data-testid="bot-achievements-banner"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-subtle bg-elevated px-4 py-3 text-xs"
-        >
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-status-success-bg text-status-success-fg">
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div>
-              <div className="font-medium text-fg">
-                累计已完成 <span className="font-code text-status-success-fg">{completedTickets.length}</span> 项任务，
-                沉淀 <span className="font-code text-fg">{deliverables.filter((d) => d.deliveryRole === "final").length}</span> 份最终产物
-              </div>
-              <div className="mt-0.5 text-[11px] text-fg-muted">
-                最近完成：「{completedTickets[0]!.title}」 · {formatDateTime(completedTickets[0]!.updatedAt)}
-              </div>
-            </div>
-          </div>
-          {filter !== "completed" && (
-            <Button
-              variant="secondary"
-              size="xs"
-              onClick={() => onFilterChange("completed")}
-              className="shrink-0 whitespace-nowrap font-normal"
-            >
-              只看已完成事项
-            </Button>
-          )}
-        </div>
-      )}
-
       <PanelCard
         title="工作记录与任务成果"
         actions={
@@ -299,18 +265,7 @@ export const BotActivityTimelinePanel: React.FC<{
         </div>
 
         {groupedTimeline.length === 0 ? (
-          <div
-            data-testid="bot-activity-empty"
-            className="rounded-xl border border-dashed border-subtle bg-sidebar/50 py-8 text-center text-xs text-fg-muted"
-          >
-            {filter === "completed"
-              ? "暂时还没有已完成的任务记录"
-              : filter === "active"
-                ? "当前没有正在进行中的任务"
-                : filter === "attention_error"
-                  ? "目前没有待处理或异常的任务"
-                  : "这位员工还没有留下工作记录"}
-          </div>
+          <div data-testid="bot-activity-empty" className="py-2" />
         ) : (
           <div className="space-y-5">
             {groupedTimeline.map((group) => (

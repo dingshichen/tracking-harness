@@ -136,10 +136,7 @@ export const OverviewView: React.FC<{
                     key: "attention-tickets",
                     label: "待你回答 / 待验收",
                     value: data.botsSummary.attentionTickets,
-                    hint:
-                      data.botsSummary.attentionTickets > 0
-                        ? "点击查看待处理任务"
-                        : "暂无待处理任务",
+                    hint: undefined,
                     tone:
                       data.botsSummary.attentionTickets > 0 ? "text-status-warn-fg" : "text-fg",
                     onClick: () =>
@@ -152,7 +149,7 @@ export const OverviewView: React.FC<{
                     hint:
                       data.botsSummary.errorTickets + data.botsSummary.failedEffects > 0
                         ? `异常任务 ${data.botsSummary.errorTickets} · 失败队列 ${data.botsSummary.failedEffects}`
-                        : "运行正常",
+                        : undefined,
                     tone:
                       data.botsSummary.errorBots +
                         data.botsSummary.offlineBots +
@@ -181,21 +178,27 @@ export const OverviewView: React.FC<{
                         : "cursor-default"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
-                      <span className="truncate">{metric.label}</span>
-                      {onNavigateBots && (
-                        <ArrowUpRight
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
-                        />
-                      )}
+                    <div>
+                      <div className="flex items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
+                        <span className="truncate">{metric.label}</span>
+                        {onNavigateBots && (
+                          <ArrowUpRight
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
+                          />
+                        )}
+                      </div>
+                      <div
+                        className={`font-code mt-2 text-2xl font-semibold tracking-tight ${metric.tone}`}
+                      >
+                        {metric.value}
+                      </div>
                     </div>
-                    <div
-                      className={`font-code mt-2 text-2xl font-semibold tracking-tight ${metric.tone}`}
-                    >
-                      {metric.value}
-                    </div>
-                    <div className="mt-1.5 text-[11px] text-fg-muted">{metric.hint}</div>
+                    {metric.hint ? (
+                      <div className="mt-1.5 text-[11px] text-fg-muted">{metric.hint}</div>
+                    ) : (
+                      <div className="mt-1.5 h-4" aria-hidden="true" />
+                    )}
                   </button>
                 ))}
               </div>
