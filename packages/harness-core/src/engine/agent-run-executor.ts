@@ -18,6 +18,10 @@ import {
   type RoutineDefinition,
   type TodoItem
 } from "@tracking-harness/protocol";
+import {
+  AUTO_PERMISSION_CLASSIFIER_LC_SOURCE,
+  AUTO_PERMISSION_CLASSIFIER_TAG
+} from "../middleware/auto-permission-classifier.js";
 import { RunExecutionTracer } from "../middleware/execution-tracer.js";
 import type { PlanApprovalResumePayload } from "../middleware/plan-mode.js";
 import {
@@ -772,6 +776,23 @@ export class AgentRunExecutor {
       const currentRunEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
       const isHitlAfterModelNode = (nodeName: unknown): boolean =>
         typeof nodeName === "string" && nodeName.includes("HumanInTheLoopMiddleware");
+      const isInternalNonStreamMessage = (metaRec: Record<string, unknown>): boolean => {
+        if (
+          metaRec.lc_source === AUTO_PERMISSION_CLASSIFIER_LC_SOURCE ||
+          metaRec.lc_source === "summarization"
+        ) {
+          return true;
+        }
+        const tags = Array.isArray(metaRec.tags) ? metaRec.tags : undefined;
+        return Boolean(
+          tags?.some(
+            (tag) =>
+              tag === "langsmith:nostream" ||
+              tag === "nostream" ||
+              tag === AUTO_PERMISSION_CLASSIFIER_TAG
+          )
+        );
+      };
       const areAllDirectToolCallsAlreadyStarted = (msg: BaseMessage): boolean => {
         const calls = (msg as AIMessage).tool_calls;
         if (!Array.isArray(calls) || calls.length === 0) return false;
@@ -989,6 +1010,9 @@ export class AgentRunExecutor {
             const msgType = msgChunk.getType?.() ?? "";
 
             if (msgType === "ai" || msgType === "AIMessageChunk") {
+              if (isInternalNonStreamMessage(metaRec)) {
+                continue;
+              }
               const isPriorEmittedAi =
                 Boolean(msgChunk.id) && priorEmittedAiMessageIds.has(msgChunk.id!);
               if (isHitlAfterModelNode(metaRec.langgraph_node) || isPriorEmittedAi) {

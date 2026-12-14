@@ -29,6 +29,10 @@ import type { HarnessTraceLogger } from "../trace/trace-logger.js";
 import { createId, nowIso } from "../utils/id.js";
 import { extractReasoningAndTextFromMessage } from "../utils/stream-extractors.js";
 import { extractTextContent, extractTokenUsageFromMessage } from "../utils/tokens.js";
+import {
+  AUTO_PERMISSION_CLASSIFIER_LC_SOURCE,
+  AUTO_PERMISSION_CLASSIFIER_TAG
+} from "./auto-permission-classifier.js";
 
 /** 创建一轮追踪器所需的会话、模型、存储上限和事件出口。 */
 export interface RunExecutionTracerOptions {
@@ -880,6 +884,12 @@ export class RunExecutionTracer {
     tags?: string[],
     metadata?: Record<string, unknown>
   ): void {
+    if (
+      metadata?.lc_source === AUTO_PERMISSION_CLASSIFIER_LC_SOURCE ||
+      tags?.includes(AUTO_PERMISSION_CLASSIFIER_TAG)
+    ) {
+      return;
+    }
     const ns = typeof metadata?.langgraph_checkpoint_ns === "string" ? metadata.langgraph_checkpoint_ns : "";
     const subagentToolCallId =
       typeof metadata?.lc_subagent_tool_call_id === "string" &&

@@ -13,6 +13,12 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import { FILE_EDIT_TOOLS, isReadOnlyMcpResourceTool } from "@tracking-harness/protocol";
 import { extractTextContent } from "../utils/tokens.js";
 
+/** Auto 模式内部权限分类器的 LangChain metadata 标识。 */
+export const AUTO_PERMISSION_CLASSIFIER_LC_SOURCE = "auto_permission_classifier";
+
+/** Auto 模式内部权限分类器的 LangChain tag 标识。 */
+export const AUTO_PERMISSION_CLASSIFIER_TAG = "auto-permission-classifier";
+
 /** 自动模式对一次工具调用的结论：直接放行，或升级成人工确认。 */
 export type AutoPermissionDecision = "allow" | "ask";
 
@@ -355,7 +361,11 @@ export async function evaluateAutoToolPermission(
         new SystemMessage({ content: AUTO_CLASSIFIER_SYSTEM_PROMPT }),
         new HumanMessage({ content: prompt })
       ],
-      { signal: controller.signal }
+      {
+        signal: controller.signal,
+        metadata: { lc_source: AUTO_PERMISSION_CLASSIFIER_LC_SOURCE },
+        tags: ["langsmith:nostream", "nostream", AUTO_PERMISSION_CLASSIFIER_TAG]
+      }
     );
     const timeoutPromise = new Promise<never>((_, reject) => {
       controller.signal.addEventListener(

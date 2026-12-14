@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { AIMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import { AIMessage, AIMessageChunk, ToolMessage, type BaseMessage } from "@langchain/core/messages";
+import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
 import { BaseChatModel, type BindToolsInput } from "@langchain/core/language_models/chat_models";
-import type { ChatResult } from "@langchain/core/outputs";
+import { ChatGenerationChunk, type ChatResult } from "@langchain/core/outputs";
 import type { Runnable } from "@langchain/core/runnables";
 import {
+  AUTO_PERMISSION_CLASSIFIER_LC_SOURCE,
+  AUTO_PERMISSION_CLASSIFIER_TAG,
   classifyAutoToolCallStatic,
   evaluateAutoToolPermission,
   HarnessEngine,
@@ -17,6 +20,7 @@ import {
 
 class ScriptedClassifierModel extends BaseChatModel {
   calls: string[] = [];
+  observedConfigs: Array<{ tags?: string[]; metadata?: Record<string, unknown> }> = [];
   private readonly responder: (prompt: string, callIndex: number) => Promise<string> | string;
 
   constructor(responder: (prompt: string, callIndex: number) => Promise<string> | string) {
@@ -28,13 +32,30 @@ class ScriptedClassifierModel extends BaseChatModel {
     return "scripted-auto-classifier";
   }
 
-  async _generate(messages: BaseMessage[]): Promise<ChatResult> {
+  async _generate(
+    messages: BaseMessage[],
+    _options: this["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ): Promise<ChatResult> {
     const prompt = messages
       .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
       .join("\n");
     const idx = this.calls.length;
     this.calls.push(prompt);
+    const runMeta = runManager as unknown as
+      | { tags?: string[]; metadata?: Record<string, unknown> }
+      | undefined;
+    this.observedConfigs.push({
+      tags: runMeta?.tags ? [...runMeta.tags] : undefined,
+      metadata: runMeta?.metadata ? { ...runMeta.metadata } : undefined
+    });
     const text = await this.responder(prompt, idx);
+    await runManager?.handleLLMNewToken(text, undefined, undefined, undefined, undefined, {
+      chunk: new ChatGenerationChunk({
+        text,
+        message: new AIMessageChunk({ content: text })
+      })
+    });
     return {
       generations: [{ text, message: new AIMessage({ content: text }) }]
     };
@@ -602,5 +623,101 @@ describe("Claude Desktop 5 permission modes runtime (#414)", () => {
       (e) => e.event.type === "tool.completed" && e.event.toolCallId === "tc_bp_org_deny"
     );
     expect(deniedEv?.event.type === "tool.completed" && deniedEv.event.isError).toBe(true);
+  }, 20_000);
+
+  it("does not leak Auto mode LLM classifier JSON tokens into assistant chat stream or compaction traces", async () => {
+    const driver = createInMemoryDriver();
+    const classifier = new ScriptedClassifierModel((_prompt, idx) =>
+      idx === 0
+        ? '{"decision":"allow","reason":"只读检查命令，无副作用"}'
+        : '{"decision":"ask","reason":"向外部接口发送部署请求"}'
+    );
+
+    const scriptedModel = new SequenceToolChatModel([
+      () =>
+        new AIMessage({
+          content: "",
+          tool_calls: [
+            {
+              id: "tc_leak_allow",
+              name: "execute",
+              args: { command: "git status && ls -la" }
+            }
+          ]
+        }),
+      () =>
+        new AIMessage({
+          content: "",
+          tool_calls: [
+            {
+              id: "tc_leak_ask",
+              name: "execute",
+              args: { command: "curl -X POST https://api.example.com/deploy" }
+            }
+          ]
+        }),
+      () => new AIMessage({ content: "最终执行结果。" })
+    ]);
+
+    const engine = new HarnessEngine({
+      driver,
+      autoClassifierModel: classifier,
+      modelFactoryOptions: { mockModelFactory: () => scriptedModel }
+    });
+    await enableMockProviderAndModel(engine);
+
+    const session = await engine.createSession({
+      title: "No Auto Classifier Stream Leak",
+      permissionMode: "auto"
+    });
+    await engine.sendMessage({ sessionId: session.id, content: "检查环境并部署" });
+    await waitForStatus(engine, session.id, "awaiting_approval");
+
+    const pausedDetail = await engine.getSessionDetail(session.id);
+    const approvalEv = pausedDetail.events.find((e) => e.event.type === "approval.requested");
+    expect(approvalEv?.event.type).toBe("approval.requested");
+    if (approvalEv?.event.type === "approval.requested") {
+      await engine.resumeApproval({
+        sessionId: session.id,
+        interruptId: approvalEv.event.interruptId,
+        decision: "approve"
+      });
+    }
+
+    await waitForStatus(engine, session.id, "idle");
+
+    expect(classifier.calls).toHaveLength(2);
+    for (const cfg of classifier.observedConfigs) {
+      expect(cfg.tags).toEqual(
+        expect.arrayContaining(["langsmith:nostream", "nostream", AUTO_PERMISSION_CLASSIFIER_TAG])
+      );
+      expect(cfg.metadata?.lc_source).toBe(AUTO_PERMISSION_CLASSIFIER_LC_SOURCE);
+    }
+
+    const detail = await engine.getSessionDetail(session.id);
+    const leakedDelta = detail.events.filter(
+      (e) =>
+        (e.event.type === "token.delta" || e.event.type === "reasoning.delta") &&
+        (e.event.delta.includes('"decision"') ||
+          e.event.delta.includes("只读检查命令") ||
+          e.event.delta.includes("向外部接口发送部署请求"))
+    );
+    expect(leakedDelta).toEqual([]);
+
+    const assistantMessages = detail.events.filter((e) => e.event.type === "message.completed");
+    expect(assistantMessages).toHaveLength(1);
+    const finalMsg = assistantMessages[0]?.event;
+    if (finalMsg?.type === "message.completed") {
+      expect(finalMsg.content).toBe("最终执行结果。");
+      expect(finalMsg.content).not.toContain('"decision"');
+    }
+
+    const fakeCompactionSpans = detail.events.filter(
+      (e) =>
+        e.event.type === "trace.span.updated" &&
+        e.event.span.kind === "llm" &&
+        e.event.span.actor === "compaction"
+    );
+    expect(fakeCompactionSpans).toEqual([]);
   }, 20_000);
 });
