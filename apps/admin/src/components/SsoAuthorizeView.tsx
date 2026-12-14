@@ -8,7 +8,13 @@ import type {
   SsoClientType
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Select } from "@tracking-harness/ui/primitives";
+import {
+  AuthDynamicBackground,
+  AuthThemeSwitcher,
+  Button,
+  Select
+} from "@tracking-harness/ui/primitives";
+import type { ThemePreference } from "@tracking-harness/ui/theme";
 import { formatOrgRoleLabel, formatPlatformRoleLabel } from "../utils/labels.js";
 import { StatusBadge } from "./AdminPrimitives.js";
 
@@ -105,6 +111,8 @@ export const SsoAuthorizeView: React.FC<{
   organizations: OrgMembershipItem[];
   onSwitchAccount: () => Promise<void>;
   onRedirect: (targetUrl: string) => void;
+  themePreference?: ThemePreference;
+  onThemePreferenceChange?: (next: ThemePreference) => void;
 }> = ({
   client,
   params,
@@ -113,7 +121,9 @@ export const SsoAuthorizeView: React.FC<{
   orgRole,
   organizations,
   onSwitchAccount,
-  onRedirect
+  onRedirect,
+  themePreference,
+  onThemePreferenceChange
 }) => {
   const [selectedOrgId, setSelectedOrgId] = useState(activeOrg.id);
   const [submitting, setSubmitting] = useState(false);
@@ -167,14 +177,26 @@ export const SsoAuthorizeView: React.FC<{
     }
   };
 
+  const themeControl =
+    themePreference && onThemePreferenceChange ? (
+      <div className="absolute right-4 top-4 z-10">
+        <AuthThemeSwitcher
+          value={themePreference}
+          onChange={onThemePreferenceChange}
+        />
+      </div>
+    ) : null;
+
   if (completed) {
     return (
       <div
         data-testid="sso-authorize-completed"
-        className="flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
+        className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
       >
+        <AuthDynamicBackground />
+        {themeControl}
         <div
-          className="w-full max-w-md space-y-3 rounded-2xl p-6 text-center shadow-xl bg-elevated border border-strong"
+          className="auth-glass-card relative z-10 w-full max-w-md space-y-3 rounded-2xl p-6 text-center border border-strong"
         >
           <CheckCircle2 className="mx-auto h-9 w-9 text-success" />
           <h1 className="font-editorial text-lg font-semibold">授权已完成，正在返回应用</h1>
@@ -186,10 +208,12 @@ export const SsoAuthorizeView: React.FC<{
   return (
     <div
       data-testid="sso-authorize-confirm"
-      className="flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
+      className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
     >
+      <AuthDynamicBackground />
+      {themeControl}
       <div
-        className="w-full max-w-md space-y-5 rounded-2xl p-6 shadow-xl bg-elevated border border-strong"
+        className="auth-glass-card relative z-10 w-full max-w-md space-y-5 rounded-2xl p-6 border border-strong"
       >
         <div className="flex items-center gap-3">
           <div

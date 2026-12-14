@@ -490,4 +490,48 @@ describe("apps/admin auth, SSO & member portal", () => {
       expect(revokeBtn.disabled).toBe(false);
     });
   });
+
+  it("supports light / dark / system theme switching directly on AdminLoginView and persists preference", async () => {
+    const matchMediaSpy = vi.spyOn(window, "matchMedia").mockImplementation(
+      (query: string) =>
+        ({
+          matches: query.includes("prefers-color-scheme: dark"),
+          media: query,
+          onchange: null,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          dispatchEvent: vi.fn()
+        }) as unknown as MediaQueryList
+    );
+
+    try {
+      window.localStorage.removeItem("tracking-harness:admin-theme");
+      render(<App initialClient={makeMockAdminClient()} />);
+      await screen.findByTestId("admin-login-view");
+
+      expect(screen.getByTestId("auth-theme-switcher")).toBeTruthy();
+
+      fireEvent.click(screen.getByTestId("auth-theme-option-dark"));
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      expect(window.localStorage.getItem("tracking-harness:admin-theme")).toBe("dark");
+      expect(screen.getByTestId("auth-theme-option-dark").getAttribute("aria-pressed")).toBe("true");
+
+      fireEvent.click(screen.getByTestId("auth-theme-option-light"));
+      expect(document.documentElement.classList.contains("dark")).toBe(false);
+      expect(window.localStorage.getItem("tracking-harness:admin-theme")).toBe("light");
+
+      fireEvent.click(screen.getByTestId("auth-theme-option-system"));
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      expect(window.localStorage.getItem("tracking-harness:admin-theme")).toBe("system");
+      expect(screen.getByTestId("auth-theme-option-system").getAttribute("aria-pressed")).toBe(
+        "true"
+      );
+    } finally {
+      matchMediaSpy.mockRestore();
+      window.localStorage.removeItem("tracking-harness:admin-theme");
+      document.documentElement.classList.remove("dark");
+    }
+  });
 });

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Check, Copy, ExternalLink, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
-import { Button } from "../primitives/index.js";
+import { AuthDynamicBackground, AuthThemeSwitcher, Button } from "../primitives/index.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 
 /**
@@ -16,6 +16,8 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
     controlCenterUrl,
     ssoFlowState,
     ssoAuthorizeUrl,
+    themePreference,
+    setThemePreference,
     setControlCenterUrl,
     checkControlCenterStatus,
     startBrowserSsoLogin,
@@ -72,13 +74,14 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   const renderShell = (content: React.ReactNode) => (
     <div
       data-testid="control-center-login-view"
-      className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-fg"
+      className="relative flex h-screen w-screen flex-col overflow-hidden bg-canvas text-fg"
     >
-      {isDesktop && (
+      <AuthDynamicBackground />
+      {isDesktop ? (
         <header
           data-tauri-drag-region
           data-testid="login-window-header"
-          className="flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none"
+          className="relative z-10 flex h-11 shrink-0 items-center justify-between px-3 text-xs select-none"
         >
           <div
             className="pointer-events-none flex items-center gap-2 font-medium text-fg-secondary"
@@ -86,13 +89,27 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             <Sparkles className="h-3.5 w-3.5 text-accent" />
             <span>Tracking Harness</span>
           </div>
-          <DesktopWindowControls platformBridge={platformBridge} />
+          <div className="flex items-center gap-2">
+            <AuthThemeSwitcher
+              value={themePreference}
+              onChange={setThemePreference}
+              compact
+            />
+            <DesktopWindowControls platformBridge={platformBridge} />
+          </div>
         </header>
+      ) : (
+        <div className="absolute right-4 top-4 z-20">
+          <AuthThemeSwitcher
+            value={themePreference}
+            onChange={setThemePreference}
+          />
+        </div>
       )}
       <div
         data-testid="login-drag-canvas"
         data-tauri-drag-region={isDesktop ? "" : undefined}
-        className="slim-scroll flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+        className="slim-scroll relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-6"
       >
         {content}
       </div>
@@ -193,7 +210,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
     <div
       data-no-drag={isDesktop ? "" : undefined}
       data-tauri-drag-region={isDesktop ? "false" : undefined}
-      className="w-full max-w-md rounded-2xl p-6 shadow-xl bg-elevated border border-strong"
+      className="auth-glass-card w-full max-w-md rounded-2xl p-6 border border-strong"
     >
         <div className="mb-5 flex items-center gap-3">
           <div

@@ -41,6 +41,8 @@ import {
   type ThemePreference
 } from "@tracking-harness/ui/theme";
 import {
+  AuthDynamicBackground,
+  AuthThemeSwitcher,
   Button,
   DropdownButton,
   ThemePreferenceMenuGroup
@@ -377,10 +379,13 @@ const AdminPortalRoot: React.FC<{
   if (authState === "checking" || ssoAuthorizing) {
     return (
       <div
-        className="flex h-screen w-screen items-center justify-center gap-2 text-xs bg-canvas text-fg-secondary"
+        className="relative flex h-screen w-screen items-center justify-center overflow-hidden bg-canvas text-xs text-fg-secondary"
       >
-        <Loader2 className="h-4 w-4 animate-spin text-accent" />
-        <span>{ssoAuthorizing ? "正在签发单点登录授权并返回应用..." : "正在校验中控中心会话..."}</span>
+        <AuthDynamicBackground />
+        <div className="relative z-10 flex items-center gap-2">
+          <Loader2 className="h-4 w-4 animate-spin text-accent" />
+          <span>{ssoAuthorizing ? "正在签发单点登录授权并返回应用..." : "正在校验中控中心会话..."}</span>
+        </div>
       </div>
     );
   }
@@ -390,10 +395,14 @@ const AdminPortalRoot: React.FC<{
     return (
       <div
         data-testid="sso-invalid-request"
-        className="flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
+        className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
       >
+        <AuthDynamicBackground />
+        <div className="absolute right-4 top-4 z-10">
+          <AuthThemeSwitcher value={themePreference} onChange={setThemePreference} />
+        </div>
         <div
-          className="max-w-md space-y-4 rounded-2xl p-6 text-center shadow-lg bg-elevated border border-strong"
+          className="auth-glass-card relative z-10 max-w-md space-y-4 rounded-2xl p-6 text-center border border-strong"
         >
           <ShieldAlert className="mx-auto h-8 w-8 text-danger" />
           <h1 className="font-editorial text-lg font-semibold">无效的单点登录请求</h1>
@@ -420,10 +429,14 @@ const AdminPortalRoot: React.FC<{
     return (
       <div
         data-testid="sso-authorize-completed"
-        className="flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
+        className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
       >
+        <AuthDynamicBackground />
+        <div className="absolute right-4 top-4 z-10">
+          <AuthThemeSwitcher value={themePreference} onChange={setThemePreference} />
+        </div>
         <div
-          className="max-w-md space-y-3 rounded-2xl p-6 text-center shadow-lg bg-elevated border border-strong"
+          className="auth-glass-card relative z-10 max-w-md space-y-3 rounded-2xl p-6 text-center border border-strong"
         >
           <Shield className="mx-auto h-8 w-8 text-success" />
           <h1 className="font-editorial text-lg font-semibold">授权完成，正在返回应用</h1>
@@ -458,6 +471,8 @@ const AdminPortalRoot: React.FC<{
         onAuthenticated={(tokens) => void handleInteractiveAuthenticated(tokens)}
         initialError={authError}
         ssoContext={ssoContext}
+        themePreference={themePreference}
+        onThemePreferenceChange={setThemePreference}
       />
     );
   }
@@ -474,6 +489,8 @@ const AdminPortalRoot: React.FC<{
         organizations={organizations}
         onSwitchAccount={handleLogout}
         onRedirect={(url) => redirectTo.current(url)}
+        themePreference={themePreference}
+        onThemePreferenceChange={setThemePreference}
       />
     );
   }

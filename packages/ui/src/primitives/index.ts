@@ -1,3 +1,5 @@
+export * from "./AuthDynamicBackground.js";
+export * from "./AuthThemeSwitcher.js";
 export * from "./Badge.js";
 export * from "./Button.js";
 export * from "./Card.js";

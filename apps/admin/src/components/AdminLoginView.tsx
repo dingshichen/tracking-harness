@@ -2,7 +2,14 @@ import React, { useEffect, useState } from "react";
 import { Download, Globe, Laptop, Loader2, Lock, ShieldCheck } from "lucide-react";
 import type { AuthTokensResponse, SsoClientType } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Card, Input } from "@tracking-harness/ui/primitives";
+import {
+  AuthDynamicBackground,
+  AuthThemeSwitcher,
+  Button,
+  Card,
+  Input
+} from "@tracking-harness/ui/primitives";
+import type { ThemePreference } from "@tracking-harness/ui/theme";
 import { resolveDesktopDownload } from "../utils/desktop-downloads.js";
 
 export interface AdminLoginSsoContext {
@@ -21,12 +28,16 @@ export const AdminLoginView: React.FC<{
   onAuthenticated: (tokens: AuthTokensResponse) => void;
   initialError?: string | null;
   ssoContext?: AdminLoginSsoContext | null;
+  themePreference?: ThemePreference;
+  onThemePreferenceChange?: (next: ThemePreference) => void;
 }> = ({
   client,
   controlCenterUrl,
   onAuthenticated,
   initialError,
-  ssoContext
+  ssoContext,
+  themePreference,
+  onThemePreferenceChange
 }) => {
   const configuredControlCenterUrl = controlCenterUrl.trim().replace(/\/+$/, "");
   const [initialized, setInitialized] = useState<boolean | null>(null);
@@ -101,23 +112,34 @@ export const AdminLoginView: React.FC<{
   return (
     <div
       data-testid="admin-login-view"
-      className="relative flex min-h-screen w-screen items-center justify-center p-6 bg-canvas text-fg"
+      className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
     >
-      {desktopDownload && (
-        <a
-          data-testid="desktop-download-link"
-          href={desktopDownload.url}
-          download
-          className="absolute right-4 top-4 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-fg-secondary hover:bg-hover hover:text-fg border border-subtle"
-        >
-          <Download className="h-3.5 w-3.5" />
-          <span>下载 {desktopDownload.label}</span>
-        </a>
+      <AuthDynamicBackground />
+      {(desktopDownload || (themePreference && onThemePreferenceChange)) && (
+        <div className="absolute right-4 top-4 z-10 flex flex-wrap items-center justify-end gap-2">
+          {themePreference && onThemePreferenceChange && (
+            <AuthThemeSwitcher
+              value={themePreference}
+              onChange={onThemePreferenceChange}
+            />
+          )}
+          {desktopDownload && (
+            <a
+              data-testid="desktop-download-link"
+              href={desktopDownload.url}
+              download
+              className="auth-glass-pill inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium text-fg-secondary hover:bg-hover hover:text-fg border border-subtle"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>下载 {desktopDownload.label}</span>
+            </a>
+          )}
+        </div>
       )}
       <Card
-        variant="elevated"
+        variant="glass"
         padding="none"
-        className="w-full max-w-md rounded-2xl p-6 shadow-xl border-strong"
+        className="relative z-10 w-full max-w-md rounded-2xl p-6"
       >
         <div className="mb-5 flex items-center gap-3">
           <div

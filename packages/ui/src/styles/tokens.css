@@ -352,6 +352,22 @@ body,
   box-shadow: var(--shadow-popover);
 }
 
+@layer components {
+  /* 认证与登录卡片轻雾磨砂表面，兼顾动态背景光流与正文对比度 */
+  .auth-glass-card {
+    background-color: color-mix(in srgb, var(--bg-elevated) 88%, transparent);
+    backdrop-filter: blur(16px) saturate(1.12);
+    -webkit-backdrop-filter: blur(16px) saturate(1.12);
+    box-shadow: var(--shadow-popover);
+  }
+
+  .auth-glass-pill {
+    background-color: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
+    backdrop-filter: blur(12px) saturate(1.08);
+    -webkit-backdrop-filter: blur(12px) saturate(1.08);
+  }
+}
+
 .text-prose {
   font-size: var(--prose-font-size, 14px);
 }

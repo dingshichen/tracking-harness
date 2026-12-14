@@ -1,6 +1,6 @@
 import React from "react";
 
-export type CardVariant = "elevated" | "sidebar" | "composer" | "dashed";
+export type CardVariant = "elevated" | "sidebar" | "composer" | "dashed" | "glass";
 export type CardPadding = "none" | "sm" | "md";
 
 export interface CardProps extends React.HTMLAttributes<HTMLElement> {
@@ -13,7 +13,8 @@ const VARIANT_CLASSES: Record<CardVariant, string> = {
   elevated: "bg-elevated border border-subtle",
   sidebar: "bg-sidebar border border-subtle",
   composer: "bg-composer border border-subtle",
-  dashed: "bg-sidebar border border-dashed border-strong"
+  dashed: "bg-sidebar border border-dashed border-strong",
+  glass: "auth-glass-card border border-strong"
 };
 
 const PADDING_CLASSES: Record<CardPadding, string> = {
