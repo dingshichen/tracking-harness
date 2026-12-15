@@ -295,6 +295,29 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     return deps.botAdminRuntimeService.getBotsOverview(ctx.activeOrg.id);
   });
 
+  app.get("/api/admin/bots/options", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin", "auditor"]);
+    if (deps.botAdminRuntimeService) {
+      return deps.botAdminRuntimeService.listOrgBotOptions(ctx.activeOrg.id);
+    }
+    if (!deps.botDirectoryService) {
+      return [];
+    }
+    const res = await deps.botDirectoryService.listOrgBotsPaginated(ctx.activeOrg.id, {
+      limit: 100,
+      offset: 0
+    });
+    return res.items.map((b) => ({
+      id: b.id,
+      name: b.name,
+      ownerUserId: b.ownerUserId,
+      ownerDisplayName: b.ownerDisplayName,
+      ownerEmail: b.ownerEmail,
+      status: b.status
+    }));
+  });
+
   app.get("/api/admin/bots/tickets", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
@@ -379,11 +402,18 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       throw new HttpError(503, "BOT_SERVICE_UNAVAILABLE", "Bot 运行态服务不可用。");
     }
     const { botId } = req.params as { botId: string };
-    return deps.botAdminRuntimeService.getBotRuntimeDetail(ctx.activeOrg.id, botId, {
-      userId: ctx.user.id,
-      email: ctx.user.email,
-      sourceIp: ctx.sourceIp
-    });
+    const q = (req.query ?? {}) as { refresh?: string };
+    const isRefresh = q.refresh === "1" || q.refresh === "true";
+    return deps.botAdminRuntimeService.getBotRuntimeDetail(
+      ctx.activeOrg.id,
+      botId,
+      {
+        userId: ctx.user.id,
+        email: ctx.user.email,
+        sourceIp: ctx.sourceIp
+      },
+      { isRefresh }
+    );
   });
 
   app.get("/api/admin/bots/:botId/deliverables/preview", async (req) => {

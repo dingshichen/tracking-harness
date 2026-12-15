@@ -201,6 +201,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
 
     // 4) 切回管理员视图，验证各顶部刷新/查询按钮均不写死内联 backgroundColor
     cleanup();
+    window.history.replaceState({}, "", "/");
     window.localStorage.removeItem("tracking-harness:admin-theme");
     document.documentElement.classList.remove("dark");
     savePersistedAdminSession({

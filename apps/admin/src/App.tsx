@@ -134,10 +134,46 @@ function savePersistedAdminTheme(theme: ThemePreference): void {
   }
 }
 
-function readInitialTabFromLocation(): AdminTabId | null {
-  if (typeof window === "undefined") return null;
-  const tab = new URLSearchParams(window.location.search).get("tab") as AdminTabId | null;
-  return tab && ALL_NAV_ITEMS.some((i) => i.id === tab) ? tab : null;
+function readLocationNavigation(): { tab: AdminTabId | null; botId: string | null } {
+  if (typeof window === "undefined") return { tab: null, botId: null };
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get("tab") as AdminTabId | null;
+  const tab = rawTab && ALL_NAV_ITEMS.some((i) => i.id === rawTab) ? rawTab : null;
+  const rawBotId = params.get("botId")?.trim() || null;
+  return {
+    tab,
+    botId: tab === "bots" ? rawBotId : null
+  };
+}
+
+function writeNavigationToUrl(
+  nextTab: AdminTabId,
+  options?: { botId?: string | null; replace?: boolean }
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", nextTab);
+    if (nextTab === "bots" && options?.botId?.trim()) {
+      url.searchParams.set("botId", options.botId.trim());
+    } else {
+      url.searchParams.delete("botId");
+    }
+    const nextRelative = `${url.pathname}${url.search}${url.hash}`;
+    const currentRelative = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (nextRelative === currentRelative) return;
+    const state = {
+      tab: nextTab,
+      botId: nextTab === "bots" ? (options?.botId?.trim() || null) : null
+    };
+    if (options?.replace) {
+      window.history.replaceState(state, "", nextRelative);
+    } else {
+      window.history.pushState(state, "", nextRelative);
+    }
+  } catch {
+    // 忽略受限历史记录环境异常
+  }
 }
 
 /**
@@ -166,7 +202,8 @@ const AdminPortalRoot: React.FC<{
   const [orgRole, setOrgRole] = useState<OrgRole>("member");
   const [organizations, setOrganizations] = useState<OrgMembershipItem[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<AdminTabId | null>(() => readInitialTabFromLocation());
+  const [activeTab, setActiveTab] = useState<AdminTabId | null>(() => readLocationNavigation().tab);
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(() => readLocationNavigation().botId);
   const [inspectWorkspaceId, setInspectWorkspaceId] = useState<string | null>(null);
   const [botOwnerFilter, setBotOwnerFilter] = useState<{
     userId: string;
@@ -216,6 +253,7 @@ const AdminPortalRoot: React.FC<{
           setOrganizations([]);
           setCurrentSessionId(null);
           setActiveTab(null);
+          setSelectedBotId(null);
           setInspectWorkspaceId(null);
           setBotOwnerFilter(null);
           setAuthState("unauthenticated");
@@ -307,6 +345,33 @@ const AdminPortalRoot: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client]);
 
+  useEffect(() => {
+    if (typeof window === "undefined" || ssoParsed.isSsoRoute) return;
+    const handlePopState = () => {
+      const next = readLocationNavigation();
+      setActiveTab(next.tab);
+      setSelectedBotId(next.botId);
+      if (next.tab !== "bots") {
+        setBotOwnerFilter(null);
+        setBotsInitialTarget(null);
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [ssoParsed.isSsoRoute]);
+
+  const navigateToTab = (
+    nextTab: AdminTabId,
+    options?: { botId?: string | null; replace?: boolean }
+  ) => {
+    const nextBotId = nextTab === "bots" ? (options?.botId?.trim() || null) : null;
+    setActiveTab(nextTab);
+    setSelectedBotId(nextBotId);
+    if (!ssoParsed.isSsoRoute) {
+      writeNavigationToUrl(nextTab, { botId: nextBotId, replace: options?.replace });
+    }
+  };
+
   const handleLogout = async () => {
     try {
       await client.logout();
@@ -320,6 +385,7 @@ const AdminPortalRoot: React.FC<{
     setOrganizations([]);
     setCurrentSessionId(null);
     setActiveTab(null);
+    setSelectedBotId(null);
     setInspectWorkspaceId(null);
     setBotOwnerFilter(null);
     setAuthState("unauthenticated");
@@ -361,7 +427,15 @@ const AdminPortalRoot: React.FC<{
       const nextTokens = await client.refreshWithToken(saved.refreshToken, orgId);
       setBotOwnerFilter(null);
       setBotsInitialTarget(null);
+      setSelectedBotId(null);
       setInspectWorkspaceId(null);
+      if (!ssoParsed.isSsoRoute && typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.has("botId")) {
+          const nextTab = readLocationNavigation().tab ?? "overview";
+          writeNavigationToUrl(nextTab, { botId: null, replace: true });
+        }
+      }
       applyTokens(nextTokens);
       if (notify) {
         toast.success(`已切换至组织「${nextTokens.activeOrg.name}」`);
@@ -375,6 +449,35 @@ const AdminPortalRoot: React.FC<{
       setSwitchingOrgId(null);
     }
   };
+
+  const hasAdminAccess =
+    orgRole === "org_admin" || orgRole === "auditor" || user?.platformRole === "platform_admin";
+  const canWrite = orgRole === "org_admin" || user?.platformRole === "platform_admin";
+  const effectiveRole: OrgRole =
+    user?.platformRole === "platform_admin" || orgRole === "org_admin" ? "org_admin" : orgRole;
+
+  const visiblePersonalItems = PERSONAL_NAV_ITEMS;
+  const visibleAdminItems = hasAdminAccess
+    ? ADMIN_NAV_ITEMS.filter((item) => item.allowedRoles.includes(effectiveRole))
+    : [];
+  const allVisibleItems = [...visiblePersonalItems, ...visibleAdminItems];
+  const defaultTab: AdminTabId = hasAdminAccess ? "overview" : "my-usage";
+  const currentTab: AdminTabId =
+    activeTab && allVisibleItems.some((n) => n.id === activeTab) ? activeTab : defaultTab;
+
+  // 若地址栏携带了无权限或已失效的 tab/botId 参数，登录后修正为当前实际展示菜单，保证刷新后不指错页面 (#589)
+  useEffect(() => {
+    if (authState !== "authenticated" || ssoParsed.isSsoRoute || typeof window === "undefined") {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const urlTab = params.get("tab");
+    const urlBotId = params.get("botId")?.trim() || null;
+    const expectedBotId = currentTab === "bots" ? selectedBotId : null;
+    if ((urlTab !== null && urlTab !== currentTab) || (urlBotId !== null && urlBotId !== expectedBotId)) {
+      writeNavigationToUrl(currentTab, { botId: expectedBotId, replace: true });
+    }
+  }, [authState, ssoParsed.isSsoRoute, currentTab, selectedBotId]);
 
   if (authState === "checking" || ssoAuthorizing) {
     return (
@@ -495,21 +598,6 @@ const AdminPortalRoot: React.FC<{
     );
   }
 
-  const hasAdminAccess =
-    orgRole === "org_admin" || orgRole === "auditor" || user?.platformRole === "platform_admin";
-  const canWrite = orgRole === "org_admin" || user?.platformRole === "platform_admin";
-  const effectiveRole: OrgRole =
-    user?.platformRole === "platform_admin" || orgRole === "org_admin" ? "org_admin" : orgRole;
-
-  const visiblePersonalItems = PERSONAL_NAV_ITEMS;
-  const visibleAdminItems = hasAdminAccess
-    ? ADMIN_NAV_ITEMS.filter((item) => item.allowedRoles.includes(effectiveRole))
-    : [];
-  const allVisibleItems = [...visiblePersonalItems, ...visibleAdminItems];
-  const defaultTab: AdminTabId = hasAdminAccess ? "overview" : "my-usage";
-  const currentTab: AdminTabId =
-    activeTab && allVisibleItems.some((n) => n.id === activeTab) ? activeTab : defaultTab;
-
   const accountDisplayName = user?.displayName?.trim() || user?.email || "账户";
   const accountTriggerLabel = activeOrg?.name
     ? `${accountDisplayName} · ${activeOrg.name}`
@@ -530,8 +618,9 @@ const AdminPortalRoot: React.FC<{
         onClick={() => {
           if (item.id === "bots") {
             setBotOwnerFilter(null);
+            setBotsInitialTarget(null);
           }
-          setActiveTab(item.id);
+          navigateToTab(item.id, { botId: null });
         }}
         className="justify-start gap-2.5 px-3"
       >
@@ -709,7 +798,7 @@ const AdminPortalRoot: React.FC<{
               onNavigateBots={(target) => {
                 setBotOwnerFilter(null);
                 setBotsInitialTarget(target ?? null);
-                setActiveTab("bots");
+                navigateToTab("bots", { botId: null });
               }}
             />
           )}
@@ -724,7 +813,7 @@ const AdminPortalRoot: React.FC<{
                   displayName: member.displayName,
                   email: member.email
                 });
-                setActiveTab("bots");
+                navigateToTab("bots", { botId: null });
               }}
             />
           )}
@@ -736,6 +825,13 @@ const AdminPortalRoot: React.FC<{
               initialViewMode={botsInitialTarget?.viewMode}
               initialRuntimeFilter={botsInitialTarget?.runtimeFilter}
               initialTicketStateGroup={botsInitialTarget?.ticketStateGroup}
+              selectedBotId={selectedBotId}
+              onSelectedBotIdChange={(nextBotId, opts) => {
+                setSelectedBotId(nextBotId);
+                if (!ssoParsed.isSsoRoute) {
+                  writeNavigationToUrl("bots", { botId: nextBotId, replace: opts?.replace });
+                }
+              }}
             />
           )}
           {hasAdminAccess && currentTab === "workspaces" && (
@@ -744,7 +840,7 @@ const AdminPortalRoot: React.FC<{
               canWrite={canWrite}
               onInspectRuntime={(wsId) => {
                 setInspectWorkspaceId(wsId);
-                setActiveTab("runtime");
+                navigateToTab("runtime");
               }}
             />
           )}

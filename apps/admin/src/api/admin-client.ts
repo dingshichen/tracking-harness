@@ -1,6 +1,7 @@
 import type {
   AdminBotDeliverableDownloadResult,
   AdminBotEffectKind,
+  AdminBotOption,
   AdminBotProfile,
   AdminBotRuntimeDetail,
   AdminBotsOverview,
@@ -640,6 +641,12 @@ export class AdminControlCenterClient {
     });
   }
 
+  listBotOptions(): Promise<AdminBotOption[]> {
+    return this.rawRequest<AdminBotOption[]>("/api/admin/bots/options", {
+      method: "GET"
+    });
+  }
+
   listBots(params?: {
     query?: string;
     ownerUserId?: string;
@@ -671,9 +678,13 @@ export class AdminControlCenterClient {
     );
   }
 
-  getBotRuntimeDetail(botId: string): Promise<AdminBotRuntimeDetail> {
+  getBotRuntimeDetail(
+    botId: string,
+    options?: { refresh?: boolean }
+  ): Promise<AdminBotRuntimeDetail> {
+    const suffix = options?.refresh ? "?refresh=1" : "";
     return this.rawRequest<AdminBotRuntimeDetail>(
-      `/api/admin/bots/${encodeURIComponent(botId)}/runtime`,
+      `/api/admin/bots/${encodeURIComponent(botId)}/runtime${suffix}`,
       { method: "GET" }
     );
   }

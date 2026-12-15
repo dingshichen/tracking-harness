@@ -1742,6 +1742,20 @@ export const AdminBotSummarySchema = z.object({
 export type AdminBotSummary = z.infer<typeof AdminBotSummarySchema>;
 
 /**
+ * 中控台组织内 Bot 轻量筛选项数据结构 Schema（供跨 Bot 任务筛选下拉全量加载，不受分页与名单筛选限制）。
+ * @author ding.shichen
+ */
+export const AdminBotOptionSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  ownerUserId: z.string().min(1),
+  ownerDisplayName: z.string().min(1),
+  ownerEmail: z.string(),
+  status: AdminBotStatusSchema
+});
+export type AdminBotOption = z.infer<typeof AdminBotOptionSchema>;
+
+/**
  * 中控台 Bot 只读资料详情数据结构 Schema（基础资料接口保持向后兼容，不包含长期记忆与引擎字段）。
  * @author ding.shichen
  */

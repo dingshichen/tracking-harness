@@ -239,6 +239,14 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         }
         await adminPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await assertSingleActiveNav("Bot");
+        if (new URL(adminPage.url()).searchParams.get("tab") !== "bots") {
+          throw new Error(`16 切换到 Bot 菜单后地址未写入 tab=bots (#589): ${adminPage.url()}`);
+        }
+        await adminPage.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
+        await adminPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        if (new URL(adminPage.url()).searchParams.get("tab") !== "bots") {
+          throw new Error(`16 在 Bot 菜单刷新后未保持 tab=bots (#589): ${adminPage.url()}`);
+        }
         await assertAdminViewTelemetry("Bots");
         await nav.getByRole("button", { name: "Bot", exact: true }).click();
         await adminPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 10_000 });
@@ -283,6 +291,13 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         await adminPage.getByLabel("清空 Bot 名称搜索").click();
 
         await nav.getByText("会话空间").click();
+        await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        if (new URL(adminPage.url()).searchParams.get("tab") !== "workspaces") {
+          throw new Error(`16 切换到会话空间后地址未更新为 tab=workspaces (#589): ${adminPage.url()}`);
+        }
+        await adminPage.goBack({ waitUntil: "domcontentloaded", timeout: 15_000 });
+        await adminPage.locator('[data-testid="admin-bots-view"]').waitFor({ state: "visible", timeout: 10_000 });
+        await adminPage.goForward({ waitUntil: "domcontentloaded", timeout: 15_000 });
         await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });
         await adminPage.locator('[data-testid^="admin-workspace-row-"]').first().waitFor({ state: "visible", timeout: 10_000 });
         await assertAdminViewTelemetry("Workspaces");
@@ -783,7 +798,10 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           throw new Error(`切换深色主题后未持久化至 localStorage: ${storedTheme}`);
         }
         await adminPage.reload({ waitUntil: "domcontentloaded", timeout: 20_000 });
-        await adminPage.locator('[data-testid="admin-overview-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        await adminPage.locator('[data-testid="admin-audit-logs-view"]').waitFor({ state: "visible", timeout: 15_000 });
+        if (new URL(adminPage.url()).searchParams.get("tab") !== "audit") {
+          throw new Error(`16 审计日志页刷新后未保持 tab=audit (#589): ${adminPage.url()}`);
+        }
         const darkAfterReload = await adminPage.evaluate(() => document.documentElement.classList.contains("dark"));
         if (!darkAfterReload) {
           throw new Error("刷新中控台页面后未能保持深色主题偏好 (#92)");
