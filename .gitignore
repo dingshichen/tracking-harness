@@ -25,3 +25,4 @@ coverage
 __pycache__/
 *.py[cod]
 infra/sandbox-image/ms-playwright/
+.dsh-acl-recovery
