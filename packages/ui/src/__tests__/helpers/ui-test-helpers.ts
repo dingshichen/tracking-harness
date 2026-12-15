@@ -118,6 +118,8 @@ export function registerUiWorkbenchHooks(): void {
       openPanels: [],
       expandedWorkbenchPane: null,
       activeArtifactId: null,
+      activeSubagentId: null,
+      subagentRuns: [],
       sessionsLoading: false,
       isShowingCachedBucket: false,
       backgroundRefreshError: null,

@@ -67,6 +67,7 @@ type UiLayoutAndPanelsSliceKeys =
   | "imLibraryPreviewArtifactId"
   | "imLibraryPreviewFile"
   | "activeDiffId"
+  | "activeSubagentId"
   | "browserPaneMode"
   | "takeoverSurface"
   | "browserAutoOpenedForTakeover"
@@ -131,6 +132,8 @@ type UiLayoutAndPanelsSliceKeys =
   | "openArtifact"
   | "openArtifactFile"
   | "openDiff"
+  | "openSubagentPanel"
+  | "closeSubagentPanel"
   | "openTracePanel"
   | "loadTraceRuns"
   | "selectTraceRun"
@@ -197,6 +200,8 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
   imLibraryPreviewFile: null,
 
   activeDiffId: null,
+
+  activeSubagentId: null,
 
   browserPaneMode: "preview",
 
@@ -703,10 +708,23 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
             s.expandedWorkbenchPane !== "terminal" &&
             s.expandedWorkbenchPane !== "file");
 
+        const nextSubagentId =
+          panel === "subagent"
+            ? isCurrentlyVisible
+              ? s.activeSubagentId
+              : s.activeSubagentId &&
+                  s.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+                ? s.activeSubagentId
+                : ([...s.subagentRuns].reverse().find((r) => r.status === "running")?.toolCallId ??
+                  s.subagentRuns[s.subagentRuns.length - 1]?.toolCallId ??
+                  null)
+            : s.activeSubagentId;
+
         return {
           openPanels: nextPanels,
           activeArtifactId: null,
           activeArtifactFile: null,
+          ...(panel === "subagent" ? { activeSubagentId: nextSubagentId } : {}),
           ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
           ...(isTakeoverState && wasBrowserVisible && !willShowBrowser
             ? clearConsumedCloudVncTicketOnHide(s)
@@ -1026,6 +1044,39 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
           : {})
       };
     }),
+
+  openSubagentPanel: (toolCallId: string) =>
+    set((s) => {
+      if (isBotOrGroupSession(resolveActiveSession(s))) {
+        return {};
+      }
+      const wasBrowserVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      const shouldClearExpanded =
+        s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "subagent";
+      return {
+        activeSubagentId: toolCallId,
+        activeArtifactId: null,
+        activeArtifactFile: null,
+        ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
+        openPanels: [...stripRightSplitPanels(s.openPanels), "subagent"],
+        ...(wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    }),
+
+  closeSubagentPanel: () =>
+    set((s) => ({
+      activeSubagentId: null,
+      openPanels: s.openPanels.filter((p) => p !== "subagent"),
+      ...(s.expandedWorkbenchPane === "subagent" ? { expandedWorkbenchPane: null } : {})
+    })),
 
   openTracePanel: async (runId?: string) => {
     if (isBotOrGroupSession(resolveActiveSession(get()))) {

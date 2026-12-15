@@ -14,6 +14,8 @@ export * from "./components/ChatArtifactCard.js";
 export * from "./components/ForwardArtifactPopover.js";
 export * from "./components/SidebarListRow.js";
 export * from "./components/RightInspector.js";
+export * from "./components/SubagentInspectorSection.js";
+export * from "./components/SubagentInspectorPane.js";
 export * from "./components/BotGroupRightPanel.js";
 export * from "./components/AttentionCard.js";
 export * from "./components/BotBrowserTakeoverModal.js";

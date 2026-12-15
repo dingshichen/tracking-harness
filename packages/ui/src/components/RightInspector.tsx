@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  Bot,
   Check,
   ChevronRight,
   Copy,
@@ -49,6 +50,7 @@ import {
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { McpCapabilitiesPanel } from "./McpCapabilitiesPanel.js";
+import { SubagentInspectorSection } from "./SubagentInspectorSection.js";
 
 interface CollapsibleAssetListProps {
   id: string;
@@ -165,6 +167,7 @@ export const RightInspector: React.FC<{
     sessionControlTakenOverBy,
     pendingInterrupt,
     messages,
+    subagentRuns,
     settings,
     sessions,
     activeEphemeralSession,
@@ -481,9 +484,11 @@ export const RightInspector: React.FC<{
     showDiff: diffActive,
     showBrowser: browserActive,
     showTrace: traceActive,
+    showSubagent: subagentActive,
     showFiles: filesActive
   } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const effectiveFilesActive = filesActive && (filesPaneVisible ?? true);
+  const hasRunningSubagent = subagentRuns.some((run) => run.status === "running");
 
   const isTakeoverAwaiting =
     pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
@@ -595,6 +600,8 @@ export const RightInspector: React.FC<{
                   togglePanel("browser");
                 } else if (traceActive) {
                   togglePanel("trace");
+                } else if (subagentActive) {
+                  togglePanel("subagent");
                 }
                 return;
               }
@@ -604,6 +611,31 @@ export const RightInspector: React.FC<{
           >
             <Folder className="h-3.5 w-3.5" />
           </button>
+          {(subagentRuns.length > 0 || subagentActive) && (
+            <button
+              type="button"
+              data-testid="inspector-toggle-subagent-btn"
+              title="打开/关闭子代理工作过程"
+              aria-label="打开/关闭子代理工作过程"
+              aria-pressed={subagentActive}
+              onClick={() => togglePanel("subagent")}
+              className={`relative rounded-lg p-1.5 transition hover:bg-hover ${subagentActive ? "bg-active" : "bg-transparent"} ${
+                hasRunningSubagent
+                  ? "text-accent"
+                  : subagentActive
+                    ? "text-fg"
+                    : "text-fg-secondary"
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5" />
+              {hasRunningSubagent && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
+                />
+              )}
+            </button>
+          )}
           <button
             type="button"
             data-testid="inspector-toggle-trace-btn"
@@ -1166,6 +1198,9 @@ export const RightInspector: React.FC<{
             </div>
           )}
         </section>
+
+        {/* 2.5 Subagents Monitor (Progressive Disclosure) */}
+        <SubagentInspectorSection compact={compact} />
 
         {/* 3. Whitebox Context Window Monitor */}
         <section aria-label="上下文预算监控" className="pt-3 border-t border-subtle">

@@ -29,6 +29,7 @@ import {
 } from "../../utils/token-usage.js";
 import type {
   UiChatMessage,
+  UiSubagentRun,
   UiBotRouterActivity,
   SuperagentEventSlice,
   SessionErrorState,
@@ -36,6 +37,10 @@ import type {
   PendingInterruptState,
   UiCompactionRecord
 } from "../types.js";
+import {
+  reduceSubagentRunsEvent,
+  settleSubagentRunsOnStatus
+} from "./subagent-runs.js";
 import {
   reduceSuperagentEvent,
   canAdoptAssistantPlaceholder,
@@ -195,6 +200,7 @@ export function buildMessagesFromEvents(
   fallbackStatus?: SessionStatus
 ): {
   messages: UiChatMessage[];
+  subagentRuns: UiSubagentRun[];
   checkpoints: TurnCheckpoint[];
   compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
@@ -213,6 +219,7 @@ export function buildMessagesFromEvents(
   }
   const effectiveEvents = resolveEffectiveClientEvents(events);
   let messages: UiChatMessage[] = [];
+  let subagentRuns: UiSubagentRun[] = [];
   const checkpoints: TurnCheckpoint[] = [];
   const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
@@ -351,6 +358,7 @@ export function buildMessagesFromEvents(
   for (const env of effectiveEvents) {
     lastSeq = Math.max(lastSeq, env.seq);
     const ev = env.event;
+    subagentRuns = reduceSubagentRunsEvent(subagentRuns, env);
 
     switch (ev.type) {
       case "message.user":
@@ -456,6 +464,8 @@ export function buildMessagesFromEvents(
         break;
       }
       case "tool.started": {
+        // 子代理内部工具调用收敛到 subagentRuns，避免平铺刷屏主对话流
+        if (ev.parentToolCallId) break;
         const turnMatch = findToolCallInCurrentTurn(messages, ev.toolCallId);
         if (turnMatch) {
           const targetMsg = messages[turnMatch.msgIdx]!;
@@ -487,6 +497,7 @@ export function buildMessagesFromEvents(
         break;
       }
       case "tool.updated": {
+        if (ev.parentToolCallId) break;
         let matched = false;
         for (let i = messages.length - 1; i >= 0; i--) {
           const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
@@ -517,6 +528,7 @@ export function buildMessagesFromEvents(
         break;
       }
       case "tool.completed": {
+        if (ev.parentToolCallId) break;
         const completed = completeMatchingToolCallsInMessages(messages, ev);
         messages = completed.messages;
         if (!completed.matched) {
@@ -735,6 +747,7 @@ export function buildMessagesFromEvents(
   if (fallbackStatus === "error") {
     pendingInterrupt = null;
     messages = settleMessagesOnTerminate(messages, true);
+    subagentRuns = settleSubagentRunsOnStatus(subagentRuns, "error");
     if (!sessionError) {
       sessionError = {
         code: "SESSION_ERROR",
@@ -745,10 +758,12 @@ export function buildMessagesFromEvents(
   } else if (fallbackStatus === "idle" || fallbackStatus === "paused") {
     pendingInterrupt = null;
     messages = settleMessagesOnTerminate(messages, false);
+    subagentRuns = settleSubagentRunsOnStatus(subagentRuns, fallbackStatus);
   }
 
   return {
     messages,
+    subagentRuns,
     checkpoints,
     compactions,
     pendingInterrupt,

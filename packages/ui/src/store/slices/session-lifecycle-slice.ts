@@ -714,6 +714,13 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         detail.diffs.some((d) => d.diffId === s.activeDiffId)
           ? s.activeDiffId
           : null;
+      const nextActiveSubagentId =
+        !isImTargetSession &&
+        isSameSession &&
+        s.activeSubagentId &&
+        built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+          ? s.activeSubagentId
+          : null;
 
       const preserveOptimisticTurn =
         storeRuntime.inFlightOptimisticTurn !== null &&
@@ -762,7 +769,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         : null;
       const nextImLibraryPreviewFile =
         isImTarget && !locatedArtifactId && isSameSession ? s.imLibraryPreviewFile : null;
-      const nextOpenPanels = isImTarget
+      const rawNextOpenPanels = isImTarget
         ? []
         : isTakeoverSession
           ? preserveCollapsedTakeover
@@ -773,6 +780,10 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             : s.browserAutoOpenedForTakeover
               ? s.openPanels.filter((p) => p !== "browser")
               : s.openPanels;
+      const nextOpenPanels =
+        nextActiveSubagentId === null
+          ? rawNextOpenPanels.filter((p) => p !== "subagent")
+          : rawNextOpenPanels;
       const nextAutoOpenedForTakeover = isImTarget
         ? false
         : isTakeoverSession
@@ -808,6 +819,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
                 detail.todos,
                 detail.session.updatedAt
               ),
+        subagentRuns: built.subagentRuns,
         pendingAttachments: targetDraft.pendingAttachments,
         todos: detail.todos,
         diffs: detail.diffs,
@@ -888,6 +900,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         imLibraryPreviewArtifactId: nextImLibraryPreviewArtifactId,
         imLibraryPreviewFile: nextImLibraryPreviewFile,
         activeDiffId: nextActiveDiffId,
+        activeSubagentId: nextActiveSubagentId,
         expandedWorkbenchPane: isSameSession ? s.expandedWorkbenchPane : null,
         activePresetId: isSameSession ? s.activePresetId : null,
         pendingSearchTarget: nextPendingSearchTarget,

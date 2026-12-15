@@ -18,6 +18,7 @@ import type {
   PendingInterruptState,
   SessionErrorState,
   UiChatMessage,
+  UiSubagentRun,
   UiCompactionRecord
 } from "../store/types.js";
 
@@ -34,6 +35,7 @@ export interface CachedActiveSessionSnapshot {
   status: SessionStatus;
   events: HarnessEventEnvelope[];
   messages: UiChatMessage[];
+  subagentRuns?: UiSubagentRun[];
   checkpoints: TurnCheckpoint[];
   todos: TodoItem[];
   diffs: FileDiffRecord[];

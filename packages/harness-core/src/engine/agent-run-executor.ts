@@ -772,6 +772,10 @@ export class AgentRunExecutor {
       }
       const thinkParser = new ThinkTagStreamParser();
       const streamedMessageIds = new Set<string>();
+      const subThinkParsersByParent = new Map<string, ThinkTagStreamParser>();
+      const subActiveStepKeyByParent = new Map<string, string>();
+      const subStepHadStreamByParent = new Map<string, boolean>();
+      const streamedSubAiMsgIds = new Set<string>();
       const priorEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
       const currentRunEmittedAiMessageIds = new Set<string>(meta?.priorEmittedAiMessageIds ?? []);
       const isHitlAfterModelNode = (nodeName: unknown): boolean =>
@@ -862,6 +866,46 @@ export class AgentRunExecutor {
         }
       };
 
+      const emitSubagentDelta = async (
+        parentToolCallId: string | undefined,
+        channel: "reasoning" | "text",
+        delta: string,
+        stepKey?: string
+      ): Promise<void> => {
+        if (!parentToolCallId || !delta) return;
+        await this.runtimeState.emitEvent(sessionId, runId, {
+          type: "subagent.delta",
+          parentToolCallId,
+          channel,
+          delta,
+          messageId: assistantMessageId,
+          ...(stepKey ? { stepKey } : {})
+        });
+      };
+
+      const getSubThinkParser = (parentToolCallId: string): ThinkTagStreamParser => {
+        let parser = subThinkParsersByParent.get(parentToolCallId);
+        if (!parser) {
+          parser = new ThinkTagStreamParser();
+          subThinkParsersByParent.set(parentToolCallId, parser);
+        }
+        return parser;
+      };
+
+      const flushSubThinkParser = async (parentToolCallId: string | undefined): Promise<void> => {
+        if (!parentToolCallId) return;
+        const parser = subThinkParsersByParent.get(parentToolCallId);
+        if (!parser) return;
+        const stepKey = subActiveStepKeyByParent.get(parentToolCallId);
+        const flushed = parser.flush();
+        if (flushed.reasoningDelta) {
+          await emitSubagentDelta(parentToolCallId, "reasoning", flushed.reasoningDelta, stepKey);
+        }
+        if (flushed.textDelta) {
+          await emitSubagentDelta(parentToolCallId, "text", flushed.textDelta, stepKey);
+        }
+      };
+
       const emitToolStreamActions = async (
         actions: ReturnType<ToolCallStreamAssembler["ingestStreamChunk"]>,
         parentToolCallId?: string
@@ -909,6 +953,12 @@ export class AgentRunExecutor {
         const taskIdx = activeTaskToolCallIds.lastIndexOf(callId);
         if (taskIdx >= 0) {
           activeTaskToolCallIds.splice(taskIdx, 1);
+        }
+        if (!parentToolCallId && toolMsg.name === "task") {
+          await flushSubThinkParser(callId);
+          subThinkParsersByParent.delete(callId);
+          subActiveStepKeyByParent.delete(callId);
+          subStepHadStreamByParent.delete(callId);
         }
         const started = toolStartTimes.get(callId) ?? Date.now();
         const editedArgs = editedToolArgs.get(callId);
@@ -1031,6 +1081,34 @@ export class AgentRunExecutor {
                 const subStepKey = `${ns.join("|")}:${String(
                   metaRec.run_id ?? metaRec.langgraph_step ?? msgChunk.id ?? "sub"
                 )}`;
+                if (activeParentToolCallId) {
+                  const prevSubStepKey = subActiveStepKeyByParent.get(activeParentToolCallId);
+                  const subParser = getSubThinkParser(activeParentToolCallId);
+                  if (prevSubStepKey && prevSubStepKey !== subStepKey) {
+                    await flushSubThinkParser(activeParentToolCallId);
+                    subParser.reset();
+                  }
+                  subActiveStepKeyByParent.set(activeParentToolCallId, subStepKey);
+                  subStepHadStreamByParent.set(activeParentToolCallId, true);
+                  if (msgChunk.id) {
+                    streamedSubAiMsgIds.add(msgChunk.id);
+                  }
+                  const { reasoningDelta, textDelta } = extractReasoningAndTextFromMessage(
+                    msgChunk,
+                    subParser
+                  );
+                  if (reasoningDelta) {
+                    await emitSubagentDelta(
+                      activeParentToolCallId,
+                      "reasoning",
+                      reasoningDelta,
+                      subStepKey
+                    );
+                  }
+                  if (textDelta) {
+                    await emitSubagentDelta(activeParentToolCallId, "text", textDelta, subStepKey);
+                  }
+                }
                 const subActions = toolAssembler.ingestStreamChunk(msgChunk, subStepKey);
                 await emitToolStreamActions(subActions, activeParentToolCallId);
                 continue;
@@ -1070,7 +1148,7 @@ export class AgentRunExecutor {
 
             if (isSubgraph) {
               const activeParentToolCallId = resolveSubgraphParentToolCallId();
-              for (const nodeVal of Object.values(updatesObj)) {
+              for (const [subNodeName, nodeVal] of Object.entries(updatesObj)) {
                 if (
                   nodeVal &&
                   typeof nodeVal === "object" &&
@@ -1081,7 +1159,51 @@ export class AgentRunExecutor {
                   for (const subMsg of subMsgs) {
                     const subType = subMsg?.getType?.() ?? "";
                     if (subType === "ai" || subType === "AIMessage") {
-                      usageTracker.recordUpdateMessage(subMsg);
+                      const isSubHitlEcho = isHitlAfterModelNode(subNodeName);
+                      if (!isSubHitlEcho) {
+                        usageTracker.recordUpdateMessage(subMsg);
+                      }
+                      if (activeParentToolCallId && !isSubHitlEcho) {
+                        await flushSubThinkParser(activeParentToolCallId);
+                        subThinkParsersByParent.get(activeParentToolCallId)?.reset();
+                        const hadStream = Boolean(
+                          subStepHadStreamByParent.get(activeParentToolCallId)
+                        );
+                        const wasStreamed =
+                          Boolean(subMsg.id && streamedSubAiMsgIds.has(subMsg.id)) || hadStream;
+                        subStepHadStreamByParent.delete(activeParentToolCallId);
+                        subActiveStepKeyByParent.delete(activeParentToolCallId);
+                        if (subMsg.id) {
+                          streamedSubAiMsgIds.add(subMsg.id);
+                        }
+                        if (!wasStreamed) {
+                          const updateStepKey = `${ns.join("|")}:update:${subMsg.id ?? "ai"}`;
+                          const fallbackParser = new ThinkTagStreamParser();
+                          const extracted = extractReasoningAndTextFromMessage(
+                            subMsg,
+                            fallbackParser
+                          );
+                          const tail = fallbackParser.flush();
+                          const fullReasoning = extracted.reasoningDelta + tail.reasoningDelta;
+                          const fullText = extracted.textDelta + tail.textDelta;
+                          if (fullReasoning) {
+                            await emitSubagentDelta(
+                              activeParentToolCallId,
+                              "reasoning",
+                              fullReasoning,
+                              updateStepKey
+                            );
+                          }
+                          if (fullText) {
+                            await emitSubagentDelta(
+                              activeParentToolCallId,
+                              "text",
+                              fullText,
+                              updateStepKey
+                            );
+                          }
+                        }
+                      }
                       const subActions = toolAssembler.ingestStreamChunk(
                         subMsg,
                         `${ns.join("|")}:update:${subMsg.id ?? "ai"}`

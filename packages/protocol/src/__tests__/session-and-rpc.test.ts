@@ -993,4 +993,40 @@ describe("protocol session state machine, events & RPC schemas", () => {
     expect(normalizedQuestions[0]!.options.map((o) => o.id)).toEqual(["postgres", "sqlite"]);
     expect(normalizedQuestions[1]!.options.map((o) => o.id)).toEqual(["cn", "eu", "us"]);
   });
+
+  it("validates subagent.delta event envelopes for reasoning and text channels", () => {
+    const reasoningEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 101,
+      sessionId: "sess-sub",
+      runId: "run-sub",
+      timestamp: "2026-12-15T09:00:00.000Z",
+      event: {
+        type: "subagent.delta",
+        parentToolCallId: "tc_task_1",
+        channel: "reasoning",
+        delta: "先检索右侧边栏组件",
+        messageId: "msg_ast_1",
+        stepKey: "tools:1:step-1"
+      }
+    });
+    expect(reasoningEnv.event.type).toBe("subagent.delta");
+    if (reasoningEnv.event.type === "subagent.delta") {
+      expect(reasoningEnv.event.parentToolCallId).toBe("tc_task_1");
+      expect(reasoningEnv.event.channel).toBe("reasoning");
+    }
+
+    const textEnv = HarnessEventEnvelopeSchema.parse({
+      seq: 102,
+      sessionId: "sess-sub",
+      runId: "run-sub",
+      timestamp: "2026-12-15T09:00:01.000Z",
+      event: {
+        type: "subagent.delta",
+        parentToolCallId: "tc_task_1",
+        channel: "text",
+        delta: "已定位 RightInspector.tsx"
+      }
+    });
+    expect(textEnv.event.type).toBe("subagent.delta");
+  });
 });

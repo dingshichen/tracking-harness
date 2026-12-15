@@ -146,11 +146,21 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         if (s.activeEvents.length > 0) {
           const built = buildMessagesFromEvents(nextActiveEvents, "idle");
           const aux = reconstructAuxStateFromEvents(nextActiveEvents);
+          const nextActiveSubagentId =
+            s.activeSubagentId &&
+            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+              ? s.activeSubagentId
+              : null;
+          const nextOpenPanelsAfterRewind =
+            nextActiveSubagentId === null && s.openPanels.includes("subagent")
+              ? s.openPanels.filter((p) => p !== "subagent")
+              : s.openPanels;
           return {
             lastSeenSeq: env.seq,
             activeEvents: nextActiveEvents,
             checkpoints: built.checkpoints,
             messages: built.messages,
+            subagentRuns: built.subagentRuns,
             todos: aux.todos,
             diffs: aux.diffs,
             artifacts: aux.artifacts,
@@ -171,7 +181,12 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             activeDiffId:
               s.activeDiffId && aux.diffs.some((d) => d.diffId === s.activeDiffId)
                 ? s.activeDiffId
-                : null
+                : null,
+            activeSubagentId: nextActiveSubagentId,
+            openPanels: nextOpenPanelsAfterRewind,
+            ...(nextActiveSubagentId === null && s.expandedWorkbenchPane === "subagent"
+              ? { expandedWorkbenchPane: null }
+              : {})
           };
         }
 
@@ -183,6 +198,14 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
           lastSeenSeq: env.seq,
           activeEvents: nextActiveEvents,
           messages: trimmedMessages,
+          subagentRuns: ev.toSeq === 0 ? [] : s.subagentRuns,
+          ...(ev.toSeq === 0
+            ? {
+                activeSubagentId: null,
+                openPanels: s.openPanels.filter((p) => p !== "subagent"),
+                ...(s.expandedWorkbenchPane === "subagent" ? { expandedWorkbenchPane: null } : {})
+              }
+            : {}),
           checkpoints: s.checkpoints.filter((cp) => cp.seq <= ev.toSeq),
           todos: ev.toSeq === 0 ? [] : s.todos,
           diffs: ev.toSeq === 0 ? [] : trimmedMessages.flatMap((m) => m.diffs),

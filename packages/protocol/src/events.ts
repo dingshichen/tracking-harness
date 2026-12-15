@@ -573,6 +573,14 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     done: z.boolean().default(false)
   }),
   z.object({
+    type: z.literal("subagent.delta"),
+    parentToolCallId: z.string(),
+    channel: z.enum(["reasoning", "text"]),
+    delta: z.string(),
+    messageId: z.string().optional(),
+    stepKey: z.string().optional()
+  }),
+  z.object({
     type: z.literal("routine.triggered"),
     routineId: z.string(),
     routineName: z.string(),

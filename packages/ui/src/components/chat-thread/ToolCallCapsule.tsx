@@ -15,6 +15,7 @@ import {
   useHarnessStore,
   type UiToolCallRecord
 } from "../../store/useHarnessStore.js";
+import { getSubagentToolStepCount } from "../../store/helpers/subagent-runs.js";
 import {
   buildToolReadableDetailLines,
   formatToolSingleLineAction
@@ -47,9 +48,17 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
   allowSummaryHide = true
 }) => {
   const density = useHarnessStore((s) => s.viewDensity);
+  const matchedSubagent = useHarnessStore((s) =>
+    toolName === "task" ? s.subagentRuns.find((r) => r.toolCallId === toolCallId) : undefined
+  );
+  const openSubagentPanel = useHarnessStore((s) => s.openSubagentPanel);
   const effectiveDensity = allowSummaryHide ? density : "normal";
   const [expanded, setExpanded] = useState(false);
   const [showRawJson, setShowRawJson] = useState(false);
+  const subagentStepCount = matchedSubagent ? getSubagentToolStepCount(matchedSubagent) : 0;
+  const canOpenSubagentDetail = Boolean(
+    allowSummaryHide && toolName === "task" && matchedSubagent
+  );
 
   const isAwaitingInput = status.type === "requires-action" && Boolean(interrupt);
   const isRunning = status.type === "running";
@@ -217,6 +226,11 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
               {webSearchResults.length} 条结果
             </Badge>
           )}
+          {canOpenSubagentDetail && subagentStepCount > 0 && (
+            <Badge data-testid="task-subagent-step-count" tone="elevated" size="xs" pill>
+              {subagentStepCount} 步
+            </Badge>
+          )}
           {isAwaitingInput && (
             <Badge data-testid="tool-call-awaiting-badge" tone="soft" size="xs" pill>
               等待输入
@@ -327,7 +341,17 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
                 </div>
               )}
 
-              <div className="flex justify-end">
+              <div className="flex items-center justify-end gap-3">
+                {canOpenSubagentDetail && (
+                  <button
+                    type="button"
+                    data-testid={`task-open-subagent-btn-${toolCallId}`}
+                    onClick={() => openSubagentPanel(toolCallId)}
+                    className="text-[10.5px] font-medium text-accent hover:underline"
+                  >
+                    查看子代理过程
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="tool-step-raw-toggle"
@@ -360,7 +384,17 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
                       : JSON.stringify(result, null, 2)}
                 </pre>
               )}
-              <div className="flex justify-end">
+              <div className="flex items-center justify-end gap-3">
+                {canOpenSubagentDetail && (
+                  <button
+                    type="button"
+                    data-testid={`task-open-subagent-btn-${toolCallId}`}
+                    onClick={() => openSubagentPanel(toolCallId)}
+                    className="text-[10.5px] font-medium text-accent hover:underline"
+                  >
+                    查看子代理过程
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="tool-step-raw-toggle"

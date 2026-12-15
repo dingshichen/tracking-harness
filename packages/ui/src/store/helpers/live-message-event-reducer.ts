@@ -49,6 +49,7 @@ import {
   findLatestUserIdInMessages,
   attachCheckpointToMessages
 } from "./history-event-replay.js";
+import { reduceSubagentRunsEvent } from "./subagent-runs.js";
 
 /**
  * 单条实时 SSE/WS 事件的纯状态归约函数（与历史回放共享 Segment/Superagent 归约语义）。
@@ -58,8 +59,9 @@ export function reduceLiveMessageAndStatusEvent(
   s: HarnessUiState,
   env: HarnessEventEnvelope
 ): Partial<HarnessUiState> {
-  const ev = env.event;
+      const ev = env.event;
       let nextMsgs = [...s.messages];
+      const nextSubagentRuns = reduceSubagentRunsEvent(s.subagentRuns, env);
       let nextCheckpoints = [...s.checkpoints];
       let nextStatus = s.activeSessionStatus;
       let nextInterrupt = s.pendingInterrupt;
@@ -440,6 +442,8 @@ export function reduceLiveMessageAndStatusEvent(
           break;
         }
         case "tool.started": {
+          // 子代理内部工具调用收敛到 subagentRuns，避免平铺刷屏主对话流
+          if (ev.parentToolCallId) break;
           const turnMatch = findToolCallInCurrentTurn(nextMsgs, ev.toolCallId);
           if (turnMatch) {
             const existing = nextMsgs[turnMatch.msgIdx]!;
@@ -485,6 +489,7 @@ export function reduceLiveMessageAndStatusEvent(
           break;
         }
         case "tool.updated": {
+          if (ev.parentToolCallId) break;
           let matched = false;
           for (let i = nextMsgs.length - 1; i >= 0; i--) {
             const m = nextMsgs[i]!;
@@ -529,6 +534,7 @@ export function reduceLiveMessageAndStatusEvent(
           break;
         }
         case "tool.completed": {
+          if (ev.parentToolCallId) break;
           const completed = completeMatchingToolCallsInMessages(nextMsgs, ev);
           nextMsgs = completed.messages;
           if (!completed.matched) {
@@ -777,6 +783,7 @@ export function reduceLiveMessageAndStatusEvent(
         activeEvents: [...s.activeEvents, env],
         checkpoints: nextCheckpoints,
         messages: nextMsgs,
+        ...(nextSubagentRuns !== s.subagentRuns ? { subagentRuns: nextSubagentRuns } : {}),
         activeSessionStatus: nextStatus,
         ...(s.activeEphemeralSession?.id === env.sessionId &&
         s.activeEphemeralSession.status !== nextStatus

@@ -40,6 +40,7 @@ import {
 } from "../../utils/session-memory-cache.js";
 import type {
   UiChatMessage,
+  UiSubagentRun,
   UiBotRouterActivity,
   SessionErrorState,
   McpRuntimeWarningItem,
@@ -63,6 +64,7 @@ import {
 import {
   storeRuntime
 } from "../runtime-context.js";
+import { reconstructSubagentRunsFromEvents } from "./subagent-runs.js";
 
 export function disposeActiveEphemeralSession(
   get: () => HarnessUiState,
@@ -98,6 +100,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   pendingSessionUseWorktree: false,
   pendingSessionIsEphemeral: false,
   messages: [] as UiChatMessage[],
+  subagentRuns: [] as UiSubagentRun[],
   pendingAttachments: [] as AttachmentRef[],
   todos: [] as TodoItem[],
   diffs: [] as FileDiffRecord[],
@@ -140,6 +143,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   activeArtifactId: null as string | null,
   activeArtifactFile: null as FilePreviewTarget | null,
   activeDiffId: null as string | null,
+  activeSubagentId: null as string | null,
   expandedWorkbenchPane: null as ExpandedWorkbenchPane | null,
   activePresetId: null as string | null,
   suppressViewportAutoScroll: false,
@@ -235,6 +239,7 @@ export function buildCachedActiveSnapshotFromState(
     status: state.activeSessionStatus,
     events: state.activeEvents,
     messages: state.messages,
+    subagentRuns: state.subagentRuns,
     checkpoints: state.checkpoints,
     todos: state.todos,
     diffs: state.diffs,
@@ -451,6 +456,9 @@ export function buildHydrationPatchFromBucket(
             wakingSessionSpace: false,
             activeEvents: [...activeSnap.events],
             messages: [...activeSnap.messages],
+            subagentRuns: Array.isArray(activeSnap.subagentRuns)
+              ? [...activeSnap.subagentRuns]
+              : reconstructSubagentRunsFromEvents(activeSnap.events, activeSnap.status),
             checkpoints: [...activeSnap.checkpoints],
             todos: [...activeSnap.todos],
             diffs: [...activeSnap.diffs],

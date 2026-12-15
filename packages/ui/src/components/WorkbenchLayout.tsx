@@ -71,6 +71,7 @@ import {
 import { OrgShareModal, OrgSharePreviewModal } from "./OrgShareModals.js";
 import { RightInspector } from "./RightInspector.js";
 import { SideChatDrawer } from "./SideChatDrawer.js";
+import { SubagentInspectorPane } from "./SubagentInspectorPane.js";
 import { TerminalPane } from "./TerminalPane.js";
 import { TraceInspectorPane } from "./TraceInspectorPane.js";
 import { WorktreeCleanupDialog } from "./WorktreeCleanupDialog.js";
@@ -582,7 +583,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeEphemeralSession
   });
   const isImSession = isBotOrGroupSession(activeSession);
-  const { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace } =
+  const { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace, showSubagent } =
     resolveRightPaneVisibility(openPanels, activeArtifactId, {
       disableWorkbenchPanels: isImSession,
       activeArtifactFile
@@ -679,7 +680,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     ((showArtifact && (artifacts.length > 0 || Boolean(activeArtifactFile))) ||
       showDiff ||
       showBrowser ||
-      showTrace);
+      showTrace ||
+      showSubagent);
   const finalArtifacts = useMemo(() => filterFinalArtifacts(artifacts), [artifacts]);
   const hasArtifactContent = Boolean(
     (activeArtifactId && finalArtifacts.length > 0) || activeArtifactFile
@@ -698,7 +700,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     imRightPanelTab,
     hasImLibraryPreview,
     hasFilePreview: Boolean(filePreviewTarget),
-    visibility: { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace },
+    visibility: { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace, showSubagent },
     hasArtifactContent
   });
   const isAnyPaneExpanded = effectiveExpandedPane !== null;
@@ -912,6 +914,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     showDiff,
     showBrowser,
     showTrace,
+    showSubagent,
     renderLeftSidebarInline,
     leftSidebarVisibleAnywhere,
     leftSidebarOpen,
@@ -1688,6 +1691,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               {showDiff && <DiffReviewerPane />}
               {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
               {showTrace && <TraceInspectorPane />}
+              {showSubagent && <SubagentInspectorPane />}
             </div>
 
             {showTerminal && (

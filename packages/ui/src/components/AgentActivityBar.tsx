@@ -228,7 +228,11 @@ function extractToolTargetFields(tc: UiToolCallRecord) {
       ? "代码探索"
       : subagentType === "plan"
         ? "方案规划"
-        : description || "";
+        : subagentType === "code-reviewer"
+          ? "代码审查"
+          : subagentType === "general-purpose"
+            ? "通用子代理"
+            : description || "";
   return {
     rawFilePath,
     fileTarget,

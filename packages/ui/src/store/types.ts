@@ -156,6 +156,57 @@ export interface UiToolCallRecord {
   parentToolCallId?: string;
 }
 
+export type UiSubagentStatus = "running" | "completed" | "error" | "aborted";
+
+export type UiSubagentTimelineEntry =
+  | {
+      id: string;
+      kind: "reasoning";
+      text: string;
+      stepKey?: string;
+      timestamp: string;
+    }
+  | {
+      id: string;
+      kind: "text";
+      text: string;
+      stepKey?: string;
+      timestamp: string;
+    }
+  | {
+      id: string;
+      kind: "tool";
+      toolCall: UiToolCallRecord;
+      startedAt: string;
+      completedAt?: string;
+    };
+
+export interface UiSubagentRun {
+  /** 对应主代理发起的 `task` 工具调用 ID */
+  toolCallId: string;
+  /** 所属主助手消息 ID */
+  messageId?: string;
+  /** 所属执行轮次 ID（可跳转执行分析） */
+  runId?: string;
+  /** 子代理类型标识（如 explore / plan / code-reviewer / general-purpose） */
+  subagentType: string;
+  /** 简洁任务标题 */
+  title: string;
+  /** 委托给子代理的完整任务指令 */
+  prompt: string;
+  /** 原始 task 工具参数 */
+  args: Record<string, unknown>;
+  status: UiSubagentStatus;
+  startedAt: string;
+  completedAt?: string;
+  durationMs?: number;
+  /** 子代理内部按时间顺序交错的思考、中间文本与工具调用 */
+  entries: UiSubagentTimelineEntry[];
+  /** 子代理返回给主代理的最终结果 */
+  result?: string;
+  isError?: boolean;
+}
+
 export type UiTimelineSegment =
   | {
       id: string;
@@ -281,7 +332,7 @@ export interface SideChatMessage {
   text: string;
 }
 
-export type AuxPanelKind = "terminal" | "diff" | "browser" | "files" | "trace";
+export type AuxPanelKind = "terminal" | "diff" | "browser" | "files" | "trace" | "subagent";
 
 /**
  * 工作台右侧与资料库查看面统一展开目标枚举。
@@ -291,6 +342,7 @@ export type ExpandedWorkbenchPane =
   | "browser"
   | "file"
   | "trace"
+  | "subagent"
   | "diff"
   | "terminal"
   | "artifact"
@@ -303,6 +355,7 @@ export interface RightPaneVisibility {
   showDiff: boolean;
   showBrowser: boolean;
   showTrace: boolean;
+  showSubagent: boolean;
 }
 
 export type ForwardArtifactSource =
@@ -514,6 +567,7 @@ export interface HarnessUiState {
   activeArtifactId: string | null;
   activeArtifactFile: FilePreviewTarget | null;
   activeDiffId: string | null;
+  activeSubagentId: string | null;
   browserPaneMode: "preview" | "desktop";
   takeoverSurface: "browser" | "desktop";
   browserAutoOpenedForTakeover: boolean;
@@ -580,6 +634,7 @@ export interface HarnessUiState {
   pendingSessionIsEphemeral: boolean;
   recentWorkspaceRoots: string[];
   messages: UiChatMessage[];
+  subagentRuns: UiSubagentRun[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
   toastMessage: { id: number; text: string } | null;
@@ -755,6 +810,8 @@ export interface HarnessUiState {
   openArtifact: (artifactId: string | null) => void;
   openArtifactFile: (target: FilePreviewTarget | null) => void;
   openDiff: (diffId: string | null) => void;
+  openSubagentPanel: (toolCallId: string) => void;
+  closeSubagentPanel: () => void;
   openTracePanel: (runId?: string) => Promise<void>;
   loadTraceRuns: (sessionId?: string) => Promise<void>;
   selectTraceRun: (runId: string) => Promise<void>;

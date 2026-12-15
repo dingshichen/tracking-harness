@@ -292,6 +292,49 @@ export function formatTraceActorLabel(actor: string): string {
   }
 }
 
+/**
+ * 将子代理类型标识映射为面向用户的简体中文角色名，避免裸露内部英文枚举。
+ * @author ding.shichen
+ */
+export function formatSubagentTypeLabel(type: string | undefined | null): string {
+  const normalized = (type ?? "").trim().toLowerCase();
+  switch (normalized) {
+    case "explore":
+      return "代码探索";
+    case "plan":
+      return "方案规划";
+    case "code-reviewer":
+      return "代码审查";
+    case "general-purpose":
+      return "通用子代理";
+    case "":
+      return "子代理";
+    default:
+      return (type ?? "").trim() || "子代理";
+  }
+}
+
+/**
+ * 将子代理运行状态映射为简体中文展示标签。
+ * @author ding.shichen
+ */
+export function formatSubagentStatusLabel(status: string): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "awaiting":
+      return "等待确认";
+    case "completed":
+      return "已完成";
+    case "error":
+      return "失败";
+    case "aborted":
+      return "已中止";
+    default:
+      return status;
+  }
+}
+
 export function formatDurationCompact(ms?: number | null): string {
   if (ms === undefined || ms === null || !Number.isFinite(ms)) return "0ms";
   const rounded = Math.max(0, Math.round(ms));

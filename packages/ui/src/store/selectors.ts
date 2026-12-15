@@ -53,7 +53,12 @@ export function resolveMessageTimelineSegments(msg: UiChatMessage): UiTimelineSe
   return derived;
 }
 
-export const RIGHT_SPLIT_PANELS: ReadonlySet<AuxPanelKind> = new Set(["diff", "browser", "trace"]);
+export const RIGHT_SPLIT_PANELS: ReadonlySet<AuxPanelKind> = new Set([
+  "diff",
+  "browser",
+  "trace",
+  "subagent"
+]);
 
 /**
  * 移除与 Artifacts 共用右侧主分屏槽位的互斥面板（diff / browser / trace），
@@ -121,7 +126,8 @@ export function resolveRightPaneVisibility(
       showArtifact: false,
       showDiff: false,
       showBrowser: false,
-      showTrace: false
+      showTrace: false,
+      showSubagent: false
     };
   }
   return {
@@ -130,7 +136,8 @@ export function resolveRightPaneVisibility(
     showArtifact,
     showDiff: !showArtifact && openPanels.includes("diff"),
     showBrowser: !showArtifact && openPanels.includes("browser"),
-    showTrace: !showArtifact && openPanels.includes("trace")
+    showTrace: !showArtifact && openPanels.includes("trace"),
+    showSubagent: !showArtifact && openPanels.includes("subagent")
   };
 }
 
@@ -179,6 +186,8 @@ export function resolveActiveExpandedPane(input: {
       return input.visibility.showBrowser ? "browser" : null;
     case "trace":
       return input.visibility.showTrace ? "trace" : null;
+    case "subagent":
+      return input.visibility.showSubagent ? "subagent" : null;
     case "terminal":
       return input.visibility.showTerminal ? "terminal" : null;
     default:

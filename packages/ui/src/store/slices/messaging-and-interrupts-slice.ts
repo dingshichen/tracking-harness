@@ -46,6 +46,7 @@ type MessagingAndInterruptsSliceKeys =
   | "sideChatLoading"
   | "sideChatModelWarning"
   | "messages"
+  | "subagentRuns"
   | "pendingAttachments"
   | "pendingComposerInsertion"
   | "compactions"
@@ -88,6 +89,8 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
   sideChatModelWarning: false,
 
   messages: [],
+
+  subagentRuns: [],
 
   pendingAttachments: [],
 
@@ -598,6 +601,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             res.detail.todos,
             res.detail.session.updatedAt
           ),
+          subagentRuns: built.subagentRuns,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -617,7 +621,17 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
               ? s.activeDiffId
-              : null
+              : null,
+          activeSubagentId:
+            s.activeSubagentId &&
+            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+              ? s.activeSubagentId
+              : null,
+          openPanels:
+            s.activeSubagentId &&
+            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+              ? s.openPanels
+              : s.openPanels.filter((p) => p !== "subagent")
         }));
       }
 
@@ -679,6 +693,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             res.detail.todos,
             res.detail.session.updatedAt
           ),
+          subagentRuns: built.subagentRuns,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -698,7 +713,17 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
               ? s.activeDiffId
-              : null
+              : null,
+          activeSubagentId:
+            s.activeSubagentId &&
+            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+              ? s.activeSubagentId
+              : null,
+          openPanels:
+            s.activeSubagentId &&
+            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+              ? s.openPanels
+              : s.openPanels.filter((p) => p !== "subagent")
         }));
       }
 
@@ -784,6 +809,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             res.detail.todos,
             res.detail.session.updatedAt
           ),
+          subagentRuns: built.subagentRuns,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -802,7 +828,17 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           activeDiffId:
             s.activeDiffId && res.detail.diffs.some((d) => d.diffId === s.activeDiffId)
               ? s.activeDiffId
-              : null
+              : null,
+          activeSubagentId:
+            s.activeSubagentId &&
+            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+              ? s.activeSubagentId
+              : null,
+          openPanels:
+            s.activeSubagentId &&
+            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
+              ? s.openPanels
+              : s.openPanels.filter((p) => p !== "subagent")
         }));
       }
 
