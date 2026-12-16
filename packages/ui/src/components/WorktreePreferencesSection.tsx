@@ -6,6 +6,7 @@ import {
   validateWorktreeBranchPrefix
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { Badge, Button, Card, Input, Switch } from "../primitives/index.js";
 
 /**
@@ -19,7 +20,8 @@ export const WorktreePreferencesSection: React.FC<{
   embedded?: boolean;
   highlightedAnchor?: string | null;
 }> = ({ sectionRef, prefixInputRef, embedded = false, highlightedAnchor = null }) => {
-  const { settings, settingsModalOpen, updateSettings } = useHarnessStore();
+  const { settingsModalOpen, updateSettings } = useHarnessStore();
+  const { localSettings: settings } = useScopedConfigData();
   const savedPrefix =
     settings?.worktreePreferences?.worktreeBranchPrefix ?? DEFAULT_WORKTREE_BRANCH_PREFIX;
   const savedDefaultUse = Boolean(settings?.worktreePreferences?.defaultUseWorktree);

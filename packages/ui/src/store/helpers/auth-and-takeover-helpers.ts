@@ -534,6 +534,32 @@ export async function hydrateControlCenterSession(
     }
   }
 
+  // 桌面端支持云端会话时，启动后并行拉取本机守护进程与云端中控两套数据并统一合并展示
+  if (canSwitchCloudExecutionMode(platformBridge)) {
+    set({
+      authStatus: "authenticated",
+      authError: null,
+      ssoFlowState: "idle",
+      ssoAuthorizeUrl: null,
+      configTargetMode: "local-daemon"
+    });
+    await get().bootstrapUnifiedDesktop(
+      resolvedDeepLinkSessionId
+        ? { preferredCloudSessionId: resolvedDeepLinkSessionId, isDeepLink: true }
+        : undefined
+    );
+    if (seq !== storeRuntime.bootstrapSeq) return;
+    if (shareId) {
+      void get().openSharedPreview(shareId);
+    }
+    if (mcpCode && mcpState) {
+      void get()
+        .completeMcpOAuthCallback({ code: mcpCode, state: mcpState })
+        .catch(() => {});
+    }
+    return;
+  }
+
   const targetUrl =
     effectiveExecutionMode === "local-daemon"
       ? (platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl || "http://127.0.0.1:14310")

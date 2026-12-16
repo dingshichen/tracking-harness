@@ -383,16 +383,36 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     });
   });
 
-  it("Desktop 支持从 LeftSidebar 发现运行中云端会话并一键切回 Local Daemon", () => {
+  it("Desktop 合并视图中运行中云端会话直接展示在时间线且移除旧运行中区块与切回本机按钮", () => {
     const now = "2026-11-29T00:00:00.000Z";
-    const switchExecutionMode = vi.fn(async () => {});
-    const switchToLocalDaemon = vi.fn(async () => {});
+    const selectSession = vi.fn(async () => {});
+    const cloudRunningSession: SessionSummary = {
+      id: "sess-cloud-run-1",
+      title: "云端后台分析任务",
+      status: "running",
+      permissionMode: "auto",
+      modelId: "m-mock",
+      workspaceRoot: "/workspace",
+      lastSeq: 5,
+      createdAt: now,
+      updatedAt: now,
+      control: {
+        controllerClientId: "web-tab-1",
+        controllerDeviceLabel: "Web 浏览器",
+        controlledAt: now,
+        controlEpoch: 1,
+        allowRemoteControl: true
+      }
+    };
 
     useHarnessStore.setState({
       leftSidebarOpen: true,
+      authStatus: "authenticated",
+      clientId: "desktop-client-1",
       platformBridge: createBrowserPlatformBridge({
         isDesktop: true,
         runtimeMode: "local-daemon",
+        supportsCloudSessions: true,
         defaultControlCenterUrl: "http://127.0.0.1:17721",
         localDaemonUrl: "http://127.0.0.1:14310",
         requireControlCenterAuth: true
@@ -424,34 +444,13 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
         updatedAt: now
       },
       workspaces: [],
-      activeCloudSessions: [
-        {
-          workspaceId: "",
-          workspaceName: "",
-          session: {
-            id: "sess-cloud-run-1",
-            title: "云端后台分析任务",
-            status: "running",
-            permissionMode: "auto",
-            modelId: "m-mock",
-            workspaceRoot: "/workspace",
-            lastSeq: 5,
-            createdAt: now,
-            updatedAt: now,
-            control: {
-              controllerClientId: "web-tab-1",
-              controllerDeviceLabel: "Web 浏览器",
-              controlledAt: now,
-              controlEpoch: 1,
-              allowRemoteControl: true
-            }
-          }
-        }
-      ],
-      sessions: [],
+      activeCloudSessions: [],
+      sessions: [cloudRunningSession],
+      localSessions: [],
+      cloudSessions: [cloudRunningSession],
+      sessionOriginById: { [cloudRunningSession.id]: "cloud" },
       sessionGroups: [],
-      switchExecutionMode,
-      switchToLocalDaemon
+      selectSession
     });
 
     render(
@@ -460,26 +459,17 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
       </ContextMenuProvider>
     );
 
-    const cloudRunningItem = screen.getByTestId("sidebar-running-cloud-sess-cloud-run-1");
-    expect(cloudRunningItem.textContent).toContain("云端");
-    fireEvent.click(cloudRunningItem);
-    expect(switchExecutionMode).toHaveBeenCalledWith("cloud", { sessionId: "sess-cloud-run-1" });
+    expect(screen.queryByTestId("sidebar-running-sessions")).toBeNull();
+    expect(screen.queryByTestId("desktop-session-source-switch")).toBeNull();
+    expect(screen.getByTestId("session-cloud-icon-sess-cloud-run-1")).toBeTruthy();
+    expect(screen.getByTestId("session-status-badge-sess-cloud-run-1").textContent).toContain("可接管");
+    fireEvent.click(screen.getByText("云端后台分析任务"));
+    expect(selectSession).toHaveBeenCalledWith("sess-cloud-run-1", true);
 
-    // 账户菜单不包含云端工作区列表
+    // 账户菜单不包含云端工作区列表和旧「切回本地守护进程」按钮
     fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
     expect(screen.queryByTestId("sidebar-desktop-cloud-workspaces")).toBeNull();
-
-    // 切换进入云端模式后展示「切回本地守护进程」按钮
-    cleanup();
-    useHarnessStore.setState({ executionMode: "cloud" });
-    render(
-      <ContextMenuProvider>
-        <LeftSidebar />
-      </ContextMenuProvider>
-    );
-    fireEvent.click(screen.getByTestId("sidebar-account-trigger"));
-    fireEvent.click(screen.getByTestId("sidebar-switch-local-daemon-btn"));
-    expect(switchToLocalDaemon).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("sidebar-switch-local-daemon-btn")).toBeNull();
   });
 
   it("会话 allowRemoteControl 为 false 时展示未开放接管态，隐藏接管按钮并拒绝接管与纠偏/中止 (#210)", async () => {

@@ -41,6 +41,7 @@ import {
 } from "@tracking-harness/protocol";
 import { Button, Input, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { McpCapabilitiesPanel } from "./McpCapabilitiesPanel.js";
 
 type McpTransport = McpServerConfig["transport"];
@@ -505,10 +506,8 @@ export const SettingsMcpSection: React.FC<{
     authStatus,
     controlCenterUrl,
     platformBridge,
-    settings,
     settingsFocusSection,
     clearSettingsFocusSection,
-    executionMode,
     effectiveCatalog,
     mcpOAuthConnections,
     mcpCapabilitiesByServer,
@@ -529,6 +528,7 @@ export const SettingsMcpSection: React.FC<{
     testMcpServer,
     showToast
   } = useHarnessStore();
+  const { settings, effectiveMode: executionMode } = useScopedConfigData();
 
   const [mcpFormOpen, setMcpFormOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -2494,15 +2494,13 @@ export const SettingsPluginsSection: React.FC<{
   highlightedAnchor?: string | null;
 }> = ({ modalOpen, embedded = false, highlightedAnchor = null }) => {
   const {
-    settings,
-    skills,
-    executionMode,
     settingsFocusSection,
     clearSettingsFocusSection,
     togglePlugin,
     upsertPlugin,
     deletePlugin
   } = useHarnessStore();
+  const { settings, skills, effectiveMode: executionMode } = useScopedConfigData();
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingPluginId, setEditingPluginId] = useState<string | null>(null);

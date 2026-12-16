@@ -11,7 +11,7 @@ import {
   X
 } from "lucide-react";
 import type { BotAvatar, MyQuotaStatusItem } from "@tracking-harness/protocol";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { isUnifiedDesktopMode, useHarnessStore } from "../store/useHarnessStore.js";
 import { Badge, Button, Card, Input, Select } from "../primitives/index.js";
 import { BotAvatarPicker, ParticipantAvatarView, toBotAvatarInput } from "./BotAvatar.js";
 import { UsageHeatmapSection } from "./UsageHeatmapSection.js";
@@ -71,6 +71,8 @@ export const AccountUsageSection: React.FC<{
     organizations,
     currentSessionId,
     executionMode,
+    platformBridge,
+    authStatus,
     myUsageRange,
     myUsageDashboard,
     myUsageLogs,
@@ -649,7 +651,8 @@ export const AccountUsageSection: React.FC<{
           </div>
 
           {/* 桌面端本机模型明细（无费用列） */}
-          {executionMode === "local-daemon" && (
+          {(executionMode === "local-daemon" ||
+            isUnifiedDesktopMode({ platformBridge, currentUser, authStatus })) && (
             <div
               data-testid="local-direct-usage-card"
               className="space-y-2 border-t border-subtle pt-4"

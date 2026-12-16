@@ -19,11 +19,22 @@ import {
 import {
   refreshBaselineContext
 } from "../helpers/auth-and-takeover-helpers.js";
+import {
+  buildGroupPoolUpdatePatch,
+  buildSessionPoolUpdatePatch,
+  isUnifiedDesktopMode,
+  resolveClientForOrigin,
+  resolveGroupOrigin,
+  resolveSessionOrigin
+} from "../helpers/unified-desktop.js";
 
 type SessionGroupsAndComposerSliceKeys =
   | "navHistory"
   | "navCursor"
   | "sessionGroups"
+  | "localSessionGroups"
+  | "cloudSessionGroups"
+  | "sessionGroupOriginById"
   | "composerText"
   | "composerReplyTarget"
   | "composerDraftSessionId"
@@ -48,6 +59,12 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
 
   sessionGroups: [],
 
+  localSessionGroups: [],
+
+  cloudSessionGroups: [],
+
+  sessionGroupOriginById: {},
+
   composerText: "",
 
   composerReplyTarget: null,
@@ -63,8 +80,17 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
       typeof nameOrInput === "string" ? { name: nameOrInput } : nameOrInput;
     const trimmed = payload.name.trim();
     if (!trimmed) return null;
-    const { client, showToast } = get();
-    const created = await client.call("sessionGroup.create", {
+    const state = get();
+    const targetOrigin = isUnifiedDesktopMode(state)
+      ? assignSessionId
+        ? resolveSessionOrigin(state, assignSessionId)
+        : "local"
+      : state.executionMode === "cloud"
+        ? "cloud"
+        : "local";
+    const targetClient = resolveClientForOrigin(state, targetOrigin);
+    const { showToast } = state;
+    const created = await targetClient.call("sessionGroup.create", {
       name: trimmed,
       ...(payload.description?.trim() ? { description: payload.description.trim() } : {}),
       ...(payload.systemInstructions?.trim()
@@ -74,7 +100,7 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
         ? { references: payload.references }
         : {})
     });
-    set((s) => ({ sessionGroups: [...s.sessionGroups, created] }));
+    set((s) => buildGroupPoolUpdatePatch(s, targetOrigin, (list) => [...list, created]));
     syncCurrentBucketMetaToCache(get());
     const assignTarget = assignSessionId
       ? get().sessions.find((s) => s.id === assignSessionId)
@@ -90,17 +116,25 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
   renameSessionGroup: async (groupId: string, name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
-    const { client, showToast } = get();
-    const updated = await client.call("sessionGroup.rename", { groupId, name: trimmed });
-    set((s) => ({
-      sessionGroups: s.sessionGroups.map((g) => (g.id === groupId ? updated : g))
-    }));
+    const state = get();
+    const targetOrigin = resolveGroupOrigin(state, groupId);
+    const targetClient = resolveClientForOrigin(state, targetOrigin);
+    const { showToast } = state;
+    const updated = await targetClient.call("sessionGroup.rename", { groupId, name: trimmed });
+    set((s) =>
+      buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
+        list.map((g) => (g.id === groupId ? updated : g))
+      )
+    );
     syncCurrentBucketMetaToCache(get());
     showToast("已重命名分组");
   },
 
   updateSessionGroup: async (input) => {
-    const { client, activeSessionId, sessions, pendingSessionGroupId, showToast } = get();
+    const state = get();
+    const targetOrigin = resolveGroupOrigin(state, input.groupId);
+    const targetClient = resolveClientForOrigin(state, targetOrigin);
+    const { activeSessionId, sessions, pendingSessionGroupId, showToast } = state;
     const payload: {
       groupId: string;
       name?: string;
@@ -119,10 +153,12 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
     }
     if (input.references !== undefined) payload.references = input.references;
 
-    const updated = await client.call("sessionGroup.update", payload);
-    set((s) => ({
-      sessionGroups: s.sessionGroups.map((g) => (g.id === input.groupId ? updated : g))
-    }));
+    const updated = await targetClient.call("sessionGroup.update", payload);
+    set((s) =>
+      buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
+        list.map((g) => (g.id === input.groupId ? updated : g))
+      )
+    );
     syncCurrentBucketMetaToCache(get());
     const activeSession = activeSessionId
       ? sessions.find((item) => item.id === activeSessionId)
@@ -138,17 +174,22 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
   },
 
   deleteSessionGroup: async (groupId: string) => {
-    const { client, activeSessionId, sessions, pendingSessionGroupId, showToast } = get();
+    const state = get();
+    const targetOrigin = resolveGroupOrigin(state, groupId);
+    const targetClient = resolveClientForOrigin(state, targetOrigin);
+    const { activeSessionId, sessions, pendingSessionGroupId, showToast } = state;
     const affectedActive =
       (activeSessionId &&
         sessions.find((item) => item.id === activeSessionId)?.groupId === groupId) ||
       (!activeSessionId && pendingSessionGroupId === groupId);
-    await client.call("sessionGroup.delete", { groupId });
+    await targetClient.call("sessionGroup.delete", { groupId });
     set((s) => ({
       pendingSessionGroupId: s.pendingSessionGroupId === groupId ? null : s.pendingSessionGroupId,
-      sessionGroups: s.sessionGroups.filter((g) => g.id !== groupId),
-      sessions: s.sessions.map((item) =>
-        item.groupId === groupId ? { ...item, groupId: undefined } : item
+      ...buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
+        list.filter((g) => g.id !== groupId)
+      ),
+      ...buildSessionPoolUpdatePatch(s, targetOrigin, (list) =>
+        list.map((item) => (item.groupId === groupId ? { ...item, groupId: undefined } : item))
       )
     }));
     syncCurrentBucketMetaToCache(get());

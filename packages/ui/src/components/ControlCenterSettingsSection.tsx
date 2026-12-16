@@ -1,8 +1,9 @@
 import React from "react";
 import { ChevronRight, Globe, Shield } from "lucide-react";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { isUnifiedDesktopMode, useHarnessStore } from "../store/useHarnessStore.js";
 import { ModelCapabilityBadges } from "./ModelMetadataPanel.js";
 import { LocalProvidersManager } from "./LocalProvidersManager.js";
+import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { formatReasoningEffortLabel } from "../utils/labels.js";
 
 /**
@@ -16,13 +17,18 @@ export const ControlCenterProvidersSection: React.FC<{
 }> = ({ highlightedAnchor = null }) => {
   const {
     executionMode,
-    settings,
+    platformBridge,
+    currentUser,
+    authStatus,
     effectiveCatalog,
     myUsageDashboard,
     openSettings
   } = useHarnessStore();
+  const { localSettings: settings } = useScopedConfigData();
 
-  const isLocalDaemon = executionMode === "local-daemon";
+  const isLocalDaemon =
+    executionMode === "local-daemon" ||
+    isUnifiedDesktopMode({ platformBridge, currentUser, authStatus });
 
   const orgModels = (effectiveCatalog?.models ?? []).filter((m) => m.scope === "org");
 

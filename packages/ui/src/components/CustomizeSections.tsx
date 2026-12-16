@@ -8,7 +8,8 @@ import {
   type SkillImportFileEntry,
   type SkillSummary
 } from "@tracking-harness/protocol";
-import { useHarnessStore } from "../store/useHarnessStore.js";
+import { isUnifiedDesktopMode, useHarnessStore } from "../store/useHarnessStore.js";
+import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { Badge, Switch } from "../primitives/index.js";
 import {
   BotAvatarPicker,
@@ -122,7 +123,8 @@ export const CustomizeSkillsSection: React.FC<{
   modalOpen: boolean;
   highlightedAnchor?: string | null;
 }> = ({ modalOpen, highlightedAnchor = null }) => {
-  const { skills, toggleSkill, readSkillContent, writeSkill, importSkill } = useHarnessStore();
+  const { toggleSkill, readSkillContent, writeSkill, importSkill } = useHarnessStore();
+  const { skills } = useScopedConfigData();
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
   const [previewCache, setPreviewCache] = useState<
@@ -964,7 +966,8 @@ export const CustomizeMemorySection: React.FC<{
   modalOpen: boolean;
   highlightedAnchor?: string | null;
 }> = ({ modalOpen, highlightedAnchor = null }) => {
-  const { memories, toggleMemoryFile, readMemoryFile, writeMemoryFile } = useHarnessStore();
+  const { toggleMemoryFile, readMemoryFile, writeMemoryFile } = useHarnessStore();
+  const { memories } = useScopedConfigData();
   const [busyPaths, setBusyPaths] = useState<Record<string, boolean>>({});
   const [activePath, setActivePath] = useState<string | null>(null);
   const [editorMode, setEditorMode] = useState<"view" | "edit">("view");
@@ -1300,6 +1303,9 @@ export const CustomizeMemorySection: React.FC<{
 export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOpen }) => {
   const {
     executionMode,
+    platformBridge,
+    currentUser,
+    authStatus,
     bots,
     sessions,
     activeSessionId,
@@ -1313,6 +1319,8 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     getCloudBotBrowserProfile,
     clearCloudBotBrowserProfile
   } = useHarnessStore();
+  const canManageCloudBots =
+    executionMode === "cloud" || isUnifiedDesktopMode({ platformBridge, currentUser, authStatus });
 
   const [expanded, setExpanded] = useState(false);
   const [selectedBotId, setSelectedBotId] = useState<string>("");
@@ -1345,7 +1353,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   const lastTargetBotIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!modalOpen || executionMode !== "cloud") {
+    if (!modalOpen || !canManageCloudBots) {
       wasModalOpenRef.current = false;
       lastTargetBotIdRef.current = null;
       setAvatarPickerOpen(false);
@@ -1381,7 +1389,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
     }
   }, [
     modalOpen,
-    executionMode,
+    canManageCloudBots,
     customizeTargetBotId,
     refreshCloudBotsAndMembers
   ]);
@@ -1395,7 +1403,7 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
       : firstBotId;
 
   useEffect(() => {
-    if (!modalOpen || !expanded || executionMode !== "cloud") return;
+    if (!modalOpen || !expanded || !canManageCloudBots) return;
     if (!effectiveBotId) return;
     if (effectiveBotId !== selectedBotId) {
       setSelectedBotId(effectiveBotId);
@@ -1436,14 +1444,14 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
   }, [
     modalOpen,
     expanded,
-    executionMode,
+    canManageCloudBots,
     effectiveBotId,
     selectedBotId,
     getCloudBotDetail,
     getCloudBotBrowserProfile
   ]);
 
-  if (executionMode !== "cloud") return null;
+  if (!canManageCloudBots) return null;
 
   const selectedBot = ownedBots.find((b) => b.id === selectedBotId);
 

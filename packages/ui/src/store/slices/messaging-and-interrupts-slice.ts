@@ -39,6 +39,10 @@ import {
   needsLocalDaemonRuntimeContextRefresh,
   submitInterruptAction
 } from "../helpers/auth-and-takeover-helpers.js";
+import {
+  buildSessionPoolUpdatePatch,
+  resolveSessionOrigin
+} from "../helpers/unified-desktop.js";
 
 type MessagingAndInterruptsSliceKeys =
   | "sideChatOpen"
@@ -468,18 +472,25 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         }
       } else {
         if (!isImConversation && sendEpoch === storeRuntime.serverEpoch) {
-          set((s) => ({
-            sessions: s.sessions.map((item) =>
-              item.id === activeSessionId && item.status === "idle"
-                ? { ...item, status: "running" as const }
-                : item
+          set((s) =>
+            buildSessionPoolUpdatePatch(s, resolveSessionOrigin(s, activeSessionId), (list) =>
+              list.map((item) =>
+                item.id === activeSessionId && item.status === "idle"
+                  ? { ...item, status: "running" as const }
+                  : item
+              )
             )
-          }));
+          );
         }
         try {
           const updatedList = await client.call("session.list");
           if (sendEpoch === storeRuntime.serverEpoch && Array.isArray(updatedList)) {
-            set({ sessions: updatedList.filter((item) => !item.isEphemeral) });
+            const origin = resolveSessionOrigin(get(), activeSessionId);
+            set((s) =>
+              buildSessionPoolUpdatePatch(s, origin, () =>
+                updatedList.filter((item) => !item.isEphemeral)
+              )
+            );
           }
         } catch {
           // 列表刷新失败不回滚已成功发送的消息
@@ -640,7 +651,12 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
       }
       try {
         const updatedList = await get().client.call("session.list");
-        set({ sessions: updatedList });
+        const origin = resolveSessionOrigin(get(), targetSessionId);
+        set((s) =>
+          buildSessionPoolUpdatePatch(s, origin, () =>
+            updatedList.filter((item) => !item.isEphemeral)
+          )
+        );
       } catch {
         // 忽略列表刷新异常
       }
@@ -732,7 +748,12 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
       }
       try {
         const updatedList = await get().client.call("session.list");
-        set({ sessions: updatedList });
+        const origin = resolveSessionOrigin(get(), targetSessionId);
+        set((s) =>
+          buildSessionPoolUpdatePatch(s, origin, () =>
+            updatedList.filter((item) => !item.isEphemeral)
+          )
+        );
       } catch {
         // 忽略列表刷新异常
       }
@@ -762,10 +783,14 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         ...(checkpointId ? { checkpointId } : {}),
         ...(title ? { title } : {})
       });
-      set((s) => ({
-        sessions: [res.session, ...s.sessions.filter((item) => item.id !== res.session.id)]
-      }));
-      await get().selectSession(res.session.id, true);
+      const origin = resolveSessionOrigin(get(), targetSessionId);
+      set((s) =>
+        buildSessionPoolUpdatePatch(s, origin, (list) => [
+          res.session,
+          ...list.filter((item) => item.id !== res.session.id)
+        ])
+      );
+      await get().selectSession(res.session.id, true, undefined, { origin });
       get().showToast(`已分叉到新会话「${res.session.title}」`);
       return res.session;
     } catch (err) {
@@ -842,9 +867,12 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         }));
       }
 
-      set((s) => ({
-        sessions: s.sessions.map((item) => (item.id === targetSessionId ? res.detail.session : item))
-      }));
+      const origin = resolveSessionOrigin(get(), targetSessionId);
+      set((s) =>
+        buildSessionPoolUpdatePatch(s, origin, (list) =>
+          list.map((item) => (item.id === targetSessionId ? res.detail.session : item))
+        )
+      );
 
       if (res.restoredFiles.length > 0) {
         void get().refreshWorkspaceTree();
@@ -1011,8 +1039,10 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
       if (decision !== "reject" && options?.switchPermissionMode) {
         const nextMode = options.switchPermissionMode;
         set((s) => ({
-          sessions: s.sessions.map((item) =>
-            item.id === sessionId ? { ...item, permissionMode: nextMode } : item
+          ...buildSessionPoolUpdatePatch(s, resolveSessionOrigin(s, sessionId), (list) =>
+            list.map((item) =>
+              item.id === sessionId ? { ...item, permissionMode: nextMode } : item
+            )
           ),
           activeCloudSessions: s.activeCloudSessions.map((entry) =>
             entry.session.id === sessionId

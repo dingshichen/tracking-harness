@@ -20,6 +20,7 @@ import {
   isAwaitingInterruptStatus,
   isBotOrGroupSession,
   isEnvironmentGitRepo,
+  isUnifiedDesktopMode,
   resolveActiveSession,
   resolveRightPaneVisibility,
   resolveSessionControlRole,
@@ -106,6 +107,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     removePendingAttachment,
     workspaceTree,
     mountFolder,
+    switchDraftExecutionMode,
     listGitBranches,
     checkoutGitBranch,
     toggleMcpServer,
@@ -180,6 +182,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       removePendingAttachment: s.removePendingAttachment,
       workspaceTree: s.workspaceTree,
       mountFolder: s.mountFolder,
+      switchDraftExecutionMode: s.switchDraftExecutionMode,
       listGitBranches: s.listGitBranches,
       checkoutGitBranch: s.checkoutGitBranch,
       toggleMcpServer: s.toggleMcpServer,
@@ -586,9 +589,24 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     setTakeoverConfirmOpen(false);
   }, [activeSessionId, controlRole]);
 
+  const isUnifiedDesktop = isUnifiedDesktopMode({
+    platformBridge,
+    currentUser,
+    authStatus
+  });
+  const canCrossSwitch = isUnifiedDesktop && activeSessionId === null;
+
+  const handleMountFolderFromPopover = async (dir: string) => {
+    if (isCloudMode && canCrossSwitch) {
+      await switchDraftExecutionMode("local-daemon", { folderPath: dir });
+      return;
+    }
+    await mountFolder(dir);
+  };
+
   const handlePickFolder = async () => {
     closePlusMenu();
-    if (isCloudMode) {
+    if (isCloudMode && !canCrossSwitch) {
       return;
     }
     if (isRunning) {
@@ -599,7 +617,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       try {
         const dir = await platformBridge.pickFolder();
         if (dir) {
-          await mountFolder(dir);
+          await handleMountFolderFromPopover(dir);
           showToast(`已挂载文件夹：${dir}`);
         }
       } catch (err) {
@@ -645,7 +663,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     setMountingFolder(true);
     setFolderError(null);
     try {
-      await mountFolder(trimmed);
+      await handleMountFolderFromPopover(trimmed);
       setFolderPromptOpen(false);
       setFolderInput("");
       setFolderError(null);
@@ -1162,12 +1180,15 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       <ComposerStatusBar
         isCloudImSession={isCloudImSession}
         isCloudMode={isCloudMode}
+        canSwitchCloud={isUnifiedDesktop}
+        canCrossSwitch={canCrossSwitch}
+        onSelectCloud={() => switchDraftExecutionMode("cloud")}
         environment={environment}
         activeSession={activeSession}
         sessions={sessions}
         recentWorkspaceRoots={recentWorkspaceRoots}
         isRunning={isRunning}
-        mountFolder={mountFolder}
+        mountFolder={handleMountFolderFromPopover}
         handlePickFolder={handlePickFolder}
         listGitBranches={listGitBranches}
         checkoutGitBranch={checkoutGitBranch}

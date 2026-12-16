@@ -30,6 +30,10 @@ import {
   storeRuntime
 } from "../runtime-context.js";
 import {
+  buildSessionPoolUpdatePatch,
+  resolveSessionOrigin
+} from "./unified-desktop.js";
+import {
   shouldApplyIncomingTicketCard,
   mergeTicketCardInList,
   reduceSuperagentEvent,
@@ -840,18 +844,25 @@ export function reduceLiveMessageAndStatusEvent(
         ev.type === "control.transferred" ||
         nextPreviewUpdate !== undefined
           ? {
-              sessions: s.sessions.map((item) => {
-                if (item.id !== env.sessionId) return item;
-                return {
-                  ...item,
-                  ...(ev.type === "session.status" ? { status: nextStatus } : {}),
-                  ...(nextPermissionModeUpdate ? { permissionMode: nextPermissionModeUpdate } : {}),
-                  ...(nextSessionControl ? { control: nextSessionControl } : {}),
-                  ...(nextPreviewUpdate !== undefined
-                    ? { lastMessagePreview: nextPreviewUpdate, updatedAt: env.timestamp }
-                    : {})
-                };
-              }),
+              ...buildSessionPoolUpdatePatch(
+                s,
+                resolveSessionOrigin(s, env.sessionId),
+                (list) =>
+                  list.map((item) => {
+                    if (item.id !== env.sessionId) return item;
+                    return {
+                      ...item,
+                      ...(ev.type === "session.status" ? { status: nextStatus } : {}),
+                      ...(nextPermissionModeUpdate
+                        ? { permissionMode: nextPermissionModeUpdate }
+                        : {}),
+                      ...(nextSessionControl ? { control: nextSessionControl } : {}),
+                      ...(nextPreviewUpdate !== undefined
+                        ? { lastMessagePreview: nextPreviewUpdate, updatedAt: env.timestamp }
+                        : {})
+                    };
+                  })
+              ),
               activeCloudSessions:
                 ev.type === "session.status" && !isSessionActiveOrAwaiting(nextStatus)
                   ? s.activeCloudSessions.filter((entry) => entry.session.id !== env.sessionId)

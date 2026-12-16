@@ -4,6 +4,7 @@ import {
   Archive,
   Bot,
   Check,
+  Cloud,
   Copy,
   FileText,
   Loader2,
@@ -31,7 +32,14 @@ import {
   type SessionSearchScope,
   type SessionSearchSubHit
 } from "@tracking-harness/protocol";
-import { useHarnessStore, type SessionLocateTarget } from "../store/useHarnessStore.js";
+import {
+  isUnifiedDesktopMode,
+  resolveSessionOrigin,
+  useHarnessStore,
+  type SearchSourceFilter,
+  type SessionLocateTarget
+} from "../store/useHarnessStore.js";
+import { ConfigScopeSwitch, useScopedConfigData } from "./ConfigScopeSwitch.js";
 import {
   buildEditableContextMenuItems,
   isTextEditableElement,
@@ -450,11 +458,35 @@ function formatSearchTimestamp(iso: string): string {
   return d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
 }
 
+const SEARCH_SOURCE_OPTIONS: ReadonlyArray<{ id: SearchSourceFilter; label: string }> = [
+  { id: "all", label: "全部" },
+  { id: "local", label: "本机" },
+  { id: "cloud", label: "云端" }
+];
+
 export const SearchModal: React.FC = () => {
-  const { searchModalOpen, setModalOpen, sessions, selectSession, searchSessions } =
-    useHarnessStore();
+  const {
+    searchModalOpen,
+    setModalOpen,
+    sessions,
+    localSessions,
+    cloudSessions,
+    sessionOriginById,
+    platformBridge,
+    currentUser,
+    authStatus,
+    executionMode,
+    selectSession,
+    searchSessions
+  } = useHarnessStore();
+  const isUnifiedDesktop = isUnifiedDesktopMode({
+    platformBridge,
+    currentUser,
+    authStatus
+  });
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SessionSearchScope>("all");
+  const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>("all");
   const [includeArchived, setIncludeArchived] = useState(true);
   const [results, setResults] = useState<SessionSearchResultItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -472,11 +504,14 @@ export const SearchModal: React.FC = () => {
   const trimmedQuery = query.trim();
   const PAGE_SIZE = 20;
 
+  const effectiveSourceFilter: SearchSourceFilter = isUnifiedDesktop ? sourceFilter : "all";
+
   const executeSearch = React.useCallback(
     async (
       targetQuery: string,
       targetScope: SessionSearchScope,
       targetArchived: boolean,
+      targetSource: SearchSourceFilter,
       offset = 0,
       append = false
     ) => {
@@ -503,20 +538,23 @@ export const SearchModal: React.FC = () => {
       setError(null);
 
       try {
-        const res = await searchSessions({
-          query: clean,
-          scope: targetScope,
-          includeArchived: targetArchived,
-          limit: PAGE_SIZE,
-          offset
-        });
+        const res = await searchSessions(
+          {
+            query: clean,
+            scope: targetScope,
+            includeArchived: targetArchived,
+            limit: PAGE_SIZE,
+            offset
+          },
+          isUnifiedDesktop ? { sourceFilter: targetSource } : undefined
+        );
         if (reqSeq !== reqSeqRef.current) return;
         const nextItems = Array.isArray(res?.items) ? res.items : [];
         setResults((prev) => (append ? [...prev, ...nextItems] : nextItems));
         setTotal(typeof res?.total === "number" ? res.total : nextItems.length);
         setHasMore(Boolean(res?.hasMore));
         setSearchedQuery(clean);
-        lastSearchKeyRef.current = `${clean}\0${targetScope}\0${targetArchived}`;
+        lastSearchKeyRef.current = `${clean}\0${targetScope}\0${targetArchived}\0${targetSource}`;
         if (!append) {
           setActiveIndex(0);
         }
@@ -535,10 +573,10 @@ export const SearchModal: React.FC = () => {
         }
       }
     },
-    [searchSessions]
+    [isUnifiedDesktop, searchSessions]
   );
 
-  // 打开搜索框且已有关键词时执行检索：文本输入防抖 200ms，切换范围/归档过滤立即触发
+  // 打开搜索框且已有关键词时执行检索：文本输入防抖 200ms，切换范围/归档/来源过滤立即触发
   useEffect(() => {
     if (!searchModalOpen) {
       reqSeqRef.current += 1;
@@ -568,15 +606,39 @@ export const SearchModal: React.FC = () => {
     const delayMs = queryChanged ? 200 : 0;
 
     const timer = setTimeout(() => {
-      void executeSearch(trimmedQuery, scope, includeArchived, 0, false);
+      void executeSearch(trimmedQuery, scope, includeArchived, effectiveSourceFilter, 0, false);
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [searchModalOpen, trimmedQuery, scope, includeArchived, executeSearch]);
+  }, [searchModalOpen, trimmedQuery, scope, includeArchived, effectiveSourceFilter, executeSearch]);
 
   if (!searchModalOpen) return null;
 
+  const isCloudSessionId = (sessionId: string): boolean => {
+    if (!isUnifiedDesktop) return false;
+    return (
+      resolveSessionOrigin(
+        {
+          platformBridge,
+          currentUser,
+          authStatus,
+          executionMode,
+          sessionOriginById,
+          localSessions,
+          cloudSessions
+        },
+        sessionId
+      ) === "cloud"
+    );
+  };
+
   const recentSessions = sessions
-    .filter((s) => !s.isEphemeral && (includeArchived || !s.isArchived))
+    .filter((s) => {
+      if (s.isEphemeral) return false;
+      if (!includeArchived && s.isArchived) return false;
+      if (effectiveSourceFilter === "local") return !isCloudSessionId(s.id);
+      if (effectiveSourceFilter === "cloud") return isCloudSessionId(s.id);
+      return true;
+    })
     .slice(0, PAGE_SIZE);
 
   const navigateToResult = (sessionId: string, target?: SessionLocateTarget) => {
@@ -607,9 +669,9 @@ export const SearchModal: React.FC = () => {
         if (recent) navigateToResult(recent.id);
         return;
       }
-      const expectedKey = `${trimmedQuery}\0${scope}\0${includeArchived}`;
+      const expectedKey = `${trimmedQuery}\0${scope}\0${includeArchived}\0${effectiveSourceFilter}`;
       if (lastSearchKeyRef.current !== expectedKey || loading) {
-        void executeSearch(trimmedQuery, scope, includeArchived, 0, false);
+        void executeSearch(trimmedQuery, scope, includeArchived, effectiveSourceFilter, 0, false);
         return;
       }
       const picked = results[activeIndex] ?? results[0];
@@ -699,6 +761,31 @@ export const SearchModal: React.FC = () => {
         )}
       </div>
 
+      {isUnifiedDesktop && (
+        <div
+          role="group"
+          aria-label="来源筛选"
+          data-testid="search-source-filter"
+          className="mb-2 flex flex-wrap items-center gap-1"
+        >
+          {SEARCH_SOURCE_OPTIONS.map((opt) => {
+            const active = sourceFilter === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={active}
+                data-testid={`search-source-${opt.id}-btn`}
+                onClick={() => setSourceFilter(opt.id)}
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition border ${active ? "bg-accent-soft text-accent border-accent" : "bg-sidebar text-fg-secondary border-subtle hover:text-fg"}`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div role="group" aria-label="搜索范围" className="flex flex-wrap items-center gap-1">
           {SEARCH_SCOPE_OPTIONS.map((opt) => {
@@ -751,7 +838,9 @@ export const SearchModal: React.FC = () => {
           <span className="min-w-0 break-words">{error}</span>
           <button
             type="button"
-            onClick={() => void executeSearch(trimmedQuery, scope, includeArchived, 0, false)}
+            onClick={() =>
+              void executeSearch(trimmedQuery, scope, includeArchived, effectiveSourceFilter, 0, false)
+            }
             className="shrink-0 rounded-lg px-2 py-1 text-[11px] font-medium hover:opacity-85 bg-elevated text-fg"
           >
             重试
@@ -771,10 +860,17 @@ export const SearchModal: React.FC = () => {
                 className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left transition hover:bg-hover ${idx === activeIndex ? "bg-hover" : "bg-transparent"}`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <MessageSquare
-                    className="h-3.5 w-3.5 shrink-0 text-fg-muted"
-                    aria-hidden="true"
-                  />
+                  {isCloudSessionId(s.id) ? (
+                    <Cloud
+                      className="h-3.5 w-3.5 shrink-0 text-fg-muted"
+                      aria-label="云端会话"
+                    />
+                  ) : (
+                    <MessageSquare
+                      className="h-3.5 w-3.5 shrink-0 text-fg-muted"
+                      aria-hidden="true"
+                    />
+                  )}
                   <span className="truncate font-medium text-fg">
                     {s.title}
                   </span>
@@ -838,6 +934,13 @@ export const SearchModal: React.FC = () => {
                         className="h-3.5 w-3.5 shrink-0 text-accent"
                         aria-hidden="true"
                       />
+                      {isCloudSessionId(item.sessionId) && (
+                        <Cloud
+                          data-testid={`search-result-cloud-icon-${item.sessionId}`}
+                          className="h-3 w-3 shrink-0 text-fg-muted"
+                          aria-label="云端会话"
+                        />
+                      )}
                       <span
                         className="truncate text-xs font-semibold text-fg"
                       >
@@ -919,6 +1022,7 @@ export const SearchModal: React.FC = () => {
                     searchedQuery || trimmedQuery,
                     scope,
                     includeArchived,
+                    effectiveSourceFilter,
                     results.length,
                     true
                   )
@@ -939,22 +1043,22 @@ export const CustomizeModal: React.FC = () => {
   const {
     customizeModalOpen,
     setModalOpen,
-    settings,
     updateSettings,
     refreshCustomizeAssets
   } = useHarnessStore();
+  const { settings, effectiveMode } = useScopedConfigData();
   const savedInstructions = settings?.systemInstructions ?? "";
   const [instructions, setInstructions] = useState(savedInstructions);
   const [saving, setSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // 组件常驻挂载，需在打开弹窗或服务端指令变化时回显最新已保存内容并刷新技能与记忆列表
+  // 组件常驻挂载，需在打开弹窗、切换配置环境或服务端指令变化时回显最新已保存内容并刷新技能与记忆列表
   useEffect(() => {
     setInstructions(savedInstructions);
     if (customizeModalOpen) {
       void refreshCustomizeAssets();
     }
-  }, [customizeModalOpen, savedInstructions, refreshCustomizeAssets]);
+  }, [customizeModalOpen, effectiveMode, savedInstructions, refreshCustomizeAssets]);
 
   if (!customizeModalOpen) return null;
 
@@ -974,6 +1078,7 @@ export const CustomizeModal: React.FC = () => {
   return (
     <ModalBackdrop
       title="自定义指令、Skills 与记忆"
+      headerActions={<ConfigScopeSwitch />}
       onClose={() => setModalOpen("customize", false)}
     >
       <div className="space-y-4">
@@ -1033,14 +1138,20 @@ export const RoutinesModal: React.FC = () => {
   const {
     routinesModalOpen,
     setModalOpen,
-    routines,
     activeWorkspaceId,
-    executionMode,
     client,
+    localClient,
+    cloudClient,
     upsertRoutine,
     deleteRoutine,
     triggerRoutine
   } = useHarnessStore();
+  const { isUnifiedDesktop, effectiveMode, routines } = useScopedConfigData();
+  const activeRoutineClient = isUnifiedDesktop
+    ? effectiveMode === "cloud"
+      ? (cloudClient ?? client)
+      : (localClient ?? client)
+    : client;
   const [editingRoutine, setEditingRoutine] = useState<RoutineDefinition | null>(null);
   const [userFormOpen, setUserFormOpen] = useState<boolean | null>(null);
   const [name, setName] = useState("");
@@ -1304,7 +1415,9 @@ export const RoutinesModal: React.FC = () => {
   };
 
   const baseUrl =
-    typeof client?.getBaseUrl === "function" ? client.getBaseUrl().trim().replace(/\/+$/, "") : "";
+    typeof activeRoutineClient?.getBaseUrl === "function"
+      ? activeRoutineClient.getBaseUrl().trim().replace(/\/+$/, "")
+      : "";
   const activeScheduleTimezone = resolveRoutineTimezone(editingRoutine?.scheduleTimezone);
   const activeTimezoneLabel = formatRoutineTimezoneLabel(activeScheduleTimezone);
 
@@ -1313,7 +1426,16 @@ export const RoutinesModal: React.FC = () => {
       title="后台例行任务与自动化"
       onClose={handleClose}
       headerActions={
-        <button
+        <div className="flex items-center gap-2">
+          <ConfigScopeSwitch
+            onChange={() => {
+              resetFormState();
+              setUserFormOpen(null);
+              setFeedback(null);
+              setActionError(null);
+            }}
+          />
+          <button
           type="button"
           data-testid="routine-toggle-form-btn"
           aria-expanded={formOpen}
@@ -1338,6 +1460,7 @@ export const RoutinesModal: React.FC = () => {
             </>
           )}
         </button>
+        </div>
       }
     >
       <div className="space-y-4">
@@ -1597,7 +1720,7 @@ export const RoutinesModal: React.FC = () => {
             const isCopied = copiedId === r.id;
             const authSnapshot = useHarnessStore.getState();
             const isCloud =
-              executionMode === "cloud" &&
+              effectiveMode === "cloud" &&
               (authSnapshot.authStatus === "authenticated" || Boolean(authSnapshot.currentUser));
             const wsId = r.workspaceId || activeWorkspaceId || "default";
             const webhookUrl = isCloud

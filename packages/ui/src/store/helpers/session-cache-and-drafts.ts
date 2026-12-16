@@ -65,6 +65,11 @@ import {
   storeRuntime
 } from "../runtime-context.js";
 import { reconstructSubagentRunsFromEvents } from "./subagent-runs.js";
+import {
+  buildSessionPoolUpdatePatch,
+  isUnifiedDesktopMode,
+  resolveSessionOrigin
+} from "./unified-desktop.js";
 
 export function disposeActiveEphemeralSession(
   get: () => HarnessUiState,
@@ -317,6 +322,30 @@ export function snapshotCurrentBucketToCache(state: HarnessUiState): void {
  */
 export function syncCurrentBucketMetaToCache(state: HarnessUiState): void {
   const scope = getAuthScope(state);
+  if (isUnifiedDesktopMode(state)) {
+    upsertSessionBucketList("local-daemon", {
+      scope: "local-daemon",
+      workspaceId: null,
+      orgId: scope.orgId,
+      userId: scope.userId,
+      sessions: state.localSessions.filter((item) => !item.isEphemeral),
+      sessionGroups: state.localSessionGroups,
+      environment: state.localEnvironment
+    });
+    const cloudKey = resolveSessionBucketKey("cloud", scope);
+    if (cloudKey) {
+      upsertSessionBucketList(cloudKey, {
+        scope: "cloud",
+        workspaceId: null,
+        orgId: scope.orgId,
+        userId: scope.userId,
+        sessions: state.cloudSessions.filter((item) => !item.isEphemeral),
+        sessionGroups: state.cloudSessionGroups,
+        environment: null
+      });
+    }
+    return;
+  }
   const bucketKey = resolveSessionBucketKey(
     state.executionMode,
     state.executionMode === "cloud" ? scope : null
@@ -711,9 +740,13 @@ export async function materializeDraftSession(
         void client.call("session.delete", { sessionId: created.id }).catch(() => {});
         return null;
       }
-      set((s) => ({
-        sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)]
-      }));
+      set((s) =>
+        buildSessionPoolUpdatePatch(
+          s,
+          executionMode === "cloud" ? "cloud" : "local",
+          (list) => [created, ...list.filter((item) => item.id !== created.id)]
+        )
+      );
       syncCurrentBucketMetaToCache(get());
       return created.id;
     }
@@ -737,7 +770,11 @@ export async function materializeDraftSession(
             composerDraftSessionId: created.id
           }
         : {
-            sessions: [created, ...s.sessions.filter((item) => item.id !== created.id)],
+            ...buildSessionPoolUpdatePatch(
+              s,
+              executionMode === "cloud" ? "cloud" : "local",
+              (list) => [created, ...list.filter((item) => item.id !== created.id)]
+            ),
             composerDraftSessionId: created.id,
             sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
               inlineComments: draftInlineComments,
@@ -854,7 +891,10 @@ export async function quietlyExitRevokedSession(
   }
 
   set((s) => {
-    const nextSessions = s.sessions.filter((item) => item.id !== sessionId);
+    const origin = resolveSessionOrigin(s, sessionId);
+    const poolPatch = buildSessionPoolUpdatePatch(s, origin, (list) =>
+      list.filter((item) => item.id !== sessionId)
+    );
     const nextActiveCloudSessions = s.activeCloudSessions.filter(
       (entry) => entry.session.id !== sessionId
     );
@@ -863,7 +903,7 @@ export async function quietlyExitRevokedSession(
     const shouldResetActive =
       s.activeSessionId === sessionId || s.loadingSessionId === sessionId;
     return {
-      sessions: nextSessions,
+      ...poolPatch,
       activeCloudSessions: nextActiveCloudSessions,
       sessionDrafts: removeSessionDraft(s.sessionDrafts, sessionId),
       sessionSyncById: nextSyncById,

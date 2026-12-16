@@ -7,6 +7,7 @@ import {
   normalizeAutoArchiveDays
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { Button, Card, Input } from "../primitives/index.js";
 
 /**
@@ -32,7 +33,8 @@ export const AutoArchiveSettingsSection: React.FC<{
   expanded,
   onExpandedChange
 }) => {
-  const { settings, settingsModalOpen, updateSettings } = useHarnessStore();
+  const { settingsModalOpen, updateSettings } = useHarnessStore();
+  const { settings } = useScopedConfigData();
   const savedEnabled = Boolean(settings?.autoArchivePolicy?.enabled);
   const savedDays = normalizeAutoArchiveDays(settings?.autoArchivePolicy?.inactiveDays);
   const savedSkipPinned = settings?.autoArchivePolicy?.skipPinned ?? true;

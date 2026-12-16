@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   Check,
   ChevronRight,
+  Cloud,
   Folder,
   FolderOpen,
   GitBranch,
@@ -96,6 +97,10 @@ export interface WorkspaceFolderPopoverProps {
   sessions: SessionSummary[];
   recentWorkspaceRoots: string[];
   isRunning: boolean;
+  canSwitchCloud?: boolean;
+  isCloudMode?: boolean;
+  canCrossSwitch?: boolean;
+  onSelectCloud?: () => Promise<void>;
   onMountFolder: (rootPath: string) => Promise<void>;
   onOpenFolder: () => void | Promise<void>;
   onListGitBranches: () => Promise<GitBranchList>;
@@ -105,7 +110,7 @@ export interface WorkspaceFolderPopoverProps {
 }
 
 /**
- * 对话框底栏的工作目录触发按钮与向上弹出菜单，支持搜索最近目录、打开文件夹及 Git 分支级联切换。
+ * 对话框底栏的工作目录触发按钮与向上弹出菜单，支持搜索最近目录、打开文件夹、云端环境切换及 Git 分支级联切换。
  * @author ding.shichen
  */
 export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
@@ -114,6 +119,10 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
   sessions,
   recentWorkspaceRoots,
   isRunning,
+  canSwitchCloud = false,
+  isCloudMode = false,
+  canCrossSwitch = false,
+  onSelectCloud,
   onMountFolder,
   onOpenFolder,
   onListGitBranches,
@@ -125,6 +134,7 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [switchingPath, setSwitchingPath] = useState<string | null>(null);
+  const [switchingCloud, setSwitchingCloud] = useState(false);
 
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [branchSearchQuery, setBranchSearchQuery] = useState("");
@@ -151,23 +161,33 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
   const branchSubMenuRef = useRef<HTMLDivElement>(null);
   const branchReqSeqRef = useRef(0);
 
-  const isGitRepo = isEnvironmentGitRepo(environment);
+  const isGitRepo = !isCloudMode && isEnvironmentGitRepo(environment);
+  const isLockedCloudHistory = isCloudMode && !canCrossSwitch;
   const currentDisplayRoot = useMemo(() => {
+    if (isCloudMode) {
+      return "";
+    }
     if (activeSession?.worktree?.repoRoot) {
       return activeSession.worktree.repoRoot;
     }
     return environment?.activeRoot || activeSession?.workspaceRoot || "";
-  }, [activeSession, environment?.activeRoot]);
+  }, [activeSession, environment?.activeRoot, isCloudMode]);
 
-  const currentFolderName = formatWorkspaceFolderName(currentDisplayRoot);
-  const currentRootKey = normalizeWorkspacePathKey(currentDisplayRoot);
+  const currentFolderName = isCloudMode ? "云端" : formatWorkspaceFolderName(currentDisplayRoot);
+  const currentRootKey = isCloudMode ? "" : normalizeWorkspacePathKey(currentDisplayRoot);
 
   const triggerTitle = useMemo(() => {
+    if (isLockedCloudHistory) {
+      return "已有消息的会话不可切换环境，请新建对话";
+    }
+    if (isCloudMode) {
+      return "运行环境：云端";
+    }
     if (activeSession?.worktree) {
       return `工作目录：${activeSession.worktree.repoRoot}（当前独立工作区：${activeSession.worktree.path}）`;
     }
     return currentDisplayRoot ? `工作目录：${currentDisplayRoot}` : "选择工作目录";
-  }, [activeSession?.worktree, currentDisplayRoot]);
+  }, [activeSession?.worktree, currentDisplayRoot, isCloudMode, isLockedCloudHistory]);
 
   const recentFolders = useMemo(() => {
     const sessionRoots = sessions
@@ -367,13 +387,17 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
   }, [open, updatePositions]);
 
   const handleSelectFolder = async (folderPath: string) => {
-    if (switchingPath || switchingBranch) return;
+    if (switchingPath || switchingBranch || switchingCloud) return;
     if (isRunning) {
       onToast("任务运行中暂不支持切换工作目录。");
       return;
     }
+    if (isCloudMode && !canCrossSwitch) {
+      onToast("已有消息的会话不可切换环境，请新建对话");
+      return;
+    }
     const targetKey = normalizeWorkspacePathKey(folderPath);
-    if (targetKey && targetKey === currentRootKey && !activeSession?.worktree) {
+    if (!isCloudMode && targetKey && targetKey === currentRootKey && !activeSession?.worktree) {
       closePopover(true);
       return;
     }
@@ -387,6 +411,32 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
       onToast(`切换工作目录失败：${reason || "未知错误"}`);
     } finally {
       setSwitchingPath(null);
+    }
+  };
+
+  const handleSelectCloud = async () => {
+    if (switchingPath || switchingBranch || switchingCloud || !onSelectCloud) return;
+    if (isRunning) {
+      onToast("任务运行中暂不支持切换运行环境。");
+      return;
+    }
+    if (isCloudMode) {
+      closePopover(true);
+      return;
+    }
+    if (!canCrossSwitch) {
+      onToast("已有消息的会话不可切换环境，请新建对话");
+      return;
+    }
+    setSwitchingCloud(true);
+    try {
+      await onSelectCloud();
+      closePopover(true);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      onToast(`切换云端环境失败：${reason || "未知错误"}`);
+    } finally {
+      setSwitchingCloud(false);
     }
   };
 
@@ -420,7 +470,7 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
     return branches.filter((b) => b.name.toLowerCase().includes(q));
   }, [branches, branchSearchQuery]);
 
-  const busy = Boolean(switchingPath || switchingBranch);
+  const busy = Boolean(switchingPath || switchingBranch || switchingCloud);
 
   const popoverPortal = open ? (
     <div ref={portalRef} data-workspace-popover-portal="true">
@@ -438,6 +488,46 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
           maxWidth: "calc(100vw - 16px)"
         }}
       >
+        {canSwitchCloud && (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="workspace-cloud-option"
+              disabled={busy || (!isCloudMode && !canCrossSwitch)}
+              title={
+                !isCloudMode && !canCrossSwitch
+                  ? "已有消息的会话不可切换环境，请新建对话"
+                  : "切换到云端环境"
+              }
+              onMouseEnter={() => setBranchMenuOpen(false)}
+              onClick={() => void handleSelectCloud()}
+              className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${
+                !isCloudMode && !canCrossSwitch
+                  ? "cursor-not-allowed text-fg-muted opacity-55"
+                  : "text-fg hover:bg-hover"
+              }`}
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Cloud
+                  className={`h-3.5 w-3.5 shrink-0 ${isCloudMode ? "text-accent" : "text-fg-secondary"}`}
+                  aria-hidden="true"
+                />
+                <span className="truncate font-medium">云端</span>
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5">
+                {!isCloudMode && !canCrossSwitch ? (
+                  <span className="text-[10.5px] text-fg-muted">新建对话可切换</span>
+                ) : switchingCloud ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+                ) : isCloudMode ? (
+                  <Check className="h-3.5 w-3.5 text-accent" />
+                ) : null}
+              </span>
+            </button>
+            <div className="my-1.5 border-t border-subtle" />
+          </>
+        )}
         <div className="mb-1 flex items-center gap-1.5 rounded-xl border border-subtle bg-sidebar px-2.5 py-1.5">
           <Search className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
           <input
@@ -692,18 +782,34 @@ export const WorkspaceFolderPopover: React.FC<WorkspaceFolderPopoverProps> = ({
       <button
         ref={triggerBtnRef}
         type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={`当前工作目录：${currentFolderName}`}
+        aria-haspopup={isLockedCloudHistory ? undefined : "menu"}
+        aria-expanded={isLockedCloudHistory ? undefined : open}
+        aria-label={
+          isCloudMode
+            ? isLockedCloudHistory
+              ? "当前运行环境：云端（已有消息的会话不可切换环境）"
+              : "当前运行环境：云端"
+            : `当前工作目录：${currentFolderName}`
+        }
         title={triggerTitle}
+        disabled={isLockedCloudHistory}
         data-testid="composer-workspace-btn"
-        onClick={() => setOpen((prev) => !prev)}
-        className={`inline-flex min-w-0 max-w-[160px] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg ${
-          open ? "bg-hover text-fg" : "text-fg-secondary"
+        onClick={() => {
+          if (isLockedCloudHistory) return;
+          setOpen((prev) => !prev);
+        }}
+        className={`inline-flex min-w-0 max-w-[160px] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] transition ${
+          isLockedCloudHistory
+            ? "cursor-not-allowed text-fg-muted opacity-80"
+            : open
+              ? "bg-hover text-fg hover:bg-hover hover:text-fg"
+              : "text-fg-secondary hover:bg-hover hover:text-fg"
         }`}
       >
-        {switchingPath ? (
+        {switchingPath || switchingCloud ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
+        ) : isCloudMode ? (
+          <Cloud className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
         ) : (
           <Folder className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         )}

@@ -20,6 +20,9 @@ import { ContextRingGauge } from "./ContextRingGauge.js";
 export interface ComposerStatusBarProps {
   isCloudImSession: boolean;
   isCloudMode: boolean;
+  canSwitchCloud?: boolean;
+  canCrossSwitch?: boolean;
+  onSelectCloud?: () => Promise<void>;
   environment: EnvironmentInfo | null;
   activeSession: SessionSummary | undefined;
   sessions: SessionSummary[];
@@ -63,6 +66,9 @@ export interface ComposerStatusBarProps {
 export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
   isCloudImSession,
   isCloudMode,
+  canSwitchCloud = false,
+  canCrossSwitch = false,
+  onSelectCloud,
   environment,
   activeSession,
   sessions,
@@ -105,13 +111,17 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
   return (
     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1.5 px-2 text-[11px] text-fg-muted">
       <div className="mr-auto flex min-w-0 items-center gap-2">
-        {!isCloudMode && (
+        {(!isCloudMode || canSwitchCloud) && (
           <WorkspaceFolderPopover
             environment={environment}
             activeSession={activeSession}
             sessions={sessions}
             recentWorkspaceRoots={recentWorkspaceRoots}
             isRunning={isRunning}
+            canSwitchCloud={canSwitchCloud}
+            isCloudMode={isCloudMode}
+            canCrossSwitch={canCrossSwitch}
+            onSelectCloud={onSelectCloud}
             onMountFolder={mountFolder}
             onOpenFolder={handlePickFolder}
             onListGitBranches={listGitBranches}

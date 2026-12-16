@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Loader2, SlidersHorizontal } from "lucide-react";
-import { useHarnessStore } from "../../store/useHarnessStore.js";
+import { isUnifiedDesktopMode, useHarnessStore } from "../../store/useHarnessStore.js";
 import { Button } from "../../primitives/index.js";
+import { useScopedConfigData } from "../ConfigScopeSwitch.js";
 import { CustomizeMemorySection, CustomizeSkillsSection } from "../CustomizeSections.js";
 import { LocalProvidersManager } from "../LocalProvidersManager.js";
 
@@ -10,9 +11,13 @@ import { LocalProvidersManager } from "../LocalProvidersManager.js";
  *
  * @author ding.shichen
  */
-export const SettingsPanelHeader: React.FC<{ title: string }> = ({ title }) => (
-  <div className="mb-4 border-b border-subtle pb-3">
+export const SettingsPanelHeader: React.FC<{
+  title: string;
+  actions?: React.ReactNode;
+}> = ({ title, actions }) => (
+  <div className="mb-4 flex items-center justify-between gap-3 border-b border-subtle pb-3">
     <h3 className="text-sm font-semibold text-fg">{title}</h3>
+    {actions}
   </div>
 );
 
@@ -57,7 +62,8 @@ export const CompactionSettingsPanel: React.FC<{
   thresholdSliderRef?: React.RefObject<HTMLInputElement | null>;
   highlightedAnchor?: string | null;
 }> = ({ modalOpen, sectionRef, thresholdSliderRef, highlightedAnchor = null }) => {
-  const { settings, updateSettings } = useHarnessStore();
+  const { updateSettings } = useHarnessStore();
+  const { settings } = useScopedConfigData();
   const [thresholdPctDraft, setThresholdPctDraft] = useState(82);
   const [bufferPctDraft, setBufferPctDraft] = useState(15);
   const [compactionBusy, setCompactionBusy] = useState(false);
@@ -352,6 +358,9 @@ export const GatewayConnectionPanel: React.FC<{
   };
 
   if (isControlCenterMode) {
+    const isDesktopLocalCapable =
+      executionMode === "local-daemon" ||
+      isUnifiedDesktopMode({ platformBridge, currentUser, authStatus });
     return (
       <section
         data-testid="settings-gateway-section"
@@ -361,7 +370,7 @@ export const GatewayConnectionPanel: React.FC<{
         }`}
       >
         <div className="font-semibold text-fg">
-          {executionMode === "local-daemon"
+          {isDesktopLocalCapable
             ? "本地守护进程与中控认证"
             : "中控连接（云端沙箱）"}
         </div>
@@ -369,7 +378,7 @@ export const GatewayConnectionPanel: React.FC<{
           <div>
             所属组织：<strong className="text-fg">{activeOrg?.name}</strong>
           </div>
-          {executionMode === "cloud" ? (
+          {!isDesktopLocalCapable ? (
             <div>
               运行环境：<strong className="text-fg">云端沙箱</strong>
             </div>
@@ -381,7 +390,7 @@ export const GatewayConnectionPanel: React.FC<{
           <div className="sm:col-span-2 truncate font-code">
             中控地址：{controlCenterUrl}
           </div>
-          {executionMode === "local-daemon" && (
+          {isDesktopLocalCapable && (
             <div className="sm:col-span-2 truncate font-code">
               本地守护进程：{platformBridge?.localDaemonUrl || platformBridge?.defaultServerUrl}
             </div>
@@ -442,7 +451,8 @@ export const InstructionsAndMemoryPanel: React.FC<{
   modalOpen: boolean;
   highlightedAnchor?: string | null;
 }> = ({ modalOpen, highlightedAnchor = null }) => {
-  const { settings, updateSettings } = useHarnessStore();
+  const { updateSettings } = useHarnessStore();
+  const { settings } = useScopedConfigData();
   const savedInstructions = settings?.systemInstructions ?? "";
   const [instructions, setInstructions] = useState(savedInstructions);
   const [saving, setSaving] = useState(false);

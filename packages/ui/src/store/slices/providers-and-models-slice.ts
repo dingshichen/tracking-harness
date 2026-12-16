@@ -14,10 +14,19 @@ import {
   pickNextActiveModelId,
   refreshBaselineContext
 } from "../helpers/auth-and-takeover-helpers.js";
+import {
+  buildScopedAssetsPatch,
+  buildSessionPoolUpdatePatch,
+  isUnifiedDesktopMode,
+  resolveActiveConfigMode,
+  resolveClientForMode
+} from "../helpers/unified-desktop.js";
 
 type ProvidersAndModelsSliceKeys =
   | "effectiveCatalog"
   | "settings"
+  | "localSettings"
+  | "cloudSettings"
   | "modelCatalog"
   | "modelCatalogVendors"
   | "modelCatalogSyncStatus"
@@ -43,6 +52,10 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
 
   settings: null,
 
+  localSettings: null,
+
+  cloudSettings: null,
+
   modelCatalog: [],
 
   modelCatalogVendors: [],
@@ -54,12 +67,22 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   modelCatalogSyncing: false,
 
   updateSettings: async (patch: HarnessSettingsPatch) => {
-    const { client } = get();
-    const saved = await client.call("settings.update", patch);
+    const state = get();
+    const unified = isUnifiedDesktopMode(state);
+    // 本地专属配置项（自定义供应商/模型、Worktree 偏好）在桌面统一模式下始终写入本机守护进程
+    const isLocalOnlyPatch =
+      patch.providers !== undefined ||
+      patch.models !== undefined ||
+      patch.worktreePreferences !== undefined;
+    const targetMode =
+      unified && isLocalOnlyPatch ? "local-daemon" : resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const saved = await targetClient.call("settings.update", patch);
     set((s) => ({
-      settings: saved,
+      ...buildScopedAssetsPatch(s, targetMode, { settings: saved }),
       ...(patch.worktreePreferences?.defaultUseWorktree !== undefined &&
-      s.activeSessionId === null
+      s.activeSessionId === null &&
+      s.executionMode === "local-daemon"
         ? {
             pendingSessionUseWorktree: isEnvironmentGitRepo(s.environment)
               ? Boolean(saved.worktreePreferences?.defaultUseWorktree)
@@ -69,9 +92,9 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
     }));
     if (patch.plugins !== undefined || patch.disabledSkillIds !== undefined) {
       try {
-        const refreshedSkills = await client.call("skills.list");
+        const refreshedSkills = await targetClient.call("skills.list");
         if (Array.isArray(refreshedSkills)) {
-          set({ skills: refreshedSkills });
+          set((s) => buildScopedAssetsPatch(s, targetMode, { skills: refreshedSkills }));
         }
       } catch {
         // 忽略未实现 skills.list 的简化测试 mock
@@ -79,22 +102,32 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
     }
     if (patch.autoArchivePolicy !== undefined) {
       try {
-        const refreshedSessions = await client.call("session.list");
+        const refreshedSessions = await targetClient.call("session.list");
         if (Array.isArray(refreshedSessions)) {
-          set({ sessions: refreshedSessions.filter((item) => !item.isEphemeral) });
+          const origin = targetMode === "cloud" ? "cloud" : "local";
+          set((s) =>
+            buildSessionPoolUpdatePatch(s, origin, () =>
+              refreshedSessions.filter((item) => !item.isEphemeral)
+            )
+          );
         }
       } catch {
         // 忽略未实现 session.list 的简化测试 mock
       }
     }
-    await refreshBaselineContext(get, set);
+    if (!unified || get().executionMode === targetMode) {
+      await refreshBaselineContext(get, set);
+    }
   },
 
   upsertProvider: async (provider: ProviderConfig) => {
-    const { settings, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
+    const settings = unified ? (state.localSettings ?? state.settings) : state.settings;
     if (!settings) return;
     const localProviders = (settings.providers ?? []).filter((p) => !p.managed);
     const localModels = (settings.models ?? []).filter((m) => !m.managed);
@@ -125,10 +158,13 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   deleteProvider: async (providerId: string) => {
-    const { settings, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
+    const settings = unified ? (state.localSettings ?? state.settings) : state.settings;
     if (!settings) return;
     const target = (settings.providers ?? []).find((p) => p.id === providerId);
     if (target?.managed) return;
@@ -151,10 +187,13 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   toggleProviderEnabled: async (providerId: string, enabled: boolean) => {
-    const { settings, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
+    const settings = unified ? (state.localSettings ?? state.settings) : state.settings;
     if (!settings) return;
     const target = (settings.providers ?? []).find((p) => p.id === providerId);
     if (target?.managed) return;
@@ -172,21 +211,30 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   fetchProviderModels: async (input) => {
-    const { client, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
-    const res = await client.call("provider.fetchModels", input);
+    const localClient = resolveClientForMode(state, "local-daemon");
+    const res = await localClient.call("provider.fetchModels", input);
     return res.models;
   },
 
   fetchAndSyncProviderModels: async (providerId: string) => {
-    const { client, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
-    const res = await client.call("provider.fetchModels", { providerId });
-    const latest = get().settings;
+    const localClient = resolveClientForMode(state, "local-daemon");
+    const res = await localClient.call("provider.fetchModels", { providerId });
+    const latestState = get();
+    const latest = unified
+      ? (latestState.localSettings ?? latestState.settings)
+      : latestState.settings;
     if (!latest) return 0;
     const provider = (latest.providers ?? []).find((p) => p.id === providerId && !p.managed);
     if (!provider) return 0;
@@ -286,13 +334,16 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   syncModelCatalog: async () => {
-    const { client, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用同步本地模型目录。");
     }
+    const localClient = resolveClientForMode(state, "local-daemon");
     set({ modelCatalogSyncing: true });
     try {
-      const res = await client.call("modelCatalog.sync", { force: true });
+      const res = await localClient.call("modelCatalog.sync", { force: true });
       await get().loadModelCatalog();
       set({ modelCatalogSyncStatus: res.syncStatus });
       return res.total;
@@ -312,10 +363,13 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   addCustomModel: async (providerId, input) => {
-    const { settings, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
+    const settings = unified ? (state.localSettings ?? state.settings) : state.settings;
     if (!settings) return;
     const provider = (settings.providers ?? []).find((p) => p.id === providerId && !p.managed);
     const modelName = input.model.trim();
@@ -391,10 +445,13 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   toggleModelEnabled: async (modelId: string, enabled: boolean) => {
-    const { settings, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
+    const settings = unified ? (state.localSettings ?? state.settings) : state.settings;
     if (!settings) return;
     const target = (settings.models ?? []).find((m) => m.id === modelId);
     if (!target || target.managed) return;
@@ -415,10 +472,13 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   updateModelConfig: async (modelId, patch) => {
-    const { settings, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
+    const settings = unified ? (state.localSettings ?? state.settings) : state.settings;
     if (!settings) return;
     const target = (settings.models ?? []).find((m) => m.id === modelId);
     if (!target || target.managed) return;
@@ -429,10 +489,13 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
   },
 
   deleteModel: async (modelId: string) => {
-    const { settings, authStatus, executionMode } = get();
-    if (authStatus === "authenticated" && executionMode === "cloud") {
+    const state = get();
+    const { authStatus, executionMode } = state;
+    const unified = isUnifiedDesktopMode(state);
+    if (!unified && authStatus === "authenticated" && executionMode === "cloud") {
       throw new Error("Web 云端沙箱模式下已禁用自定义供应商。");
     }
+    const settings = unified ? (state.localSettings ?? state.settings) : state.settings;
     if (!settings) return;
     const target = (settings.models ?? []).find((m) => m.id === modelId);
     if (!target || target.managed) return;

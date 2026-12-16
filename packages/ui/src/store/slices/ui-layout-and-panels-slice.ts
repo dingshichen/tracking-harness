@@ -39,6 +39,11 @@ import {
   refreshBaselineContext,
   resolveTakeoverVncUrlIfNeeded
 } from "../helpers/auth-and-takeover-helpers.js";
+import {
+  buildScopedAssetsPatch,
+  isUnifiedDesktopMode,
+  resolveClientForMode
+} from "../helpers/unified-desktop.js";
 
 type UiLayoutAndPanelsSliceKeys =
   | "themePreference"
@@ -1232,31 +1237,57 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
         set({ searchModalOpen: open, ...(open ? { toastMessage: null } : {}) });
         break;
       case "customize":
-        set({
+        set((s) => ({
           customizeModalOpen: open,
           customizeTargetBotId: null,
+          ...(open && isUnifiedDesktopMode(s) ? { configTargetMode: "local-daemon" as const } : {}),
+          ...(open ? { toastMessage: null } : {})
+        }));
+        break;
+      case "routines": {
+        const unified = isUnifiedDesktopMode(get());
+        set({
+          routinesModalOpen: open,
+          ...(open && unified ? { configTargetMode: "local-daemon" as const } : {}),
           ...(open ? { toastMessage: null } : {})
         });
-        break;
-      case "routines":
-        set({ routinesModalOpen: open, ...(open ? { toastMessage: null } : {}) });
-        if (open && get().connected) {
-          void get()
-            .client.call("routine.list")
+        const stateAfter = get();
+        const targetMode = unified ? "local-daemon" : stateAfter.executionMode;
+        const targetConnected = unified
+          ? targetMode === "cloud"
+            ? stateAfter.cloudConnected
+            : stateAfter.localConnected
+          : stateAfter.connected;
+        const targetClient = unified
+          ? resolveClientForMode(stateAfter, targetMode)
+          : stateAfter.client;
+        if (open && targetConnected) {
+          void targetClient
+            .call("routine.list")
             .then((routines) => {
               if (Array.isArray(routines)) {
-                set({ routines });
+                set((s) => buildScopedAssetsPatch(s, targetMode, { routines }));
               }
             })
             .catch(() => {});
         }
         break;
-      case "settings":
-        set({ settingsModalOpen: open, settingsFocusSection: null, ...(open ? { toastMessage: null } : {}) });
-        if (open && get().connected) {
+      }
+      case "settings": {
+        const unified = isUnifiedDesktopMode(get());
+        set({
+          settingsModalOpen: open,
+          settingsFocusSection: null,
+          ...(open && unified ? { configTargetMode: "local-daemon" as const } : {}),
+          ...(open ? { toastMessage: null } : {})
+        });
+        const stateAfter = get();
+        const canRefresh = unified ? stateAfter.localConnected : stateAfter.connected;
+        if (open && canRefresh) {
           void get().refreshSettings();
         }
         break;
+      }
     }
   },
 
@@ -1265,12 +1296,15 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
       clearTimeout(storeRuntime.toastTimer);
       storeRuntime.toastTimer = null;
     }
+    const unified = isUnifiedDesktopMode(get());
     set({
       settingsModalOpen: true,
       settingsFocusSection: section ?? null,
+      ...(unified ? { configTargetMode: "local-daemon" as const } : {}),
       toastMessage: null
     });
-    if (get().connected) {
+    const stateAfter = get();
+    if (unified ? stateAfter.localConnected : stateAfter.connected) {
       void get().refreshSettings();
     }
   },

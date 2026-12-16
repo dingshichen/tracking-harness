@@ -22,6 +22,7 @@ import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import {
   isBotOrGroupSession,
   isSessionActiveOrAwaiting,
+  isUnifiedDesktopMode,
   resolveActiveExpandedPane,
   resolveActiveSession,
   resolveRightPaneVisibility,
@@ -257,6 +258,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sessionSyncConflict,
     dismissedSyncBannerSessionId,
     retrySessionSync,
+    retryLocalDaemonConnection,
+    refreshCloudSessions,
     resolveSessionSyncConflict,
     setCloudSyncOffline,
     backgroundRefreshError,
@@ -310,12 +313,17 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
 
   useEffect(() => {
     if (authStatus !== "authenticated") return;
+    const isUnified = isUnifiedDesktopMode({
+      platformBridge,
+      currentUser,
+      authStatus
+    });
     const syncRemoteState = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
       }
       void refreshActiveCloudSessions();
-      if (executionMode === "cloud" && connected) {
+      if (isUnified || (executionMode === "cloud" && connected)) {
         void refreshSessions();
       }
     };
@@ -327,7 +335,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       window.removeEventListener("focus", syncRemoteState);
       document.removeEventListener("visibilitychange", syncRemoteState);
     };
-  }, [authStatus, connected, executionMode, refreshActiveCloudSessions, refreshSessions]);
+  }, [authStatus, platformBridge, connected, currentUser, executionMode, refreshActiveCloudSessions, refreshSessions]);
 
   useEffect(() => {
     if (
@@ -936,7 +944,12 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   }, [compactWorkspace, leftSidebarOpen, rightInspectorOpen, toggleLeftSidebar, setRightInspectorOpen]);
 
   useEffect(() => {
-    if (executionMode !== "cloud" || typeof window === "undefined") return;
+    const isUnified = isUnifiedDesktopMode({
+      platformBridge,
+      currentUser,
+      authStatus
+    });
+    if ((!isUnified && executionMode !== "cloud") || typeof window === "undefined") return;
     const handleOffline = () => {
       setCloudSyncOffline(true);
     };
@@ -950,7 +963,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("online", handleOnline);
     };
-  }, [executionMode, retrySessionSync, setCloudSyncOffline]);
+  }, [authStatus, platformBridge, currentUser, executionMode, retrySessionSync, setCloudSyncOffline]);
 
   const hasOpenModalRef = useRef(hasOpenModal);
   hasOpenModalRef.current = hasOpenModal;
@@ -1308,7 +1321,22 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                   variant="ghost"
                   size="xs"
                   pill
-                  onClick={() => void init(client.getBaseUrl())}
+                  onClick={() => {
+                    const isUnified = isUnifiedDesktopMode({
+                      platformBridge,
+                      currentUser,
+                      authStatus
+                    });
+                    if (isUnified) {
+                      if (executionMode === "cloud") {
+                        void refreshCloudSessions();
+                      } else {
+                        void retryLocalDaemonConnection();
+                      }
+                      return;
+                    }
+                    void init(client.getBaseUrl());
+                  }}
                   className="px-1.5 py-0.5 text-danger hover:bg-danger/15 hover:text-danger"
                 >
                   重试

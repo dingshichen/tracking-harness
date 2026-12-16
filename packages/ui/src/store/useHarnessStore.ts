@@ -17,6 +17,14 @@ import { createEventStreamSlice } from "./slices/event-stream-slice.js";
 
 export * from "./types.js";
 export * from "./selectors.js";
+export {
+  isUnifiedDesktopMode,
+  resolveSessionOrigin,
+  resolveGroupOrigin,
+  resolveActiveConfigMode,
+  mergeUnifiedSessions,
+  mergeUnifiedSessionGroups
+} from "./helpers/unified-desktop.js";
 
 /**
  * Harness Workbench 全局状态仓库：聚合 13 个领域 Slice 并注册跨标签/系统主题/落盘副作用。

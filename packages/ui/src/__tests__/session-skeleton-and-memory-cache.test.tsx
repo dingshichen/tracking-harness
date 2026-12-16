@@ -1135,17 +1135,21 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     await waitFor(() => {
       expect(screen.getByText("本机消息正文 v1")).toBeTruthy();
     });
+    // 启动后本机与云端会话及分组均已并行加载并合并展示，侧边栏无需切换 Tab
+    expect(within(sidebar).getByText("本地调试分组")).toBeTruthy();
+    expect(within(sidebar).getByText("本机缓存任务一")).toBeTruthy();
+    expect(within(sidebar).getByText("云端缓存任务一")).toBeTruthy();
 
-    // 1. 首次切云端（未命中缓存 + 慢查询）：走 #223 骨架加载态，不闪空态或欢迎页
+    // 1. 切到云端会话：侧边栏列表始终完整不闪骨架/空态，仅切换主画布内容
     const firstCloudGate = createDeferred<void>();
     router.setCloudGate(firstCloudGate.promise);
-    const firstCloudSwitch = useHarnessStore.getState().switchExecutionMode("cloud");
+    const firstCloudSwitch = useHarnessStore.getState().selectSession(cloudS1.id, true);
     await waitFor(() => {
-      expect(within(sidebar).getByTestId("sidebar-sessions-skeleton")).toBeTruthy();
       expect(screen.getByTestId("chat-thread-skeleton")).toBeTruthy();
     });
-    expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
-    expect(screen.queryByTestId("empty-session-welcome-wrapper")).toBeNull();
+    expect(within(sidebar).queryByTestId("sidebar-sessions-skeleton")).toBeNull();
+    expect(within(sidebar).getByText("本机缓存任务一")).toBeTruthy();
+    expect(within(sidebar).getByText("云端缓存任务一")).toBeTruthy();
 
     await act(async () => {
       firstCloudGate.resolve();
@@ -1165,34 +1169,19 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       ]
     };
 
-    // 2. 切回本机（命中缓存，阻塞后台 RPC）：0ms 立即展示本机列表、分组与缓存对话，绝不闪骨架/空态/同步文案
-    const localSlowGate = createDeferred<void>();
-    router.setLocalGate(localSlowGate.promise);
+    // 2. 切回本机会话并刷新：两类会话持续共存，且双端 RPC 身份严格隔离
     router.localRpcLog.length = 0;
-
-    let switchBackLocalPromise!: Promise<void>;
-    act(() => {
-      switchBackLocalPromise = useHarnessStore.getState().switchExecutionMode("local-daemon");
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(localS1.id, true);
+      await useHarnessStore.getState().refreshSessions();
     });
 
     expect(useHarnessStore.getState().executionMode).toBe("local-daemon");
     expect(useHarnessStore.getState().sessionsLoading).toBe(false);
     expect(within(sidebar).queryByTestId("sidebar-sessions-skeleton")).toBeNull();
-    expect(screen.queryByTestId("chat-thread-skeleton")).toBeNull();
-    expect(screen.queryByTestId("empty-session-welcome-wrapper")).toBeNull();
-    expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
     expect(within(sidebar).getByText("本地调试分组")).toBeTruthy();
     expect(within(sidebar).getByText("本机缓存任务一")).toBeTruthy();
-    expect(screen.getByText("本机消息正文 v1")).toBeTruthy();
-    expect(within(sidebar).queryByText("云端缓存任务一")).toBeNull();
-    expect(document.body.textContent).not.toContain("同步中");
-    expect(document.body.textContent).not.toContain("已同步");
-
-    // 释放后台 RPC，验证无闪刷新出本机新增会话与最新消息，且本机 RPC 绝未携带云端会话 ID
-    await act(async () => {
-      localSlowGate.resolve();
-      await switchBackLocalPromise;
-    });
+    expect(within(sidebar).getByText("云端缓存任务一")).toBeTruthy();
     await waitFor(() => {
       expect(within(sidebar).getByText("本机后台新增任务二")).toBeTruthy();
       expect(screen.getByText("本机消息正文 v2（后台更新）")).toBeTruthy();
@@ -1201,9 +1190,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       router.localRpcLog.some((entry) => JSON.stringify(entry.params ?? {}).includes(cloudS1.id))
     ).toBe(false);
 
-    // 3. 在本机期间服务端云端发生变化，切回云端（命中缓存 + 慢查询）先展示缓存再后台刷新
-    const cloudSlowGate = createDeferred<void>();
-    router.setCloudGate(cloudSlowGate.promise);
+    // 3. 在本机期间服务端云端发生变化，刷新并切回云端：云端 RPC 绝不携带本机会话 ID
     cloudWs1.sessions.unshift(cloudS2);
     cloudWs1.details[cloudS1.id] = {
       session: cloudS1,
@@ -1213,22 +1200,9 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       ]
     };
     router.cloudRpcLog.length = 0;
-
-    let switchBackCloudPromise!: Promise<void>;
-    act(() => {
-      switchBackCloudPromise = useHarnessStore.getState().switchExecutionMode("cloud");
-    });
-
-    expect(useHarnessStore.getState().executionMode).toBe("cloud");
-    expect(within(sidebar).queryByTestId("sidebar-sessions-skeleton")).toBeNull();
-    expect(screen.queryByTestId("chat-thread-skeleton")).toBeNull();
-    expect(within(sidebar).getByText("云端缓存任务一")).toBeTruthy();
-    expect(screen.getByText("云端消息正文 v1")).toBeTruthy();
-    expect(within(sidebar).queryByText("本机缓存任务一")).toBeNull();
-
     await act(async () => {
-      cloudSlowGate.resolve();
-      await switchBackCloudPromise;
+      await useHarnessStore.getState().refreshSessions();
+      await useHarnessStore.getState().selectSession(cloudS1.id, true);
     });
     await waitFor(() => {
       expect(within(sidebar).getByText("云端后台新增任务二")).toBeTruthy();
@@ -1424,7 +1398,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       await localBackP;
     });
 
-    // 切到云端并切换组织至 org-2：必须彻底清理 org-1 云端缓存且不闪现组织一会话
+    // 切到云端并切换组织至 org-2：必须彻底清理 org-1 云端会话，同时保留本机会话，不闪现组织一会话
     await act(async () => {
       await useHarnessStore.getState().switchExecutionMode("cloud");
     });
@@ -1434,27 +1408,20 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     await waitFor(() => {
       expect(within(sidebar).queryByText("组织一绝密会话")).toBeNull();
       expect(screen.queryByText("组织一机密正文")).toBeNull();
-      expect(within(sidebar).getByTestId("sidebar-sessions-skeleton")).toBeTruthy();
+      expect(within(sidebar).getByText("已重命名本地标题")).toBeTruthy();
     });
     await act(async () => {
       org2Gate.resolve();
       await switchOrgP;
     });
     await waitFor(() => {
-      expect(screen.getByText("组织二全新正文")).toBeTruthy();
-    });
-
-    // TTL 过期后（在切走前设为 0ms），切回本机走骨架而非过期缓存
-    setSessionBucketCacheTtlMs(0);
-    const expiredLocalGate = createDeferred<void>();
-    router.setLocalGate(expiredLocalGate.promise);
-    const expiredP = useHarnessStore.getState().switchExecutionMode("local-daemon");
-    await waitFor(() => {
-      expect(within(sidebar).getByTestId("sidebar-sessions-skeleton")).toBeTruthy();
+      expect(within(sidebar).getByText("组织二专属会话")).toBeTruthy();
     });
     await act(async () => {
-      expiredLocalGate.resolve();
-      await expiredP;
+      await useHarnessStore.getState().selectSession(org2CloudS.id, true);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("组织二全新正文")).toBeTruthy();
     });
 
     // 登出后清空所有内存分桶缓存
@@ -1518,18 +1485,14 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       expect(screen.getByText("本机缓存旧消息")).toBeTruthy();
     });
 
-    // 先加载云端以填入云端缓存，再切回本机
+    // 1. 切入云端会话后模拟后台 revalidate 失败：保留已展示消息与克制错误条（不含「同步失败」），重试后更新
     await act(async () => {
-      await useHarnessStore.getState().switchExecutionMode("cloud");
+      await useHarnessStore.getState().selectSession(cloudS.id, true);
     });
     await waitFor(() => {
       expect(screen.getByText("云端缓存旧消息")).toBeTruthy();
     });
-    await act(async () => {
-      await useHarnessStore.getState().switchExecutionMode("local-daemon");
-    });
 
-    // 1. 云端后台 session.get 失败：保留缓存列表与缓存对话，显示克制错误条（不含「同步失败」），重试后更新
     cloudErrWs.details[cloudS.id] = {
       session: cloudS,
       events: [
@@ -1539,7 +1502,9 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     };
     router.setCloudFailure("session.get", "网关连接超时 (504)");
     await act(async () => {
-      await useHarnessStore.getState().switchExecutionMode("cloud");
+      await useHarnessStore.getState().selectSession(cloudS.id, false, undefined, {
+        backgroundRevalidate: true
+      });
     });
     expect(within(sidebar).getByText("云端缓存会话")).toBeTruthy();
     expect(screen.getByText("云端缓存旧消息")).toBeTruthy();
@@ -1556,7 +1521,10 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
       expect(screen.getByText("云端重试后最新消息")).toBeTruthy();
     });
 
-    // 2. 本机后台 session.get 失败：保留缓存列表与对话，展示 cached-refresh-error-banner，点击重试刷新出最新内容
+    // 2. 切回本机会话后模拟后台 revalidate 失败：保留已展示消息，展示 cached-refresh-error-banner，点击重试刷新出最新内容
+    await act(async () => {
+      await useHarnessStore.getState().selectSession(localS.id, true);
+    });
     router.localDetails[localS.id] = {
       session: localS,
       events: [
@@ -1566,7 +1534,9 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
     };
     router.setLocalFailure("session.get", "守护进程查询超时");
     await act(async () => {
-      await useHarnessStore.getState().switchExecutionMode("local-daemon");
+      await useHarnessStore.getState().selectSession(localS.id, false, undefined, {
+        backgroundRevalidate: true
+      });
     });
     expect(within(sidebar).getByText("本机缓存会话")).toBeTruthy();
     expect(screen.getByText("本机缓存旧消息")).toBeTruthy();

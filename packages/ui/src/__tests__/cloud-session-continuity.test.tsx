@@ -869,41 +869,35 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
 
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 初始展示「本机 | 云端」切换器且处于「本机」
+    // Desktop 合并视图不再展示「本机 | 云端」Tab，而是将本机与云端会话同时按时间展示（云端会话带云朵图标）
     const leftSidebar = screen.getByLabelText("左侧导航栏");
-    const sourceSwitch = within(leftSidebar).getByTestId("desktop-session-source-switch");
-    expect(sourceSwitch).toBeTruthy();
-    expect(
-      within(leftSidebar).getByTestId("session-source-local-btn").getAttribute("aria-selected")
-    ).toBe("true");
+    expect(within(leftSidebar).queryByTestId("desktop-session-source-switch")).toBeNull();
     expect(screen.getByTestId("environment-host-label").textContent).toBe("本机");
     expect(within(leftSidebar).getByText("本机代码调试")).toBeTruthy();
-    expect(within(leftSidebar).queryByText("云端同步会话")).toBeNull();
+    expect(within(leftSidebar).getByText("云端同步会话")).toBeTruthy();
+    expect(within(leftSidebar).getByTestId(`session-cloud-icon-${cloudS1.id}`)).toBeTruthy();
+    expect(within(leftSidebar).queryByTestId(`session-cloud-icon-${localS1.id}`)).toBeNull();
 
-    // 点击「云端」切入云端工作区会话列表，本机会话不得混入
-    fireEvent.click(within(leftSidebar).getByTestId("session-source-cloud-btn"));
+    // 点击云端会话平滑切到云端环境，侧边栏仍完整保留本机与云端两类会话
+    fireEvent.click(within(leftSidebar).getByText("云端同步会话"));
     await waitFor(() => {
       expect(useHarnessStore.getState().executionMode).toBe("cloud");
       expect(useHarnessStore.getState().activeSessionId).toBe(cloudS1.id);
     });
-    expect(
-      within(leftSidebar).getByTestId("session-source-cloud-btn").getAttribute("aria-selected")
-    ).toBe("true");
     expect(within(leftSidebar).queryByTestId("desktop-cloud-workspace-bar")).toBeNull();
     expect(screen.getByTestId("environment-host-label").textContent).toBe("云端沙箱");
     expect(within(leftSidebar).getByText("云端同步会话")).toBeTruthy();
-    expect(within(leftSidebar).queryByText("本机代码调试")).toBeNull();
+    expect(within(leftSidebar).getByText("本机代码调试")).toBeTruthy();
 
-    // 切回「本机」恢复 localS1，云端会话不得混入本机列表
-    fireEvent.click(within(leftSidebar).getByTestId("session-source-local-btn"));
+    // 再次点击本机会话平滑切回本机环境
+    fireEvent.click(within(leftSidebar).getByText("本机代码调试"));
     await waitFor(() => {
       expect(useHarnessStore.getState().executionMode).toBe("local-daemon");
       expect(useHarnessStore.getState().activeSessionId).toBe(localS1.id);
     });
     expect(screen.getByTestId("environment-host-label").textContent).toBe("本机");
-    expect(within(leftSidebar).queryByTestId("desktop-cloud-workspace-bar")).toBeNull();
     expect(within(leftSidebar).getByText("本机代码调试")).toBeTruthy();
-    expect(within(leftSidebar).queryByText("云端同步会话")).toBeNull();
+    expect(within(leftSidebar).getByText("云端同步会话")).toBeTruthy();
   });
 
   describe("#172 云端会话跨设备续用、深链越权与桌面列表隔离回归", () => {
@@ -1935,12 +1929,13 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       expect(firstRpcIdx).toBeGreaterThan(firstSyncIdx);
       expect(useHarnessStore.getState().connected).toBe(true);
 
-      // 切到云端不触发 ensureLocalDaemon，再切回本机时再次触发且成功建连
+      // 切到云端不触发 ensureLocalDaemon，断连后重试本机守护进程时再次触发且成功建连
       callOrder.length = 0;
       await useHarnessStore.getState().switchExecutionMode("cloud");
       expect(ensureLocalDaemon).toHaveBeenCalledTimes(1);
       expect(useHarnessStore.getState().executionMode).toBe("cloud");
 
+      useHarnessStore.setState({ localConnected: false });
       await useHarnessStore.getState().switchExecutionMode("local-daemon");
       expect(ensureLocalDaemon).toHaveBeenCalledTimes(2);
       expect(callOrder[0]).toBe("ensure-local-daemon");
@@ -2088,11 +2083,11 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
       await useHarnessStore.getState().bootstrapControlCenter(bridge);
       render(<WorkbenchLayout platformBridge={bridge} />);
 
-      // 先切到云端，再模拟切回本地时守护进程启动失败
+      // 先切到云端，再模拟本地守护进程断连且重试启动失败
       await act(async () => {
         await useHarnessStore.getState().switchExecutionMode("cloud");
       });
-      useHarnessStore.setState({ managedTokenExpiresAt: null });
+      useHarnessStore.setState({ managedTokenExpiresAt: null, localConnected: false });
       runtimeSyncCount = 0;
 
       await act(async () => {

@@ -61,6 +61,14 @@ import {
   persistCloudLastActiveSession,
   syncPresetMcpConnectors
 } from "../helpers/auth-and-takeover-helpers.js";
+import {
+  buildSessionPoolUpdatePatch,
+  isUnifiedDesktopMode,
+  resolveClientForMode,
+  resolveClientForOrigin,
+  resolveGroupOrigin,
+  resolveSessionOrigin
+} from "../helpers/unified-desktop.js";
 
 /**
  * 在云端模式下离开具体会话进入未发送草稿态时，清除上一会话专属的沙箱容器 ID 与 Git 信息，
@@ -92,6 +100,9 @@ function clearCloudDraftEnvironment(
 type SessionLifecycleSliceKeys =
   | "currentSessionId"
   | "sessions"
+  | "localSessions"
+  | "cloudSessions"
+  | "sessionOriginById"
   | "sessionsLoading"
   | "isShowingCachedBucket"
   | "backgroundRefreshError"
@@ -177,6 +188,12 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   currentSessionId: null,
 
   sessions: [],
+
+  localSessions: [],
+
+  cloudSessions: [],
+
+  sessionOriginById: {},
 
   sessionsLoading: false,
 
@@ -305,23 +322,48 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       storeRuntime.highlightMessageTimer = null;
     }
 
+    const preState = get();
+    const unified = isUnifiedDesktopMode(preState);
+    const isEphemeral = Boolean(options?.isEphemeral);
+    const requestedGroupOrigin =
+      !isEphemeral && options?.groupId ? resolveGroupOrigin(preState, options.groupId) : null;
+    const targetMode: "local-daemon" | "cloud" = unified
+      ? options?.targetMode ??
+        (requestedGroupOrigin === "cloud" ? "cloud" : "local-daemon")
+      : preState.executionMode;
+    const targetClient = unified ? resolveClientForMode(preState, targetMode) : preState.client;
+    const targetSettings = unified
+      ? (targetMode === "cloud" ? preState.cloudSettings : preState.localSettings) ?? preState.settings
+      : preState.settings;
+    const targetPresets = unified
+      ? (targetMode === "cloud" ? preState.cloudPresets : preState.localPresets)
+      : preState.presets;
+    const targetBaseEnv = unified
+      ? targetMode === "cloud"
+        ? clearCloudDraftEnvironment(preState.environment, true)
+        : preState.localEnvironment ?? preState.environment
+      : preState.environment;
+
     const {
-      client,
-      presets,
       sessions,
       activeSessionId,
-      environment,
-      settings,
-      executionMode,
       authStatus,
       currentUser,
       pendingSessionWorkspaceRoot: prevPendingWorkspaceRoot
-    } = get();
-    const isEphemeral = Boolean(options?.isEphemeral);
+    } = preState;
+    const client = targetClient;
+    const presets = targetPresets;
+    const settings = targetSettings;
+    const environment = targetBaseEnv;
+    const executionMode = targetMode;
+
     const prevActiveSession = activeSessionId
       ? sessions.find((item) => item.id === activeSessionId)
       : undefined;
-    const prevHadWorktree = Boolean(prevActiveSession?.worktree);
+    const prevHadWorktree =
+      Boolean(prevActiveSession?.worktree) &&
+      (!unified || resolveSessionOrigin(preState, activeSessionId) === "local") &&
+      targetMode === "local-daemon";
     const preset =
       !isEphemeral && options?.presetId
         ? presets.find((p) => p.id === options.presetId)
@@ -330,25 +372,44 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       throw new Error("未找到指定的环境预设。");
     }
     const isCloudSandbox =
-      environment?.mode === "sandbox" ||
-      (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
+      targetMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser));
     const prevWorktreeRepoRoot = prevActiveSession?.worktree?.repoRoot?.trim() || null;
     const inheritedRoot = !isCloudSandbox
       ? prevWorktreeRepoRoot ||
         prevPendingWorkspaceRoot?.trim() ||
         environment?.activeRoot?.trim() ||
-        prevActiveSession?.workspaceRoot?.trim() ||
+        (prevActiveSession &&
+        (!unified || resolveSessionOrigin(preState, prevActiveSession.id) === "local")
+          ? prevActiveSession.workspaceRoot?.trim()
+          : null) ||
         null
       : null;
     const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim())) ?? null;
     const draftWorkspaceRoot = targetRoot ?? inheritedRoot;
     const prevRoot = environment?.activeRoot ?? "";
     const defaultUseWorktree =
-      !isEphemeral && isEnvironmentGitRepo(environment)
+      !isEphemeral && !isCloudSandbox && isEnvironmentGitRepo(environment)
         ? (options?.useWorktree ?? Boolean(settings?.worktreePreferences?.defaultUseWorktree))
         : false;
 
     set((s) => ({
+      ...(unified && s.executionMode !== targetMode
+        ? {
+            executionMode: targetMode,
+            client: targetClient,
+            connected: targetMode === "cloud" ? s.cloudConnected : s.localConnected,
+            connectionError: targetMode === "cloud" ? s.cloudConnectionError : s.localConnectionError,
+            mcpCapabilitiesByServer: {},
+            mcpCapabilitiesLoadingByServer: {},
+            settings:
+              (targetMode === "cloud" ? s.cloudSettings : s.localSettings) ?? s.settings,
+            skills: targetMode === "cloud" ? s.cloudSkills : s.localSkills,
+            memories: targetMode === "cloud" ? s.cloudMemories : s.localMemories,
+            presets: targetMode === "cloud" ? s.cloudPresets : s.localPresets,
+            routines: targetMode === "cloud" ? s.cloudRoutines : s.localRoutines,
+            workspaceTree: targetMode === "cloud" ? [] : s.localWorkspaceTree
+          }
+        : {}),
       sessionDrafts:
         s.activeSessionId && s.activeEphemeralSession?.id !== s.activeSessionId
           ? writeSessionDraft(s.sessionDrafts, s.activeSessionId, {
@@ -359,7 +420,9 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             })
           : s.sessionDrafts,
       ...EMPTY_ACTIVE_SESSION_STATE,
-      environment: clearCloudDraftEnvironment(s.environment, isCloudSandbox),
+      environment: isCloudSandbox
+        ? clearCloudDraftEnvironment(s.environment, true)
+        : (targetBaseEnv ?? s.environment),
       composerDraftEpoch: s.composerDraftEpoch + 1,
       openPanels: s.browserAutoOpenedForTakeover
         ? s.openPanels.filter((p) => p !== "browser")
@@ -451,20 +514,54 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     sessionId: string,
     pushHistory = true,
     locateTarget?: SessionLocateTarget,
-    options?: { backgroundRevalidate?: boolean; wake?: boolean }
+    options?: { backgroundRevalidate?: boolean; wake?: boolean; origin?: "local" | "cloud" }
   ) => {
     const reqSeq = ++storeRuntime.selectSessionSeq;
     storeRuntime.draftMaterializeSeq += 1;
     storeRuntime.sessionActionSeq += 1;
     const startEpoch = storeRuntime.serverEpoch;
-    const { client } = get();
+    const initialState = get();
+    const unified = isUnifiedDesktopMode(initialState);
+    const targetOrigin = options?.origin ?? resolveSessionOrigin(initialState, sessionId);
+    const targetMode: "local-daemon" | "cloud" =
+      targetOrigin === "cloud" ? "cloud" : "local-daemon";
+    const client = unified ? resolveClientForMode(initialState, targetMode) : initialState.client;
     storeRuntime.clearActiveSubscription();
     storeRuntime.notifiedInterruptForRun.delete(sessionId);
 
     const prevEphemeral = get().activeEphemeralSession;
     if (prevEphemeral && prevEphemeral.id !== sessionId) {
+      const ephemeralClient = unified
+        ? resolveClientForOrigin(get(), resolveSessionOrigin(get(), prevEphemeral.id))
+        : get().client;
       set({ activeEphemeralSession: null });
-      void client.call("session.delete", { sessionId: prevEphemeral.id }).catch(() => {});
+      void ephemeralClient.call("session.delete", { sessionId: prevEphemeral.id }).catch(() => {});
+    }
+
+    // 桌面统一模式下跨端切换会话：平滑切换 client / executionMode 与对应端配置，不清空侧边栏
+    if (unified && get().executionMode !== targetMode) {
+      set((s) => ({
+        executionMode: targetMode,
+        client,
+        connected: targetMode === "cloud" ? s.cloudConnected : s.localConnected,
+        connectionError: targetMode === "cloud" ? s.cloudConnectionError : s.localConnectionError,
+        mcpCapabilitiesByServer: {},
+        mcpCapabilitiesLoadingByServer: {},
+        settings:
+          (targetMode === "cloud" ? s.cloudSettings : s.localSettings) ?? s.settings,
+        skills: targetMode === "cloud" ? s.cloudSkills : s.localSkills,
+        memories: targetMode === "cloud" ? s.cloudMemories : s.localMemories,
+        presets: targetMode === "cloud" ? s.cloudPresets : s.localPresets,
+        routines: targetMode === "cloud" ? s.cloudRoutines : s.localRoutines,
+        ...(targetMode === "local-daemon"
+          ? {
+              ...(s.localEnvironment ? { environment: s.localEnvironment } : {}),
+              workspaceTree: s.localWorkspaceTree
+            }
+          : {
+              workspaceTree: []
+            })
+      }));
     }
 
     const prevActiveSession = resolveActiveSession(get());
@@ -977,40 +1074,43 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             errorMessage: undefined
           }
         },
-        sessions: (() => {
-          let found = false;
-          const mapped = s.sessions.map((item) => {
-            if (item.id !== sessionId) return item;
-            found = true;
-            return {
-              ...item,
-              status: detail.session.status,
-              title: detail.session.title,
-              ...(detail.session.kind ? { kind: detail.session.kind } : {}),
-              ...(detail.session.botId ? { botId: detail.session.botId } : {}),
-              ...(detail.session.lastMessagePreview !== undefined
-                ? { lastMessagePreview: detail.session.lastMessagePreview }
-                : {}),
-              ...(detail.session.participants ? { participants: detail.session.participants } : {}),
-              ...(detail.session.readOnly ? { readOnly: true } : { readOnly: undefined }),
-              workspaceRoot: detail.session.workspaceRoot,
-              updatedAt: detail.session.updatedAt,
-              ...(detail.session.control ? { control: detail.session.control } : {}),
-              isUnread: wasUnread ? false : item.isUnread,
-              ...(detail.session.isMuted !== undefined ? { isMuted: detail.session.isMuted } : {}),
-              worktree: detail.session.worktree
-            };
-          });
-          if (!found && !isEphemeralTarget) {
-            return [
-              {
-                ...detail.session,
-                ...(wasUnread ? { isUnread: false } : {})
-              },
-              ...mapped
-            ];
-          }
-          return mapped;
+        ...(() => {
+          const updateList = (list: typeof s.sessions) => {
+            let found = false;
+            const mapped = list.map((item) => {
+              if (item.id !== sessionId) return item;
+              found = true;
+              return {
+                ...item,
+                status: detail.session.status,
+                title: detail.session.title,
+                ...(detail.session.kind ? { kind: detail.session.kind } : {}),
+                ...(detail.session.botId ? { botId: detail.session.botId } : {}),
+                ...(detail.session.lastMessagePreview !== undefined
+                  ? { lastMessagePreview: detail.session.lastMessagePreview }
+                  : {}),
+                ...(detail.session.participants ? { participants: detail.session.participants } : {}),
+                ...(detail.session.readOnly ? { readOnly: true } : { readOnly: undefined }),
+                workspaceRoot: detail.session.workspaceRoot,
+                updatedAt: detail.session.updatedAt,
+                ...(detail.session.control ? { control: detail.session.control } : {}),
+                isUnread: wasUnread ? false : item.isUnread,
+                ...(detail.session.isMuted !== undefined ? { isMuted: detail.session.isMuted } : {}),
+                worktree: detail.session.worktree
+              };
+            });
+            if (!found && !isEphemeralTarget) {
+              return [
+                {
+                  ...detail.session,
+                  ...(wasUnread ? { isUnread: false } : {})
+                },
+                ...mapped
+              ];
+            }
+            return mapped;
+          };
+          return buildSessionPoolUpdatePatch(s, targetOrigin, updateList);
         })()
       };
     });
@@ -1114,9 +1214,113 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     }
   },
 
-  searchSessions: async (params: SessionSearchParams): Promise<SessionSearchResponse> => {
-    const { client } = get();
-    return client.call("session.search", params);
+  searchSessions: async (
+    params: SessionSearchParams,
+    options?: { sourceFilter?: "all" | "local" | "cloud" }
+  ): Promise<SessionSearchResponse> => {
+    const state = get();
+    if (!isUnifiedDesktopMode(state)) {
+      return state.client.call("session.search", params);
+    }
+    const sourceFilter = options?.sourceFilter ?? "all";
+    const localClient = state.localClient;
+    const cloudClient = state.cloudClient;
+
+    const offset = params.offset ?? 0;
+    const limit = params.limit ?? 20;
+
+    if (sourceFilter === "local") {
+      if (!localClient || !state.localConnected) {
+        return { query: params.query, items: [], total: 0, limit, offset, hasMore: false };
+      }
+      return localClient.call("session.search", params);
+    }
+    if (sourceFilter === "cloud") {
+      if (!cloudClient || !state.cloudConnected) {
+        return { query: params.query, items: [], total: 0, limit, offset, hasMore: false };
+      }
+      const res = await cloudClient.call("session.search", params);
+      if (Array.isArray(res.items) && res.items.length > 0) {
+        set((s) => {
+          const nextMap = { ...s.sessionOriginById };
+          for (const hit of res.items) {
+            if (!nextMap[hit.sessionId]) nextMap[hit.sessionId] = "cloud";
+          }
+          return { sessionOriginById: nextMap };
+        });
+      }
+      return res;
+    }
+
+    const fetchLimit = offset + limit;
+    const mergedParams: SessionSearchParams = {
+      ...params,
+      offset: 0,
+      limit: fetchLimit
+    };
+
+    const [localRes, cloudRes] = await Promise.all([
+      localClient && state.localConnected
+        ? localClient.call("session.search", mergedParams).catch(() => null)
+        : Promise.resolve(null),
+      cloudClient && state.cloudConnected
+        ? cloudClient.call("session.search", mergedParams).catch(() => null)
+        : Promise.resolve(null)
+    ]);
+
+    const originUpdates: Record<string, "local" | "cloud"> = {};
+    const combined: SessionSearchResponse["items"] = [];
+    const seen = new Set<string>();
+
+    if (localRes && Array.isArray(localRes.items)) {
+      for (const item of localRes.items) {
+        originUpdates[item.sessionId] = "local";
+        if (!seen.has(item.sessionId)) {
+          seen.add(item.sessionId);
+          combined.push(item);
+        }
+      }
+    }
+    if (cloudRes && Array.isArray(cloudRes.items)) {
+      for (const item of cloudRes.items) {
+        originUpdates[item.sessionId] = "cloud";
+        if (!seen.has(item.sessionId)) {
+          seen.add(item.sessionId);
+          combined.push(item);
+        }
+      }
+    }
+
+    if (Object.keys(originUpdates).length > 0) {
+      set((s) => ({
+        sessionOriginById: {
+          ...originUpdates,
+          ...s.sessionOriginById
+        }
+      }));
+    }
+
+    combined.sort((a, b) => {
+      const timeDiff = (Date.parse(b.updatedAt || "") || 0) - (Date.parse(a.updatedAt || "") || 0);
+      if (timeDiff !== 0) return timeDiff;
+      return (b.matchCount ?? 0) - (a.matchCount ?? 0);
+    });
+
+    const total = (localRes?.total ?? 0) + (cloudRes?.total ?? 0);
+    const paged = combined.slice(offset, offset + limit);
+    const hasMore =
+      combined.length > offset + limit ||
+      Boolean(localRes?.hasMore) ||
+      Boolean(cloudRes?.hasMore);
+
+    return {
+      query: params.query,
+      items: paged,
+      total: Math.max(total, combined.length),
+      limit,
+      offset,
+      hasMore
+    };
   },
 
   clearPendingSearchTarget: () => set({ pendingSearchTarget: null }),
@@ -1135,49 +1339,64 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   },
 
   toggleSessionUnread: async (sessionId: string) => {
-    const { client, sessions, showToast } = get();
+    const state = get();
+    const { sessions, showToast } = state;
     const target = sessions.find((s) => s.id === sessionId);
     if (!target) return;
+    const origin = resolveSessionOrigin(state, sessionId);
+    const targetClient = resolveClientForOrigin(state, origin);
     const nextUnread = !target.isUnread;
-    const updated = await client.call("session.update", {
+    const updated = await targetClient.call("session.update", {
       sessionId,
       isUnread: nextUnread
     });
-    set((s) => ({
-      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
-    }));
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, origin, (list) =>
+        list.map((item) => (item.id === sessionId ? updated : item))
+      )
+    );
     syncCurrentBucketMetaToCache(get());
     showToast(nextUnread ? "已标记为未读" : "已标记为已读");
   },
 
   toggleSessionPin: async (sessionId: string) => {
-    const { client, sessions, showToast } = get();
+    const state = get();
+    const { sessions, showToast } = state;
     const target = sessions.find((s) => s.id === sessionId);
     if (!target) return;
+    const origin = resolveSessionOrigin(state, sessionId);
+    const targetClient = resolveClientForOrigin(state, origin);
     const nextPinned = !target.isPinned;
-    const updated = await client.call("session.update", {
+    const updated = await targetClient.call("session.update", {
       sessionId,
       isPinned: nextPinned
     });
-    set((s) => ({
-      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
-    }));
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, origin, (list) =>
+        list.map((item) => (item.id === sessionId ? updated : item))
+      )
+    );
     syncCurrentBucketMetaToCache(get());
     showToast(nextPinned ? "已置顶对话" : "已取消置顶");
   },
 
   toggleSessionMute: async (sessionId: string) => {
-    const { client, sessions, showToast } = get();
+    const state = get();
+    const { sessions, showToast } = state;
     const target = sessions.find((s) => s.id === sessionId);
     if (!target || !isBotOrGroupSession(target)) return;
+    const origin = resolveSessionOrigin(state, sessionId);
+    const targetClient = resolveClientForOrigin(state, origin);
     const nextMuted = !target.isMuted;
-    const updated = await client.call("session.update", {
+    const updated = await targetClient.call("session.update", {
       sessionId,
       isMuted: nextMuted
     });
-    set((s) => ({
-      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
-    }));
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, origin, (list) =>
+        list.map((item) => (item.id === sessionId ? updated : item))
+      )
+    );
     syncCurrentBucketMetaToCache(get());
     showToast(nextMuted ? "已开启免打扰" : "已关闭免打扰");
   },
@@ -1185,35 +1404,52 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   renameSession: async (sessionId: string, title: string) => {
     const trimmed = title.trim();
     if (!trimmed) return;
-    const { client, sessions, showToast } = get();
+    const state = get();
+    const { sessions, showToast } = state;
     const target = sessions.find((s) => s.id === sessionId);
     if (target?.kind === "bot_dm" || target?.kind === "user_dm") return;
     if (target && target.title === trimmed) return;
-    const updated = await client.call("session.update", {
+    const origin = resolveSessionOrigin(state, sessionId);
+    const targetClient = resolveClientForOrigin(state, origin);
+    const updated = await targetClient.call("session.update", {
       sessionId,
       title: trimmed
     });
-    set((s) => ({
-      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
-    }));
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, origin, (list) =>
+        list.map((item) => (item.id === sessionId ? updated : item))
+      )
+    );
     syncCurrentBucketMetaToCache(get());
     showToast("已重命名对话");
   },
 
   moveSessionToGroup: async (sessionId: string, groupId: string | null) => {
-    const { client, sessionGroups, sessions, activeSessionId, showToast } = get();
+    const state = get();
+    const { sessionGroups, sessions, activeSessionId, showToast } = state;
     const target = sessions.find((s) => s.id === sessionId);
     if (target && isBotOrGroupSession(target) && groupId !== null) {
       showToast("Bot 私聊与群聊不能加入会话分组");
       return;
     }
-    const updated = await client.call("session.update", {
+    const origin = resolveSessionOrigin(state, sessionId);
+    if (groupId !== null && isUnifiedDesktopMode(state)) {
+      const grpOrigin = resolveGroupOrigin(state, groupId);
+      if (grpOrigin !== origin) {
+        showToast("无法跨环境移动会话到另一端的分组");
+        return;
+      }
+    }
+    const targetClient = resolveClientForOrigin(state, origin);
+    const updated = await targetClient.call("session.update", {
       sessionId,
       groupId
     });
-    set((s) => ({
-      sessions: s.sessions.map((item) => (item.id === sessionId ? updated : item))
-    }));
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, origin, (list) =>
+        list.map((item) => (item.id === sessionId ? updated : item))
+      )
+    );
     syncCurrentBucketMetaToCache(get());
     if (activeSessionId === sessionId && !isBotOrGroupSession(updated)) {
       void refreshBaselineContext(get, set);
@@ -1234,9 +1470,12 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       deleteWorktreeBranch?: boolean;
     }
   ) => {
-    const { client, sessions, activeSessionId, showToast } = get();
+    const state = get();
+    const { sessions, activeSessionId, showToast } = state;
     const target = sessions.find((s) => s.id === sessionId);
     if (!target) return;
+    const origin = resolveSessionOrigin(state, sessionId);
+    const targetClient = resolveClientForOrigin(state, origin);
     const nextArchived = !target.isArchived;
     if (nextArchived && options?.cleanupWorktree && target.worktree) {
       await get().cleanupSessionWorktree({
@@ -1245,12 +1484,16 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         deleteBranch: options.deleteWorktreeBranch
       });
     }
-    const updated = await client.call("session.update", {
+    const updated = await targetClient.call("session.update", {
       sessionId,
       isArchived: nextArchived
     });
-    const nextSessions = get().sessions.map((item) => (item.id === sessionId ? updated : item));
-    set({ sessions: nextSessions });
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, origin, (list) =>
+        list.map((item) => (item.id === sessionId ? updated : item))
+      )
+    );
+    const nextSessions = get().sessions;
     syncCurrentBucketMetaToCache(get());
     showToast(nextArchived ? "已归档对话" : "已取消归档");
 
@@ -1288,7 +1531,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         }));
         syncCurrentBucketMetaToCache(get());
         if (target.worktree) {
-          void restoreDraftEnvironmentAfterWorktree(client, preservedRepoRoot, isCloudSandbox)
+          void restoreDraftEnvironmentAfterWorktree(targetClient, preservedRepoRoot, isCloudSandbox)
             .then(({ env: baseEnv, tree: baseTree }) => {
               if (get().activeSessionId === null) {
                 const restoredRoot =
@@ -1323,8 +1566,11 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   ): Promise<boolean> => {
     const startEpoch = storeRuntime.serverEpoch;
     storeRuntime.sessionActionSeq += 1;
-    const { client, showToast, sessions } = get();
+    const state = get();
+    const { showToast, sessions } = state;
     const targetSession = sessions.find((item) => item.id === sessionId);
+    const origin = resolveSessionOrigin(state, sessionId);
+    const targetClient = resolveClientForOrigin(state, origin);
     if (get().activeSessionId === sessionId) {
       storeRuntime.clearActiveSubscription();
     }
@@ -1337,7 +1583,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       | { deleted?: boolean; worktreeRemoved?: boolean; worktreeError?: string }
       | undefined;
     try {
-      deleteRes = await client.call(
+      deleteRes = await targetClient.call(
         "session.delete",
         hasWorktreeOpts
           ? {
@@ -1369,8 +1615,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       storeRuntime.activeInitTracking.created.delete(sessionId);
     }
 
-    const { activeSessionId, navHistory, navCursor, sessions: prevSessions } = get();
-    const nextSessions = prevSessions.filter((item) => item.id !== sessionId);
+    const { activeSessionId, navHistory, navCursor } = get();
 
     // 同步清理导航栈并维持当前游标对齐
     let removedBeforeOrAtCursor = 0;
@@ -1406,7 +1651,9 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     }
 
     set((s) => ({
-      sessions: nextSessions,
+      ...buildSessionPoolUpdatePatch(s, origin, (list) =>
+        list.filter((item) => item.id !== sessionId)
+      ),
       navHistory: filteredHistory,
       navCursor: nextCursor,
       sessionDrafts: removeSessionDraft(s.sessionDrafts, sessionId),
@@ -1421,6 +1668,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
           }
         : {})
     }));
+    const nextSessions = get().sessions;
     syncCurrentBucketMetaToCache(get());
     showToast(
       deleteRes?.worktreeRemoved
@@ -1441,7 +1689,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         }
       } else {
         if (targetSession?.worktree) {
-          void restoreDraftEnvironmentAfterWorktree(client, preservedRepoRoot, isCloudSandbox)
+          void restoreDraftEnvironmentAfterWorktree(targetClient, preservedRepoRoot, isCloudSandbox)
             .then(({ env: baseEnv, tree: baseTree }) => {
               if (get().activeSessionId === null) {
                 const restoredRoot =
@@ -1464,7 +1712,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         void refreshBaselineContext(get, set);
       }
     } else if (
-      get().executionMode === "cloud" &&
+      origin === "cloud" &&
       get().cloudLastActiveSessionId === sessionId
     ) {
       const nextFallback =
@@ -1478,11 +1726,14 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   },
 
   exportSession: async (sessionId: string, format: SessionExportFormat) => {
-    const { client, showToast } = get();
+    const state = get();
+    const origin = resolveSessionOrigin(state, sessionId);
+    const targetClient = resolveClientForOrigin(state, origin);
+    const { showToast } = state;
     try {
       let result: SessionExportResult | undefined;
       try {
-        result = await client.call("session.export", { sessionId, format });
+        result = await targetClient.call("session.export", { sessionId, format });
       } catch (err) {
         const fallbackSession = resolveActiveSession(get());
         if (!fallbackSession || fallbackSession.id !== sessionId) {
@@ -1553,22 +1804,29 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   },
 
   getSessionWorktreeStatus: async (sessionId: string) => {
-    return get().client.call("session.worktreeStatus", { sessionId });
+    const state = get();
+    const targetClient = resolveClientForOrigin(state, resolveSessionOrigin(state, sessionId));
+    return targetClient.call("session.worktreeStatus", { sessionId });
   },
 
   cleanupSessionWorktree: async ({ sessionId, force = false, deleteBranch = false }) => {
-    const { client, activeSessionId, showToast } = get();
-    const res = await client.call("session.cleanupWorktree", {
+    const state = get();
+    const origin = resolveSessionOrigin(state, sessionId);
+    const targetClient = resolveClientForOrigin(state, origin);
+    const { activeSessionId, showToast } = state;
+    const res = await targetClient.call("session.cleanupWorktree", {
       sessionId,
       force,
       deleteBranch
     });
-    set((s) => ({
-      sessions: s.sessions.map((item) => (item.id === sessionId ? res.session : item))
-    }));
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, origin, (list) =>
+        list.map((item) => (item.id === sessionId ? res.session : item))
+      )
+    );
     if (activeSessionId === sessionId) {
       try {
-        const env = await client.call("workspace.env", { sessionId });
+        const env = await targetClient.call("workspace.env", { sessionId });
         if (get().activeSessionId === sessionId) {
           set({ environment: env });
         }

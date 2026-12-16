@@ -483,6 +483,18 @@ export interface FilePreviewTarget {
 
 export type SessionControlRole = "controller" | "observer" | "taken_over";
 
+/**
+ * 桌面端统一本机与云端视图下的会话/分组来源标识。
+ * @author ding.shichen
+ */
+export type SessionOrigin = "local" | "cloud";
+
+/**
+ * 全局搜索结果来源筛选维度。
+ * @author ding.shichen
+ */
+export type SearchSourceFilter = "all" | "local" | "cloud";
+
 export interface TakenOverByInfo {
   clientId: string;
   deviceLabel?: string;
@@ -491,6 +503,8 @@ export interface TakenOverByInfo {
 
 export interface HarnessUiState {
   client: HarnessRpcClient;
+  localClient: HarnessRpcClient | null;
+  cloudClient: HarnessRpcClient | null;
   controlCenterClient: ControlCenterClient;
   platformBridge: IPlatformBridge | null;
   clientId: string;
@@ -510,7 +524,14 @@ export interface HarnessUiState {
   activeWorkspaceId: string | null;
   cloudLastActiveSessionId: string | null;
   executionMode: "cloud" | "local-daemon";
+  configTargetMode: "cloud" | "local-daemon";
   switchingExecutionMode: boolean;
+  localConnected: boolean;
+  localConnectionError: string | null;
+  localSessionsLoading: boolean;
+  cloudConnected: boolean;
+  cloudConnectionError: string | null;
+  cloudSessionsLoading: boolean;
   deepLinkError: string | null;
   cloudSyncStatus: SessionSyncStatus;
   cloudSyncError: string | null;
@@ -612,11 +633,17 @@ export interface HarnessUiState {
 
   // 数据
   sessions: SessionSummary[];
+  localSessions: SessionSummary[];
+  cloudSessions: SessionSummary[];
+  sessionOriginById: Record<string, SessionOrigin>;
   sessionsLoading: boolean;
   isShowingCachedBucket: boolean;
   backgroundRefreshError: { sessionId?: string | null; message: string } | null;
   activeEphemeralSession: SessionSummary | null;
   sessionGroups: SessionGroup[];
+  localSessionGroups: SessionGroup[];
+  cloudSessionGroups: SessionGroup[];
+  sessionGroupOriginById: Record<string, SessionOrigin>;
   activeSessionId: string | null;
   loadingSessionId: string | null;
   sessionLoadError: { sessionId: string; message: string } | null;
@@ -645,18 +672,30 @@ export interface HarnessUiState {
   compactions: UiCompactionRecord[];
   compactingSessionId: string | null;
   environment: EnvironmentInfo | null;
+  localEnvironment: EnvironmentInfo | null;
   settings: HarnessSettings | null;
+  localSettings: HarnessSettings | null;
+  cloudSettings: HarnessSettings | null;
   modelCatalog: ModelCatalogEntry[];
   modelCatalogVendors: ModelCatalogVendorSummary[];
   modelCatalogSyncStatus: ModelCatalogSyncStatus | null;
   modelCatalogLoading: boolean;
   modelCatalogSyncing: boolean;
   skills: SkillSummary[];
+  localSkills: SkillSummary[];
+  cloudSkills: SkillSummary[];
   memories: MemoryFileSummary[];
+  localMemories: MemoryFileSummary[];
+  cloudMemories: MemoryFileSummary[];
   presets: EnvironmentPreset[];
+  localPresets: EnvironmentPreset[];
+  cloudPresets: EnvironmentPreset[];
   activePresetId: string | null;
   routines: RoutineDefinition[];
+  localRoutines: RoutineDefinition[];
+  cloudRoutines: RoutineDefinition[];
   workspaceTree: WorkspaceTreeNode[];
+  localWorkspaceTree: WorkspaceTreeNode[];
   pendingInterrupt: PendingInterruptState | null;
   interruptSubmitting: boolean;
   interruptError: string | null;
@@ -744,6 +783,16 @@ export interface HarnessUiState {
     mode: "cloud" | "local-daemon",
     options?: { workspaceId?: string; sessionId?: string }
   ) => Promise<void>;
+  switchDraftExecutionMode: (
+    mode: "cloud" | "local-daemon",
+    options?: { folderPath?: string; silent?: boolean }
+  ) => Promise<void>;
+  setConfigTargetMode: (mode: "cloud" | "local-daemon") => Promise<void>;
+  retryLocalDaemonConnection: () => Promise<void>;
+  bootstrapUnifiedDesktop: (options?: {
+    preferredCloudSessionId?: string;
+    isDeepLink?: boolean;
+  }) => Promise<void>;
   openCloudSessionDeepLink: (sessionId: string, workspaceId?: string) => Promise<boolean>;
   refreshCloudSessions: () => Promise<void>;
   retrySessionSync: (sessionId?: string) => Promise<void>;
@@ -851,6 +900,7 @@ export interface HarnessUiState {
     presetId?: string;
     useWorktree?: boolean;
     isEphemeral?: boolean;
+    targetMode?: "local-daemon" | "cloud";
   }) => Promise<void>;
   setPendingSessionUseWorktree: (enabled: boolean) => void;
   setPendingSessionIsEphemeral: (enabled: boolean) => void;
@@ -863,10 +913,13 @@ export interface HarnessUiState {
     sessionId: string,
     pushHistory?: boolean,
     locateTarget?: SessionLocateTarget,
-    options?: { backgroundRevalidate?: boolean; wake?: boolean }
+    options?: { backgroundRevalidate?: boolean; wake?: boolean; origin?: SessionOrigin }
   ) => Promise<void>;
   wakeActiveSessionSpace: () => Promise<boolean>;
-  searchSessions: (params: SessionSearchParams) => Promise<SessionSearchResponse>;
+  searchSessions: (
+    params: SessionSearchParams,
+    options?: { sourceFilter?: SearchSourceFilter }
+  ) => Promise<SessionSearchResponse>;
   clearPendingSearchTarget: () => void;
   highlightMessageTemporarily: (messageId: string) => void;
   toggleSessionUnread: (sessionId: string) => Promise<void>;

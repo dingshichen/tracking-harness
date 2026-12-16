@@ -4,6 +4,7 @@ import type {
   SsoExchangeRequest
 } from "@tracking-harness/protocol";
 import {
+  canSwitchCloudExecutionMode,
   resolveBridgeRuntimeMode,
   type IPlatformBridge
 } from "../../bridge/platform-bridge.js";
@@ -53,6 +54,8 @@ import {
 
 type AuthControlCenterSliceKeys =
   | "client"
+  | "localClient"
+  | "cloudClient"
   | "controlCenterClient"
   | "platformBridge"
   | "clientId"
@@ -82,6 +85,10 @@ type AuthControlCenterSliceKeys =
 
 export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSliceKeys> = (set, get) => ({
   client: new HarnessRpcClient("http://127.0.0.1:14310"),
+
+  localClient: null,
+
+  cloudClient: null,
 
   controlCenterClient: new ControlCenterClient("http://127.0.0.1:17721"),
 
@@ -134,7 +141,7 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
       get().authStatus === "authenticated" &&
       Boolean(get().controlCenterClient.getAccessToken()) &&
       get().controlCenterUrl === defaultCcUrl &&
-      get().executionMode === resolvedExecutionMode
+      (canSwitchCloudExecutionMode(bridge) || get().executionMode === resolvedExecutionMode)
     ) {
       return;
     }
@@ -672,13 +679,40 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
     await platformBridge?.saveAuthSession?.(null);
     set({
       ...UNAUTHENTICATED_AUTH_RESET,
+      localClient: null,
+      cloudClient: null,
       connected: false,
+      localConnected: false,
+      localConnectionError: null,
+      localSessionsLoading: false,
+      cloudConnected: false,
+      cloudConnectionError: null,
+      cloudSessionsLoading: false,
+      configTargetMode: "local-daemon",
       switchingExecutionMode: false,
       deepLinkError: null,
       sessions: [],
+      localSessions: [],
+      cloudSessions: [],
+      sessionOriginById: {},
       sessionsLoading: false,
       isShowingCachedBucket: false,
       sessionGroups: [],
+      localSessionGroups: [],
+      cloudSessionGroups: [],
+      sessionGroupOriginById: {},
+      localSettings: null,
+      cloudSettings: null,
+      localSkills: [],
+      cloudSkills: [],
+      localMemories: [],
+      cloudMemories: [],
+      localPresets: [],
+      cloudPresets: [],
+      localRoutines: [],
+      cloudRoutines: [],
+      localEnvironment: null,
+      localWorkspaceTree: [],
       terminalTabsBySession: {},
       activeTerminalIdBySession: {},
       desktopVncUrl: null,

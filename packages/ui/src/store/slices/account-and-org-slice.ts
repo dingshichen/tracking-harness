@@ -15,6 +15,12 @@ import {
   clearCloudSessionBuckets
 } from "../../utils/session-memory-cache.js";
 import {
+  buildScopedAssetsPatch,
+  isUnifiedDesktopMode,
+  mergeUnifiedSessionGroups,
+  mergeUnifiedSessions
+} from "../helpers/unified-desktop.js";
+import {
   getBrowserTimeZone
 } from "../../utils/usage-heatmap.js";
 import type {
@@ -112,8 +118,14 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
   orgMembers: [],
 
   loadAccountUsageData: async (range) => {
-    const { controlCenterClient, client, executionMode, connected } = get();
+    const state = get();
+    const { controlCenterClient, client, executionMode, connected } = state;
     if (!controlCenterClient.getAccessToken()) return;
+    const unified = isUnifiedDesktopMode(state);
+    const canFetchLocal = unified
+      ? Boolean(state.localConnected && state.localClient)
+      : executionMode === "local-daemon" && connected;
+    const localRpc = unified ? state.localClient : client;
     const targetRange = range ?? get().myUsageRange ?? "30d";
     const tz = getBrowserTimeZone();
     const reqSeq = ++storeRuntime.accountUsageReqSeq;
@@ -129,8 +141,8 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
           ? controlCenterClient.getMyUsage(targetRange, tz)
           : Promise.resolve({ dashboard: createEmptyUsageDashboard(targetRange), logs: [] });
       const fetchLocalSummary =
-        executionMode === "local-daemon" && connected
-          ? client.call("usage.localSummary", { range: targetRange, timezone: tz }).catch(() => null)
+        canFetchLocal && localRpc
+          ? localRpc.call("usage.localSummary", { range: targetRange, timezone: tz }).catch(() => null)
           : Promise.resolve(null);
 
       const [meRes, usageRes, heatmapRes, quotasRes, sessionsRes, localUsageRes, localHeatmapRes] =
@@ -149,12 +161,13 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
             ? controlCenterClient.listMySessions()
             : Promise.resolve([]),
           fetchLocalSummary,
-          executionMode === "local-daemon" && connected
-            ? client.call("usage.localHeatmap", { timezone: tz }).catch(() => null)
+          canFetchLocal && localRpc
+            ? localRpc.call("usage.localHeatmap", { timezone: tz }).catch(() => null)
             : Promise.resolve(null)
         ]);
       if (reqSeq !== storeRuntime.accountUsageReqSeq) return;
       const shouldApplyDetails = detailsReqSeq === storeRuntime.accountUsageDetailsReqSeq;
+      const keepLocal = unified || executionMode === "local-daemon";
       set((s) => ({
         ...(meRes
           ? {
@@ -170,7 +183,7 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
               myUsageDashboard: usageRes.dashboard,
               myUsageLogs: usageRes.logs,
               localUsageSummary:
-                executionMode === "local-daemon" ? (localUsageRes ?? s.localUsageSummary) : null,
+                keepLocal ? (localUsageRes ?? s.localUsageSummary) : null,
               accountUsageDetailsLoading: false
             }
           : {}),
@@ -178,7 +191,7 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
         myQuotas: quotasRes,
         myAuthSessions: sessionsRes,
         localUsageHeatmap:
-          executionMode === "local-daemon" ? (localHeatmapRes ?? s.localUsageHeatmap) : null,
+          keepLocal ? (localHeatmapRes ?? s.localUsageHeatmap) : null,
         accountUsageLoading: false,
         accountUsageError: null
       }));
@@ -195,8 +208,14 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
   },
 
   loadAccountUsageDetails: async (range) => {
-    const { controlCenterClient, client, executionMode, connected } = get();
+    const state = get();
+    const { controlCenterClient, client, executionMode, connected } = state;
     if (!controlCenterClient.getAccessToken()) return;
+    const unified = isUnifiedDesktopMode(state);
+    const canFetchLocal = unified
+      ? Boolean(state.localConnected && state.localClient)
+      : executionMode === "local-daemon" && connected;
+    const localRpc = unified ? state.localClient : client;
     const targetRange = range ?? get().myUsageRange ?? "30d";
     const tz = getBrowserTimeZone();
     const detailsReqSeq = ++storeRuntime.accountUsageDetailsReqSeq;
@@ -210,16 +229,17 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
         typeof controlCenterClient.getMyUsage === "function"
           ? controlCenterClient.getMyUsage(targetRange, tz)
           : Promise.resolve({ dashboard: createEmptyUsageDashboard(targetRange), logs: [] }),
-        executionMode === "local-daemon" && connected
-          ? client.call("usage.localSummary", { range: targetRange, timezone: tz }).catch(() => null)
+        canFetchLocal && localRpc
+          ? localRpc.call("usage.localSummary", { range: targetRange, timezone: tz }).catch(() => null)
           : Promise.resolve(null)
       ]);
       if (detailsReqSeq !== storeRuntime.accountUsageDetailsReqSeq) return;
+      const keepLocal = unified || executionMode === "local-daemon";
       set((s) => ({
         myUsageDashboard: usageRes.dashboard,
         myUsageLogs: usageRes.logs,
         localUsageSummary:
-          executionMode === "local-daemon" ? (localUsageRes ?? s.localUsageSummary) : null,
+          keepLocal ? (localUsageRes ?? s.localUsageSummary) : null,
         accountUsageDetailsLoading: false,
         accountUsageError: null
       }));
@@ -303,73 +323,131 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
     storeRuntime.accountUsageDetailsReqSeq += 1;
     storeRuntime.heatmapDateLogsSeq += 1;
 
-    if (executionMode === "cloud") {
-      storeRuntime.selectSessionSeq += 1;
-      storeRuntime.sessionActionSeq += 1;
+    const unified = isUnifiedDesktopMode(get());
+    if (executionMode === "cloud" || unified) {
       storeRuntime.cloudBotRefreshSeq += 1;
       storeRuntime.deletingBotIds.clear();
       storeRuntime.deletedBotIds.clear();
-      storeRuntime.serverEpoch += 1;
-      storeRuntime.activeInitTracking = null;
-      storeRuntime.sideChatReqSeq += 1;
-      storeRuntime.clearActiveSubscription();
+      if (executionMode === "cloud") {
+        storeRuntime.selectSessionSeq += 1;
+        storeRuntime.sessionActionSeq += 1;
+        storeRuntime.serverEpoch += 1;
+        storeRuntime.activeInitTracking = null;
+        storeRuntime.sideChatReqSeq += 1;
+        storeRuntime.clearActiveSubscription();
+      }
     }
 
-    set({
-      currentUser: tokens.user,
-      activeOrg: tokens.activeOrg,
-      orgRole: tokens.orgRole,
-      organizations: tokens.organizations ?? get().organizations,
-      bots: [],
-      orgMembers: [],
-      myUsageDashboard: null,
-      myUsageHeatmap: null,
-      myUsageLogs: [],
-      selectedHeatmapDate: null,
-      selectedDateLogs: [],
-      selectedDateLogsLoading: false,
-      selectedDateLogsError: null,
-      accountUsageDetailsLoading: false,
-      myQuotas: [],
-      shareModalOpen: false,
-      shareTargetArtifactId: null,
-      orgShares: [],
-      sharedPreviewOpen: false,
-      sharedPreviewError: null,
-      sharedPreviewDetail: null,
-      mcpOAuthConnections: [],
-      cloudConnections: [],
-      mcpCapabilitiesByServer: {},
-      mcpCapabilitiesLoadingByServer: {},
-      ...(executionMode === "cloud"
-        ? {
-            workspaces: [],
-            activeWorkspaceId: null,
-            cloudLastActiveSessionId: null,
-            sessions: [],
-            sessionsLoading: true,
-            isShowingCachedBucket: false,
-            sessionGroups: [],
-            sessionDrafts: {},
-            desktopVncUrl: null,
-            desktopVncConnecting: false,
-            desktopVncError: null,
-            browserAutoOpenedForTakeover: false,
-            cloudSyncStatus: "synced" as const,
-            cloudSyncError: null,
-            lastCloudSyncedAt: null,
-            sessionSyncById: {},
-            sessionSyncConflict: null,
-            dismissedSyncBannerSessionId: null,
-            ...EMPTY_ACTIVE_SESSION_STATE
-          }
-        : {})
+    set((s) => {
+      const unifiedMerged = unified
+        ? mergeUnifiedSessions(s.localSessions, [])
+        : null;
+      const unifiedGroups = unified
+        ? mergeUnifiedSessionGroups(s.localSessionGroups, [])
+        : null;
+      return {
+        currentUser: tokens.user,
+        activeOrg: tokens.activeOrg,
+        orgRole: tokens.orgRole,
+        organizations: tokens.organizations ?? s.organizations,
+        bots: [],
+        orgMembers: [],
+        myUsageDashboard: null,
+        myUsageHeatmap: null,
+        myUsageLogs: [],
+        selectedHeatmapDate: null,
+        selectedDateLogs: [],
+        selectedDateLogsLoading: false,
+        selectedDateLogsError: null,
+        accountUsageDetailsLoading: false,
+        myQuotas: [],
+        shareModalOpen: false,
+        shareTargetArtifactId: null,
+        orgShares: [],
+        sharedPreviewOpen: false,
+        sharedPreviewError: null,
+        sharedPreviewDetail: null,
+        mcpOAuthConnections: [],
+        cloudConnections: [],
+        mcpCapabilitiesByServer: {},
+        mcpCapabilitiesLoadingByServer: {},
+        ...(unified
+          ? {
+              cloudSessions: [],
+              cloudSessionGroups: [],
+              cloudSettings: null,
+              cloudSkills: [],
+              cloudMemories: [],
+              cloudPresets: [],
+              cloudRoutines: [],
+              sessions: unifiedMerged!.sessions,
+              sessionOriginById: unifiedMerged!.sessionOriginById,
+              sessionGroups: unifiedGroups!.sessionGroups,
+              sessionGroupOriginById: unifiedGroups!.sessionGroupOriginById,
+              cloudLastActiveSessionId: null,
+              cloudSyncStatus: "synced" as const,
+              cloudSyncError: null,
+              lastCloudSyncedAt: null,
+              sessionSyncConflict: null,
+              dismissedSyncBannerSessionId: null,
+              ...(executionMode === "cloud"
+                ? {
+                    ...EMPTY_ACTIVE_SESSION_STATE,
+                    desktopVncUrl: null,
+                    desktopVncConnecting: false,
+                    desktopVncError: null,
+                    browserAutoOpenedForTakeover: false
+                  }
+                : {})
+            }
+          : executionMode === "cloud"
+            ? {
+                workspaces: [],
+                activeWorkspaceId: null,
+                cloudLastActiveSessionId: null,
+                sessions: [],
+                sessionsLoading: true,
+                isShowingCachedBucket: false,
+                sessionGroups: [],
+                sessionDrafts: {},
+                desktopVncUrl: null,
+                desktopVncConnecting: false,
+                desktopVncError: null,
+                browserAutoOpenedForTakeover: false,
+                cloudSyncStatus: "synced" as const,
+                cloudSyncError: null,
+                lastCloudSyncedAt: null,
+                sessionSyncById: {},
+                sessionSyncConflict: null,
+                dismissedSyncBannerSessionId: null,
+                ...EMPTY_ACTIVE_SESSION_STATE
+              }
+            : {})
+      };
     });
 
     const startEpoch = storeRuntime.serverEpoch;
     try {
       await get().refreshControlCenterData();
-      if (executionMode === "local-daemon") {
+      if (unified) {
+        await get().syncLocalDaemonRuntimeContext();
+        const localClient = get().localClient;
+        if (get().localConnected && localClient) {
+          const refreshedLocalSettings = await localClient.call("settings.get", {}).catch(() => null);
+          if (refreshedLocalSettings) {
+            set((s) => buildScopedAssetsPatch(s, "local-daemon", { settings: refreshedLocalSettings }));
+          }
+        }
+        await get().refreshCloudSessions();
+        if (executionMode === "cloud") {
+          const fallback = get().sessions.find((item) => !item.isArchived);
+          if (fallback) {
+            await get().selectSession(fallback.id, false);
+          } else {
+            await get().createNewSession();
+          }
+        }
+      } else if (executionMode === "local-daemon") {
         await get().syncLocalDaemonRuntimeContext();
         if (get().connected) {
           const refreshedSettings = await client.call("settings.get", {}).catch(() => null);
@@ -384,7 +462,7 @@ export const createAccountAndOrgSlice: HarnessStoreSlice<AccountAndOrgSliceKeys>
       await get().loadAccountUsageData(get().myUsageRange);
       showToast(`已切换组织至 ${tokens.activeOrg.name}`);
     } finally {
-      if (executionMode === "cloud" && startEpoch === storeRuntime.serverEpoch) {
+      if (!unified && executionMode === "cloud" && startEpoch === storeRuntime.serverEpoch) {
         set({ sessionsLoading: false, isShowingCachedBucket: false });
       }
     }

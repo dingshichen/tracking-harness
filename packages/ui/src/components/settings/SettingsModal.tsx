@@ -3,6 +3,7 @@ import { useHarnessStore } from "../../store/useHarnessStore.js";
 import { AccountUsageSection } from "../AccountUsageSection.js";
 import { AppearancePreferencesSection } from "../AppearancePreferencesSection.js";
 import { AutoArchiveSettingsSection } from "../AutoArchiveSettingsSection.js";
+import { ConfigScopeSwitch, useScopedConfigData } from "../ConfigScopeSwitch.js";
 import { ControlCenterProvidersSection } from "../ControlCenterSettingsSection.js";
 import { ModalBackdrop } from "../Modals.js";
 import { PermissionSettingsSection } from "../PermissionSettingsSection.js";
@@ -42,10 +43,7 @@ export const SettingsModal: React.FC = () => {
     settingsFocusSection,
     setModalOpen,
     clearSettingsFocusSection,
-    settings,
     effectiveCatalog,
-    skills,
-    memories,
     authStatus,
     currentUser,
     executionMode,
@@ -53,9 +51,18 @@ export const SettingsModal: React.FC = () => {
     loadAccountUsageData,
     refreshCustomizeAssets
   } = useHarnessStore();
+  const {
+    isUnifiedDesktop,
+    isCloudConfigMode,
+    effectiveMode,
+    settings,
+    skills,
+    memories
+  } = useScopedConfigData();
 
   const isControlCenterMode = authStatus === "authenticated" && Boolean(currentUser);
-  const isCloudMode = executionMode === "cloud";
+  const isPureCloudMode = !isUnifiedDesktop && executionMode === "cloud";
+  const isCloudMode = isUnifiedDesktop ? isCloudConfigMode : executionMode === "cloud";
   const isDesktop = Boolean(platformBridge?.isDesktop);
   const hasSettings = Boolean(settings);
 
@@ -192,13 +199,13 @@ export const SettingsModal: React.FC = () => {
     }
   }, [settingsModalOpen, isControlCenterMode, activeMenu, loadAccountUsageData]);
 
-  // 切换至「指令与记忆」「Skills」「插件」时同步刷新 Skills 与记忆文件列表
+  // 切换至「指令与记忆」「Skills」「插件」或切换配置目标环境时同步刷新 Skills 与记忆文件列表
   useEffect(() => {
     if (!settingsModalOpen) return;
     if (activeMenu === "instructions" || activeMenu === "skills" || activeMenu === "plugins") {
       void refreshCustomizeAssets();
     }
-  }, [settingsModalOpen, activeMenu, refreshCustomizeAssets]);
+  }, [settingsModalOpen, activeMenu, effectiveMode, refreshCustomizeAssets]);
 
   // 非中控模式下若停留在中控专属菜单，自动回退到常规与外观
   useEffect(() => {
@@ -227,8 +234,8 @@ export const SettingsModal: React.FC = () => {
   }, [settingsModalOpen, activeMenu, pendingAnchorId]);
 
   const visibleMenus = useMemo(
-    () => getVisibleSettingsMenus({ isControlCenterMode, isCloudMode }),
-    [isControlCenterMode, isCloudMode]
+    () => getVisibleSettingsMenus({ isControlCenterMode, isCloudMode: isPureCloudMode }),
+    [isControlCenterMode, isPureCloudMode]
   );
 
   const searchResult = useMemo(
@@ -423,6 +430,15 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const showScopeSwitchForActiveMenu =
+    isUnifiedDesktop &&
+    (activeMenu === "permissions" ||
+      activeMenu === "session" ||
+      activeMenu === "instructions" ||
+      activeMenu === "skills" ||
+      activeMenu === "mcp" ||
+      activeMenu === "plugins");
+
   return (
     <ModalBackdrop
       title="设置"
@@ -463,7 +479,10 @@ export const SettingsModal: React.FC = () => {
           />
         ) : (
           <div>
-            <SettingsPanelHeader title={activeMenuMeta.title} />
+            <SettingsPanelHeader
+              title={activeMenuMeta.title}
+              actions={showScopeSwitchForActiveMenu ? <ConfigScopeSwitch /> : undefined}
+            />
             {renderActivePanel()}
           </div>
         )}

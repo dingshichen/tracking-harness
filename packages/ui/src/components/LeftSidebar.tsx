@@ -40,7 +40,6 @@ import {
   type SessionSummary,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
-import { canSwitchCloudExecutionMode } from "../bridge/platform-bridge.js";
 import {
   Button,
   DropdownButton,
@@ -56,7 +55,10 @@ import {
   isBotOrGroupSession,
   isEnvironmentGitRepo,
   isSessionActiveOrAwaiting,
+  isUnifiedDesktopMode,
   resolveActiveSession,
+  resolveGroupOrigin,
+  resolveSessionOrigin,
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
@@ -217,8 +219,14 @@ export const LeftSidebar: React.FC = () => {
     leftSidebarOpen,
     toggleLeftSidebar,
     sessions,
+    localSessions,
+    cloudSessions,
+    sessionOriginById,
     sessionsLoading,
     sessionGroups,
+    localSessionGroups,
+    cloudSessionGroups,
+    sessionGroupOriginById,
     activeSessionId,
     activeEphemeralSession,
     loadingSessionId,
@@ -249,20 +257,23 @@ export const LeftSidebar: React.FC = () => {
     toggleRightInspector,
     setServerUrl,
     currentUser,
+    authStatus,
     activeOrg,
-    switchExecutionMode,
-    switchToLocalDaemon,
-    activeCloudSessions,
     clientId,
     executionMode,
-    switchingExecutionMode,
+    localConnected,
+    localConnectionError,
+    localSessionsLoading,
+    retryLocalDaemonConnection,
     platformBridge,
     appUpdateStatus,
     availableAppUpdate,
     openControlCenterPortal,
     logoutFromControlCenter,
     presets,
+    localPresets,
     environment,
+    localEnvironment,
     workspaceTree,
     showToast,
     cloudSyncStatus,
@@ -346,16 +357,22 @@ export const LeftSidebar: React.FC = () => {
     [workspaceTree]
   );
 
-  const isCloudGroupedMode = executionMode === "cloud";
+  const isUnifiedDesktop = isUnifiedDesktopMode({
+    platformBridge,
+    currentUser,
+    authStatus
+  });
+  const showCloudImSections = isUnifiedDesktop || executionMode === "cloud";
+  const isPureCloudGroupedMode = !isUnifiedDesktop && executionMode === "cloud";
   const archivedSessions = useMemo(
     () =>
       sessions.filter(
         (s) =>
           !s.isEphemeral &&
           Boolean(s.isArchived) &&
-          (!isCloudGroupedMode || !isBotOrGroupSession(s))
+          (!showCloudImSections || !isBotOrGroupSession(s))
       ),
-    [isCloudGroupedMode, sessions]
+    [showCloudImSections, sessions]
   );
   const activeSessions = useMemo(
     () => sessions.filter((s) => !s.isEphemeral && !s.isArchived),
@@ -364,21 +381,22 @@ export const LeftSidebar: React.FC = () => {
   const pinnedSessions = useMemo(
     () =>
       activeSessions.filter(
-        (s) => Boolean(s.isPinned) && (!isCloudGroupedMode || !isBotOrGroupSession(s))
+        (s) => Boolean(s.isPinned) && (!showCloudImSections || !isBotOrGroupSession(s))
       ),
-    [activeSessions, isCloudGroupedMode]
+    [activeSessions, showCloudImSections]
   );
   const ungroupedSessions = useMemo(
     () =>
       activeSessions.filter(
-        (s) => !s.isPinned && (
-          !s.groupId || !validGroupIds.has(s.groupId) || (isCloudGroupedMode && isBotOrGroupSession(s))
-        )
+        (s) =>
+          !s.isPinned &&
+          (!showCloudImSections || !isBotOrGroupSession(s)) &&
+          (!s.groupId || !validGroupIds.has(s.groupId))
       ),
-    [activeSessions, isCloudGroupedMode, validGroupIds]
+    [activeSessions, showCloudImSections, validGroupIds]
   );
   const { cloudBotSessions, cloudUserDmSessions } = useMemo(() => {
-    if (!isCloudGroupedMode) {
+    if (!showCloudImSections) {
       return { cloudBotSessions: [], cloudUserDmSessions: [] };
     }
     const sortImSessions = (list: SessionSummary[]) =>
@@ -394,43 +412,40 @@ export const LeftSidebar: React.FC = () => {
       cloudBotSessions: sortImSessions(activeSessions.filter((s) => s.kind === "bot_dm")),
       cloudUserDmSessions: sortImSessions(activeSessions.filter((s) => s.kind === "user_dm"))
     };
-  }, [isCloudGroupedMode, activeSessions]);
+  }, [showCloudImSections, activeSessions]);
   const cloudBotArchivedSessions = useMemo(
     () =>
-      isCloudGroupedMode
+      showCloudImSections
         ? sessions.filter((s) => !s.isEphemeral && Boolean(s.isArchived) && s.kind === "bot_dm")
         : [],
-    [isCloudGroupedMode, sessions]
+    [showCloudImSections, sessions]
   );
   const cloudUserDmArchivedSessions = useMemo(
     () =>
-      isCloudGroupedMode
+      showCloudImSections
         ? sessions.filter((s) => !s.isEphemeral && Boolean(s.isArchived) && s.kind === "user_dm")
         : [],
-    [isCloudGroupedMode, sessions]
+    [showCloudImSections, sessions]
   );
   const cloudGroupSessions = useMemo(() => {
-    if (!isCloudGroupedMode) return [];
+    if (!showCloudImSections) return [];
     const list = activeSessions.filter((s) => s.kind === "group");
     return [...list].sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
-  }, [isCloudGroupedMode, activeSessions]);
+  }, [showCloudImSections, activeSessions]);
   const cloudGroupArchivedSessions = useMemo(
     () =>
-      isCloudGroupedMode
+      showCloudImSections
         ? sessions.filter((s) => !s.isEphemeral && Boolean(s.isArchived) && s.kind === "group")
         : [],
-    [isCloudGroupedMode, sessions]
+    [showCloudImSections, sessions]
   );
   const cloudDirectSessions = useMemo(
-    () =>
-      isCloudGroupedMode
-        ? ungroupedSessions.filter((s) => !isBotOrGroupSession(s))
-        : [],
-    [isCloudGroupedMode, ungroupedSessions]
+    () => (isPureCloudGroupedMode ? ungroupedSessions : []),
+    [isPureCloudGroupedMode, ungroupedSessions]
   );
   const grouped = useMemo(
-    () => (isCloudGroupedMode ? [] : groupSessionsByDate(ungroupedSessions)),
-    [isCloudGroupedMode, ungroupedSessions]
+    () => (isPureCloudGroupedMode ? [] : groupSessionsByDate(ungroupedSessions)),
+    [isPureCloudGroupedMode, ungroupedSessions]
   );
   const botsById = useMemo(() => {
     const map = new Map<string, (typeof bots)[number]>();
@@ -448,12 +463,13 @@ export const LeftSidebar: React.FC = () => {
   }, [orgMembers]);
 
   useEffect(() => {
-    if (executionMode !== "cloud") {
+    if (!showCloudImSections) {
       setContactsOpen(false);
-    } else {
+    }
+    if (isPureCloudGroupedMode) {
       setNewPresetMenuOpen(false);
     }
-  }, [executionMode]);
+  }, [showCloudImSections, isPureCloudGroupedMode]);
 
   const liveBotIdSet = useMemo(() => new Set(bots.map((b) => b.id)), [bots]);
   const liveUserIdSet = useMemo(() => new Set(orgMembers.map((m) => m.userId)), [orgMembers]);
@@ -505,9 +521,11 @@ export const LeftSidebar: React.FC = () => {
     ? currentUser.displayName
     : (activeGateway?.accountName ?? "forev");
   const environmentSubLabel = currentUser
-    ? executionMode === "local-daemon"
-      ? "本地守护进程"
-      : (activeOrg?.name ?? "云端")
+    ? isUnifiedDesktop
+      ? (activeOrg?.name ?? "本地守护进程")
+      : executionMode === "local-daemon"
+        ? "本地守护进程"
+        : (activeOrg?.name ?? "云端")
     : (activeGateway?.label === "Local Daemon" ? "本地守护进程" : (activeGateway?.label ?? "网关"));
   const accountTriggerTitle = currentUser
     ? `${accountDisplayName} · ${environmentSubLabel}`
@@ -516,12 +534,12 @@ export const LeftSidebar: React.FC = () => {
     ? `账户菜单：${accountDisplayName} · ${environmentSubLabel}`
     : `账户与网关菜单：${accountDisplayName} · ${environmentSubLabel}`;
 
+  const sidebarLocalEnv = isUnifiedDesktop ? (localEnvironment ?? environment) : environment;
+  const sidebarPresets = isUnifiedDesktop ? (localPresets.length > 0 ? localPresets : presets) : presets;
   const canUseWorktree =
-    executionMode !== "cloud" &&
-    environment?.mode !== "sandbox" &&
-    isEnvironmentGitRepo(environment);
-  const canSwitchCloudMode =
-    canSwitchCloudExecutionMode(platformBridge) && Boolean(currentUser);
+    (isUnifiedDesktop || executionMode !== "cloud") &&
+    sidebarLocalEnv?.mode !== "sandbox" &&
+    isEnvironmentGitRepo(sidebarLocalEnv);
 
   const openBotDialog = (bot?: BotSummary) => {
     setBotNameDraft(bot?.name ?? "");
@@ -631,9 +649,38 @@ export const LeftSidebar: React.FC = () => {
   const buildSessionContextMenu = (item: SessionSummary): ContextMenuItem[] => {
     const isImSession = isBotOrGroupSession(item);
     const ownedBot = resolveOwnedBot(item);
+    const itemOrigin = resolveSessionOrigin(
+      {
+        platformBridge,
+        currentUser,
+        authStatus,
+        executionMode,
+        sessionOriginById,
+        localSessions,
+        cloudSessions
+      },
+      item.id
+    );
     const groupChildren: ContextMenuItem[] = [];
     if (!isImSession) {
-      for (const grp of sessionGroups) {
+      const candidateGroups = isUnifiedDesktop
+        ? sessionGroups.filter(
+            (grp) =>
+              resolveGroupOrigin(
+                {
+                  platformBridge,
+                  currentUser,
+                  authStatus,
+                  executionMode,
+                  sessionGroupOriginById,
+                  localSessionGroups,
+                  cloudSessionGroups
+                },
+                grp.id
+              ) === itemOrigin
+          )
+        : sessionGroups;
+      for (const grp of candidateGroups) {
         groupChildren.push({
           id: `move-grp-${grp.id}`,
           label: grp.name,
@@ -702,7 +749,7 @@ export const LeftSidebar: React.FC = () => {
             }
           ]
         : []),
-      ...(ownedBot && executionMode === "cloud"
+      ...(ownedBot && showCloudImSections
         ? [{ id: "bot-edit", label: "修改", onSelect: () => openBotDialog(ownedBot) }]
         : []),
       ...(item.kind === "bot_dm" || item.kind === "user_dm"
@@ -760,7 +807,7 @@ export const LeftSidebar: React.FC = () => {
                 }
               ]
             },
-            ...(executionMode === "cloud" && !item.isEphemeral && typeof window !== "undefined"
+            ...(itemOrigin === "cloud" && !item.isEphemeral && typeof window !== "undefined"
               ? [
                   {
                     id: "session-copy-link",
@@ -856,15 +903,28 @@ export const LeftSidebar: React.FC = () => {
           ? (peerOrgMemberForRow?.displayName || peerUserForRow?.name || item.title)
           : item.title
     );
+    const itemOrigin = resolveSessionOrigin(
+      {
+        platformBridge,
+        currentUser,
+        authStatus,
+        executionMode,
+        sessionOriginById,
+        localSessions,
+        cloudSessions
+      },
+      item.id
+    );
+    const isCloudOrdinarySession = isUnifiedDesktop && !isImSession && itemOrigin === "cloud";
     const shouldShowSyncMeta =
       !isImSession &&
       !item.isEphemeral &&
-      (executionMode === "cloud" ||
+      (itemOrigin === "cloud" ||
         Boolean(sessionSyncById[item.id]) ||
         sessionSyncConflict?.sessionId === item.id);
     const syncMeta = shouldShowSyncMeta
       ? resolveSessionSyncMeta(item, {
-          executionMode,
+          executionMode: itemOrigin === "cloud" ? "cloud" : "local-daemon",
           cloudSyncStatus,
           cloudSyncError,
           lastCloudSyncedAt,
@@ -978,6 +1038,18 @@ export const LeftSidebar: React.FC = () => {
                   testId={`sidebar-user-avatar-${item.id}`}
                 />
               )
+            )}
+            {isCloudOrdinarySession && (
+              <span
+                className="mt-1 inline-flex shrink-0"
+                title="云端会话"
+                data-testid={`session-cloud-icon-${item.id}`}
+              >
+                <Cloud
+                  className="h-3 w-3 text-fg-muted"
+                  aria-label="云端会话"
+                />
+              </span>
             )}
             {!isImSession && item.worktree && (
               <span
@@ -1109,10 +1181,26 @@ export const LeftSidebar: React.FC = () => {
     grp: SessionGroup,
     { inCloudChatSection }: { inCloudChatSection: boolean }
   ) => {
+    const groupOrigin = resolveGroupOrigin(
+      {
+        platformBridge,
+        currentUser,
+        authStatus,
+        executionMode,
+        sessionGroupOriginById,
+        localSessionGroups,
+        cloudSessionGroups
+      },
+      grp.id
+    );
+    const isCloudGroup = isUnifiedDesktop && groupOrigin === "cloud";
     const groupKey = `__group_${grp.id}`;
     const isCollapsed = collapsedGroups[groupKey] ?? false;
     const groupItems = activeSessions.filter(
-      (s) => !s.isPinned && s.groupId === grp.id && (!inCloudChatSection || !isBotOrGroupSession(s))
+      (s) =>
+        !s.isPinned &&
+        s.groupId === grp.id &&
+        (!showCloudImSections || !isBotOrGroupSession(s))
     );
     const hasInstructions = Boolean(grp.systemInstructions?.trim());
     const refCount = grp.references?.length ?? 0;
@@ -1153,12 +1241,12 @@ export const LeftSidebar: React.FC = () => {
                   void createNewSession({ groupId: grp.id });
                 }
               },
-              ...(presets.length > 0
+              ...(!isCloudGroup && sidebarPresets.length > 0
                 ? [
                     {
                       id: "grp-new-chat-preset",
                       label: "使用环境预设在此分组新建",
-                      children: presets.map((preset) => ({
+                      children: sidebarPresets.map((preset) => ({
                         id: `grp-new-preset-${preset.id}`,
                         label: preset.name,
                         onSelect: () => startSessionWithPreset(preset.id, grp.id)
@@ -1212,6 +1300,13 @@ export const LeftSidebar: React.FC = () => {
           }
         >
           <span className="truncate">{grp.name}</span>
+          {isCloudGroup && (
+            <Cloud
+              data-testid={`group-cloud-icon-${grp.id}`}
+              className="h-3 w-3 shrink-0 text-fg-muted"
+              aria-label="云端分组"
+            />
+          )}
           {hasProjectConfig && (
             <BookOpen
               data-testid={`group-project-badge-${grp.id}`}
@@ -1397,11 +1492,11 @@ export const LeftSidebar: React.FC = () => {
       targetEl?.closest('[data-testid="sidebar-archived-chats-section"]')
     );
     const isImContextClick =
-      isCloudGroupedMode &&
+      showCloudImSections &&
       (inDirectImSection ||
         inBotsSection ||
         inGroupsSection ||
-        (!inChatsSection && !inBottomArchived && isCloudImActive));
+        (isPureCloudGroupedMode && !inChatsSection && !inBottomArchived && isCloudImActive));
 
     if (isImContextClick) {
       const imPrimaryItems: ContextMenuItem[] = inGroupsSection
@@ -1463,7 +1558,7 @@ export const LeftSidebar: React.FC = () => {
           void createNewSession();
         }
       },
-      ...(!isCloudGroupedMode || inChatsSection
+      ...(!isPureCloudGroupedMode || inChatsSection
         ? [
             {
               id: "sb-new-ephemeral-chat",
@@ -1472,12 +1567,12 @@ export const LeftSidebar: React.FC = () => {
                 void createNewSession({ isEphemeral: true });
               }
             },
-            ...(presets.length > 0
+            ...(sidebarPresets.length > 0
               ? [
                   {
                     id: "sb-new-chat-preset",
                     label: "使用环境预设新建对话",
-                    children: presets.map((preset) => ({
+                    children: sidebarPresets.map((preset) => ({
                       id: `sb-new-preset-${preset.id}`,
                       label: preset.name,
                       onSelect: () => startSessionWithPreset(preset.id)
@@ -1561,7 +1656,7 @@ export const LeftSidebar: React.FC = () => {
             <ChevronRight className="h-4 w-4" />
           </Button>
         </div>
-        {executionMode === "cloud" && (
+        {showCloudImSections && (
           <Button
             ref={contactsBtnRef}
             variant="ghost"
@@ -1583,14 +1678,14 @@ export const LeftSidebar: React.FC = () => {
         <SidebarListRow
           size="nav"
           tone="primary"
-          highlighted={executionMode !== "cloud" && newPresetMenuOpen}
+          highlighted={!isPureCloudGroupedMode && newPresetMenuOpen}
           onClick={() => {
             setNewPresetMenuOpen(false);
             void createNewSession();
           }}
           leading={<Plus className="h-4 w-4 shrink-0 text-accent" />}
           actions={
-            executionMode !== "cloud" ? (
+            !isPureCloudGroupedMode ? (
               <>
                 <SidebarRowActionButton
                   tone="secondary"
@@ -1604,7 +1699,7 @@ export const LeftSidebar: React.FC = () => {
                 >
                   <EyeOff className="h-3.5 w-3.5" />
                 </SidebarRowActionButton>
-                {presets.length > 0 && (
+                {sidebarPresets.length > 0 && (
                   <DropdownButton
                     aria-label="从环境预设新建对话"
                     menuAriaLabel="新建对话预设列表"
@@ -1622,7 +1717,7 @@ export const LeftSidebar: React.FC = () => {
                       {
                         id: "presets",
                         label: "选择预设发起对话",
-                        items: presets.map((preset) => ({
+                        items: sidebarPresets.map((preset) => ({
                           id: preset.id,
                           label: preset.name,
                           ariaLabel: `使用预设 ${preset.name} 新建对话`,
@@ -1682,59 +1777,7 @@ export const LeftSidebar: React.FC = () => {
         </SidebarListRow>
       </nav>
 
-      {canSwitchCloudMode && (
-        <div className="mt-2.5 px-2.5">
-          <div
-            role="tablist"
-            aria-label="会话来源"
-            data-testid="desktop-session-source-switch"
-            className="grid grid-cols-2 gap-1 rounded-xl bg-composer p-1 border border-subtle"
-          >
-            <button
-              type="button"
-              role="tab"
-              data-testid="session-source-local-btn"
-              aria-selected={executionMode === "local-daemon"}
-              disabled={switchingExecutionMode}
-              onClick={() => {
-                if (executionMode !== "local-daemon") {
-                  void switchExecutionMode("local-daemon");
-                }
-              }}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition disabled:opacity-60 ${
-                executionMode === "local-daemon"
-                  ? "bg-elevated text-fg shadow-sm"
-                  : "text-fg-secondary hover:text-fg"
-              }`}
-            >
-              <Laptop className="h-3.5 w-3.5 shrink-0" />
-              <span>本机</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              data-testid="session-source-cloud-btn"
-              aria-selected={executionMode === "cloud"}
-              disabled={switchingExecutionMode}
-              onClick={() => {
-                if (executionMode !== "cloud") {
-                  void switchExecutionMode("cloud");
-                }
-              }}
-              className={`flex items-center justify-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition disabled:opacity-60 ${
-                executionMode === "cloud"
-                  ? "bg-elevated text-accent shadow-sm"
-                  : "text-fg-secondary hover:text-fg"
-              }`}
-            >
-              <Cloud className="h-3.5 w-3.5 shrink-0" />
-              <span>云端</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {executionMode === "cloud" &&
+      {showCloudImSections &&
         (cloudSyncStatus === "error" ||
           cloudSyncStatus === "offline" ||
           cloudSyncStatus === "conflict") && (
@@ -1761,7 +1804,9 @@ export const LeftSidebar: React.FC = () => {
                   : "text-status-warn-fg"
               }`}
             >
-              {formatSessionSyncStatusLabel(cloudSyncStatus)}
+              {isUnifiedDesktop
+                ? `云端${formatSessionSyncStatusLabel(cloudSyncStatus)}`
+                : formatSessionSyncStatusLabel(cloudSyncStatus)}
             </span>
           </span>
           <button
@@ -1778,56 +1823,36 @@ export const LeftSidebar: React.FC = () => {
         </div>
       )}
 
-      {/* 3. Pinned, Custom Groups, Chronological History & Archived */}
-      <div className="slim-scroll mt-3 flex-1 overflow-y-auto px-2.5 pb-3">
-        {(() => {
-          const sessionsById = new Set(sessions.map((s) => s.id));
-          const cloudRunning = activeCloudSessions.filter(
-            ({ session }) => !isBotOrGroupSession(session) && !sessionsById.has(session.id)
-          );
-          if (cloudRunning.length === 0) {
-            return null;
-          }
-          return (
-            <div data-testid="sidebar-running-sessions" className="mb-3">
-              <div className="mb-1 flex items-center justify-between px-2 py-1 text-[11px] font-medium tracking-wide text-fg-muted">
-                <span>运行中</span>
-                <span className="font-code text-[10px]">
-                  {cloudRunning.length}
-                </span>
-              </div>
-              <div className="space-y-0.5">
-                {cloudRunning.map((entry) => {
-                  const titleText = formatSessionTitleForDisplay(entry.session.title);
-                  const isCloudMode = executionMode === "cloud";
-                  const tagText = `云端 · ${formatSessionStatusLabel(entry.session.status)}`;
-                  return (
-                    <SidebarListRow
-                      key={`cloud-run-${entry.session.id}`}
-                      size="session"
-                      tone="secondary"
-                      mainTestId={`sidebar-running-cloud-${entry.session.id}`}
-                      title={`${titleText} · ${tagText}`}
-                      onClick={() =>
-                        isCloudMode
-                          ? void selectSession(entry.session.id, true)
-                          : void switchExecutionMode("cloud", { sessionId: entry.session.id })
-                      }
-                      mainTrailing={
-                        <span className="ml-auto max-w-[104px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg">
-                          {tagText}
-                        </span>
-                      }
-                    >
-                      <span className="min-w-0 flex-1 truncate">{titleText}</span>
-                    </SidebarListRow>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })()}
+      {isUnifiedDesktop &&
+        executionMode !== "local-daemon" &&
+        !localConnected &&
+        !localSessionsLoading &&
+        Boolean(localConnectionError) && (
+        <div
+          data-testid="sidebar-local-daemon-error-bar"
+          className="mt-2 mx-2.5 flex items-center justify-between gap-2 rounded-lg border border-subtle bg-elevated/60 px-2.5 py-1 text-[11px] text-fg-secondary"
+          title={localConnectionError ?? "本地守护进程连接异常"}
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <AlertTriangle className="h-3 w-3 shrink-0 text-status-danger-fg" aria-hidden="true" />
+            <span className="truncate text-status-danger-fg">本地守护进程未连接</span>
+          </span>
+          <button
+            type="button"
+            data-testid="sidebar-local-daemon-retry-btn"
+            aria-label="重试连接本地守护进程"
+            title="重试连接本地守护进程"
+            onClick={() => void retryLocalDaemonConnection()}
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10.5px] font-medium text-fg-muted transition hover:bg-hover hover:text-fg"
+          >
+            <RefreshCw className="h-3 w-3" aria-hidden="true" />
+            <span>重试</span>
+          </button>
+        </div>
+      )}
 
+      {/* 3. Cloud Collaboration, Pinned, Custom Groups, Chronological History & Archived */}
+      <div className="slim-scroll mt-3 flex-1 overflow-y-auto px-2.5 pb-3">
         {isListLoading &&
           (showListSkeleton ? (
             <SessionListSkeleton />
@@ -1843,7 +1868,7 @@ export const LeftSidebar: React.FC = () => {
             </div>
           ))}
 
-        {pinnedSessions.length > 0 && (
+        {!isUnifiedDesktop && pinnedSessions.length > 0 && (
           <div className="mb-3">
             <SidebarListRow
               size="compact"
@@ -1872,117 +1897,123 @@ export const LeftSidebar: React.FC = () => {
           </div>
         )}
 
-        {!isListLoading &&
-          (isCloudGroupedMode ? (
-            <>
-              {(cloudUserDmSessions.length > 0 || cloudUserDmArchivedSessions.length > 0) && (() => {
-                const hasOverflow = cloudUserDmSessions.length > CLOUD_DIRECT_IM_PREVIEW_LIMIT;
-                const visibleDirectIm = cloudDirectImExpanded || !hasOverflow
-                  ? cloudUserDmSessions
-                  : cloudUserDmSessions.slice(0, CLOUD_DIRECT_IM_PREVIEW_LIMIT);
-                return (
-                  <div
-                    data-testid="sidebar-cloud-direct-im-section"
-                    className={`mb-3 space-y-0.5 ${
-                      pinnedSessions.length > 0 ? "pt-2.5 border-t border-subtle" : ""
-                    }`}
-                  >
-                    {visibleDirectIm.map(renderSessionRow)}
-                    {hasOverflow && (
-                      <button
-                        type="button"
-                        data-testid="sidebar-direct-im-expand-btn"
-                        aria-label={
-                          cloudDirectImExpanded ? "收起私聊列表" : "展开全部私聊"
-                        }
-                        onClick={() => setCloudDirectImExpanded((v) => !v)}
-                        className="w-full rounded-lg pl-9 pr-2.5 py-1.5 text-left text-xs text-fg-muted transition hover:bg-hover hover:text-fg"
-                      >
-                        {cloudDirectImExpanded ? "收起" : "展开"}
-                      </button>
-                    )}
-                    {cloudUserDmArchivedSessions.length > 0 && (
-                      <div data-testid="sidebar-cloud-direct-im-archived" className="pt-1">
-                        <SidebarListRow
-                          tone="muted"
-                          ariaExpanded={!collapsedGroups.__cloud_user_dm_archived__}
-                          onClick={() =>
-                            setCollapsedGroups((p) => ({
-                              ...p,
-                              __cloud_user_dm_archived__: !(p.__cloud_user_dm_archived__ ?? true)
-                            }))
+        {!isListLoading && (
+          <>
+            {showCloudImSections && (
+              <>
+                {(cloudUserDmSessions.length > 0 || cloudUserDmArchivedSessions.length > 0) && (() => {
+                  const hasOverflow = cloudUserDmSessions.length > CLOUD_DIRECT_IM_PREVIEW_LIMIT;
+                  const visibleDirectIm = cloudDirectImExpanded || !hasOverflow
+                    ? cloudUserDmSessions
+                    : cloudUserDmSessions.slice(0, CLOUD_DIRECT_IM_PREVIEW_LIMIT);
+                  return (
+                    <div
+                      data-testid="sidebar-cloud-direct-im-section"
+                      className={`mb-3 space-y-0.5 ${
+                        !isUnifiedDesktop && pinnedSessions.length > 0 ? "pt-2.5 border-t border-subtle" : ""
+                      }`}
+                    >
+                      {visibleDirectIm.map(renderSessionRow)}
+                      {hasOverflow && (
+                        <button
+                          type="button"
+                          data-testid="sidebar-direct-im-expand-btn"
+                          aria-label={
+                            cloudDirectImExpanded ? "收起私聊列表" : "展开全部私聊"
                           }
-                          mainGapClassName="gap-1.5"
-                          leading={<Archive className="h-3 w-3 shrink-0" />}
+                          onClick={() => setCloudDirectImExpanded((v) => !v)}
+                          className="w-full rounded-lg pl-9 pr-2.5 py-1.5 text-left text-xs text-fg-muted transition hover:bg-hover hover:text-fg"
                         >
-                          <span>归档</span>
-                          <ChevronDown
-                            className={`h-3 w-3 shrink-0 transition-transform ${
-                              (collapsedGroups.__cloud_user_dm_archived__ ?? true) ? "-rotate-90" : ""
-                            }`}
-                          />
-                          <span className="ml-auto text-[11px] opacity-60">
-                            {cloudUserDmArchivedSessions.length}
-                          </span>
-                        </SidebarListRow>
-                        {!(collapsedGroups.__cloud_user_dm_archived__ ?? true) && (
-                          <div className="space-y-0.5">
-                            {cloudUserDmArchivedSessions.map(renderSessionRow)}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })()}
+                          {cloudDirectImExpanded ? "收起" : "展开"}
+                        </button>
+                      )}
+                      {cloudUserDmArchivedSessions.length > 0 && (
+                        <div data-testid="sidebar-cloud-direct-im-archived" className="pt-1">
+                          <SidebarListRow
+                            tone="muted"
+                            ariaExpanded={!collapsedGroups.__cloud_user_dm_archived__}
+                            onClick={() =>
+                              setCollapsedGroups((p) => ({
+                                ...p,
+                                __cloud_user_dm_archived__: !(p.__cloud_user_dm_archived__ ?? true)
+                              }))
+                            }
+                            mainGapClassName="gap-1.5"
+                            leading={<Archive className="h-3 w-3 shrink-0" />}
+                          >
+                            <span>归档</span>
+                            <ChevronDown
+                              className={`h-3 w-3 shrink-0 transition-transform ${
+                                (collapsedGroups.__cloud_user_dm_archived__ ?? true) ? "-rotate-90" : ""
+                              }`}
+                            />
+                            <span className="ml-auto text-[11px] opacity-60">
+                              {cloudUserDmArchivedSessions.length}
+                            </span>
+                          </SidebarListRow>
+                          {!(collapsedGroups.__cloud_user_dm_archived__ ?? true) && (
+                            <div className="space-y-0.5">
+                              {cloudUserDmArchivedSessions.map(renderSessionRow)}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
-              {renderCloudSection({
-                testId: "sidebar-cloud-bots-section",
-                groupKey: "__cloud_bots__",
-                title: "Bots",
-                items: cloudBotSessions,
-                archivedItems: cloudBotArchivedSessions,
-                archivedGroupKey: "__cloud_bots_archived__",
-                archivedTestId: "sidebar-cloud-bots-archived",
-                previewLimit: CLOUD_DIRECT_IM_PREVIEW_LIMIT,
-                expanded: cloudBotsExpanded,
-                onToggleExpanded: () => setCloudBotsExpanded((v) => !v),
-                expandBtnTestId: "sidebar-bots-expand-btn",
-                expandAriaLabel: "展开全部 Bot",
-                collapseAriaLabel: "收起 Bot 列表",
-                expandButtonIndentClass: "pl-9 pr-2.5",
-                hasTopDivider: pinnedSessions.length > 0 || cloudUserDmSessions.length > 0,
-                addAction: {
-                  testId: "sidebar-bots-section-add-btn",
-                  ariaLabel: "新建 Bot",
-                  onClick: openCreateBotDialog
-                }
-              })}
+                {renderCloudSection({
+                  testId: "sidebar-cloud-bots-section",
+                  groupKey: "__cloud_bots__",
+                  title: "Bots",
+                  items: cloudBotSessions,
+                  archivedItems: cloudBotArchivedSessions,
+                  archivedGroupKey: "__cloud_bots_archived__",
+                  archivedTestId: "sidebar-cloud-bots-archived",
+                  previewLimit: CLOUD_DIRECT_IM_PREVIEW_LIMIT,
+                  expanded: cloudBotsExpanded,
+                  onToggleExpanded: () => setCloudBotsExpanded((v) => !v),
+                  expandBtnTestId: "sidebar-bots-expand-btn",
+                  expandAriaLabel: "展开全部 Bot",
+                  collapseAriaLabel: "收起 Bot 列表",
+                  expandButtonIndentClass: "pl-9 pr-2.5",
+                  hasTopDivider:
+                    (!isUnifiedDesktop && pinnedSessions.length > 0) ||
+                    cloudUserDmSessions.length > 0,
+                  addAction: {
+                    testId: "sidebar-bots-section-add-btn",
+                    ariaLabel: "新建 Bot",
+                    onClick: openCreateBotDialog
+                  }
+                })}
 
-              {renderCloudSection({
-                testId: "sidebar-cloud-groups-section",
-                groupKey: "__cloud_groups__",
-                title: "群聊",
-                items: cloudGroupSessions,
-                archivedItems: cloudGroupArchivedSessions,
-                archivedGroupKey: "__cloud_groups_archived__",
-                archivedTestId: "sidebar-cloud-groups-archived",
-                previewLimit: CLOUD_GROUP_CHAT_PREVIEW_LIMIT,
-                expanded: cloudGroupChatsExpanded,
-                onToggleExpanded: () => setCloudGroupChatsExpanded((v) => !v),
-                expandBtnTestId: "sidebar-group-chats-expand-btn",
-                expandAriaLabel: "展开全部群聊",
-                collapseAriaLabel: "收起群聊列表",
-                expandButtonIndentClass: "pl-9 pr-2.5",
-                hasTopDivider: true,
-                addAction: {
-                  testId: "sidebar-group-chats-section-add-btn",
-                  ariaLabel: "发起群聊",
-                  onClick: openCreateGroupDialog
-                }
-              })}
+                {renderCloudSection({
+                  testId: "sidebar-cloud-groups-section",
+                  groupKey: "__cloud_groups__",
+                  title: "群聊",
+                  items: cloudGroupSessions,
+                  archivedItems: cloudGroupArchivedSessions,
+                  archivedGroupKey: "__cloud_groups_archived__",
+                  archivedTestId: "sidebar-cloud-groups-archived",
+                  previewLimit: CLOUD_GROUP_CHAT_PREVIEW_LIMIT,
+                  expanded: cloudGroupChatsExpanded,
+                  onToggleExpanded: () => setCloudGroupChatsExpanded((v) => !v),
+                  expandBtnTestId: "sidebar-group-chats-expand-btn",
+                  expandAriaLabel: "展开全部群聊",
+                  collapseAriaLabel: "收起群聊列表",
+                  expandButtonIndentClass: "pl-9 pr-2.5",
+                  hasTopDivider: true,
+                  addAction: {
+                    testId: "sidebar-group-chats-section-add-btn",
+                    ariaLabel: "发起群聊",
+                    onClick: openCreateGroupDialog
+                  }
+                })}
+              </>
+            )}
 
-              {renderCloudSection({
+            {isPureCloudGroupedMode ? (
+              renderCloudSection({
                 testId: "sidebar-cloud-chats-section",
                 groupKey: "__cloud_chats__",
                 title: "聊天",
@@ -2006,44 +2037,77 @@ export const LeftSidebar: React.FC = () => {
                       )}
                     </div>
                   ) : undefined
-              })}
-            </>
-          ) : (
-            <>
-              {sessionGroups.map((grp) =>
-                renderSessionGroup(grp, { inCloudChatSection: false })
-              )}
-
-              {grouped.map((group) => {
-                const isCollapsed = collapsedGroups[group.label] ?? false;
-                return (
-                  <div key={group.label} className="mb-3">
+              })
+            ) : (
+              <div
+                data-testid={isUnifiedDesktop ? "sidebar-unified-ordinary-sessions" : undefined}
+                className={isUnifiedDesktop ? "pt-2.5 border-t border-subtle" : undefined}
+              >
+                {isUnifiedDesktop && pinnedSessions.length > 0 && (
+                  <div className="mb-3" data-testid="sidebar-pinned-sessions-section">
                     <SidebarListRow
                       size="compact"
                       tone="muted"
                       className="mb-1"
-                      ariaExpanded={!isCollapsed}
+                      ariaExpanded={!collapsedGroups.__pinned__}
                       onClick={() =>
-                        setCollapsedGroups((p) => ({ ...p, [group.label]: !isCollapsed }))
+                        setCollapsedGroups((p) => ({
+                          ...p,
+                          __pinned__: !(p.__pinned__ ?? false)
+                        }))
                       }
                       mainGapClassName="gap-1"
+                      leading={<Pin className="h-3 w-3 shrink-0" />}
                     >
-                      <span className="uppercase">{group.label}</span>
+                      <span>置顶</span>
                       <ChevronDown
                         className={`h-3 w-3 shrink-0 transition-transform ${
-                          isCollapsed ? "-rotate-90" : ""
+                          collapsedGroups.__pinned__ ? "-rotate-90" : ""
                         }`}
                       />
                     </SidebarListRow>
-
-                    {!isCollapsed && (
-                      <div className="space-y-0.5">{group.items.map(renderSessionRow)}</div>
+                    {!collapsedGroups.__pinned__ && (
+                      <div className="space-y-0.5">{pinnedSessions.map(renderSessionRow)}</div>
                     )}
                   </div>
-                );
-              })}
-            </>
-          ))}
+                )}
+
+                {sessionGroups.map((grp) =>
+                  renderSessionGroup(grp, { inCloudChatSection: false })
+                )}
+
+                {grouped.map((group) => {
+                  const isCollapsed = collapsedGroups[group.label] ?? false;
+                  return (
+                    <div key={group.label} className="mb-3">
+                      <SidebarListRow
+                        size="compact"
+                        tone="muted"
+                        className="mb-1"
+                        ariaExpanded={!isCollapsed}
+                        onClick={() =>
+                          setCollapsedGroups((p) => ({ ...p, [group.label]: !isCollapsed }))
+                        }
+                        mainGapClassName="gap-1"
+                      >
+                        <span className="uppercase">{group.label}</span>
+                        <ChevronDown
+                          className={`h-3 w-3 shrink-0 transition-transform ${
+                            isCollapsed ? "-rotate-90" : ""
+                          }`}
+                        />
+                      </SidebarListRow>
+
+                      {!isCollapsed && (
+                        <div className="space-y-0.5">{group.items.map(renderSessionRow)}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
 
         {archivedSessions.length > 0 && (
           <div
@@ -2115,20 +2179,6 @@ export const LeftSidebar: React.FC = () => {
                 />
 
                 <div className="space-y-0.5">
-                  {executionMode === "cloud" && platformBridge?.localDaemonUrl && (
-                    <button
-                      type="button"
-                      data-testid="sidebar-switch-local-daemon-btn"
-                      onClick={() => {
-                        close();
-                        void switchToLocalDaemon();
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition hover:bg-hover text-fg"
-                    >
-                      <Folder className="h-3.5 w-3.5 text-accent" />
-                      <span>切回本地守护进程</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     data-testid="sidebar-account-usage-btn"
@@ -2450,7 +2500,7 @@ export const LeftSidebar: React.FC = () => {
         </ModalBackdrop>
       )}
 
-      {executionMode === "cloud" && botDialog && (
+      {showCloudImSections && botDialog && (
         <ModalBackdrop
           title={editingBotId ? "修改 Bot" : "创建 Bot"}
           maxWidthClass="max-w-md"
@@ -2579,7 +2629,7 @@ export const LeftSidebar: React.FC = () => {
       )}
 
       {/* 云端发起群聊弹窗 */}
-      {executionMode === "cloud" && groupChatDialogOpen && (
+      {showCloudImSections && groupChatDialogOpen && (
         <ModalBackdrop
           title="发起群聊"
           maxWidthClass="max-w-md"
@@ -2859,7 +2909,7 @@ export const LeftSidebar: React.FC = () => {
         </ModalBackdrop>
       )}
 
-      {executionMode === "cloud" && (
+      {showCloudImSections && (
         <ContactsPopover
           open={contactsOpen}
           anchorRef={contactsBtnRef}

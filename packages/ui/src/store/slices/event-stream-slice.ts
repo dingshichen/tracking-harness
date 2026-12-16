@@ -56,6 +56,10 @@ import {
 import {
   resolveTakeoverVncUrlIfNeeded
 } from "../helpers/auth-and-takeover-helpers.js";
+import {
+  buildSessionPoolUpdatePatch,
+  isUnifiedDesktopMode
+} from "../helpers/unified-desktop.js";
 
 type EventStreamSliceKeys =
   | "handleChatNotificationEvent"
@@ -77,21 +81,24 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
       state.activeSessionId === event.sessionId;
 
     const existingSession = state.sessions.find((item) => item.id === event.sessionId);
-    if (state.executionMode === "cloud") {
+    const unified = isUnifiedDesktopMode(state);
+    if (state.executionMode === "cloud" || unified) {
       if (existingSession && !isViewingConversation) {
-        set((s) => ({
-          sessions: s.sessions.map((item) =>
-            item.id === event.sessionId
-              ? {
-                  ...item,
-                  isUnread: true,
-                  updatedAt: event.timestamp || item.updatedAt
-                }
-              : item
+        set((s) =>
+          buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+            list.map((item) =>
+              item.id === event.sessionId
+                ? {
+                    ...item,
+                    isUnread: true,
+                    updatedAt: event.timestamp || item.updatedAt
+                  }
+                : item
+            )
           )
-        }));
-      } else if (!existingSession && state.connected) {
-        void state.refreshSessions();
+        );
+      } else if (!existingSession && (unified ? state.cloudConnected : state.connected)) {
+        void (unified ? state.refreshCloudSessions() : state.refreshSessions());
       }
     }
 

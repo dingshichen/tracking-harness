@@ -18,6 +18,7 @@ import type {
 } from "@tracking-harness/protocol";
 import { Button, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { CustomModelEditorForm, ModelCapabilityBadges } from "./ModelMetadataPanel.js";
 import { ModalBackdrop } from "./Modals.js";
 import { ProviderCardHeader } from "./ProviderCardHeader.js";
@@ -95,7 +96,6 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
   modalOpen = true
 }) => {
   const {
-    settings,
     modelCatalog,
     modelCatalogSyncing,
     loadModelCatalog,
@@ -110,6 +110,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
     deleteModel,
     showToast
   } = useHarnessStore();
+  const { localSettings: settings } = useScopedConfigData();
 
   const isLocalCustom = mode === "control-center-local";
   const safeModelCatalog = Array.isArray(modelCatalog) ? modelCatalog : [];

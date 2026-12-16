@@ -8,6 +8,7 @@ import {
   type TraceAutoResetHours
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { Badge, Button, Card, Select, Switch } from "../primitives/index.js";
 import { formatBytesCompact, formatTraceLevelLabel } from "../utils/labels.js";
 
@@ -33,13 +34,13 @@ export const TraceSettingsSection: React.FC<{
   onExpandedChange
 }) => {
   const {
-    settings,
     settingsModalOpen,
     traceStorageStats,
     updateSettings,
     loadTraceStorageStats,
     clearTracePayloads
   } = useHarnessStore();
+  const { settings } = useScopedConfigData();
 
   const [internalExpanded, setInternalExpanded] = useState(false);
   const isExpanded = !collapsible ? true : (expanded ?? internalExpanded);

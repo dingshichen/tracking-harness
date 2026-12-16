@@ -31,6 +31,13 @@ import {
   buildPresetFromCurrentState,
   syncPresetMcpConnectors
 } from "../helpers/auth-and-takeover-helpers.js";
+import {
+  buildScopedAssetsPatch,
+  buildSessionPoolUpdatePatch,
+  isUnifiedDesktopMode,
+  resolveActiveConfigMode,
+  resolveClientForMode
+} from "../helpers/unified-desktop.js";
 
 type WorkspaceAndAssetsSliceKeys =
   | "todos"
@@ -38,12 +45,22 @@ type WorkspaceAndAssetsSliceKeys =
   | "artifacts"
   | "contextSnapshot"
   | "environment"
+  | "localEnvironment"
   | "skills"
+  | "localSkills"
+  | "cloudSkills"
   | "memories"
+  | "localMemories"
+  | "cloudMemories"
   | "presets"
+  | "localPresets"
+  | "cloudPresets"
   | "activePresetId"
   | "routines"
+  | "localRoutines"
+  | "cloudRoutines"
   | "workspaceTree"
+  | "localWorkspaceTree"
   | "mcpCapabilitiesByServer"
   | "mcpCapabilitiesLoadingByServer"
   | "mountFolder"
@@ -90,17 +107,37 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
 
   environment: null,
 
+  localEnvironment: null,
+
   skills: [],
+
+  localSkills: [],
+
+  cloudSkills: [],
 
   memories: [],
 
+  localMemories: [],
+
+  cloudMemories: [],
+
   presets: [],
+
+  localPresets: [],
+
+  cloudPresets: [],
 
   activePresetId: null,
 
   routines: [],
 
+  localRoutines: [],
+
+  cloudRoutines: [],
+
   workspaceTree: [],
+
+  localWorkspaceTree: [],
 
   mcpCapabilitiesByServer: {},
 
@@ -136,11 +173,13 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     set((s) => ({
       connected: true,
       connectionError: null,
-      environment: env,
-      workspaceTree: Array.isArray(treeRes) ? treeRes : s.workspaceTree,
-      skills: Array.isArray(skillsRes) ? skillsRes : s.skills,
-      memories: Array.isArray(memoriesRes) ? memoriesRes : s.memories,
-      ...(settingsRes && Array.isArray(settingsRes.mcpServers) ? { settings: settingsRes } : {}),
+      ...buildScopedAssetsPatch(s, "local-daemon", {
+        environment: env,
+        workspaceTree: Array.isArray(treeRes) ? treeRes : s.workspaceTree,
+        skills: Array.isArray(skillsRes) ? skillsRes : s.skills,
+        memories: Array.isArray(memoriesRes) ? memoriesRes : s.memories,
+        ...(settingsRes && Array.isArray(settingsRes.mcpServers) ? { settings: settingsRes } : {})
+      }),
       recentWorkspaceRoots: mergeRecentWorkspaceRoots(
         s.recentWorkspaceRoots,
         mountedRoot ? [mountedRoot] : []
@@ -148,18 +187,20 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
       activePresetId: null,
       ...(activeSessionId
         ? {
-            sessions: s.sessions.map((item) => {
-              if (item.id !== activeSessionId) return item;
-              const keepWorktree =
-                Boolean(item.worktree) &&
-                Boolean(nextWorkspaceKey) &&
-                normalizeWorkspacePathKey(item.worktree!.path) === nextWorkspaceKey;
-              return {
-                ...item,
-                workspaceRoot: nextWorkspaceRoot,
-                worktree: keepWorktree ? item.worktree : undefined
-              };
-            }),
+            ...buildSessionPoolUpdatePatch(s, "local", (list) =>
+              list.map((item) => {
+                if (item.id !== activeSessionId) return item;
+                const keepWorktree =
+                  Boolean(item.worktree) &&
+                  Boolean(nextWorkspaceKey) &&
+                  normalizeWorkspacePathKey(item.worktree!.path) === nextWorkspaceKey;
+                return {
+                  ...item,
+                  workspaceRoot: nextWorkspaceRoot,
+                  worktree: keepWorktree ? item.worktree : undefined
+                };
+              })
+            ),
             ...(s.activeEphemeralSession?.id === activeSessionId
               ? {
                   activeEphemeralSession: {
@@ -225,25 +266,29 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
       client.call("memories.list"),
       client.call("settings.get").catch(() => null)
     ]);
-    set({
-      environment: env,
-      workspaceTree: tree,
-      skills,
-      memories,
-      ...(latestSettings && Array.isArray(latestSettings.mcpServers)
-        ? { settings: latestSettings }
-        : {})
-    });
+    set((s) =>
+      buildScopedAssetsPatch(s, "local-daemon", {
+        environment: env,
+        workspaceTree: tree,
+        skills,
+        memories,
+        ...(latestSettings && Array.isArray(latestSettings.mcpServers)
+          ? { settings: latestSettings }
+          : {})
+      })
+    );
     await refreshBaselineContext(get, set);
   },
 
   refreshSettings: async () => {
-    const { client } = get();
-    if (!client || typeof client.call !== "function") return;
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    if (!targetClient || typeof targetClient.call !== "function") return;
     try {
-      const latest = await client.call("settings.get");
+      const latest = await targetClient.call("settings.get");
       if (latest && Array.isArray(latest.mcpServers)) {
-        set({ settings: latest });
+        set((s) => buildScopedAssetsPatch(s, targetMode, { settings: latest }));
       }
     } catch {
       // 忽略离线或测试简化 mock 场景下的静默刷新失败
@@ -251,44 +296,62 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   },
 
   refreshCustomizeAssets: async () => {
-    const { client } = get();
-    if (!client || typeof client.call !== "function") return;
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    if (!targetClient || typeof targetClient.call !== "function") return;
     try {
       const [skillsRes, memoriesRes] = await Promise.all([
-        client.call("skills.list"),
-        client.call("memories.list")
+        targetClient.call("skills.list"),
+        targetClient.call("memories.list")
       ]);
-      set((state) => ({
-        skills: Array.isArray(skillsRes) ? skillsRes : state.skills,
-        memories: Array.isArray(memoriesRes) ? memoriesRes : state.memories
-      }));
+      set((s) =>
+        buildScopedAssetsPatch(s, targetMode, {
+          ...(Array.isArray(skillsRes) ? { skills: skillsRes } : {}),
+          ...(Array.isArray(memoriesRes) ? { memories: memoriesRes } : {})
+        })
+      );
     } catch {
       // 忽略离线或测试简化 mock 场景下的静默刷新失败
     }
   },
 
   toggleSkill: async (id: string, enabled: boolean) => {
-    const { client } = get();
-    const updated = await client.call("skills.toggle", { id, enabled });
-    set((state) => {
-      const nextDisabled = new Set(state.settings?.disabledSkillIds ?? []);
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const updated = await targetClient.call("skills.toggle", { id, enabled });
+    set((s) => {
+      const currentSettings = isUnifiedDesktopMode(s)
+        ? (targetMode === "cloud" ? s.cloudSettings : s.localSettings) ?? s.settings
+        : s.settings;
+      const currentSkills = isUnifiedDesktopMode(s)
+        ? targetMode === "cloud"
+          ? s.cloudSkills
+          : s.localSkills
+        : s.skills;
+      const nextDisabled = new Set(currentSettings?.disabledSkillIds ?? []);
       if (enabled) nextDisabled.delete(id);
       else nextDisabled.add(id);
-      return {
-        skills: state.skills.map((item) =>
+      return buildScopedAssetsPatch(s, targetMode, {
+        skills: currentSkills.map((item) =>
           item.id === id ? { ...item, ...updated, enabled } : item
         ),
-        settings: state.settings
-          ? { ...state.settings, disabledSkillIds: Array.from(nextDisabled) }
-          : state.settings
-      };
+        settings: currentSettings
+          ? { ...currentSettings, disabledSkillIds: Array.from(nextDisabled) }
+          : currentSettings
+      });
     });
-    await refreshBaselineContext(get, set);
+    if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+      await refreshBaselineContext(get, set);
+    }
     return updated;
   },
 
   readSkillContent: async (input: { id?: string; path?: string }) => {
-    return get().client.call("skills.read", input);
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    return resolveClientForMode(state, targetMode).call("skills.read", input);
   },
 
   writeSkill: async (input: {
@@ -297,8 +360,10 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     content: string;
     mode?: "create" | "edit";
   }) => {
-    const { client } = get();
-    const saved = await client.call("skills.write", {
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const saved = await targetClient.call("skills.write", {
       id: input.id,
       scope: input.scope ?? "project",
       content: input.content,
@@ -306,25 +371,32 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     });
     let latestSkills: SkillSummary[] | null = null;
     try {
-      const listed = await client.call("skills.list");
+      const listed = await targetClient.call("skills.list");
       if (Array.isArray(listed)) {
         latestSkills = listed;
       }
     } catch {
       latestSkills = null;
     }
-    set((state) => {
+    set((s) => {
+      const currentSkills = isUnifiedDesktopMode(s)
+        ? targetMode === "cloud"
+          ? s.cloudSkills
+          : s.localSkills
+        : s.skills;
       if (latestSkills) {
-        return { skills: latestSkills };
+        return buildScopedAssetsPatch(s, targetMode, { skills: latestSkills });
       }
-      const exists = state.skills.some((item) => item.id === saved.id);
-      return {
+      const exists = currentSkills.some((item) => item.id === saved.id);
+      return buildScopedAssetsPatch(s, targetMode, {
         skills: exists
-          ? state.skills.map((item) => (item.id === saved.id ? saved : item))
-          : [...state.skills, saved]
-      };
+          ? currentSkills.map((item) => (item.id === saved.id ? saved : item))
+          : [...currentSkills, saved]
+      });
     });
-    await refreshBaselineContext(get, set);
+    if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+      await refreshBaselineContext(get, set);
+    }
     return saved;
   },
 
@@ -334,8 +406,10 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     files: SkillImportFileEntry[];
     overwrite?: boolean;
   }) => {
-    const { client } = get();
-    const saved = await client.call("skills.import", {
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const saved = await targetClient.call("skills.import", {
       id: input.id,
       scope: input.scope ?? "project",
       files: input.files,
@@ -343,88 +417,130 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     });
     let latestSkills: SkillSummary[] | null = null;
     try {
-      const listed = await client.call("skills.list");
+      const listed = await targetClient.call("skills.list");
       if (Array.isArray(listed)) {
         latestSkills = listed;
       }
     } catch {
       latestSkills = null;
     }
-    set((state) => {
+    set((s) => {
+      const currentSkills = isUnifiedDesktopMode(s)
+        ? targetMode === "cloud"
+          ? s.cloudSkills
+          : s.localSkills
+        : s.skills;
       if (latestSkills) {
-        return { skills: latestSkills };
+        return buildScopedAssetsPatch(s, targetMode, { skills: latestSkills });
       }
-      const exists = state.skills.some((item) => item.id === saved.id);
-      return {
+      const exists = currentSkills.some((item) => item.id === saved.id);
+      return buildScopedAssetsPatch(s, targetMode, {
         skills: exists
-          ? state.skills.map((item) => (item.id === saved.id ? saved : item))
-          : [...state.skills, saved]
-      };
+          ? currentSkills.map((item) => (item.id === saved.id ? saved : item))
+          : [...currentSkills, saved]
+      });
     });
-    await refreshBaselineContext(get, set);
+    if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+      await refreshBaselineContext(get, set);
+    }
     return saved;
   },
 
   toggleMemoryFile: async (path: string, enabled: boolean) => {
-    const { client } = get();
-    const updated = await client.call("memories.toggle", { path, enabled });
-    set((state) => {
-      const nextDisabled = new Set(state.settings?.disabledMemoryPaths ?? []);
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const updated = await targetClient.call("memories.toggle", { path, enabled });
+    set((s) => {
+      const currentSettings = isUnifiedDesktopMode(s)
+        ? (targetMode === "cloud" ? s.cloudSettings : s.localSettings) ?? s.settings
+        : s.settings;
+      const currentMemories = isUnifiedDesktopMode(s)
+        ? targetMode === "cloud"
+          ? s.cloudMemories
+          : s.localMemories
+        : s.memories;
+      const nextDisabled = new Set(currentSettings?.disabledMemoryPaths ?? []);
       if (enabled) nextDisabled.delete(path);
       else nextDisabled.add(path);
-      return {
-        memories: state.memories.map((item) =>
+      return buildScopedAssetsPatch(s, targetMode, {
+        memories: currentMemories.map((item) =>
           item.path === path ? { ...item, ...updated, enabled } : item
         ),
-        settings: state.settings
-          ? { ...state.settings, disabledMemoryPaths: Array.from(nextDisabled) }
-          : state.settings
-      };
+        settings: currentSettings
+          ? { ...currentSettings, disabledMemoryPaths: Array.from(nextDisabled) }
+          : currentSettings
+      });
     });
-    await refreshBaselineContext(get, set);
+    if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+      await refreshBaselineContext(get, set);
+    }
     return updated;
   },
 
   readMemoryFile: async (path: string) => {
-    return get().client.call("memories.read", { path });
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    return resolveClientForMode(state, targetMode).call("memories.read", { path });
   },
 
   writeMemoryFile: async (path: string, content: string) => {
-    const { client } = get();
-    const saved = await client.call("memories.write", { path, content });
-    set((state) => {
-      const exists = state.memories.some((item) => item.path === saved.path);
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const saved = await targetClient.call("memories.write", { path, content });
+    set((s) => {
+      const currentMemories = isUnifiedDesktopMode(s)
+        ? targetMode === "cloud"
+          ? s.cloudMemories
+          : s.localMemories
+        : s.memories;
+      const exists = currentMemories.some((item) => item.path === saved.path);
       const memories = exists
-        ? state.memories.map((item) => (item.path === saved.path ? saved : item))
-        : [...state.memories, saved];
-      return { memories };
+        ? currentMemories.map((item) => (item.path === saved.path ? saved : item))
+        : [...currentMemories, saved];
+      return buildScopedAssetsPatch(s, targetMode, { memories });
     });
-    await refreshBaselineContext(get, set);
+    if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+      await refreshBaselineContext(get, set);
+    }
     return saved;
   },
 
   toggleMcpServer: async (id: string, enabled: boolean) => {
-    const { client } = get();
-    await client.call("mcp.toggle", { id, enabled });
-    const settings = await client.call("settings.get");
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    await targetClient.call("mcp.toggle", { id, enabled });
+    const settings = await targetClient.call("settings.get");
     set((s) => {
       const nextCaps = { ...s.mcpCapabilitiesByServer };
       if (!enabled) {
         delete nextCaps[id];
       }
-      return { settings, activePresetId: null, mcpCapabilitiesByServer: nextCaps };
+      return {
+        ...buildScopedAssetsPatch(s, targetMode, { settings }),
+        activePresetId: null,
+        mcpCapabilitiesByServer: nextCaps
+      };
     });
-    await refreshBaselineContext(get, set);
+    if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+      await refreshBaselineContext(get, set);
+    }
   },
 
   testMcpServer: async (input: { id?: string; server?: McpServerConfig }) => {
-    const { client } = get();
-    const result = await client.call("mcp.test", input);
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const result = await targetClient.call("mcp.test", input);
     if (!input.server && input.id) {
       const targetId = input.id;
-      let latestSettings = get().settings;
+      let latestSettings = isUnifiedDesktopMode(get())
+        ? (targetMode === "cloud" ? get().cloudSettings : get().localSettings) ?? get().settings
+        : get().settings;
       try {
-        latestSettings = await client.call("settings.get");
+        latestSettings = await targetClient.call("settings.get");
       } catch {
         // 忽略离线或测试简化 mock
       }
@@ -455,17 +571,21 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
           };
         }
         return {
-          ...(latestSettings ? { settings: latestSettings } : {}),
+          ...(latestSettings ? buildScopedAssetsPatch(s, targetMode, { settings: latestSettings }) : {}),
           mcpCapabilitiesByServer: nextCaps
         };
       });
-      await refreshBaselineContext(get, set);
+      if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+        await refreshBaselineContext(get, set);
+      }
     }
     return result;
   },
 
   loadMcpCapabilities: async (serverId?: string, refresh = false) => {
-    const { client } = get();
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
     if (serverId) {
       set((s) => ({
         mcpCapabilitiesLoadingByServer: {
@@ -475,7 +595,7 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
       }));
     }
     try {
-      const list = await client.call("mcp.listCapabilities", {
+      const list = await targetClient.call("mcp.listCapabilities", {
         ...(serverId ? { serverId } : {}),
         ...(refresh ? { refresh } : {})
       });
@@ -496,7 +616,10 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (serverId) {
-        const srv = get().settings?.mcpServers?.find((item) => item.id === serverId);
+        const scopedSettings = isUnifiedDesktopMode(get())
+          ? (targetMode === "cloud" ? get().cloudSettings : get().localSettings) ?? get().settings
+          : get().settings;
+        const srv = scopedSettings?.mcpServers?.find((item) => item.id === serverId);
         set((s) => ({
           mcpCapabilitiesLoadingByServer: {
             ...s.mcpCapabilitiesLoadingByServer,
@@ -583,7 +706,11 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   },
 
   togglePlugin: async (id: string, enabled: boolean) => {
-    const { settings } = get();
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const settings = isUnifiedDesktopMode(state)
+      ? (targetMode === "cloud" ? state.cloudSettings : state.localSettings) ?? state.settings
+      : state.settings;
     if (!settings) return;
     const nextPlugins = (settings.plugins ?? []).map((p) =>
       p.id === id ? { ...p, enabled } : p
@@ -592,7 +719,11 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   },
 
   upsertPlugin: async (plugin: PluginConfig) => {
-    const { settings } = get();
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const settings = isUnifiedDesktopMode(state)
+      ? (targetMode === "cloud" ? state.cloudSettings : state.localSettings) ?? state.settings
+      : state.settings;
     if (!settings) return;
     const existing = settings.plugins ?? [];
     const exists = existing.some((p) => p.id === plugin.id);
@@ -603,14 +734,22 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   },
 
   deletePlugin: async (pluginId: string) => {
-    const { settings } = get();
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const settings = isUnifiedDesktopMode(state)
+      ? (targetMode === "cloud" ? state.cloudSettings : state.localSettings) ?? state.settings
+      : state.settings;
     if (!settings) return;
     const nextPlugins = (settings.plugins ?? []).filter((p) => p.id !== pluginId);
     await get().updateSettings({ plugins: nextPlugins });
   },
 
   upsertMcpServer: async (server: McpServerConfig) => {
-    const settings = get().settings;
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const settings = isUnifiedDesktopMode(state)
+      ? (targetMode === "cloud" ? state.cloudSettings : state.localSettings) ?? state.settings
+      : state.settings;
     if (!settings) return;
     const existing = settings.mcpServers ?? [];
     const exists = existing.some((s) => s.id === server.id);
@@ -626,7 +765,11 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   },
 
   deleteMcpServer: async (serverId: string) => {
-    const settings = get().settings;
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const settings = isUnifiedDesktopMode(state)
+      ? (targetMode === "cloud" ? state.cloudSettings : state.localSettings) ?? state.settings
+      : state.settings;
     if (!settings) return;
     const nextMcpServers = (settings.mcpServers ?? []).filter((s) => s.id !== serverId);
     await get().updateSettings({ mcpServers: nextMcpServers });
@@ -784,28 +927,40 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   },
 
   upsertRoutine: async (routine: RoutineDefinition) => {
-    const { client } = get();
-    const saved = await client.call("routine.upsert", routine);
-    const routines = await client.call("routine.list");
-    set({ routines });
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const saved = await targetClient.call("routine.upsert", routine);
+    const routines = await targetClient.call("routine.list");
+    set((s) => buildScopedAssetsPatch(s, targetMode, { routines }));
     return saved;
   },
 
   deleteRoutine: async (id: string) => {
-    const { client } = get();
-    await client.call("routine.delete", { id });
-    const routines = await client.call("routine.list");
-    set({ routines });
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    await targetClient.call("routine.delete", { id });
+    const routines = await targetClient.call("routine.list");
+    set((s) => buildScopedAssetsPatch(s, targetMode, { routines }));
   },
 
   triggerRoutine: async (id: string) => {
-    if (needsLocalDaemonRuntimeContextRefresh(get())) {
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    if (targetMode === "local-daemon" && needsLocalDaemonRuntimeContextRefresh(state)) {
       await get().syncLocalDaemonRuntimeContext();
     }
-    const { client } = get();
-    const res = await client.call("routine.trigger", { id, trigger: "manual" });
-    const sessions = await client.call("session.list");
-    set({ sessions, routinesModalOpen: false });
-    await get().selectSession(res.sessionId, true);
+    const targetClient = resolveClientForMode(get(), targetMode);
+    const res = await targetClient.call("routine.trigger", { id, trigger: "manual" });
+    const sessions = await targetClient.call("session.list");
+    const targetOrigin = targetMode === "cloud" ? "cloud" : "local";
+    set((s) => ({
+      ...buildSessionPoolUpdatePatch(s, targetOrigin, () =>
+        sessions.filter((item) => !item.isEphemeral)
+      ),
+      routinesModalOpen: false
+    }));
+    await get().selectSession(res.sessionId, true, undefined, { origin: targetOrigin });
   }
 });

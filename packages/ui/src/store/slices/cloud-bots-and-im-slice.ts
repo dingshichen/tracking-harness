@@ -33,6 +33,11 @@ import {
   shouldApplyIncomingTicketCard,
   mergeTicketCardInList
 } from "../helpers/message-segment-reducers.js";
+import {
+  buildSessionPoolUpdatePatch,
+  isUnifiedDesktopMode,
+  resolveClientForOrigin
+} from "../helpers/unified-desktop.js";
 
 type CloudBotsAndImSliceKeys =
   | "bots"
@@ -114,19 +119,22 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
   imRightPanelTab: "details",
 
   refreshCloudBotsAndMembers: async () => {
-    const { executionMode, client, controlCenterClient, authStatus } = get();
-    if (executionMode !== "cloud") return;
+    const state = get();
+    const unified = isUnifiedDesktopMode(state);
+    const { executionMode, controlCenterClient, authStatus } = state;
+    if (executionMode !== "cloud" && !unified) return;
+    const cloudClient = resolveClientForOrigin(state, "cloud");
     const seq = ++storeRuntime.cloudBotRefreshSeq;
     const startEpoch = storeRuntime.serverEpoch;
     const [botsRes, membersRes] = await Promise.all([
-      client.call("bot.list", {}).catch(() => null),
+      cloudClient.call("bot.list", {}).catch(() => null),
       authStatus === "authenticated"
         ? controlCenterClient.listOrgMembers().catch(() => null)
         : Promise.resolve(null)
     ]);
     if (seq !== storeRuntime.cloudBotRefreshSeq || startEpoch !== storeRuntime.serverEpoch) return;
     set((s) => {
-      if (s.executionMode !== "cloud") return {};
+      if (s.executionMode !== "cloud" && !isUnifiedDesktopMode(s)) return {};
       const nextBots = Array.isArray(botsRes)
         ? botsRes.filter(
             (b) =>
@@ -149,25 +157,29 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
             };
           })()
         : s.currentUser;
-      const nextSessions = memberMap
-        ? s.sessions.map((sess) => {
-            if (!sess.participants) return sess;
-            let changed = false;
-            const nextParticipants = sess.participants.map((part) => {
-              if (part.type !== "user") return part;
-              const member = memberMap.get(part.id);
-              if (!member) return part;
-              changed = true;
-              const { avatar: _oldAvatar, ...restPart } = part;
-              return {
-                ...restPart,
-                name: member.displayName,
-                ...(member.avatar ? { avatar: member.avatar } : {})
-              };
-            });
-            return changed ? { ...sess, participants: nextParticipants } : sess;
-          })
-        : s.sessions;
+      const updateParticipants = (list: typeof s.sessions) =>
+        memberMap
+          ? list.map((sess) => {
+              if (!sess.participants) return sess;
+              let changed = false;
+              const nextParticipants = sess.participants.map((part) => {
+                if (part.type !== "user") return part;
+                const member = memberMap.get(part.id);
+                if (!member) return part;
+                changed = true;
+                const { avatar: _oldAvatar, ...restPart } = part;
+                return {
+                  ...restPart,
+                  name: member.displayName,
+                  ...(member.avatar ? { avatar: member.avatar } : {})
+                };
+              });
+              return changed ? { ...sess, participants: nextParticipants } : sess;
+            })
+          : list;
+      const sessionPatch = memberMap
+        ? buildSessionPoolUpdatePatch(s, "cloud", updateParticipants)
+        : {};
       const nextMessages = memberMap
         ? s.messages.map((msg) => {
             if (msg.sender?.kind !== "user") return msg;
@@ -188,7 +200,7 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
         ...(nextBots ? { bots: nextBots } : {}),
         ...(Array.isArray(membersRes) ? { orgMembers: membersRes } : {}),
         ...(selfUpdated ? { currentUser: nextCurrentUser } : {}),
-        ...(memberMap ? { sessions: nextSessions, messages: nextMessages } : {})
+        ...(memberMap ? { ...sessionPatch, messages: nextMessages } : {})
       };
     });
   },
@@ -225,9 +237,10 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
   },
 
   createCloudBot: async (input) => {
-    const { executionMode, client } = get();
-    if (executionMode !== "cloud") return null;
-    const created = await client.call("bot.create", {
+    const state = get();
+    if (state.executionMode !== "cloud" && !isUnifiedDesktopMode(state)) return null;
+    const cloudClient = resolveClientForOrigin(state, "cloud");
+    const created = await cloudClient.call("bot.create", {
       name: input.name.trim(),
       instructions: input.instructions,
       ...(input.avatar ? { avatar: input.avatar } : {}),
@@ -239,25 +252,25 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
     storeRuntime.deletedBotIds.delete(created.bot.id);
     set((s) => ({
       bots: [...s.bots.filter((b) => b.id !== created.bot.id), created.bot],
-      sessions: [
+      ...buildSessionPoolUpdatePatch(s, "cloud", (list) => [
         created.session,
-        ...s.sessions.filter((sess) => sess.id !== created.session.id)
-      ]
+        ...list.filter((sess) => sess.id !== created.session.id)
+      ])
     }));
     clearCloudSessionBuckets();
     syncCurrentBucketMetaToCache(get());
-    await get().selectSession(created.session.id, true);
+    await get().selectSession(created.session.id, true, undefined, { origin: "cloud" });
     return created.session;
   },
 
   getCloudBotDetail: async (botId) => {
-    const { client } = get();
-    return client.call("bot.get", { botId });
+    const cloudClient = resolveClientForOrigin(get(), "cloud");
+    return cloudClient.call("bot.get", { botId });
   },
 
   updateCloudBot: async (patch) => {
-    const { client } = get();
-    const updated = await client.call("bot.update", patch);
+    const cloudClient = resolveClientForOrigin(get(), "cloud");
+    const updated = await cloudClient.call("bot.update", patch);
     storeRuntime.cloudBotRefreshSeq += 1;
     set((s) => {
       const updatedSummary: BotSummary = {
@@ -303,25 +316,27 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
               }
             }
           : {}),
-        sessions: s.sessions.map((sess) => {
-          const nextParticipants = sess.participants?.map((part) =>
-            part.type === "bot" && part.id === updated.id
-              ? {
-                  ...part,
-                  name: updated.name,
-                  ...(updated.avatar ? { avatar: updated.avatar } : {})
-                }
-              : part
-          );
-          if (sess.kind === "bot_dm" && sess.botId === updated.id) {
-            return {
-              ...sess,
-              title: updated.name,
-              ...(nextParticipants ? { participants: nextParticipants } : {})
-            };
-          }
-          return nextParticipants ? { ...sess, participants: nextParticipants } : sess;
-        }),
+        ...buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+          list.map((sess) => {
+            const nextParticipants = sess.participants?.map((part) =>
+              part.type === "bot" && part.id === updated.id
+                ? {
+                    ...part,
+                    name: updated.name,
+                    ...(updated.avatar ? { avatar: updated.avatar } : {})
+                  }
+                : part
+            );
+            if (sess.kind === "bot_dm" && sess.botId === updated.id) {
+              return {
+                ...sess,
+                title: updated.name,
+                ...(nextParticipants ? { participants: nextParticipants } : {})
+              };
+            }
+            return nextParticipants ? { ...sess, participants: nextParticipants } : sess;
+          })
+        ),
         messages: s.messages.map((msg) =>
           msg.sender?.kind === "bot" && msg.sender.id === updated.id
             ? {
@@ -347,7 +362,9 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
   },
 
   deleteCloudBot: async (botId) => {
-    const { client, bots, activeSessionId, sessions } = get();
+    const state = get();
+    const cloudClient = resolveClientForOrigin(state, "cloud");
+    const { bots, activeSessionId, sessions } = state;
     const targetBot = bots.find((b) => b.id === botId);
     const removedDmIds = new Set(
       sessions
@@ -360,7 +377,7 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
     storeRuntime.deletingBotIds.add(botId);
     storeRuntime.cloudBotRefreshSeq += 1;
     try {
-      await client.call("bot.delete", { botId });
+      await cloudClient.call("bot.delete", { botId });
     } catch (err) {
       storeRuntime.deletingBotIds.delete(botId);
       throw err;
@@ -373,18 +390,20 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
     }
     set((s) => ({
       bots: s.bots.filter((b) => b.id !== botId),
-      sessions: s.sessions
-        .filter((sess) => !(sess.kind === "bot_dm" && sess.botId === botId))
-        .map((sess) =>
-          sess.kind === "group" && sess.participants
-            ? {
-                ...sess,
-                participants: sess.participants.filter(
-                  (p) => !(p.type === "bot" && p.id === botId)
-                )
-              }
-            : sess
-        ),
+      ...buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+        list
+          .filter((sess) => !(sess.kind === "bot_dm" && sess.botId === botId))
+          .map((sess) =>
+            sess.kind === "group" && sess.participants
+              ? {
+                  ...sess,
+                  participants: sess.participants.filter(
+                    (p) => !(p.type === "bot" && p.id === botId)
+                  )
+                }
+              : sess
+          )
+      ),
       botRouterStates: s.botRouterStates.filter((r) => r.botId !== botId),
       sessionTickets: s.sessionTickets.filter((t) => t.botId !== botId),
       pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.botId !== botId),
@@ -410,22 +429,25 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
   },
 
   openOrCreateUserDm: async (peerUserId) => {
-    const { executionMode, client } = get();
+    const state = get();
     const cleanPeerId = peerUserId.trim();
-    if (executionMode !== "cloud" || !cleanPeerId) return null;
-    const dmSession = await client.call("session.create", {
+    if ((state.executionMode !== "cloud" && !isUnifiedDesktopMode(state)) || !cleanPeerId) {
+      return null;
+    }
+    const cloudClient = resolveClientForOrigin(state, "cloud");
+    const dmSession = await cloudClient.call("session.create", {
       kind: "user_dm",
       peerUserId: cleanPeerId
     });
-    set((s) => ({
-      sessions: [
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, "cloud", (list) => [
         dmSession,
-        ...s.sessions.filter((sess) => sess.id !== dmSession.id)
-      ]
-    }));
+        ...list.filter((sess) => sess.id !== dmSession.id)
+      ])
+    );
     clearCloudSessionBuckets();
     syncCurrentBucketMetaToCache(get());
-    await get().selectSession(dmSession.id, true);
+    await get().selectSession(dmSession.id, true, undefined, { origin: "cloud" });
     return dmSession;
   },
 
@@ -561,25 +583,31 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
   },
 
   createCloudGroupSession: async (input) => {
-    const { executionMode, client } = get();
-    if (executionMode !== "cloud") return null;
-    const created = await client.call("session.create", {
+    const state = get();
+    if (state.executionMode !== "cloud" && !isUnifiedDesktopMode(state)) return null;
+    const cloudClient = resolveClientForOrigin(state, "cloud");
+    const created = await cloudClient.call("session.create", {
       kind: "group",
       ...(input.title?.trim() ? { title: input.title.trim() } : {}),
       participantUserIds: input.participantUserIds,
       participantBotIds: input.participantBotIds
     });
-    set((s) => ({
-      sessions: [created, ...s.sessions.filter((sess) => sess.id !== created.id)]
-    }));
-    await get().selectSession(created.id, true);
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, "cloud", (list) => [
+        created,
+        ...list.filter((sess) => sess.id !== created.id)
+      ])
+    );
+    await get().selectSession(created.id, true, undefined, { origin: "cloud" });
     return created;
   },
 
   updateCloudGroupParticipants: async (input) => {
-    const { executionMode, client, currentUser, activeSessionId } = get();
-    if (executionMode !== "cloud") return null;
-    const updated = await client.call("session.updateParticipants", input);
+    const state = get();
+    const { currentUser, activeSessionId } = state;
+    if (state.executionMode !== "cloud" && !isUnifiedDesktopMode(state)) return null;
+    const cloudClient = resolveClientForOrigin(state, "cloud");
+    const updated = await cloudClient.call("session.updateParticipants", input);
     const selfLeft =
       input.removeParticipant?.type === "user" &&
       Boolean(currentUser?.id) &&
@@ -589,7 +617,9 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
         storeRuntime.clearActiveSubscription();
       }
       set((s) => ({
-        sessions: s.sessions.filter((sess) => sess.id !== input.sessionId),
+        ...buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+          list.filter((sess) => sess.id !== input.sessionId)
+        ),
         sessionDrafts: removeSessionDraft(s.sessionDrafts, input.sessionId),
         ...(s.activeSessionId === input.sessionId
           ? {
@@ -609,9 +639,11 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
       }
       return updated;
     }
-    set((s) => ({
-      sessions: s.sessions.map((sess) => (sess.id === updated.id ? updated : sess))
-    }));
+    set((s) =>
+      buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+        list.map((sess) => (sess.id === updated.id ? updated : sess))
+      )
+    );
     syncCurrentBucketMetaToCache(get());
     return updated;
   },

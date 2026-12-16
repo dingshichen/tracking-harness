@@ -10,6 +10,7 @@ import {
   type ToolPermissionDecision
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { Button, Card, Input, Select } from "../primitives/index.js";
 
 const SUGGESTED_PATTERNS = ["write_file", "edit_file", "execute", "delete", "web_search", "web_fetch"];
@@ -60,7 +61,8 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
   embedded = false,
   highlightedAnchor = null
 }) => {
-  const { settings, effectiveCatalog, updateSettings } = useHarnessStore();
+  const { effectiveCatalog, updateSettings } = useHarnessStore();
+  const { settings } = useScopedConfigData();
   const allowedModes = effectiveCatalog?.policy?.allowedPermissionModes;
   const orgDeniedTools = effectiveCatalog?.policy?.deniedTools ?? [];
 
