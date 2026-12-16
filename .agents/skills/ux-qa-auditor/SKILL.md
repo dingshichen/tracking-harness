@@ -44,6 +44,7 @@ pnpm verify:qa
    - **工作台核心组**：`00-web-login-bootstrap.png`、`01-web-light-1440.png`、`02-web-dark-1440.png`、`03-settings-provider-mock.png`、`04-chat-streaming-composer.png`、`05-clarify-card.png`、`06-artifact-and-todo.png`、`07-diff-and-code-workbench.png`、`08-sidechat-and-density.png`、`09-compact-1024.png`、`10-web-control-plane-routines.png`、`11-desktop-renderer-1440.png`；
    - **中控管理台与安全组**：`16a-admin-login.png`、`16b-admin-overview-light.png`、`16c-admin-providers-quotas.png`、`16d-admin-runtime-light.png`、`16e-admin-audit-dark.png`、`16f-admin-compact-1024.png`、`16g-admin-rbac-forbidden.png`。
 4. 如需深入验证实时交互（如键盘 Esc 关闭弹窗、悬停态、拖拽布局、无障碍对比度或 LCP 首屏性能），可结合已安装的 **Chrome DevTools** 插件或内置 `browser` 子代理做定点复核。
+   - **中控全页长图采集避坑**：当单独对 `apps/admin` 编写临时 Playwright 截图脚本时，1) 路由拦截回调必须先校验 `url.pathname.startsWith("/api/")`（其余路径 `route.continue()`），切勿用宽泛 `**/api/**` 误拦同源 Vite 源码 `/src/api/admin-client.ts`；2) 需临时覆盖 `[data-testid="admin-console-shell"]` 的 `h-screen overflow-hidden` 为 `height: auto; overflow: visible`，避免 `fullPage: true` 截断滚动区下方内容。
 
 ### 4. 筛选、配额均衡、上传截图并去重提单
 - 按 `P0 > P1 > P2` 排序，本轮最多挑选 **3 个** 最高价值、边界清晰、可独立修复并自动化验收的问题。
@@ -54,7 +55,7 @@ pnpm verify:qa
   ```
 - 将 Issue 正文写入临时 Markdown 文件（位于 `.autopilot-artifacts/` 下，UTF-8 编码），正文必须包含：
   - **问题现象与对标依据**（工作台对照 `desktop-design.md` / Claude Desktop / OpenAI Codex；中控台与认证流对照 Stripe Dashboard / Linear / OpenAI Admin Platform）
-  - **视觉/日志证据**（嵌入上传后的 GitHub Markdown 图片/附件链接）
+  - **视觉/日志证据**（嵌入上传后的标准 GitHub Markdown 图片链接 `![说明](url)`，多图用标题分节展示；严禁在 GitHub Issue/PR 正文中使用 Antigravity 专属的 ````carousel` 代码块语法）
   - **复现步骤与涉及文件猜测**
   - **验收标准（Acceptance Criteria）**（明确功能断言、视觉改善要点及回归测试要求）
 - 调用带指纹去重的创建命令（按模块选用 `area::ui-ux` / `area::web` / `area::desktop` / `area::admin` / `area::control-plane` / `area::auth-security`）：

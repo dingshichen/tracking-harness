@@ -41,6 +41,7 @@ pnpm test
 - **禁止硬编码与静态主题内联样式。** 禁止在 `packages/ui/src` 与 `apps/admin/src` 使用 Tailwind 调色板颜色类（如灰阶或色系后缀）、十六进制色值工具类、已注册变量的方括号任意值写法，以及静态语义色/边框/阴影内联 `style={{ color / backgroundColor / border* / boxShadow }}`；上述约束由 `packages/ui/src/__tests__/theme-tokens.test.ts` 自动守卫（仅动态尺寸、坐标、`colorScheme` 与 `RightInspector` 斜线纹理等运行时样式保留内联 `style`）。
 - **扩展主题与基础组件。** 新增主题只需在 `tokens.css` 增加一组主题变量块即可生效；开关控件统一复用 `packages/ui/src/primitives/Switch.tsx`。
 - **中控操作反馈与右上角通知规范。** `apps/admin` 所有操作完成与失败后的瞬态通知统一通过 `AdminToastProvider` / `useAdminToast()` 从界面右上角（`fixed top-4 right-4`）弹出并垂直堆叠，提供显式关闭按钮；未手动关闭时，`success`/`info` 默认 4 秒、`warn`/`error` 默认 6 秒自动消失，悬停或聚焦暂停倒计时。严禁在页面内容流内堆叠瞬态操作成功横幅（仅一次性敏感凭证复制卡、初始加载失败告警及持久草稿状态条除外）；详细 UI/UX 规范见 `desktop-design.md`。
+- **中控台页面设计与去“AI 味”守则。** 修改 `apps/admin` 页面时必须同步遵守 `apps/admin/AGENTS.md`：禁止在表单或展开区块上方重复展示表单已有值；可折叠卡片整行头部可点击展开；列表/卡片右侧操作区固定不换行（多操作收纳进更多菜单）；严禁卡片套卡片、徽章堆砌、动静不分、页底隐藏详情面板、原生 `checkbox` 及单页无意义 `1 / 1` 分页条。
 
 ## 界面文案与中文化规范
 
