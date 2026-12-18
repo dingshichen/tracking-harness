@@ -2,7 +2,7 @@
   "$schema": "feishu-card-template/v1",
   "skill": "control-center-security-auditor",
   "description": "control-center-security-auditor 中控安全与 RBAC 专项巡检完成后的飞书群机器人通知卡片模板",
-  "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/8c5ded34-2715-4d9a-8d4b-3856709bd17f",
+  "webhook_url": "",
   "env_webhook_var": "FEISHU_WEBHOOK_CC_SECURITY_AUDITOR",
   "required_keywords": [
     "issue",

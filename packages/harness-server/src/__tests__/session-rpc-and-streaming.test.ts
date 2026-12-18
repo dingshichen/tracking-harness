@@ -1033,4 +1033,37 @@ describe("harness-server session RPC, WS/SSE streaming & persistence", () => {
     expect(preflightRes.ok).toBe(true);
     expect(preflightRes.headers.get("access-control-allow-private-network")).toBe("true");
   });
+
+  it("blocks untrusted third-party origins from CORS and PNA while allowing localhost", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-cors-"));
+    const driver = createLocalDriver({
+      workspaceRoot: tmpDir,
+      dbPath: ":memory:",
+      enableBrowser: false
+    });
+    const server = await createHarnessServer({ driver });
+    const baseUrl = await server.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await server.close();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    });
+
+    const evilPreflight = await fetch(`${baseUrl}/rpc`, {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://evil.example.com",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Private-Network": "true"
+      }
+    });
+    expect(evilPreflight.headers.get("access-control-allow-origin")).toBeNull();
+    expect(evilPreflight.headers.get("access-control-allow-private-network")).toBeNull();
+
+    const localRes = await fetch(`${baseUrl}/health`, {
+      headers: { Origin: "http://127.0.0.1:17723" }
+    });
+    expect(localRes.ok).toBe(true);
+    expect(localRes.headers.get("access-control-allow-origin")).toBe("http://127.0.0.1:17723");
+  });
 });

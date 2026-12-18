@@ -1,9 +1,17 @@
 import crypto from "node:crypto";
 
 const DEFAULT_DEV_ENCRYPTION_KEY = "tracking-harness-dev-encryption-key-change-in-prod";
+const EXAMPLE_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 export function deriveAes256Key(keyMaterial?: string): Buffer {
-  const raw = keyMaterial?.trim() || process.env.CONTROL_PLANE_ENCRYPTION_KEY?.trim() || DEFAULT_DEV_ENCRYPTION_KEY;
+  const configured = keyMaterial?.trim() || process.env.CONTROL_PLANE_ENCRYPTION_KEY?.trim();
+  if (
+    process.env.NODE_ENV === "production" &&
+    (!configured || configured === DEFAULT_DEV_ENCRYPTION_KEY || configured === EXAMPLE_ENCRYPTION_KEY)
+  ) {
+    throw new Error("CONTROL_PLANE_ENCRYPTION_KEY must be set to a strong secret in production");
+  }
+  const raw = configured || DEFAULT_DEV_ENCRYPTION_KEY;
   return crypto.createHash("sha256").update(raw, "utf8").digest();
 }
 

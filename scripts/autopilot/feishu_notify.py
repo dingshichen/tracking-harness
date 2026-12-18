@@ -673,13 +673,17 @@ def is_feishu_response_ok(resp: dict[str, Any]) -> bool:
     return False
 
 
-def resolve_webhook_url(tpl: dict[str, Any], cli_override: str | None) -> str:
+def resolve_webhook_url(tpl: dict[str, Any], cli_override: str | None, *, require_non_empty: bool = False) -> str:
     if cli_override and cli_override.strip():
         return cli_override.strip()
     env_var = str(tpl.get("env_webhook_var") or "").strip()
     if env_var and os.environ.get(env_var, "").strip():
         return os.environ[env_var].strip()
-    return str(tpl["webhook_url"]).strip()
+    fallback = str(tpl.get("webhook_url") or "").strip()
+    if require_non_empty and not fallback:
+        hint = f"环境变量 {env_var} " if env_var else ""
+        raise ValueError(f"未配置飞书 Webhook 地址，请设置{hint}或传入 --webhook-url")
+    return fallback
 
 
 def post_feishu_webhook(
@@ -889,7 +893,7 @@ def main() -> int:
         return 0
 
     if args.command == "send":
-        webhook_url = resolve_webhook_url(tpl, args.webhook_url)
+        webhook_url = resolve_webhook_url(tpl, args.webhook_url, require_non_empty=not args.dry_run)
         if args.dry_run:
             print(
                 json.dumps(

@@ -23,24 +23,26 @@ if str(AUTOPILOT_DIR) not in sys.path:
 
 import feishu_notify  # noqa: E402
 
+MOCK_WEBHOOK_URL = "https://open.feishu.cn/open-apis/bot/v2/hook/00000000-0000-0000-0000-000000000000"
+
 EXPECTED_CONFIG = {
     "issue-solver": {
-        "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/3d9898f5-b20a-4211-8d78-68c44be443ce",
+        "env_webhook_var": "FEISHU_WEBHOOK_ISSUE_SOLVER",
         "keywords": ["issue", "完成", "解决", "代码"],
         "statuses": ("in-review", "blocked", "skipped"),
     },
     "pr-review-responder": {
-        "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/def1954a-63fd-4395-ad16-5dd52eb4752c",
+        "env_webhook_var": "FEISHU_WEBHOOK_MR_REVIEW_RESPONDER",
         "keywords": ["review", "审查", "完成", "issue"],
         "statuses": ("responded", "synced", "blocked"),
     },
     "ux-qa-auditor": {
-        "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/8c5ded34-2715-4d9a-8d4b-3856709bd17f",
+        "env_webhook_var": "FEISHU_WEBHOOK_UX_QA_AUDITOR",
         "keywords": ["issue", "测试", "ui", "ux", "检查", "提交"],
         "statuses": ("passed", "issues-filed", "failed"),
     },
     "control-center-security-auditor": {
-        "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/8c5ded34-2715-4d9a-8d4b-3856709bd17f",
+        "env_webhook_var": "FEISHU_WEBHOOK_CC_SECURITY_AUDITOR",
         "keywords": ["issue", "测试", "ui", "ux", "检查", "提交"],
         "statuses": ("passed", "issues-filed", "failed"),
     },
@@ -66,7 +68,8 @@ class FeishuTemplatesAndRenderTests(unittest.TestCase):
         for skill, expected in EXPECTED_CONFIG.items():
             tpl = feishu_notify.load_template(REPO_ROOT, skill)
             self.assertEqual(tpl["skill"], skill)
-            self.assertEqual(tpl["webhook_url"], expected["webhook_url"])
+            self.assertEqual(tpl["webhook_url"], "")
+            self.assertEqual(tpl["env_webhook_var"], expected["env_webhook_var"])
             self.assertEqual(tpl["required_keywords"], expected["keywords"])
             for st in expected["statuses"]:
                 self.assertIn(st, tpl["statuses"])
@@ -222,12 +225,12 @@ class FeishuWebhookSendTests(unittest.TestCase):
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             resp, sent_payload, fallback_used = feishu_notify.send_with_fallback(
-                tpl, tpl["webhook_url"], payload, retries=1
+                tpl, MOCK_WEBHOOK_URL, payload, retries=1
             )
 
         self.assertEqual(resp["code"], 0)
         self.assertFalse(fallback_used)
-        self.assertEqual(captured["url"], EXPECTED_CONFIG["pr-review-responder"]["webhook_url"])
+        self.assertEqual(captured["url"], MOCK_WEBHOOK_URL)
         self.assertEqual(captured["method"], "POST")
         self.assertEqual(sent_payload["msg_type"], "interactive")
 
@@ -245,7 +248,7 @@ class FeishuWebhookSendTests(unittest.TestCase):
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             with mock.patch("time.sleep"):
-                resp, _, _ = feishu_notify.send_with_fallback(tpl, tpl["webhook_url"], payload, retries=2)
+                resp, _, _ = feishu_notify.send_with_fallback(tpl, MOCK_WEBHOOK_URL, payload, retries=2)
 
         self.assertEqual(calls, 2)
         self.assertEqual(resp["code"], 0)
@@ -264,7 +267,7 @@ class FeishuWebhookSendTests(unittest.TestCase):
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             resp, sent_payload, fallback_used = feishu_notify.send_with_fallback(
-                tpl, tpl["webhook_url"], payload, retries=1
+                tpl, MOCK_WEBHOOK_URL, payload, retries=1
             )
 
         self.assertEqual(sent_types, ["interactive", "text"])
@@ -287,7 +290,7 @@ class FeishuWebhookSendTests(unittest.TestCase):
 
         with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
             with self.assertRaises(feishu_notify.FeishuApiError) as ctx:
-                feishu_notify.send_with_fallback(tpl, tpl["webhook_url"], payload, retries=1)
+                feishu_notify.send_with_fallback(tpl, MOCK_WEBHOOK_URL, payload, retries=1)
 
         self.assertEqual(ctx.exception.code, 19024)
 

@@ -305,10 +305,18 @@ export class AuthService {
     private readonly audit: AuditService,
     options: AuthServiceOptions = {}
   ) {
-    const rawSecret =
-      options.jwtSecret?.trim() ||
-      process.env.CONTROL_PLANE_JWT_SECRET?.trim() ||
-      "tracking-harness-dev-jwt-secret-change-me";
+    const defaultDevSecret = "tracking-harness-dev-jwt-secret-change-me";
+    const configuredSecret = options.jwtSecret?.trim() || process.env.CONTROL_PLANE_JWT_SECRET?.trim();
+    if (
+      process.env.NODE_ENV === "production" &&
+      (!configuredSecret ||
+        configuredSecret === defaultDevSecret ||
+        configuredSecret === "change-me-in-production-at-least-32-chars" ||
+        configuredSecret === "replace-with-at-least-32-chars-random-secret")
+    ) {
+      throw new Error("CONTROL_PLANE_JWT_SECRET must be set to a strong secret in production");
+    }
+    const rawSecret = configuredSecret || defaultDevSecret;
     this.jwtKey = new TextEncoder().encode(rawSecret);
     this.accessTokenTtlSec = options.accessTokenTtlSec ?? 900;
     this.refreshTokenTtlSec = options.refreshTokenTtlSec ?? 7 * 24 * 3600;

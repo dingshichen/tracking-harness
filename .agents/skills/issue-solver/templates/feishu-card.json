@@ -2,7 +2,7 @@
   "$schema": "feishu-card-template/v1",
   "skill": "issue-solver",
   "description": "issue-solver 工作完成后的飞书群机器人通知卡片模板",
-  "webhook_url": "https://open.feishu.cn/open-apis/bot/v2/hook/3d9898f5-b20a-4211-8d78-68c44be443ce",
+  "webhook_url": "",
   "env_webhook_var": "FEISHU_WEBHOOK_ISSUE_SOLVER",
   "required_keywords": [
     "issue",

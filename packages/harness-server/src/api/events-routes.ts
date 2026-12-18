@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { HarnessEventEnvelope } from "@tracking-harness/protocol";
 import type { HarnessApiContext } from "./context.js";
+import { isAllowedHarnessOrigin } from "./index.js";
 
 export function registerEventsRoutes(app: FastifyInstance, ctx: HarnessApiContext): void {
   const { driver, engine, incrementSseStreams, decrementSseStreams } = ctx;
@@ -14,13 +15,19 @@ export function registerEventsRoutes(app: FastifyInstance, ctx: HarnessApiContex
         query.afterSeq ?? (typeof lastEventIdHeader === "string" ? lastEventIdHeader : "0")
       ) || 0;
 
+    const reqOrigin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
+    const corsHeaders: Record<string, string> =
+      reqOrigin && isAllowedHarnessOrigin(reqOrigin)
+        ? { "Access-Control-Allow-Origin": reqOrigin, Vary: "Origin" }
+        : {};
+
     request.raw.socket?.setNoDelay?.(true);
     reply.raw.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache, no-transform",
       "X-Accel-Buffering": "no",
       Connection: "keep-alive",
-      "Access-Control-Allow-Origin": "*"
+      ...corsHeaders
     });
     reply.raw.flushHeaders?.();
 

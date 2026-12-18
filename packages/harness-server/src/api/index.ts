@@ -13,14 +13,46 @@ import { registerWsRoutes } from "./ws-routes.js";
 
 export type { HarnessApiContext } from "./context.js";
 
+const LOCAL_ORIGIN_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
+const DESKTOP_SHELL_ORIGINS = new Set([
+  "tauri://localhost",
+  "https://tauri.localhost",
+  "http://tauri.localhost",
+  "app://localhost"
+]);
+
+/**
+ * 校验请求 Origin 是否为允许访问本地守护进程的可信来源，防止第三方网页跨域探测或操作。
+ * @author ding.shichen
+ */
+export function isAllowedHarnessOrigin(origin?: string): boolean {
+  if (!origin) return true;
+  const normalized = origin.trim().replace(/\/+$/, "");
+  if (!normalized) return true;
+  if (LOCAL_ORIGIN_RE.test(normalized) || DESKTOP_SHELL_ORIGINS.has(normalized.toLowerCase())) {
+    return true;
+  }
+  if (normalized.toLowerCase().startsWith("file://")) {
+    return true;
+  }
+  const extra = process.env.HARNESS_ALLOWED_ORIGINS?.split(",") ?? [];
+  return extra.some((item) => item.trim().replace(/\/+$/, "") === normalized);
+}
+
 export async function registerHarnessApi(
   app: FastifyInstance,
   ctx: HarnessApiContext
 ): Promise<void> {
-  await app.register(cors, { origin: true });
+  await app.register(cors, {
+    origin: (origin, cb) => cb(null, isAllowedHarnessOrigin(origin))
+  });
   // 兼容 Chromium/WebView2 Private Network Access 预检（如 https/tauri 源访问 127.0.0.1）
   app.addHook("onSend", async (request, reply) => {
-    if (request.headers["access-control-request-private-network"] === "true") {
+    const reqOrigin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
+    if (
+      request.headers["access-control-request-private-network"] === "true" &&
+      isAllowedHarnessOrigin(reqOrigin)
+    ) {
       reply.header("Access-Control-Allow-Private-Network", "true");
     }
   });
