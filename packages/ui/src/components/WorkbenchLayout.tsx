@@ -37,6 +37,7 @@ import {
 } from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
+import { BackgroundTaskInspectorPane } from "./BackgroundTaskInspectorPane.js";
 import {
   BotAvatarView,
   BotIdentityTag,
@@ -591,11 +592,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeEphemeralSession
   });
   const isImSession = isBotOrGroupSession(activeSession);
-  const { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace, showSubagent } =
-    resolveRightPaneVisibility(openPanels, activeArtifactId, {
-      disableWorkbenchPanels: isImSession,
-      activeArtifactFile
-    });
+  const {
+    showFiles,
+    showDiff,
+    showBrowser,
+    showTerminal,
+    showArtifact,
+    showTrace,
+    showSubagent,
+    showBackground
+  } = resolveRightPaneVisibility(openPanels, activeArtifactId, {
+    disableWorkbenchPanels: isImSession,
+    activeArtifactFile
+  });
   const isEphemeralActive = Boolean(
     activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral
   );
@@ -689,7 +698,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       showDiff ||
       showBrowser ||
       showTrace ||
-      showSubagent);
+      showSubagent ||
+      showBackground);
   const finalArtifacts = useMemo(() => filterFinalArtifacts(artifacts), [artifacts]);
   const hasArtifactContent = Boolean(
     (activeArtifactId && finalArtifacts.length > 0) || activeArtifactFile
@@ -708,7 +718,16 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     imRightPanelTab,
     hasImLibraryPreview,
     hasFilePreview: Boolean(filePreviewTarget),
-    visibility: { showFiles, showDiff, showBrowser, showTerminal, showArtifact, showTrace, showSubagent },
+    visibility: {
+      showFiles,
+      showDiff,
+      showBrowser,
+      showTerminal,
+      showArtifact,
+      showTrace,
+      showSubagent,
+      showBackground
+    },
     hasArtifactContent
   });
   const isAnyPaneExpanded = effectiveExpandedPane !== null;
@@ -923,6 +942,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     showBrowser,
     showTrace,
     showSubagent,
+    showBackground,
     renderLeftSidebarInline,
     leftSidebarVisibleAnywhere,
     leftSidebarOpen,
@@ -1720,6 +1740,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
               {showTrace && <TraceInspectorPane />}
               {showSubagent && <SubagentInspectorPane />}
+              {showBackground && <BackgroundTaskInspectorPane />}
             </div>
 
             {showTerminal && (

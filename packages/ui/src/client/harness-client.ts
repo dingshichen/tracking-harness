@@ -50,7 +50,9 @@ const SUBSCRIPTION_WAKE_RPC_METHODS = new Set<string>([
   "session.resumeTakeover",
   "workspace.readFile",
   "workspace.previewFile",
-  "workspace.writeFile"
+  "workspace.writeFile",
+  "backgroundTask.stop",
+  "backgroundTask.stopAll"
 ]);
 
 export interface SubscribeSessionOptions {
@@ -85,7 +87,9 @@ const READONLY_RETRYABLE_RPC_PREFIXES = [
   "terminal.list",
   "routine.list",
   "trace.listRuns",
-  "trace.stats"
+  "trace.stats",
+  "backgroundTask.list",
+  "backgroundTask.readOutput"
 ];
 
 function isReadonlyRetryableRpcMethod(method: string): boolean {

@@ -24,8 +24,10 @@ import {
   inferBinaryMimeTypeFromFilename,
   validateSafeUtf8Text,
   type ArtifactDeliveryRole,
+  type BackgroundTaskRecord,
   type PrepareTextFileMutation,
-  type ReadTextWindowResult
+  type ReadTextWindowResult,
+  type ShellExecuteResult
 } from "@tracking-harness/protocol";
 import { z } from "zod";
 import {
@@ -205,6 +207,19 @@ export interface FileWrittenNotification {
   toolCallId?: string;
 }
 
+/** 增强版 `execute` 工具的执行委托签名（支持同步、显式后台与 `wait_ms` 自动晋升后台）。 */
+export type EnhancedExecuteHandler = (input: {
+  command: string;
+  runInBackground?: boolean;
+  waitMs?: number;
+  timeoutMs?: number;
+  label?: string;
+  toolCallId?: string;
+}) => Promise<
+  | { mode: "sync"; result: ShellExecuteResult }
+  | { mode: "background"; task: BackgroundTaskRecord }
+>;
+
 /** 文件系统工具使用的后端、权限、可读工具范围和写入通知。 */
 export interface EnhancedFilesystemMiddlewareOptions {
   backend: BackendProtocolV2 | ((runtime: unknown) => BackendProtocolV2);
@@ -214,6 +229,7 @@ export interface EnhancedFilesystemMiddlewareOptions {
   grepMaxCount?: number;
   readTracker?: FileReadStateTracker;
   onFileWritten?: (info: FileWrittenNotification) => void;
+  onExecute?: EnhancedExecuteHandler;
 }
 
 const READ_FILE_DESC = [
@@ -257,7 +273,8 @@ const GLOB_DESC = [
 const EXECUTE_DESC = [
   "Executes a shell command in the workspace/sandbox and returns combined stdout/stderr with exit code.",
   "- MUST NOT be used as a substitute for `grep` (`rg`/`grep`) or `glob` (`find`). Use the `grep` and `glob` tools directly for code and file search.",
-  "- Use `read_file` rather than `cat`/`head`/`tail`."
+  "- Use `read_file` rather than `cat`/`head`/`tail`.",
+  "- For long-running commands (builds, full test suites, dev servers, scripts > 10s), pass `run_in_background=true` or set `wait_ms` (e.g. 5000-10000) so short commands return synchronously while slow commands seamlessly continue in the background and push `<background-task-notification>` upon completion (do NOT poll in a loop)."
 ].join("\n");
 
 /**
@@ -745,9 +762,94 @@ export function createEnhancedFilesystemMiddleware(
   );
 
   const enhancedExecuteTool = baseExecuteTool
-    ? Object.assign(Object.create(Object.getPrototypeOf(baseExecuteTool)), baseExecuteTool, {
-        description: EXECUTE_DESC
-      })
+    ? options.onExecute
+      ? tool(
+          async (input, runtime) => {
+            try {
+              const outcome = await options.onExecute!({
+                command: input.command,
+                runInBackground: input.run_in_background,
+                waitMs: input.wait_ms,
+                timeoutMs: input.timeout_ms,
+                label: input.label,
+                toolCallId: runtime?.toolCall?.id
+              });
+              if (outcome.mode === "background") {
+                return JSON.stringify({
+                  task_id: outcome.task.taskId,
+                  kind: outcome.task.kind,
+                  label: outcome.task.label,
+                  status: outcome.task.status,
+                  ...(outcome.task.autoBackgrounded ? { auto_backgrounded: true } : {}),
+                  ...(outcome.task.latestLine ? { latest_line: outcome.task.latestLine } : {}),
+                  message: outcome.task.autoBackgrounded
+                    ? "命令运行超出同步等待窗口，已自动转入后台继续执行。任务完成后系统会自动推送结果通知，无需轮询。"
+                    : "命令已在后台启动。任务完成后系统会自动推送结果通知，无需轮询；如需查看实时或完整日志可调用 bg_output，如需中止可调用 bg_stop。"
+                });
+              }
+              const { output, exitCode, truncated } = outcome.result;
+              const parts: string[] = [];
+              if (output) {
+                parts.push(output);
+              }
+              if (truncated) {
+                parts.push("[Output truncated]");
+              }
+              if (exitCode !== null && exitCode !== 0) {
+                parts.push(`[Command exited with code ${exitCode}]`);
+              } else if (parts.length === 0) {
+                parts.push("[Command succeeded with no output]");
+              }
+              return parts.join("\n");
+            } catch (err) {
+              return makeToolError(
+                runtime?.toolCall?.id,
+                "execute",
+                err instanceof Error ? err.message : String(err)
+              );
+            }
+          },
+          {
+            name: "execute",
+            description: EXECUTE_DESC,
+            schema: z.object({
+              command: z.string().min(1).describe("The shell command to execute."),
+              run_in_background: z
+                .boolean()
+                .optional()
+                .default(false)
+                .describe(
+                  "Run asynchronously in background and return immediately with `task_id`; completion is pushed automatically."
+                ),
+              wait_ms: z
+                .number()
+                .int()
+                .min(200)
+                .max(60_000)
+                .optional()
+                .describe(
+                  "Wait synchronously up to this many ms; if still running, seamlessly promote to a background task."
+                ),
+              timeout_ms: z
+                .number()
+                .int()
+                .min(5_000)
+                .max(1_800_000)
+                .optional()
+                .describe(
+                  "Maximum execution timeout in ms (default 60s sync / 10m background, max 30m)."
+                ),
+              label: z
+                .string()
+                .max(80)
+                .optional()
+                .describe("Optional concise display label shown in the Background Tasks panel.")
+            })
+          }
+        )
+      : Object.assign(Object.create(Object.getPrototypeOf(baseExecuteTool)), baseExecuteTool, {
+          description: EXECUTE_DESC
+        })
     : undefined;
 
   const replacedTools = baseTools.map((t) => {

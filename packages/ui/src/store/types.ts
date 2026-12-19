@@ -8,6 +8,8 @@ import type {
   AuthSessionSummary,
   AuthStatusResponse,
   AuthUser,
+  BackgroundTaskOutputPage,
+  BackgroundTaskRecord,
   BotAvatar,
   BotAvatarInput,
   BotDetail,
@@ -111,6 +113,8 @@ import {
 import {
   HarnessRpcClient
 } from "../client/harness-client.js";
+import type { UiBackgroundTask } from "./helpers/background-tasks.js";
+export type { UiBackgroundTask };
 import type {
   SessionSyncConflict,
   SessionSyncMeta,
@@ -332,7 +336,14 @@ export interface SideChatMessage {
   text: string;
 }
 
-export type AuxPanelKind = "terminal" | "diff" | "browser" | "files" | "trace" | "subagent";
+export type AuxPanelKind =
+  | "terminal"
+  | "diff"
+  | "browser"
+  | "files"
+  | "trace"
+  | "subagent"
+  | "background";
 
 /**
  * 工作台右侧与资料库查看面统一展开目标枚举。
@@ -343,6 +354,7 @@ export type ExpandedWorkbenchPane =
   | "file"
   | "trace"
   | "subagent"
+  | "background"
   | "diff"
   | "terminal"
   | "artifact"
@@ -356,6 +368,7 @@ export interface RightPaneVisibility {
   showBrowser: boolean;
   showTrace: boolean;
   showSubagent: boolean;
+  showBackground: boolean;
 }
 
 export type ForwardArtifactSource =
@@ -589,6 +602,8 @@ export interface HarnessUiState {
   activeArtifactFile: FilePreviewTarget | null;
   activeDiffId: string | null;
   activeSubagentId: string | null;
+  activeBackgroundTaskId: string | null;
+  stoppingBackgroundTaskIds: string[];
   browserPaneMode: "preview" | "desktop";
   takeoverSurface: "browser" | "desktop";
   browserAutoOpenedForTakeover: boolean;
@@ -662,6 +677,7 @@ export interface HarnessUiState {
   recentWorkspaceRoots: string[];
   messages: UiChatMessage[];
   subagentRuns: UiSubagentRun[];
+  backgroundTasks: UiBackgroundTask[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
   toastMessage: { id: number; text: string } | null;
@@ -861,6 +877,15 @@ export interface HarnessUiState {
   openDiff: (diffId: string | null) => void;
   openSubagentPanel: (toolCallId: string) => void;
   closeSubagentPanel: () => void;
+  openBackgroundTaskPanel: (taskId?: string) => void;
+  closeBackgroundTaskPanel: () => void;
+  refreshBackgroundTasks: (sessionId?: string) => Promise<void>;
+  loadBackgroundTaskOutput: (
+    taskId: string,
+    options?: { offsetChars?: number; limitChars?: number; tailChars?: number; append?: boolean }
+  ) => Promise<BackgroundTaskOutputPage | null>;
+  stopBackgroundTask: (taskId: string) => Promise<boolean>;
+  stopAllBackgroundTasks: () => Promise<number>;
   openTracePanel: (runId?: string) => Promise<void>;
   loadTraceRuns: (sessionId?: string) => Promise<void>;
   selectTraceRun: (runId: string) => Promise<void>;

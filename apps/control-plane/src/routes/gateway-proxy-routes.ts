@@ -387,7 +387,8 @@ const READONLY_EMPTY_LIST_METHODS = new Set([
   "mcp.listCapabilities",
   "plugin.list",
   "plugins.list",
-  "terminal.list"
+  "terminal.list",
+  "backgroundTask.list"
 ]);
 
 const DORMANT_READONLY_EMPTY_LIST_METHODS = new Set([
@@ -399,7 +400,8 @@ const DORMANT_READONLY_EMPTY_LIST_METHODS = new Set([
   "mcp.listCapabilities",
   "plugin.list",
   "plugins.list",
-  "terminal.list"
+  "terminal.list",
+  "backgroundTask.list"
 ]);
 
 const SNAPSHOT_TRIGGER_EVENT_TYPES = new Set([
@@ -409,7 +411,8 @@ const SNAPSHOT_TRIGGER_EVENT_TYPES = new Set([
   "session.rewound",
   "interrupt.approval",
   "interrupt.clarification",
-  "interrupt.takeover"
+  "interrupt.takeover",
+  "background_task.completed"
 ]);
 
 const CLOUD_BLOCKED_WS_MCP_METHODS = new Set([

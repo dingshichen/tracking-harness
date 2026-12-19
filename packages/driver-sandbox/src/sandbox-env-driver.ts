@@ -178,6 +178,13 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
     return writeMemoryFileToCandidates(this.getMemoryCandidates(workspaceRoot), memoryPath, content);
   }
 
+  getDataDir(): string | undefined {
+    if (this.dbPath === ":memory:" && (!this.dataDir || this.dataDir === "/data")) {
+      return undefined;
+    }
+    return this.dataDir ? path.resolve(this.dataDir) : undefined;
+  }
+
   /**
    * 统计沙箱工作区与持久化数据卷（SQLite、浏览器配置、记忆与技能目录）容量。
    * @author ding.shichen

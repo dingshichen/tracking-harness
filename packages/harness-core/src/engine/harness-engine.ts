@@ -2,6 +2,8 @@ import path from "node:path";
 import type {
   AssetScope,
   AttachmentRef,
+  BackgroundTaskOutputPage,
+  BackgroundTaskRecord,
   ContextSnapshot,
   DiscoveredModel,
   EnvironmentInfo,
@@ -52,6 +54,7 @@ import { HarnessTraceLogger } from "../trace/trace-logger.js";
 import { GitHubGitProxy } from "../mcp/github-git-proxy.js";
 import { SessionAgentBuilder } from "./agent-builder.js";
 import { AgentRunExecutor } from "./agent-run-executor.js";
+import { SessionBackgroundTaskManager } from "./background-task-manager.js";
 import { CheckpointerAndHistoryService } from "./checkpointer-and-history-service.js";
 import { ContextTelemetryService } from "./context-telemetry-service.js";
 import type {
@@ -116,6 +119,7 @@ export class HarnessEngine {
   private readonly githubGitProxy: GitHubGitProxy;
   private readonly sessionService: SessionAndWorkspaceService;
   private readonly historyService: CheckpointerAndHistoryService;
+  private readonly backgroundTasks: SessionBackgroundTaskManager;
   private readonly runExecutor: AgentRunExecutor;
   private readonly superagentHost: SuperagentAgentHost;
   /** 保留与 runtimeState.activeAgents 同引用的字段，兼容既有白盒测试的内部状态读取。 */
@@ -189,6 +193,18 @@ export class HarnessEngine {
 
     this.githubGitProxy = new GitHubGitProxy();
 
+    this.backgroundTasks = new SessionBackgroundTaskManager({
+      driver: this.driver,
+      emitEvent: (sessionId, runId, event) =>
+        this.runtimeState.emitEvent(sessionId, runId, event),
+      onTaskComplete: (completion) => {
+        this.runExecutor.handleBackgroundTaskCompletion(completion);
+      },
+      onActivityChange: () => {
+        this.runtimeState.notifyIdleWaitersIfIdle();
+      }
+    });
+
     this.agentBuilder = new SessionAgentBuilder({
       driver: this.driver,
       runtimeState: this.runtimeState,
@@ -200,7 +216,8 @@ export class HarnessEngine {
       webToolsFetchImpl: options.webToolsFetchImpl,
       autoClassifierModel: options.autoClassifierModel,
       autoClassifierTimeoutMs: options.autoClassifierTimeoutMs,
-      githubGitProxy: this.githubGitProxy
+      githubGitProxy: this.githubGitProxy,
+      backgroundTasks: this.backgroundTasks
     });
 
     this.sessionService = new SessionAndWorkspaceService({
@@ -297,7 +314,15 @@ export class HarnessEngine {
     this.runtimeState.bindRuntimeObservers({
       getPendingInterruptCount: () => this.controlManager.getPendingInterruptCount(),
       getActiveBotCount: () => this.superagentHost.getActiveCount(),
-      onClearControlState: (sessionId) => this.controlManager.clearControlStateForSession(sessionId)
+      getActiveBackgroundTaskCount: () => this.backgroundTasks.getActiveTaskCount(),
+      onClearControlState: (sessionId) => this.controlManager.clearControlStateForSession(sessionId),
+      onStopSessionBackgroundTasks: (sessionId) => {
+        this.runExecutor.clearBackgroundWakeupTimer(sessionId);
+        void this.backgroundTasks.stopAllTasks(sessionId, {
+          stoppedByUser: true,
+          removeRecords: true
+        });
+      }
     });
   }
 
@@ -828,5 +853,76 @@ export class HarnessEngine {
 
   clearTracePayloads(): Promise<{ clearedSpans: number; freedBytes: number }> {
     return this.usageAndTraceService.clearTracePayloads();
+  }
+
+  /** 列出指定会话当前运行中及已记录的后台任务摘要。 */
+  listBackgroundTasks(sessionId: string): BackgroundTaskRecord[] {
+    return this.backgroundTasks.listTasks(sessionId);
+  }
+
+  /** 分页或按尾部读取后台任务的完整输出日志。 */
+  readBackgroundTaskOutput(input: {
+    sessionId: string;
+    taskId: string;
+    offsetChars?: number;
+    limitChars?: number;
+    tailChars?: number;
+  }): Promise<BackgroundTaskOutputPage> {
+    return this.backgroundTasks.readOutput(input.sessionId, input.taskId, {
+      offsetChars: input.offsetChars,
+      limitChars: input.limitChars,
+      tailChars: input.tailChars
+    });
+  }
+
+  /** 手动停止指定会话下的单个后台任务（不触发自动唤醒）。 */
+  async stopBackgroundTask(input: {
+    sessionId: string;
+    taskId: string;
+    clientId?: string;
+    deviceLabel?: string;
+  }): Promise<{ stopped: boolean; task?: BackgroundTaskRecord }> {
+    if (input.clientId) {
+      const session = await this.driver.persistence.sessions.get(input.sessionId);
+      if (session) {
+        await this.controlManager.assertAndMaybeClaimControl(
+          session,
+          input.clientId,
+          input.deviceLabel,
+          { allowAutoClaimWhenIdle: true }
+        );
+      }
+    }
+    return this.backgroundTasks.stopTask(input.sessionId, input.taskId, {
+      stoppedByUser: true
+    });
+  }
+
+  /** 手动停止指定会话下全部运行中的后台任务（不触发自动唤醒）。 */
+  async stopAllBackgroundTasks(input: {
+    sessionId: string;
+    clientId?: string;
+    deviceLabel?: string;
+  }): Promise<{ stoppedCount: number }> {
+    if (input.clientId) {
+      const session = await this.driver.persistence.sessions.get(input.sessionId);
+      if (session) {
+        await this.controlManager.assertAndMaybeClaimControl(
+          session,
+          input.clientId,
+          input.deviceLabel,
+          { allowAutoClaimWhenIdle: true }
+        );
+      }
+    }
+    this.runExecutor.clearBackgroundWakeupTimer(input.sessionId);
+    return this.backgroundTasks.stopAllTasks(input.sessionId, {
+      stoppedByUser: true
+    });
+  }
+
+  /** 服务关停时释放全部后台任务进程树，避免泄漏孤儿进程。 */
+  disposeBackgroundTasks(): Promise<number> {
+    return this.backgroundTasks.disposeAll();
   }
 }

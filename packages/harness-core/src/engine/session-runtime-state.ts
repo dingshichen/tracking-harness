@@ -56,7 +56,9 @@ export class SessionRuntimeState {
 
   private getPendingInterruptCount?: () => number;
   private getActiveBotCount?: () => number;
+  private getActiveBackgroundTaskCount?: () => number;
   private onClearControlState?: (sessionId: string) => void;
+  private onStopSessionBackgroundTasks?: (sessionId: string) => void;
   private lastActivityAtMs = Date.now();
 
   constructor(driver: IHarnessDriver) {
@@ -79,11 +81,15 @@ export class SessionRuntimeState {
   bindRuntimeObservers(observers: {
     getPendingInterruptCount: () => number;
     getActiveBotCount: () => number;
+    getActiveBackgroundTaskCount?: () => number;
     onClearControlState: (sessionId: string) => void;
+    onStopSessionBackgroundTasks?: (sessionId: string) => void;
   }): void {
     this.getPendingInterruptCount = observers.getPendingInterruptCount;
     this.getActiveBotCount = observers.getActiveBotCount;
+    this.getActiveBackgroundTaskCount = observers.getActiveBackgroundTaskCount;
     this.onClearControlState = observers.onClearControlState;
+    this.onStopSessionBackgroundTasks = observers.onStopSessionBackgroundTasks;
   }
 
   isSessionBusy(sessionId: string): boolean {
@@ -137,6 +143,7 @@ export class SessionRuntimeState {
 
     if (options?.clearEmitQueue) {
       this.emitQueues.delete(sessionId);
+      this.onStopSessionBackgroundTasks?.(sessionId);
     }
     if (options?.clearRoutineRunId) {
       this.routineRunIds.delete(sessionId);
@@ -235,15 +242,18 @@ export class SessionRuntimeState {
     const activeRuns = this.activeAbortControllers.size;
     const startingRuns = this.startingRuns.size;
     const activeBotInvocations = this.getActiveBotCount?.() ?? 0;
+    const activeBackgroundTasks = this.getActiveBackgroundTaskCount?.() ?? 0;
     const pendingInterrupts = this.getPendingInterruptCount?.() ?? 0;
     const busyReasons: string[] = [];
     if (activeRuns > 0 || startingRuns > 0) busyReasons.push("agent_run");
     if (activeBotInvocations > 0) busyReasons.push("bot_invoke");
+    if (activeBackgroundTasks > 0) busyReasons.push("background_task");
     if (pendingInterrupts > 0) busyReasons.push("pending_interrupt");
     return {
       activeRuns,
       startingRuns,
       activeBotInvocations,
+      activeBackgroundTasks,
       pendingInterrupts,
       busy: busyReasons.length > 0,
       busyReasons
@@ -254,7 +264,8 @@ export class SessionRuntimeState {
     return (
       this.activeAbortControllers.size > 0 ||
       this.startingRuns.size > 0 ||
-      (this.getActiveBotCount?.() ?? 0) > 0
+      (this.getActiveBotCount?.() ?? 0) > 0 ||
+      (this.getActiveBackgroundTaskCount?.() ?? 0) > 0
     );
   }
 

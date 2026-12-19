@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  BackgroundTaskOutputPageSchema,
+  BackgroundTaskRecordSchema
+} from "./background-tasks.js";
 import { CloudSessionSpaceStatusSchema } from "./control-center.js";
 import {
   McpPromptResultSchema,
@@ -1065,6 +1069,44 @@ export const RpcMethodSchemas = {
       rootEvent: HarnessEventEnvelopeSchema.nullable(),
       events: z.array(HarnessEventEnvelopeSchema),
       tickets: z.array(BotTicketCardSchema)
+    })
+  },
+  "backgroundTask.list": {
+    params: z.object({
+      sessionId: z.string().trim().min(1)
+    }),
+    result: z.array(BackgroundTaskRecordSchema)
+  },
+  "backgroundTask.readOutput": {
+    params: z.object({
+      sessionId: z.string().trim().min(1),
+      taskId: z.string().trim().min(1),
+      offsetChars: z.number().int().nonnegative().optional(),
+      limitChars: z.number().int().positive().max(262_144).optional(),
+      tailChars: z.number().int().positive().max(262_144).optional()
+    }),
+    result: BackgroundTaskOutputPageSchema
+  },
+  "backgroundTask.stop": {
+    params: z.object({
+      sessionId: z.string().trim().min(1),
+      taskId: z.string().trim().min(1),
+      clientId: z.string().min(1).optional(),
+      deviceLabel: z.string().max(120).optional()
+    }),
+    result: z.object({
+      stopped: z.boolean(),
+      task: BackgroundTaskRecordSchema.optional()
+    })
+  },
+  "backgroundTask.stopAll": {
+    params: z.object({
+      sessionId: z.string().trim().min(1),
+      clientId: z.string().min(1).optional(),
+      deviceLabel: z.string().max(120).optional()
+    }),
+    result: z.object({
+      stoppedCount: z.number().int().nonnegative()
     })
   }
 } as const;

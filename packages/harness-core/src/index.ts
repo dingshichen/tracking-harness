@@ -1,4 +1,5 @@
 export * from "./engine/harness-engine.js";
+export * from "./engine/background-task-manager.js";
 export * from "./engine/explore-subagent.js";
 export * from "./engine/plan-subagent.js";
 export * from "./engine/plugin-utils.js";
@@ -19,6 +20,7 @@ export * from "./middleware/clarifying-cards.js";
 export * from "./middleware/steering.js";
 export * from "./middleware/diff-tracker.js";
 export * from "./middleware/enhanced-filesystem.js";
+export * from "./middleware/background-tasks.js";
 export * from "./middleware/browser-takeover.js";
 export * from "./middleware/artifact-emitter.js";
 export * from "./middleware/tool-permissions.js";

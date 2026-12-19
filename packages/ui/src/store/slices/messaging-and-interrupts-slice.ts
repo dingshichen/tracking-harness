@@ -51,6 +51,7 @@ type MessagingAndInterruptsSliceKeys =
   | "sideChatModelWarning"
   | "messages"
   | "subagentRuns"
+  | "backgroundTasks"
   | "pendingAttachments"
   | "pendingComposerInsertion"
   | "compactions"
@@ -95,6 +96,8 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
   messages: [],
 
   subagentRuns: [],
+
+  backgroundTasks: [],
 
   pendingAttachments: [],
 
@@ -613,6 +616,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             res.detail.session.updatedAt
           ),
           subagentRuns: built.subagentRuns,
+          backgroundTasks: built.backgroundTasks,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -710,6 +714,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             res.detail.session.updatedAt
           ),
           subagentRuns: built.subagentRuns,
+          backgroundTasks: built.backgroundTasks,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -835,6 +840,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             res.detail.session.updatedAt
           ),
           subagentRuns: built.subagentRuns,
+          backgroundTasks: built.backgroundTasks,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,

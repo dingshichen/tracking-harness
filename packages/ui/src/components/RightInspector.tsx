@@ -8,6 +8,7 @@ import {
   Folder,
   GitBranch,
   Globe,
+  Layers,
   Loader2,
   Minimize2,
   Monitor,
@@ -50,6 +51,7 @@ import {
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { McpCapabilitiesPanel } from "./McpCapabilitiesPanel.js";
+import { BackgroundTaskInspectorSection } from "./BackgroundTaskInspectorSection.js";
 import { SubagentInspectorSection } from "./SubagentInspectorSection.js";
 
 interface CollapsibleAssetListProps {
@@ -168,6 +170,7 @@ export const RightInspector: React.FC<{
     pendingInterrupt,
     messages,
     subagentRuns,
+    backgroundTasks,
     settings,
     sessions,
     activeEphemeralSession,
@@ -485,10 +488,12 @@ export const RightInspector: React.FC<{
     showBrowser: browserActive,
     showTrace: traceActive,
     showSubagent: subagentActive,
+    showBackground: backgroundActive,
     showFiles: filesActive
   } = resolveRightPaneVisibility(openPanels, activeArtifactId);
   const effectiveFilesActive = filesActive && (filesPaneVisible ?? true);
   const hasRunningSubagent = subagentRuns.some((run) => run.status === "running");
+  const hasRunningBackgroundTask = backgroundTasks.some((task) => task.status === "running");
 
   const isTakeoverAwaiting =
     pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
@@ -602,6 +607,8 @@ export const RightInspector: React.FC<{
                   togglePanel("trace");
                 } else if (subagentActive) {
                   togglePanel("subagent");
+                } else if (backgroundActive) {
+                  togglePanel("background");
                 }
                 return;
               }
@@ -629,6 +636,31 @@ export const RightInspector: React.FC<{
             >
               <Bot className="h-3.5 w-3.5" />
               {hasRunningSubagent && (
+                <span
+                  aria-hidden="true"
+                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
+                />
+              )}
+            </button>
+          )}
+          {(backgroundTasks.length > 0 || backgroundActive) && (
+            <button
+              type="button"
+              data-testid="inspector-toggle-background-btn"
+              title="打开/关闭后台任务"
+              aria-label="打开/关闭后台任务"
+              aria-pressed={backgroundActive}
+              onClick={() => togglePanel("background")}
+              className={`relative rounded-lg p-1.5 transition hover:bg-hover ${backgroundActive ? "bg-active" : "bg-transparent"} ${
+                hasRunningBackgroundTask
+                  ? "text-accent"
+                  : backgroundActive
+                    ? "text-fg"
+                    : "text-fg-secondary"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              {hasRunningBackgroundTask && (
                 <span
                   aria-hidden="true"
                   className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
@@ -1199,8 +1231,9 @@ export const RightInspector: React.FC<{
           )}
         </section>
 
-        {/* 2.5 Subagents Monitor (Progressive Disclosure) */}
+        {/* 2.5 Subagents & Background Tasks Monitor (Progressive Disclosure) */}
         <SubagentInspectorSection compact={compact} />
+        <BackgroundTaskInspectorSection compact={compact} />
 
         {/* 3. Whitebox Context Window Monitor */}
         <section aria-label="上下文预算监控" className="pt-3 border-t border-subtle">

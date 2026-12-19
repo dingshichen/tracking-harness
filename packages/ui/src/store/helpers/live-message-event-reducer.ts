@@ -54,6 +54,7 @@ import {
   attachCheckpointToMessages
 } from "./history-event-replay.js";
 import { reduceSubagentRunsEvent } from "./subagent-runs.js";
+import { reduceBackgroundTasksEvent } from "./background-tasks.js";
 
 /**
  * 单条实时 SSE/WS 事件的纯状态归约函数（与历史回放共享 Segment/Superagent 归约语义）。
@@ -66,6 +67,7 @@ export function reduceLiveMessageAndStatusEvent(
       const ev = env.event;
       let nextMsgs = [...s.messages];
       const nextSubagentRuns = reduceSubagentRunsEvent(s.subagentRuns, env);
+      const nextBackgroundTasks = reduceBackgroundTasksEvent(s.backgroundTasks, env);
       let nextCheckpoints = [...s.checkpoints];
       let nextStatus = s.activeSessionStatus;
       let nextInterrupt = s.pendingInterrupt;
@@ -788,6 +790,9 @@ export function reduceLiveMessageAndStatusEvent(
         checkpoints: nextCheckpoints,
         messages: nextMsgs,
         ...(nextSubagentRuns !== s.subagentRuns ? { subagentRuns: nextSubagentRuns } : {}),
+        ...(nextBackgroundTasks !== s.backgroundTasks
+          ? { backgroundTasks: nextBackgroundTasks }
+          : {}),
         activeSessionStatus: nextStatus,
         ...(s.activeEphemeralSession?.id === env.sessionId &&
         s.activeEphemeralSession.status !== nextStatus

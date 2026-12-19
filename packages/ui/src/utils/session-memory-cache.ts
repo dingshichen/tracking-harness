@@ -17,6 +17,7 @@ import type {
   McpRuntimeWarningItem,
   PendingInterruptState,
   SessionErrorState,
+  UiBackgroundTask,
   UiChatMessage,
   UiSubagentRun,
   UiCompactionRecord
@@ -36,6 +37,7 @@ export interface CachedActiveSessionSnapshot {
   events: HarnessEventEnvelope[];
   messages: UiChatMessage[];
   subagentRuns?: UiSubagentRun[];
+  backgroundTasks?: UiBackgroundTask[];
   checkpoints: TurnCheckpoint[];
   todos: TodoItem[];
   diffs: FileDiffRecord[];

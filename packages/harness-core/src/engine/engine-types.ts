@@ -68,11 +68,12 @@ export interface ResolvedModelExecutionTarget {
   viaControlPlaneGateway: boolean;
 }
 
-/** 引擎此刻有没有在跑：进行中的回合、正在启动的任务、Bot 调用和待处理中断。 */
+/** 引擎此刻有没有在跑：进行中的回合、正在启动的任务、Bot 调用、活跃后台任务和待处理中断。 */
 export interface EngineActivitySnapshot {
   activeRuns: number;
   startingRuns: number;
   activeBotInvocations: number;
+  activeBackgroundTasks: number;
   pendingInterrupts: number;
   busy: boolean;
   busyReasons: string[];

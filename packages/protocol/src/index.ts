@@ -20,4 +20,5 @@ export * from "./library.js";
 export * from "./deliverables.js";
 export * from "./superagent.js";
 export * from "./chat-mentions.js";
+export * from "./background-tasks.js";
 export * from "./formatters.js";

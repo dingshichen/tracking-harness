@@ -211,6 +211,15 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
     return writeMemoryFileToCandidates(this.getMemoryCandidates(workspaceRoot), memoryPath, content);
   }
 
+  getDataDir(): string | undefined {
+    if (this.dataDir) return path.resolve(this.dataDir);
+    if (this.dbPath === ":memory:") return undefined;
+    if (this.dbPath) {
+      return path.dirname(path.resolve(this.dbPath));
+    }
+    return path.join(path.resolve(this.homeDir), ".tracking-harness");
+  }
+
   private resolveEffectiveDataDir(): string {
     if (this.dataDir) return path.resolve(this.dataDir);
     if (this.dbPath && this.dbPath !== ":memory:") {

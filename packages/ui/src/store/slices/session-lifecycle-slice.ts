@@ -818,6 +818,13 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
           ? s.activeSubagentId
           : null;
+      const nextActiveBackgroundTaskId =
+        !isImTargetSession &&
+        isSameSession &&
+        s.activeBackgroundTaskId &&
+        built.backgroundTasks.some((t) => t.taskId === s.activeBackgroundTaskId)
+          ? s.activeBackgroundTaskId
+          : null;
 
       const preserveOptimisticTurn =
         storeRuntime.inFlightOptimisticTurn !== null &&
@@ -877,10 +884,11 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             : s.browserAutoOpenedForTakeover
               ? s.openPanels.filter((p) => p !== "browser")
               : s.openPanels;
-      const nextOpenPanels =
-        nextActiveSubagentId === null
-          ? rawNextOpenPanels.filter((p) => p !== "subagent")
-          : rawNextOpenPanels;
+      const nextOpenPanels = rawNextOpenPanels.filter((p) => {
+        if (p === "subagent" && nextActiveSubagentId === null) return false;
+        if (p === "background" && nextActiveBackgroundTaskId === null) return false;
+        return true;
+      });
       const nextAutoOpenedForTakeover = isImTarget
         ? false
         : isTakeoverSession
@@ -917,6 +925,9 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
                 detail.session.updatedAt
               ),
         subagentRuns: built.subagentRuns,
+        backgroundTasks: built.backgroundTasks,
+        activeBackgroundTaskId: nextActiveBackgroundTaskId,
+        stoppingBackgroundTaskIds: isSameSession ? s.stoppingBackgroundTaskIds : [],
         pendingAttachments: targetDraft.pendingAttachments,
         todos: detail.todos,
         diffs: detail.diffs,
@@ -1165,6 +1176,9 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         });
     if (built.pendingInterrupt?.kind === "takeover" && get().openPanels.includes("browser")) {
       void resolveTakeoverVncUrlIfNeeded(get, set, built.pendingInterrupt);
+    }
+    if (!isImTargetSession && !isDormantCloudSpace) {
+      void get().refreshBackgroundTasks(sessionId);
     }
     if (!isEphemeralTarget) {
       syncCurrentBucketMetaToCache(get());

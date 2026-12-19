@@ -39,6 +39,7 @@ import {
   type SessionBucketCacheEntry
 } from "../../utils/session-memory-cache.js";
 import type {
+  UiBackgroundTask,
   UiChatMessage,
   UiSubagentRun,
   UiBotRouterActivity,
@@ -65,6 +66,7 @@ import {
   storeRuntime
 } from "../runtime-context.js";
 import { reconstructSubagentRunsFromEvents } from "./subagent-runs.js";
+import { reconstructBackgroundTasksFromEvents } from "./background-tasks.js";
 import {
   buildSessionPoolUpdatePatch,
   isUnifiedDesktopMode,
@@ -106,6 +108,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   pendingSessionIsEphemeral: false,
   messages: [] as UiChatMessage[],
   subagentRuns: [] as UiSubagentRun[],
+  backgroundTasks: [] as UiBackgroundTask[],
   pendingAttachments: [] as AttachmentRef[],
   todos: [] as TodoItem[],
   diffs: [] as FileDiffRecord[],
@@ -149,6 +152,8 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   activeArtifactFile: null as FilePreviewTarget | null,
   activeDiffId: null as string | null,
   activeSubagentId: null as string | null,
+  activeBackgroundTaskId: null as string | null,
+  stoppingBackgroundTaskIds: [] as string[],
   expandedWorkbenchPane: null as ExpandedWorkbenchPane | null,
   activePresetId: null as string | null,
   suppressViewportAutoScroll: false,
@@ -245,6 +250,7 @@ export function buildCachedActiveSnapshotFromState(
     events: state.activeEvents,
     messages: state.messages,
     subagentRuns: state.subagentRuns,
+    backgroundTasks: state.backgroundTasks,
     checkpoints: state.checkpoints,
     todos: state.todos,
     diffs: state.diffs,
@@ -488,6 +494,9 @@ export function buildHydrationPatchFromBucket(
             subagentRuns: Array.isArray(activeSnap.subagentRuns)
               ? [...activeSnap.subagentRuns]
               : reconstructSubagentRunsFromEvents(activeSnap.events, activeSnap.status),
+            backgroundTasks: Array.isArray(activeSnap.backgroundTasks)
+              ? [...activeSnap.backgroundTasks]
+              : reconstructBackgroundTasksFromEvents(activeSnap.events),
             checkpoints: [...activeSnap.checkpoints],
             todos: [...activeSnap.todos],
             diffs: [...activeSnap.diffs],

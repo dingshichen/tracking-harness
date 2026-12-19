@@ -42,6 +42,10 @@ import {
   settleSubagentRunsOnStatus
 } from "./subagent-runs.js";
 import {
+  reduceBackgroundTasksEvent,
+  type UiBackgroundTask
+} from "./background-tasks.js";
+import {
   reduceSuperagentEvent,
   canAdoptAssistantPlaceholder,
   appendReasoningToSegments,
@@ -201,6 +205,7 @@ export function buildMessagesFromEvents(
 ): {
   messages: UiChatMessage[];
   subagentRuns: UiSubagentRun[];
+  backgroundTasks: UiBackgroundTask[];
   checkpoints: TurnCheckpoint[];
   compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
@@ -220,6 +225,7 @@ export function buildMessagesFromEvents(
   const effectiveEvents = resolveEffectiveClientEvents(events);
   let messages: UiChatMessage[] = [];
   let subagentRuns: UiSubagentRun[] = [];
+  let backgroundTasks: UiBackgroundTask[] = [];
   const checkpoints: TurnCheckpoint[] = [];
   const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
@@ -359,6 +365,7 @@ export function buildMessagesFromEvents(
     lastSeq = Math.max(lastSeq, env.seq);
     const ev = env.event;
     subagentRuns = reduceSubagentRunsEvent(subagentRuns, env);
+    backgroundTasks = reduceBackgroundTasksEvent(backgroundTasks, env);
 
     switch (ev.type) {
       case "message.user":
@@ -764,6 +771,7 @@ export function buildMessagesFromEvents(
   return {
     messages,
     subagentRuns,
+    backgroundTasks,
     checkpoints,
     compactions,
     pendingInterrupt,

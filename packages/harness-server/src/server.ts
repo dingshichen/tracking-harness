@@ -128,7 +128,10 @@ export async function createHarnessServer(
     const engineLastMs = engine.getLastActivityAtMs();
     const ptyLastMs = ptyManager.getLastActivityAtMs();
     const hasHardExecution =
-      activity.activeRuns > 0 || activity.startingRuns > 0 || effectiveBotInvocations > 0;
+      activity.activeRuns > 0 ||
+      activity.startingRuns > 0 ||
+      effectiveBotInvocations > 0 ||
+      activity.activeBackgroundTasks > 0;
     const effectiveLastActivityMs = hasHardExecution
       ? nowMs
       : Math.max(lastHttpActivityAtMs, engineLastMs, ptyLastMs ?? 0);
@@ -141,6 +144,7 @@ export async function createHarnessServer(
       activeRuns: activity.activeRuns,
       startingRuns: activity.startingRuns,
       activeBotInvocations: effectiveBotInvocations,
+      activeBackgroundTasks: activity.activeBackgroundTasks,
       pendingInterrupts: activity.pendingInterrupts,
       activePtys,
       attachedPtySockets,
@@ -159,7 +163,12 @@ export async function createHarnessServer(
     status: SandboxRuntimeStatus,
     drainOpts: SandboxDrainOptions
   ): boolean => {
-    if (status.activeRuns > 0 || status.startingRuns > 0 || status.activeBotInvocations > 0) {
+    if (
+      status.activeRuns > 0 ||
+      status.startingRuns > 0 ||
+      status.activeBotInvocations > 0 ||
+      (status.activeBackgroundTasks ?? 0) > 0
+    ) {
       return true;
     }
     if (!drainOpts.allowPendingInterrupts && status.pendingInterrupts > 0) {
@@ -257,6 +266,7 @@ export async function createHarnessServer(
         if (drainTimeoutMs > 0) {
           await engine.waitForIdle(drainTimeoutMs);
         }
+        await engine.disposeBackgroundTasks().catch(() => 0);
         await engine.getSuperagentHost().shutdownAll(3_000).catch(() => {});
         ptyManager.closeAll();
         await engine.purgeEphemeralSessions().catch(() => 0);

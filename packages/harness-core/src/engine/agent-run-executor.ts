@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   AIMessage,
   HumanMessage,
@@ -18,6 +19,7 @@ import {
   type RoutineDefinition,
   type TodoItem
 } from "@tracking-harness/protocol";
+import type { BackgroundTaskCompletionEvent } from "./background-task-manager.js";
 import {
   AUTO_PERMISSION_CLASSIFIER_LC_SOURCE,
   AUTO_PERMISSION_CLASSIFIER_TAG
@@ -61,6 +63,9 @@ import type { SessionRuntimeState } from "./session-runtime-state.js";
 import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
 import type { UsageAndTraceService } from "./usage-and-trace-service.js";
 
+/** 脱离 LangGraph 工具调用上下文的根异步上下文快照，确保自动唤醒回合作为顶层图执行。 */
+const runInRootAsyncContext = AsyncLocalStorage.snapshot();
+
 /**
  * 负责核心流式图执行主循环（executeAgentGraph）、消息发送、运行中插话、中止、中断恢复、Side Chat 与例行任务触发。
  *
@@ -75,6 +80,9 @@ export class AgentRunExecutor {
   private readonly controlManager: SessionControlAndInterruptManager;
   private readonly agentBuilder: SessionAgentBuilder;
   private readonly sessionService: SessionAndWorkspaceService;
+  private readonly wakeupTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  private static readonly WAKEUP_DEBOUNCE_MS = 250;
 
   constructor(deps: {
     driver: IHarnessDriver;
@@ -248,6 +256,7 @@ export class AgentRunExecutor {
       );
     }
     const controller = this.runtimeState.activeAbortControllers.get(sessionId);
+    this.clearBackgroundWakeupTimer(sessionId);
     const pendingInterrupt = this.controlManager.getPendingInterrupt(sessionId);
     if (!controller) {
       if (pendingInterrupt?.kind === "takeover") {
@@ -624,6 +633,133 @@ export class AgentRunExecutor {
     return { sessionId: session.id, runId: sendRes.runId };
   }
 
+  /** 清除挂起的后台任务自动唤醒防抖计时器。 */
+  clearBackgroundWakeupTimer(sessionId: string): void {
+    const timer = this.wakeupTimers.get(sessionId);
+    if (timer) {
+      clearTimeout(timer);
+      this.wakeupTimers.delete(sessionId);
+    }
+  }
+
+  /**
+   * 处理后台任务结束回调：
+   * - 用户手动停止的任务仅记录状态，不触发自动唤醒；
+   * - 会话运行中或中断等待中：投递至 stepQueues 在下次模型调用前注入；
+   * - 会话处于暂停/错误态：静默暂存，不打断用户暂停意图；
+   * - 会话空闲：排入 turnQueues 并经短防抖窗口合并后自动唤醒新回合继续处理。
+   *
+   * @author ding.shichen
+   */
+  handleBackgroundTaskCompletion(completion: BackgroundTaskCompletionEvent): void {
+    const { sessionId, task, stoppedByUser, notificationText } = completion;
+    if (stoppedByUser || this.runtimeState.deletedSessionIds.has(sessionId)) {
+      return;
+    }
+
+    const steerId = `bg_done_${task.taskId}`;
+    const isBusy = this.runtimeState.isSessionBusy(sessionId);
+    const hasInterrupt = Boolean(this.controlManager.getPendingInterrupt(sessionId));
+
+    if (isBusy || hasInterrupt) {
+      this.runtimeState.steeringMailbox.enqueue(sessionId, {
+        steerId,
+        content: notificationText,
+        mode: "steer",
+        source: "superagent",
+        rawMessage: true
+      });
+      return;
+    }
+
+    this.runtimeState.steeringMailbox.enqueue(sessionId, {
+      steerId,
+      content: notificationText,
+      mode: "queue",
+      source: "superagent",
+      rawMessage: true
+    });
+    this.scheduleBackgroundWakeup(sessionId);
+  }
+
+  /** 为空闲会话安排短防抖窗口合并同时结束的多个后台任务通知。 */
+  private scheduleBackgroundWakeup(sessionId: string): void {
+    if (this.runtimeState.deletedSessionIds.has(sessionId)) return;
+    if (this.wakeupTimers.has(sessionId)) return;
+    runInRootAsyncContext(() => {
+      const timer = setTimeout(() => {
+        this.wakeupTimers.delete(sessionId);
+        void this.triggerBackgroundWakeupTurn(sessionId);
+      }, AgentRunExecutor.WAKEUP_DEBOUNCE_MS);
+      timer.unref?.();
+      this.wakeupTimers.set(sessionId, timer);
+    });
+  }
+
+  /** 由后台任务完成事件触发的自动唤醒回合（不写入伪 message.user 事件）。 */
+  private async triggerBackgroundWakeupTurn(sessionId: string): Promise<void> {
+    if (this.runtimeState.deletedSessionIds.has(sessionId)) return;
+    if (
+      this.runtimeState.isSessionBusy(sessionId) ||
+      this.controlManager.getPendingInterrupt(sessionId)
+    ) {
+      return;
+    }
+
+    const session = await this.driver.persistence.sessions.get(sessionId);
+    if (!session || session.status !== "idle") {
+      // 用户主动暂停（paused）或错误态不强行唤醒；将待投递消息转为 step 队列待用户下次对话带入
+      const deferred = this.runtimeState.steeringMailbox.drainNextTurn(sessionId);
+      for (const item of deferred) {
+        this.runtimeState.steeringMailbox.enqueue(sessionId, {
+          ...item,
+          mode: "steer"
+        });
+      }
+      return;
+    }
+
+    const queuedTurn = this.runtimeState.steeringMailbox.drainNextTurn(sessionId);
+    const lingeringStep = this.runtimeState.steeringMailbox
+      .drain(sessionId)
+      .filter((item) => item.steerId.startsWith("bg_done_"));
+    const pending = [...lingeringStep, ...queuedTurn];
+    if (pending.length === 0) return;
+
+    this.runtimeState.startingRuns.add(sessionId);
+    try {
+      const runId = createId("run_bg");
+      const combinedContent = pending.map((item) => item.content).join("\n\n");
+      const wakeupMessage = new HumanMessage({
+        id: createId("msg_bg_wakeup"),
+        content: combinedContent
+      });
+
+      await this.runtimeState.transitionStatus(
+        sessionId,
+        runId,
+        "running",
+        "Background task completed"
+      );
+
+      void this.executeAgentGraph(
+        sessionId,
+        runId,
+        { messages: [wakeupMessage] },
+        {
+          userPromptPreview: "[后台任务完成通知]",
+          isBackgroundWakeup: true
+        }
+      );
+    } catch {
+      // 唤醒失败时回退到 idle，避免卡在异常态
+      await this.runtimeState.transitionStatus(sessionId, "bg_wakeup_err", "idle").catch(() => {});
+    } finally {
+      this.runtimeState.startingRuns.delete(sessionId);
+      this.runtimeState.notifyIdleWaitersIfIdle();
+    }
+  }
+
   /** 驱动一轮代理图直到完成、中断或失败，并把文本、工具和用量写成事件。 */
   async executeAgentGraph(
     sessionId: string,
@@ -636,6 +772,7 @@ export class AgentRunExecutor {
       activeSkillId?: string;
       resumeAssistantMessageId?: string;
       priorEmittedAiMessageIds?: string[];
+      isBackgroundWakeup?: boolean;
     }
   ): Promise<void> {
     const controller = new AbortController();
@@ -1416,6 +1553,15 @@ export class AgentRunExecutor {
           this.runtimeState.activeAbortControllers.delete(sessionId);
         }
         await this.runtimeState.transitionStatus(sessionId, runId, "idle");
+
+        // 竞态兜底：若回合收尾瞬间恰好有后台任务结束并写入信箱，立即安排唤醒回合，防止通知被遗漏
+        if (
+          !this.runtimeState.deletedSessionIds.has(sessionId) &&
+          (this.runtimeState.steeringMailbox.hasPendingTurn(sessionId) ||
+            this.runtimeState.steeringMailbox.hasPendingStep(sessionId))
+        ) {
+          this.scheduleBackgroundWakeup(sessionId);
+        }
       } else if (sawInterrupt) {
         if (
           tracer &&

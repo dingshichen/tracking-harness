@@ -1593,6 +1593,7 @@ export const SandboxRuntimeStatusSchema = z.object({
   activeRuns: z.number().int().nonnegative(),
   startingRuns: z.number().int().nonnegative(),
   activeBotInvocations: z.number().int().nonnegative(),
+  activeBackgroundTasks: z.number().int().nonnegative().default(0).optional(),
   pendingInterrupts: z.number().int().nonnegative(),
   activePtys: z.number().int().nonnegative(),
   attachedPtySockets: z.number().int().nonnegative().optional(),

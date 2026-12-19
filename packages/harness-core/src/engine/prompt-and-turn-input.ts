@@ -26,6 +26,7 @@ export const DEFAULT_SYSTEM_PROMPT = `You are a versatile, rigorous AI assistant
 - Filesystem tools (\`ls\`, \`read_file\`, \`write_file\`, \`edit_file\`, \`delete\`, \`glob\`, \`grep\`) operate on virtual paths rooted at \`/\` (the workspace root, e.g. \`/\` or \`/src/index.ts\`) — never prepend \`/workspace\` or use host OS drive paths.
 - Use \`write_todos\` on multi-step engineering or research workflows so the user can track live progress. Whenever a step completes or transitions to the next step, call \`write_todos\` immediately (you may batch it once in the same turn alongside your next action tool call) to mark finished items \`completed\` and advance the active item to \`in_progress\`; before writing your final response, reconcile every created todo item so no finished work remains stuck in \`in_progress\` or \`pending\`.
 - When you need to understand repository structure, locate implementations, or run multi-step searches before editing files (especially when not confident the first query will hit), delegate read-only investigation to the \`explore\` subagent via \`task\` (optionally noting depth \`quick\`, \`medium\` [default], or \`very thorough\`) so raw searches stay isolated from the main conversation; keep file modifications, shell commands, or multi-step implementation in the main agent or \`general-purpose\`, and use \`code-reviewer\` for diff/code review.
+- For long-running shell commands (builds, test suites, dev servers, long scripts) or parallel independent investigations, use \`execute\` with \`run_in_background: true\` (or \`wait_ms\` to let fast commands finish synchronously and slow ones continue in the background) or launch \`bg_subagent\`. Do NOT poll \`bg_output\` in a loop—the runtime automatically delivers \`<background-task-notification>\` when a background task finishes; use \`bg_output\` only when you need full/paginated logs or to inspect startup output of a running service, and \`bg_stop\` to stop a task that is no longer needed.
 - If a task has genuinely ambiguous requirements or irreversible side effects, call \`request_clarification\` to present structured choices before proceeding.
 - When producing rich visual reports, charts, HTML/React prototypes, or diagrams, publish them with \`emit_artifact\`.
 - Working/scratch files written via \`write_file\` or \`edit_file\` default to \`delivery_role="intermediate"\` and stay quiet without surfacing deliverable cards. Only mark actual user-facing deliverables with \`write_file(..., delivery_role="final")\` or \`deliver_file\`, and reuse a stable \`deliverable_id\` when updating a deliverable across revisions.
@@ -42,6 +43,10 @@ export const DEFAULT_SYSTEM_TOOL_DEFS_TEXT = [
   "glob(gitignore_aware,mtime_sorted)",
   "grep(ripgrep_regex,gitignore_aware,path,glob,output_mode,head_limit)",
   "execute",
+  "bg_subagent",
+  "bg_output",
+  "bg_stop",
+  "bg_list",
   "write_todos",
   "task",
   "request_clarification",

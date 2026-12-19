@@ -938,6 +938,46 @@ async function executeRpcMethod(
     case "trace.clearPayloads": {
       return engine.clearTracePayloads();
     }
+    case "backgroundTask.list": {
+      const p = params as { sessionId: string };
+      return engine.listBackgroundTasks(p.sessionId);
+    }
+    case "backgroundTask.readOutput": {
+      const p = params as {
+        sessionId: string;
+        taskId: string;
+        offsetChars?: number;
+        limitChars?: number;
+        tailChars?: number;
+      };
+      return engine.readBackgroundTaskOutput(p);
+    }
+    case "backgroundTask.stop": {
+      const p = params as {
+        sessionId: string;
+        taskId: string;
+        clientId?: string;
+        deviceLabel?: string;
+      };
+      return engine.stopBackgroundTask({
+        sessionId: p.sessionId,
+        taskId: p.taskId,
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
+    }
+    case "backgroundTask.stopAll": {
+      const p = params as {
+        sessionId: string;
+        clientId?: string;
+        deviceLabel?: string;
+      };
+      return engine.stopAllBackgroundTasks({
+        sessionId: p.sessionId,
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
+    }
     case "bot.list":
     case "bot.get":
     case "bot.create":

@@ -52,6 +52,30 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
     toolName === "task" ? s.subagentRuns.find((r) => r.toolCallId === toolCallId) : undefined
   );
   const openSubagentPanel = useHarnessStore((s) => s.openSubagentPanel);
+  const openBackgroundTaskPanel = useHarnessStore((s) => s.openBackgroundTaskPanel);
+  const matchedBgTaskId = useHarnessStore((s) => {
+    const byToolCall = s.backgroundTasks.find((t) => t.toolCallId === toolCallId);
+    if (byToolCall) return byToolCall.taskId;
+    if (
+      (toolName === "execute" ||
+        toolName === "bg_subagent" ||
+        toolName === "bg_output" ||
+        toolName === "bg_stop") &&
+      typeof result === "string" &&
+      result.includes("\"task_id\"")
+    ) {
+      const m = result.match(/"task_id"\s*:\s*"([^"]+)"/);
+      if (m?.[1] && s.backgroundTasks.some((t) => t.taskId === m[1])) {
+        return m[1];
+      }
+    }
+    const argTaskId = typeof args?.task_id === "string" ? args.task_id : "";
+    if (argTaskId && s.backgroundTasks.some((t) => t.taskId === argTaskId)) {
+      return argTaskId;
+    }
+    return null;
+  });
+  const canOpenBackgroundDetail = Boolean(allowSummaryHide && matchedBgTaskId);
   const effectiveDensity = allowSummaryHide ? density : "normal";
   const [expanded, setExpanded] = useState(false);
   const [showRawJson, setShowRawJson] = useState(false);
@@ -352,6 +376,16 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
                     查看子代理过程
                   </button>
                 )}
+                {canOpenBackgroundDetail && matchedBgTaskId && (
+                  <button
+                    type="button"
+                    data-testid={`tool-open-bg-task-btn-${toolCallId}`}
+                    onClick={() => openBackgroundTaskPanel(matchedBgTaskId)}
+                    className="text-[10.5px] font-medium text-accent hover:underline"
+                  >
+                    查看后台任务
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="tool-step-raw-toggle"
@@ -393,6 +427,16 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
                     className="text-[10.5px] font-medium text-accent hover:underline"
                   >
                     查看子代理过程
+                  </button>
+                )}
+                {canOpenBackgroundDetail && matchedBgTaskId && (
+                  <button
+                    type="button"
+                    data-testid={`tool-open-bg-task-btn-${toolCallId}`}
+                    onClick={() => openBackgroundTaskPanel(matchedBgTaskId)}
+                    className="text-[10.5px] font-medium text-accent hover:underline"
+                  >
+                    查看后台任务
                   </button>
                 )}
                 <button

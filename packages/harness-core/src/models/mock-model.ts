@@ -1662,6 +1662,82 @@ export class DeterministicMockChatModel extends BaseChatModel {
       };
     }
 
+    if (prompt.includes("<background-task-notification>")) {
+      const m = prompt.match(/"task_id"\s*:\s*"([^"]+)"/);
+      const statusM = prompt.match(/"status"\s*:\s*"([^"]+)"/);
+      const labelM = prompt.match(/"label"\s*:\s*"([^"]+)"/);
+      const taskId = m?.[1] ?? "unknown";
+      const status = statusM?.[1] ?? "completed";
+      const label = labelM?.[1] ?? "后台任务";
+      return {
+        reasoning: `Received background task notification for ${taskId} (${status}).`,
+        content: `后台任务「${label}」（${taskId}）已更新为 ${status}，结果已汇总。`
+      };
+    }
+
+    const bgShellMatch = prompt.match(/\[bg-shell(?::([^\]]+))?\]/i);
+    if (bgShellMatch && this.boundToolNames.includes("execute")) {
+      const cmd =
+        bgShellMatch[1]?.trim() ||
+        `node -e "console.log('bg-step-1'); setTimeout(() => { console.log('bg-step-2'); }, 150);"`;
+      return {
+        reasoning: "Starting requested shell command in background.",
+        content: "",
+        toolCalls: [
+          {
+            name: "execute",
+            args: {
+              command: cmd,
+              run_in_background: true,
+              label: "后台测试命令"
+            }
+          }
+        ]
+      };
+    }
+
+    const bgWaitMatch = prompt.match(/\[bg-wait(?::(\d+))?(?::([^\]]+))?\]/i);
+    if (bgWaitMatch && this.boundToolNames.includes("execute")) {
+      const waitMs = bgWaitMatch[1] ? Number(bgWaitMatch[1]) : 300;
+      const cmd =
+        bgWaitMatch[2]?.trim() ||
+        `node -e "console.log('wait-start'); setTimeout(() => { console.log('wait-done'); }, 700);"`;
+      return {
+        reasoning: "Running command with wait_ms auto-background promotion.",
+        content: "",
+        toolCalls: [
+          {
+            name: "execute",
+            args: {
+              command: cmd,
+              wait_ms: waitMs,
+              label: "混合等待命令"
+            }
+          }
+        ]
+      };
+    }
+
+    const bgSubagentMatch = prompt.match(/\[bg-subagent(?::(explore|code-reviewer|general-purpose))?(?::([^\]]+))?\]/i);
+    if (bgSubagentMatch && this.boundToolNames.includes("bg_subagent")) {
+      const subagentType = bgSubagentMatch[1] || "explore";
+      const desc = bgSubagentMatch[2]?.trim() || "后台调研任务";
+      return {
+        reasoning: "Launching background subagent task.",
+        content: "",
+        toolCalls: [
+          {
+            name: "bg_subagent",
+            args: {
+              description: desc,
+              prompt: `请执行后台调研：${desc}`,
+              subagent_type: subagentType
+            }
+          }
+        ]
+      };
+    }
+
     const steeringNote = messages.some((m) =>
       extractTextContent(m.content).includes("[User Steering Directive]")
     )

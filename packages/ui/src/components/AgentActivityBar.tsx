@@ -278,7 +278,9 @@ function formatSuperagentToolAction(toolName: string, active: boolean): string |
     case "bg_start":
     case "bg_stop":
     case "bg_list":
-      return active ? "正在处理后台任务" : "处理了后台任务";
+    case "bg_output":
+    case "bg_subagent":
+      return null;
     default:
       return null;
   }
@@ -332,7 +334,17 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : patternTarget
           ? `搜索了代码 "${truncateInline(patternTarget, 28)}"`
           : "搜索了代码";
-    case "execute":
+    case "execute": {
+      const isBg = tc.args?.run_in_background === true;
+      if (isBg) {
+        return active
+          ? cmd
+            ? `正在后台启动命令 ${truncateInline(cmd, 32)}`
+            : "正在后台启动命令"
+          : cmd
+            ? `后台启动了命令 ${truncateInline(cmd, 32)}`
+            : "后台启动了命令";
+      }
       return active
         ? cmd
           ? `正在执行命令 ${truncateInline(cmd, 36)}`
@@ -340,6 +352,26 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
         : cmd
           ? `执行了命令 ${truncateInline(cmd, 36)}`
           : "执行了命令";
+    }
+    case "bg_subagent": {
+      const bgLabel =
+        typeof tc.args?.description === "string" ? tc.args.description.trim() : "";
+      return active
+        ? bgLabel
+          ? `正在启动后台子代理：${truncateInline(bgLabel, 28)}`
+          : "正在启动后台子代理"
+        : bgLabel
+          ? `启动了后台子代理：${truncateInline(bgLabel, 28)}`
+          : "启动了后台子代理";
+    }
+    case "bg_output":
+      return active ? "正在查看后台任务输出" : "查看了后台任务输出";
+    case "bg_stop":
+      return active ? "正在停止后台任务" : "停止了后台任务";
+    case "bg_list":
+      return active ? "正在查看后台任务列表" : "查看了后台任务列表";
+    case "bg_start":
+      return active ? "正在启动后台任务" : "启动了后台任务";
     case "web_search":
       return active
         ? query
@@ -439,7 +471,17 @@ export function formatToolCompactCompletedAction(tc: UiToolCallRecord): string {
     case "grep":
       return "搜索了代码";
     case "execute":
-      return "执行了命令";
+      return tc.args?.run_in_background === true ? "后台启动了命令" : "执行了命令";
+    case "bg_subagent":
+      return "启动了后台子代理";
+    case "bg_output":
+      return "查看了后台任务输出";
+    case "bg_stop":
+      return "停止了后台任务";
+    case "bg_list":
+      return "查看了后台任务列表";
+    case "bg_start":
+      return "启动了后台任务";
     case "web_search":
       return "搜索了网页";
     case "web_fetch":

@@ -16,6 +16,7 @@ import {
   type TurnCheckpoint
 } from "@tracking-harness/protocol";
 import { EXIT_PLAN_MODE_TOOL_NAME } from "../middleware/plan-mode.js";
+import { buildBackgroundTaskNotificationText } from "./background-task-manager.js";
 import { aggregateTokenUsageFromEvents, extractTextContent } from "../utils/tokens.js";
 import type { RestoredInterruptedTurnState } from "./engine-types.js";
 
@@ -157,6 +158,13 @@ export function reconstructChatHistoryMessages(
       out.push(buildFallbackHumanMessage(env.event));
     } else if (env.event.type === "message.completed") {
       out.push(new AIMessage({ id: env.event.messageId, content: env.event.content }));
+    } else if (env.event.type === "background_task.completed" && !env.event.stoppedByUser) {
+      out.push(
+        new HumanMessage({
+          id: `bg_hist_${env.event.task.taskId}`,
+          content: buildBackgroundTaskNotificationText(env.event.task)
+        })
+      );
     }
   }
   return out;
@@ -208,7 +216,8 @@ export function classifyToolCategory(toolName: string): ToolCategory {
   if (toolName === "web_search" || toolName === "web_fetch") return "web";
   if (toolName.startsWith("browser_")) return "browser";
   if (toolName === "write_todos" || toolName === EXIT_PLAN_MODE_TOOL_NAME) return "planning";
-  if (toolName === "task") return "subagent";
+  if (toolName === "task" || toolName === "bg_subagent") return "subagent";
+  if (toolName === "bg_output" || toolName === "bg_stop" || toolName === "bg_list") return "shell";
   if (toolName.includes("__")) return "mcp";
   return "system";
 }

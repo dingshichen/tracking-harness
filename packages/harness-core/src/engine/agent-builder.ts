@@ -1,6 +1,7 @@
 import path from "node:path";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
-import { StateSchema } from "@langchain/langgraph";
+import { HumanMessage, type BaseMessage } from "@langchain/core/messages";
+import { MemorySaver, StateSchema } from "@langchain/langgraph";
 import {
   classifyLibraryCategoryFromPath,
   CLOUD_ONE_CLICK_GITHUB_ID,
@@ -54,7 +55,11 @@ import {
   createContextTelemetryMiddleware
 } from "../middleware/context-telemetry.js";
 import { createDiffTrackerMiddleware } from "../middleware/diff-tracker.js";
-import { createEnhancedFilesystemMiddleware } from "../middleware/enhanced-filesystem.js";
+import {
+  createEnhancedFilesystemMiddleware,
+  FileReadStateTracker
+} from "../middleware/enhanced-filesystem.js";
+import { createBackgroundTaskMiddleware } from "../middleware/background-tasks.js";
 import { createExecutionTracerMiddleware } from "../middleware/execution-tracer.js";
 import {
   GitHubGitProxy,
@@ -78,11 +83,21 @@ import { createChatModel } from "../models/provider-factory.js";
 import type { BuildWorkerAgentInput, BuiltWorkerAgent } from "../superagent/agent-host.js";
 import { buildWorkerGitHubConnectionSection } from "../superagent/prompts.js";
 import { createId, nowIso } from "../utils/id.js";
+import { extractTextContent } from "../utils/tokens.js";
 import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import { createResilientGatewayFetch } from "../utils/resilient-gateway-fetch.js";
+import type { SessionBackgroundTaskManager } from "./background-task-manager.js";
 import type { ResolvedModelExecutionTarget, ToolCallLimitConfig } from "./engine-types.js";
 import { resolveDeliverableFileForFs } from "./event-history.js";
-import { createExploreSubagent, createExploreTaskGuardMiddleware } from "./explore-subagent.js";
+import {
+  createExploreReadOnlyGuardMiddleware,
+  createExploreSubagent,
+  createExploreTaskGuardMiddleware,
+  EXPLORE_ALLOWED_TOOL_NAMES,
+  EXPLORE_SUBAGENT_SYSTEM_PROMPT,
+  formatExploreFailureReason,
+  sanitizeExploreReportText
+} from "./explore-subagent.js";
 import type { McpConnectorService } from "./mcp-connector-service.js";
 import type { ModelAndCatalogService } from "./model-and-catalog-service.js";
 import { createPlanSubagent, createPlanTaskGuardMiddleware } from "./plan-subagent.js";
@@ -115,6 +130,7 @@ export class SessionAgentBuilder {
   private readonly autoClassifierModel?: BaseChatModel | null;
   private readonly autoClassifierTimeoutMs?: number;
   private readonly githubGitProxy?: GitHubGitProxy;
+  private readonly backgroundTasks?: SessionBackgroundTaskManager;
 
   constructor(deps: {
     driver: IHarnessDriver;
@@ -128,6 +144,7 @@ export class SessionAgentBuilder {
     autoClassifierModel?: BaseChatModel | null;
     autoClassifierTimeoutMs?: number;
     githubGitProxy?: GitHubGitProxy;
+    backgroundTasks?: SessionBackgroundTaskManager;
   }) {
     this.driver = deps.driver;
     this.runtimeState = deps.runtimeState;
@@ -141,6 +158,7 @@ export class SessionAgentBuilder {
     this.autoClassifierModel = deps.autoClassifierModel;
     this.autoClassifierTimeoutMs = deps.autoClassifierTimeoutMs;
     this.githubGitProxy = deps.githubGitProxy;
+    this.backgroundTasks = deps.backgroundTasks;
   }
 
   /** 只有显式配置了次数上限时才挂上工具限额中间件，否则长任务不受限。 */
@@ -599,6 +617,43 @@ export class SessionAgentBuilder {
         backend: compositeBackend,
         getPermissions: getDynamicFsPermissions,
         readTracker: this.runtimeState.getSessionReadTracker(session.id),
+        ...(this.backgroundTasks
+          ? {
+              onExecute: async (execInput) => {
+                const isAsyncCandidate =
+                  Boolean(execInput.runInBackground) ||
+                  (typeof execInput.waitMs === "number" && execInput.waitMs > 0);
+                const parentSignal = this.runtimeState.activeAbortControllers.get(session.id)?.signal;
+                return this.backgroundTasks!.executeOrStartShellTask({
+                  sessionId: session.id,
+                  command: execInput.command,
+                  cwd: sessionFs.getRootPath(),
+                  label: execInput.label,
+                  toolCallId: execInput.toolCallId,
+                  runInBackground: execInput.runInBackground,
+                  waitMs: execInput.waitMs,
+                  timeoutMs: execInput.timeoutMs,
+                  parentSignal,
+                  prepareShell: isAsyncCandidate
+                    ? async () => {
+                        const { shellDriver, disposeProxy } =
+                          await this.prepareShellDriverWithGitHubProxy(
+                            allowedMcpServers,
+                            managedCtx,
+                            managedCtx?.managed
+                              ? this.settingsService.getManagedTokenResolver()
+                              : undefined
+                          );
+                        return {
+                          shellDriver,
+                          ...(disposeProxy ? { dispose: disposeProxy } : {})
+                        };
+                      }
+                    : async () => ({ shellDriver: effectiveShellDriver })
+                });
+              }
+            }
+          : {}),
         onFileWritten: (info) => {
           const norm = normalizeLibraryFilePath(info.path);
           if (!norm || isExcludedLibraryFilePath(norm)) return;
@@ -621,6 +676,197 @@ export class SessionAgentBuilder {
           });
         }
       }),
+      ...(this.backgroundTasks
+        ? [
+            createBackgroundTaskMiddleware({
+              sessionId: session.id,
+              manager: this.backgroundTasks,
+              getPermissionMode: getLivePermissionMode,
+              runSubagent: async ({ subagentType, prompt, signal, onProgress, onOutput }) => {
+                const bgRunId = createId("bg_sa");
+                const bgModel = createChatModel(
+                  modelConfig,
+                  this.modelService.createModelFactoryOptionsForTarget(
+                    primaryTarget,
+                    session.id,
+                    callSource,
+                    isEphemeral,
+                    bgRunId
+                  )
+                );
+                const { shellDriver: bgShellDriver, disposeProxy: disposeBgGitProxy } =
+                  subagentType === "explore"
+                    ? { shellDriver: this.driver.shell, disposeProxy: undefined }
+                    : await this.prepareShellDriverWithGitHubProxy(
+                        allowedMcpServers,
+                        managedCtx,
+                        managedCtx?.managed
+                          ? this.settingsService.getManagedTokenResolver()
+                          : undefined
+                      );
+                const bgBackend = createHarnessCompositeBackend(
+                  sessionFs,
+                  bgShellDriver,
+                  this.storeAdapter,
+                  skillsSource,
+                  memoriesSource
+                );
+                const bgPrompt =
+                  subagentType === "explore"
+                    ? EXPLORE_SUBAGENT_SYSTEM_PROMPT
+                    : subagentType === "code-reviewer"
+                      ? "You are a code review subagent operating in an isolated background context. Inspect git diffs, modified files, and tests carefully for correctness, edge cases, and regressions. Return a concise, structured Chinese review report."
+                      : "You are a general-purpose subagent operating in an isolated non-interactive background context. Complete the delegated task autonomously using available tools and return a concise, verified summary of your findings or changes.";
+
+                const bgMiddlewares =
+                  subagentType === "explore"
+                    ? [
+                        createEnhancedFilesystemMiddleware({
+                          backend: bgBackend,
+                          permissions: [],
+                          tools: [...EXPLORE_ALLOWED_TOOL_NAMES],
+                          readTracker: new FileReadStateTracker()
+                        }),
+                        createExploreReadOnlyGuardMiddleware({
+                          rules: normalizedRules,
+                          orgDeniedTools
+                        }),
+                        ...(fallbackModels.length > 0
+                          ? [modelFallbackMiddleware(...fallbackModels)]
+                          : []),
+                        createAnthropicCacheBreakpointMiddleware()
+                      ]
+                    : [
+                        createToolPermissionMiddleware({
+                          getPermissionMode: getLivePermissionMode,
+                          rules: normalizedRules,
+                          orgDeniedTools,
+                          getSessionAllowedTools: getSessionAllowedSet,
+                          enableInteractiveApproval: false
+                        }),
+                        createEnhancedFilesystemMiddleware({
+                          backend: bgBackend,
+                          getPermissions: getDynamicFsPermissions,
+                          readTracker: new FileReadStateTracker(),
+                          onExecute: async (subExec) => {
+                            const res = await bgShellDriver.execute(subExec.command, {
+                              cwd: sessionFs.getRootPath(),
+                              timeoutMs: subExec.timeoutMs,
+                              signal
+                            });
+                            return { mode: "sync", result: res };
+                          }
+                        }),
+                        createWebToolsMiddleware({
+                          webTools: managedCtx?.managed ? managedCtx.webTools : undefined,
+                          llmToken: managedCtx?.managed ? managedCtx.llmToken : undefined,
+                          resolveLlmToken: managedCtx?.managed
+                            ? this.settingsService.getManagedTokenResolver()
+                            : undefined,
+                          sessionId: session.id,
+                          callSource,
+                          fetchImpl: createResilientGatewayFetch(
+                            this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch
+                          )
+                        }),
+                        ...(fallbackModels.length > 0
+                          ? [modelFallbackMiddleware(...fallbackModels)]
+                          : []),
+                        createAnthropicCacheBreakpointMiddleware()
+                      ];
+
+                const bgAgent = createDeepAgent({
+                  name: `tracking-harness-bg-${subagentType}`,
+                  model: bgModel,
+                  tools: [],
+                  systemPrompt: bgPrompt,
+                  backend: bgBackend,
+                  store: this.storeAdapter,
+                  checkpointer: new MemorySaver(),
+                  middleware: bgMiddlewares as never,
+                  permissions: [],
+                  skills: skillPaths,
+                  memory: memoryPaths.length > 0 ? memoryPaths : undefined
+                });
+
+                try {
+                  onProgress("正在启动后台子代理…", 0);
+                  let lastAiText = "";
+                  const stream = await (bgAgent as unknown as DeepAgent).stream(
+                    { messages: [new HumanMessage(prompt)] } as never,
+                    {
+                      configurable: { thread_id: `${session.id}:${bgRunId}` },
+                      streamMode: ["updates"],
+                      recursionLimit: 60,
+                      signal
+                    }
+                  );
+                  for await (const chunk of stream) {
+                    if (signal.aborted) break;
+                    const updatesObj =
+                      Array.isArray(chunk) && chunk.length === 2
+                        ? (chunk[1] as Record<string, unknown>)
+                        : (chunk as unknown as Record<string, unknown>);
+                    if (!updatesObj || typeof updatesObj !== "object") continue;
+                    for (const nodeVal of Object.values(updatesObj)) {
+                      if (
+                        !nodeVal ||
+                        typeof nodeVal !== "object" ||
+                        !("messages" in nodeVal) ||
+                        !Array.isArray((nodeVal as { messages?: unknown[] }).messages)
+                      ) {
+                        continue;
+                      }
+                      const nodeMsgs = (nodeVal as { messages: BaseMessage[] }).messages;
+                      for (const m of nodeMsgs) {
+                        const mType = m?.getType?.();
+                        if (mType === "ai" || mType === "AIMessage") {
+                          const toolCalls = (
+                            m as { tool_calls?: Array<{ name?: string; args?: Record<string, unknown> }> }
+                          ).tool_calls;
+                          if (Array.isArray(toolCalls) && toolCalls.length > 0) {
+                            for (const tc of toolCalls) {
+                              const tName = tc?.name || "tool";
+                              const summaryLine = `调用工具 ${tName}`;
+                              onProgress(summaryLine, 1);
+                              onOutput("info", `[步骤] ${summaryLine}\n`);
+                            }
+                          }
+                          const text = extractTextContent(m.content).trim();
+                          if (text) {
+                            lastAiText = text;
+                            onProgress(text.split(/\r?\n/)[0] ?? "正在整理结论…", 0);
+                          }
+                        } else if (mType === "tool") {
+                          const tName = (m as { name?: string }).name ?? "tool";
+                          const preview = extractTextContent(m.content).trim().slice(0, 240);
+                          if (preview) {
+                            onOutput("info", `[结果 ${tName}] ${preview}\n`);
+                          }
+                        }
+                      }
+                    }
+                  }
+                  if (subagentType === "explore") {
+                    const sanitized = sanitizeExploreReportText(lastAiText);
+                    return sanitized.content;
+                  }
+                  return lastAiText || "后台子代理已完成。";
+                } catch (err) {
+                  if (signal.aborted) {
+                    throw err;
+                  }
+                  if (subagentType === "explore") {
+                    return formatExploreFailureReason(err);
+                  }
+                  throw err;
+                } finally {
+                  await disposeBgGitProxy?.().catch(() => {});
+                }
+              }
+            })
+          ]
+        : []),
       createExploreTaskGuardMiddleware(),
       createPlanTaskGuardMiddleware({ getPermissionMode: getLivePermissionMode }),
       createWebToolsMiddleware({

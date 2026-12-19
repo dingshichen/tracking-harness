@@ -335,6 +335,42 @@ export function formatSubagentStatusLabel(status: string): string {
   }
 }
 
+/**
+ * 将后台任务类型枚举映射为简体中文展示标签。
+ * @author ding.shichen
+ */
+export function formatBackgroundTaskKindLabel(
+  kind: string | undefined | null,
+  subagentType?: string | null
+): string {
+  if (kind === "subagent") {
+    return subagentType ? formatSubagentTypeLabel(subagentType) : "子代理";
+  }
+  if (kind === "shell") {
+    return "命令";
+  }
+  return kind || "任务";
+}
+
+/**
+ * 将后台任务运行状态映射为简体中文展示标签。
+ * @author ding.shichen
+ */
+export function formatBackgroundTaskStatusLabel(status: string | undefined | null): string {
+  switch (status) {
+    case "running":
+      return "运行中";
+    case "completed":
+      return "已完成";
+    case "failed":
+      return "执行失败";
+    case "stopped":
+      return "已停止";
+    default:
+      return status || "未知";
+  }
+}
+
 export function formatDurationCompact(ms?: number | null): string {
   if (ms === undefined || ms === null || !Number.isFinite(ms)) return "0ms";
   const rounded = Math.max(0, Math.round(ms));

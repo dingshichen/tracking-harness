@@ -44,6 +44,10 @@ import {
   isUnifiedDesktopMode,
   resolveClientForMode
 } from "../helpers/unified-desktop.js";
+import {
+  applyBackgroundTaskOutputPage,
+  reconcileBackgroundTasksWithLiveSnapshot
+} from "../helpers/background-tasks.js";
 
 type UiLayoutAndPanelsSliceKeys =
   | "themePreference"
@@ -73,6 +77,8 @@ type UiLayoutAndPanelsSliceKeys =
   | "imLibraryPreviewFile"
   | "activeDiffId"
   | "activeSubagentId"
+  | "activeBackgroundTaskId"
+  | "stoppingBackgroundTaskIds"
   | "browserPaneMode"
   | "takeoverSurface"
   | "browserAutoOpenedForTakeover"
@@ -139,6 +145,12 @@ type UiLayoutAndPanelsSliceKeys =
   | "openDiff"
   | "openSubagentPanel"
   | "closeSubagentPanel"
+  | "openBackgroundTaskPanel"
+  | "closeBackgroundTaskPanel"
+  | "refreshBackgroundTasks"
+  | "loadBackgroundTaskOutput"
+  | "stopBackgroundTask"
+  | "stopAllBackgroundTasks"
   | "openTracePanel"
   | "loadTraceRuns"
   | "selectTraceRun"
@@ -207,6 +219,10 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
   activeDiffId: null,
 
   activeSubagentId: null,
+
+  activeBackgroundTaskId: null,
+
+  stoppingBackgroundTaskIds: [],
 
   browserPaneMode: "preview",
 
@@ -725,11 +741,24 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
                   null)
             : s.activeSubagentId;
 
+        const nextBackgroundTaskId =
+          panel === "background"
+            ? isCurrentlyVisible
+              ? s.activeBackgroundTaskId
+              : s.activeBackgroundTaskId &&
+                  s.backgroundTasks.some((t) => t.taskId === s.activeBackgroundTaskId)
+                ? s.activeBackgroundTaskId
+                : ([...s.backgroundTasks].reverse().find((t) => t.status === "running")?.taskId ??
+                  s.backgroundTasks[s.backgroundTasks.length - 1]?.taskId ??
+                  null)
+            : s.activeBackgroundTaskId;
+
         return {
           openPanels: nextPanels,
           activeArtifactId: null,
           activeArtifactFile: null,
           ...(panel === "subagent" ? { activeSubagentId: nextSubagentId } : {}),
+          ...(panel === "background" ? { activeBackgroundTaskId: nextBackgroundTaskId } : {}),
           ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
           ...(isTakeoverState && wasBrowserVisible && !willShowBrowser
             ? clearConsumedCloudVncTicketOnHide(s)
@@ -1082,6 +1111,167 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
       openPanels: s.openPanels.filter((p) => p !== "subagent"),
       ...(s.expandedWorkbenchPane === "subagent" ? { expandedWorkbenchPane: null } : {})
     })),
+
+  openBackgroundTaskPanel: (taskId?: string) =>
+    set((s) => {
+      if (isBotOrGroupSession(resolveActiveSession(s))) {
+        return {};
+      }
+      const wasBrowserVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      const shouldClearExpanded =
+        s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "background";
+      const resolvedTaskId =
+        taskId ??
+        (s.activeBackgroundTaskId &&
+        s.backgroundTasks.some((t) => t.taskId === s.activeBackgroundTaskId)
+          ? s.activeBackgroundTaskId
+          : ([...s.backgroundTasks].reverse().find((t) => t.status === "running")?.taskId ??
+            s.backgroundTasks[s.backgroundTasks.length - 1]?.taskId ??
+            null));
+      return {
+        activeBackgroundTaskId: resolvedTaskId,
+        activeArtifactId: null,
+        activeArtifactFile: null,
+        ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
+        openPanels: [...stripRightSplitPanels(s.openPanels), "background"],
+        ...(wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    }),
+
+  closeBackgroundTaskPanel: () =>
+    set((s) => ({
+      activeBackgroundTaskId: null,
+      openPanels: s.openPanels.filter((p) => p !== "background"),
+      ...(s.expandedWorkbenchPane === "background" ? { expandedWorkbenchPane: null } : {})
+    })),
+
+  refreshBackgroundTasks: async (sessionId?: string) => {
+    const targetSessionId = sessionId ?? get().activeSessionId;
+    if (!targetSessionId) return;
+    if (isBotOrGroupSession(resolveActiveSession(get()))) return;
+    try {
+      const liveRecords = await get().client.call("backgroundTask.list", {
+        sessionId: targetSessionId
+      });
+      if (get().activeSessionId !== targetSessionId) return;
+      set((s) => ({
+        backgroundTasks: reconcileBackgroundTasksWithLiveSnapshot(s.backgroundTasks, liveRecords)
+      }));
+    } catch {
+      // 忽略旧版服务端或离线态查询失败，保留事件流回放结果
+    }
+  },
+
+  loadBackgroundTaskOutput: async (taskId, options) => {
+    const targetSessionId = get().activeSessionId;
+    if (!targetSessionId || !taskId) return null;
+    set((s) => ({
+      backgroundTasks: s.backgroundTasks.map((t) =>
+        t.taskId === taskId ? { ...t, loadingOutput: true, outputError: null } : t
+      )
+    }));
+    try {
+      const page = await get().client.call("backgroundTask.readOutput", {
+        sessionId: targetSessionId,
+        taskId,
+        ...(options?.offsetChars !== undefined ? { offsetChars: options.offsetChars } : {}),
+        ...(options?.limitChars !== undefined ? { limitChars: options.limitChars } : {}),
+        ...(options?.tailChars !== undefined ? { tailChars: options.tailChars } : {})
+      });
+      if (get().activeSessionId !== targetSessionId) return page;
+      set((s) => ({
+        backgroundTasks: applyBackgroundTaskOutputPage(
+          s.backgroundTasks,
+          page,
+          options?.append ? "append" : "replace"
+        )
+      }));
+      return page;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (get().activeSessionId === targetSessionId) {
+        set((s) => ({
+          backgroundTasks: s.backgroundTasks.map((t) =>
+            t.taskId === taskId ? { ...t, loadingOutput: false, outputError: msg } : t
+          )
+        }));
+      }
+      return null;
+    }
+  },
+
+  stopBackgroundTask: async (taskId: string) => {
+    const targetSessionId = get().activeSessionId;
+    if (!targetSessionId || !taskId) return false;
+    if (get().stoppingBackgroundTaskIds.includes(taskId)) return false;
+    set((s) => ({
+      stoppingBackgroundTaskIds: [...s.stoppingBackgroundTaskIds, taskId]
+    }));
+    try {
+      const res = await get().client.call("backgroundTask.stop", {
+        sessionId: targetSessionId,
+        taskId
+      });
+      if (get().activeSessionId === targetSessionId && res.task) {
+        set((s) => ({
+          backgroundTasks: s.backgroundTasks.map((t) =>
+            t.taskId === taskId ? { ...t, ...res.task } : t
+          )
+        }));
+      }
+      if (res.stopped) {
+        get().showToast("已停止后台任务");
+      }
+      return res.stopped;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`停止后台任务失败：${msg}`);
+      return false;
+    } finally {
+      set((s) => ({
+        stoppingBackgroundTaskIds: s.stoppingBackgroundTaskIds.filter((id) => id !== taskId)
+      }));
+    }
+  },
+
+  stopAllBackgroundTasks: async () => {
+    const targetSessionId = get().activeSessionId;
+    if (!targetSessionId) return 0;
+    const runningIds = get()
+      .backgroundTasks.filter((t) => t.status === "running")
+      .map((t) => t.taskId);
+    if (runningIds.length === 0) return 0;
+    set((s) => ({
+      stoppingBackgroundTaskIds: Array.from(new Set([...s.stoppingBackgroundTaskIds, ...runningIds]))
+    }));
+    try {
+      const res = await get().client.call("backgroundTask.stopAll", {
+        sessionId: targetSessionId
+      });
+      if (res.stoppedCount > 0) {
+        get().showToast(`已停止 ${res.stoppedCount} 个后台任务`);
+        void get().refreshBackgroundTasks(targetSessionId);
+      }
+      return res.stoppedCount;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().showToast(`停止后台任务失败：${msg}`);
+      return 0;
+    } finally {
+      const removeSet = new Set(runningIds);
+      set((s) => ({
+        stoppingBackgroundTaskIds: s.stoppingBackgroundTaskIds.filter((id) => !removeSet.has(id))
+      }));
+    }
+  },
 
   openTracePanel: async (runId?: string) => {
     if (isBotOrGroupSession(resolveActiveSession(get()))) {

@@ -712,6 +712,8 @@ export interface IEnvMetadataDriver {
   getStorageStats?(workspaceRoot: string): Promise<WorkspaceStorageStats>;
   /** 读取并校验工作区根目录下的 `.tracking-harness/mcp.json` 项目级 MCP 配置（可选能力） */
   loadWorkspaceMcpConfig?(workspaceRoot: string): Promise<WorkspaceMcpLoadResult>;
+  /** 获取驱动私有的持久化数据目录（如 ~/.tracking-harness 或 /data），纯内存模式返回 undefined */
+  getDataDir?(): string | undefined;
 }
 
 /**

@@ -3,6 +3,11 @@ import {
   ArtifactDeliveryRoleSchema,
   type ArtifactDeliveryRole
 } from "./deliverables.js";
+import {
+  BackgroundTaskOutputStreamSchema,
+  BackgroundTaskRecordSchema,
+  BackgroundTaskStatusSchema
+} from "./background-tasks.js";
 import { SessionLibraryFileRecordSchema } from "./library.js";
 import {
   AttachmentRefSchema,
@@ -669,6 +674,31 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     type: z.literal("file.produced"),
     file: SessionLibraryFileRecordSchema,
     messageId: z.string().optional()
+  }),
+  z.object({
+    type: z.literal("background_task.started"),
+    task: BackgroundTaskRecordSchema
+  }),
+  z.object({
+    type: z.literal("background_task.updated"),
+    taskId: z.string().min(1),
+    status: BackgroundTaskStatusSchema.optional(),
+    latestLine: z.string().optional(),
+    stepCount: z.number().int().nonnegative().optional(),
+    totalOutputChars: z.number().int().nonnegative().optional(),
+    truncatedInStream: z.boolean().optional()
+  }),
+  z.object({
+    type: z.literal("background_task.output"),
+    taskId: z.string().min(1),
+    stream: BackgroundTaskOutputStreamSchema.default("stdout"),
+    chunk: z.string(),
+    totalOutputChars: z.number().int().nonnegative().optional()
+  }),
+  z.object({
+    type: z.literal("background_task.completed"),
+    task: BackgroundTaskRecordSchema,
+    stoppedByUser: z.boolean().optional()
   }),
   z.object({
     type: z.literal("error"),
