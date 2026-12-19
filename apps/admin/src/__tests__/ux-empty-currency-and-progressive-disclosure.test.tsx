@@ -143,7 +143,9 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     render(<MyUsageView client={client} />);
     expect(await screen.findByTestId("my-usage-quotas-empty")).toBeTruthy();
     expect(screen.getByTestId("my-usage-by-model-empty").textContent).toContain("暂无模型用量记录");
-    expect(screen.getByTestId("my-usage-by-workspace-empty").textContent).toContain("暂无工作区用量记录");
+    expect(screen.queryByTestId("my-usage-by-workspace-empty")).toBeNull();
+    expect(screen.queryByText("按工作区统计")).toBeNull();
+    expect(screen.queryByText(/活跃工作区/)).toBeNull();
     expect(screen.getByTestId("my-usage-logs-empty").textContent).toContain("暂无调用记录");
     expect(screen.getByText("组织支出")).toBeTruthy();
   });

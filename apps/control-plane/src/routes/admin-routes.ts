@@ -654,11 +654,72 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
   app.get("/api/admin/session-spaces", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
-    const spaces = await deps.cloudSessionSpaceService.listOrgSessionSpaces(ctx.activeOrg.id);
-    if (deps.sandboxUpgradeService) {
-      return deps.sandboxUpgradeService.enrichSpaceSummaries(ctx.activeOrg.id, spaces);
+    const q = (req.query ?? {}) as {
+      paginated?: string | boolean;
+      query?: string;
+      spaceStatus?: string;
+      upgradeState?: string;
+      limit?: string;
+      offset?: string;
+    };
+    const validSpaceStatuses = new Set(["running", "stopped", "starting", "error"]);
+    const spaceStatus =
+      q.spaceStatus && validSpaceStatuses.has(q.spaceStatus) ? q.spaceStatus : undefined;
+    const validUpgradeStates = new Set(["current", "pending", "upgrading", "failed"]);
+    const upgradeState =
+      q.upgradeState && validUpgradeStates.has(q.upgradeState) ? q.upgradeState : undefined;
+    const query = q.query?.trim() || undefined;
+    const isPaginated = hasPaginatedQuery(q, [
+      "query",
+      "spaceStatus",
+      "upgradeState",
+      "limit",
+      "offset"
+    ]);
+
+    if (!isPaginated) {
+      const spaces = await deps.cloudSessionSpaceService.listOrgSessionSpaces(ctx.activeOrg.id, {
+        query,
+        spaceStatus
+      });
+      return deps.sandboxUpgradeService
+        ? deps.sandboxUpgradeService.enrichSpaceSummaries(ctx.activeOrg.id, spaces)
+        : spaces;
     }
-    return spaces;
+
+    const { limit, offset } = parsePaginationParams(
+      { limit: q.limit, offset: q.offset },
+      { limit: 20, maxLimit: 200 }
+    );
+
+    if (upgradeState) {
+      const rawSpaces = await deps.cloudSessionSpaceService.listOrgSessionSpaces(ctx.activeOrg.id, {
+        query,
+        spaceStatus
+      });
+      const enriched = deps.sandboxUpgradeService
+        ? await deps.sandboxUpgradeService.enrichSpaceSummaries(ctx.activeOrg.id, rawSpaces)
+        : rawSpaces;
+      const matched = enriched.filter((sp) => (sp.upgradeState ?? "current") === upgradeState);
+      return {
+        items: matched.slice(offset, offset + limit),
+        total: matched.length
+      };
+    }
+
+    const page = await deps.cloudSessionSpaceService.listOrgSessionSpacesPage(ctx.activeOrg.id, {
+      query,
+      spaceStatus,
+      limit,
+      offset
+    });
+    const items = deps.sandboxUpgradeService
+      ? await deps.sandboxUpgradeService.enrichSpaceSummaries(ctx.activeOrg.id, page.items)
+      : page.items;
+    return {
+      items,
+      total: page.total
+    };
   });
 
   app.get("/api/admin/session-spaces/rollout-status", async (req) => {
@@ -707,6 +768,35 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         sourceIp: ctx.sourceIp
       }
     });
+  });
+
+  app.post("/api/admin/session-spaces/:sessionId/wake", async (req) => {
+    const ctx = await requireAuth(req, deps.authService);
+    assertOrgRole(ctx, ["org_admin"]);
+    const { sessionId } = req.params as { sessionId: string };
+    await deps.cloudSessionSpaceService.assertSessionAccess(sessionId, {
+      userId: ctx.user.id,
+      orgId: ctx.activeOrg.id,
+      allowAdminInOrg: true,
+      isAdmin: true
+    });
+    const endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
+    await deps.auditService.record({
+      orgId: ctx.activeOrg.id,
+      actorUserId: ctx.user.id,
+      actorEmail: ctx.user.email,
+      action: "session_space.wake",
+      targetType: "session_space",
+      targetId: sessionId,
+      sourceIp: ctx.sourceIp,
+      result: "success",
+      detail: { sandboxId: endpoint.sandboxId, status: endpoint.status }
+    });
+    return {
+      sandboxId: endpoint.sandboxId,
+      sessionId,
+      status: endpoint.status
+    };
   });
 
   app.post("/api/admin/session-spaces/:sessionId/stop", async (req) => {

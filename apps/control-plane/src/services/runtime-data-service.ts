@@ -11,7 +11,7 @@ import {
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { randomTokenHex, sha256Hex } from "../db/crypto.js";
 import { HttpError } from "../errors.js";
-import type { ISandboxLifecycleManager } from "../sandbox-manager.js";
+import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
 import type { AuditService } from "./audit-service.js";
 import type { CloudSessionSpaceService } from "./cloud-session-space-service.js";
 import type { WorkspaceService } from "./workspace-service.js";
@@ -71,15 +71,11 @@ export class RuntimeDataService {
     private readonly sandboxManager?: ISandboxLifecycleManager
   ) {}
 
-  private async callSessionSpaceRpc<T>(
-    sessionId: string,
+  private async callEndpointRpc<T>(
+    endpoint: SandboxEndpointInfo,
     method: string,
     params: unknown = {}
   ): Promise<T> {
-    if (!this.cloudSessionSpaceService) {
-      throw new HttpError(500, "SESSION_SPACE_UNAVAILABLE", "会话空间服务未初始化。");
-    }
-    const endpoint = await this.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (endpoint.internalToken) {
       headers["x-harness-internal-token"] = endpoint.internalToken;
@@ -104,9 +100,22 @@ export class RuntimeDataService {
     return json.result as T;
   }
 
+  private async callSessionSpaceRpc<T>(
+    sessionId: string,
+    method: string,
+    params: unknown = {}
+  ): Promise<T> {
+    if (!this.cloudSessionSpaceService) {
+      throw new HttpError(500, "SESSION_SPACE_UNAVAILABLE", "会话空间服务未初始化。");
+    }
+    const endpoint = await this.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
+    return this.callEndpointRpc<T>(endpoint, method, params);
+  }
+
   async listCloudRoutinesForUser(
     orgId: string,
-    ownerUserId: string
+    ownerUserId: string,
+    options?: { readOnly?: boolean }
   ): Promise<RoutineDefinition[]> {
     const dbRes = await this.db.query<{
       id: string;
@@ -135,20 +144,24 @@ export class RuntimeDataService {
     const spaceKey = dbRes.rows.find((r) => r.session_id)?.session_id || `rtn_${orgId}_${ownerUserId}`;
     if (this.sandboxManager) {
       try {
-        const endpoint = await this.sandboxManager.ensureSandbox(ownerUserId, spaceKey);
-        const headers: Record<string, string> = { "Content-Type": "application/json" };
-        if (endpoint.internalToken) {
-          headers["x-harness-internal-token"] = endpoint.internalToken;
-        }
-        const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ jsonrpc: "2.0", id: `cc_adm_rtns_${Date.now()}`, method: "routine.list", params: {} })
-        });
-        if (rpcRes.ok) {
-          const parsed = (await rpcRes.json()) as { result?: RoutineDefinition[] };
-          if (Array.isArray(parsed.result) && parsed.result.length > 0) {
-            return parsed.result.map(stripRoutineWebhookSecret);
+        const endpoint = options?.readOnly
+          ? await this.sandboxManager.getSandbox(spaceKey)
+          : await this.sandboxManager.ensureSandbox(ownerUserId, spaceKey);
+        if (endpoint && (!options?.readOnly || endpoint.status === "running")) {
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (endpoint.internalToken) {
+            headers["x-harness-internal-token"] = endpoint.internalToken;
+          }
+          const rpcRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ jsonrpc: "2.0", id: `cc_adm_rtns_${Date.now()}`, method: "routine.list", params: {} })
+          });
+          if (rpcRes.ok) {
+            const parsed = (await rpcRes.json()) as { result?: RoutineDefinition[] };
+            if (Array.isArray(parsed.result) && parsed.result.length > 0) {
+              return parsed.result.map(stripRoutineWebhookSecret);
+            }
           }
         }
       } catch {
@@ -196,7 +209,39 @@ export class RuntimeDataService {
       isAdmin: actor.isAdmin
     });
 
-    const endpoint = await this.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
+    const endpoint = await this.cloudSessionSpaceService.getRunningSessionSpaceEndpoint(sessionId);
+    if (!endpoint) {
+      const [routines, dormantDetail] = await Promise.all([
+        this.listCloudRoutinesForUser(orgId, space.ownerUserId, { readOnly: true }).catch(() => []),
+        this.cloudSessionSpaceService.getDormantSessionDetail(sessionId).catch(() => undefined)
+      ]);
+
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "runtime.session_space.inspect",
+        targetType: "session_space",
+        targetId: sessionId,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: { spaceStatus: space.spaceStatus, live: false }
+      });
+
+      return {
+        space,
+        health: {
+          ok: false,
+          status: space.spaceStatus,
+          mode: space.sandboxImage === "local-process" ? "local" : "sandbox",
+          vncAvailable: false
+        },
+        sessions: dormantDetail?.session ? [dormantDetail.session] : [],
+        routines,
+        storageStats: undefined
+      };
+    }
+
     const headers: Record<string, string> = {};
     if (endpoint.internalToken) {
       headers["x-harness-internal-token"] = endpoint.internalToken;
@@ -206,13 +251,13 @@ export class RuntimeDataService {
       fetch(`${endpoint.serverUrl}/health`, { headers })
         .then((r) => r.json() as Promise<{ ok: boolean; mode?: string; vncAvailable?: boolean }>)
         .catch(() => ({ ok: false })),
-      this.callSessionSpaceRpc<SessionDetail>(sessionId, "session.get", {
+      this.callEndpointRpc<SessionDetail>(endpoint, "session.get", {
         sessionId,
         afterSeq: 0
       }).catch(() => undefined),
-      this.listCloudRoutinesForUser(orgId, space.ownerUserId).catch(() => []),
-      this.callSessionSpaceRpc<WorkspaceStorageStats | undefined>(
-        sessionId,
+      this.listCloudRoutinesForUser(orgId, space.ownerUserId, { readOnly: true }).catch(() => []),
+      this.callEndpointRpc<WorkspaceStorageStats | undefined>(
+        endpoint,
         "workspace.storageStats",
         {}
       ).catch(() => undefined)
@@ -226,12 +271,16 @@ export class RuntimeDataService {
       targetType: "session_space",
       targetId: sessionId,
       sourceIp: actor.sourceIp,
-      result: "success"
+      result: "success",
+      detail: { spaceStatus: space.spaceStatus, live: true }
     });
 
     return {
       space,
-      health,
+      health: {
+        ...health,
+        status: health.ok ? "running" : space.spaceStatus
+      },
       sessions: sessionDetail?.session ? [sessionDetail.session] : [],
       routines,
       storageStats
@@ -253,10 +302,13 @@ export class RuntimeDataService {
       isAdmin: actor.isAdmin
     });
 
-    const detail = await this.callSessionSpaceRpc<SessionDetail>(sessionId, "session.get", {
-      sessionId,
-      afterSeq: 0
-    });
+    const endpoint = await this.cloudSessionSpaceService.getRunningSessionSpaceEndpoint(sessionId);
+    const detail = endpoint
+      ? await this.callEndpointRpc<SessionDetail>(endpoint, "session.get", {
+          sessionId,
+          afterSeq: 0
+        })
+      : await this.cloudSessionSpaceService.getDormantSessionDetail(sessionId);
 
     await this.audit.record({
       orgId,
@@ -266,7 +318,8 @@ export class RuntimeDataService {
       targetType: "session",
       targetId: sessionId,
       sourceIp: actor.sourceIp,
-      result: "success"
+      result: "success",
+      detail: { live: Boolean(endpoint) }
     });
 
     return detail;

@@ -92,8 +92,18 @@ export function formatBrowserScopeKindLabel(kind: string | null | undefined): st
   }
 }
 
-export function formatHealthStatusLabel(ok: boolean | undefined): string {
-  return ok ? "健康" : "不可达";
+export function formatHealthStatusLabel(ok: boolean | undefined, status?: string): string {
+  if (ok) return "健康";
+  switch (status) {
+    case "stopped":
+      return "已停止";
+    case "starting":
+      return "启动中";
+    case "error":
+      return "异常";
+    default:
+      return "不可达";
+  }
 }
 
 export function formatRuntimeModeLabel(mode: string): string {
@@ -781,6 +791,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "sandbox.stop": "停止沙箱",
   "sandbox.restart": "重启沙箱",
   "sandbox.rollout.start": "启动沙箱滚动升级",
+  "session_space.wake": "唤醒会话空间",
   "session_space.stop": "停止会话空间",
   "session_space.restart": "重启会话空间",
   "session_space.delete": "删除会话空间",

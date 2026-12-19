@@ -415,6 +415,12 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
       params ? { items: members, total: members.length } : members
     ),
     listSessionSpaces: vi.fn(async () => sessionSpaces),
+    listSessionSpacesPage: undefined,
+    wakeSessionSpace: vi.fn(async (sessionId: string) => ({
+      sandboxId: `sbx-${sessionId}`,
+      sessionId,
+      status: "running"
+    })),
     getSandboxRolloutStatus: vi.fn(async () => ({
       rollout: {
         targetImage: "tracking-harness-sandbox:latest",

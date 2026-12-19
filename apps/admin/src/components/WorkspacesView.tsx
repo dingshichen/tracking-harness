@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ArrowUpCircle,
@@ -32,7 +32,10 @@ import {
   PanelCard,
   StatusBadge,
   TableEmptyState,
+  TablePagination,
   formatDateTime,
+  formatPaginatedTitle,
+  normalizePaginatedResult,
   useBusyGuard
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
@@ -42,6 +45,8 @@ function shortImageDigest(digest: string | null | undefined): string {
   const cleaned = digest.replace(/^sha256:/, "");
   return cleaned.length > 12 ? cleaned.slice(0, 12) : cleaned;
 }
+
+const SPACES_PAGE_SIZE = 20;
 
 type UpgradeFilter = "all" | "current" | "pending" | "upgrading" | "failed";
 type SpaceStatusFilter = "all" | "running" | "stopped" | "starting" | "error";
@@ -56,6 +61,12 @@ export const WorkspacesView: React.FC<{
   onInspectRuntime: (sessionId: string) => void;
 }> = ({ client, canWrite, onInspectRuntime }) => {
   const [spaces, setSpaces] = useState<CloudSessionSpaceSummary[]>([]);
+  const [spacesTotal, setSpacesTotal] = useState<number | null>(null);
+  const [isServerPaginated, setIsServerPaginated] = useState(false);
+  const [spacesLoaded, setSpacesLoaded] = useState(false);
+  const [spacesLoading, setSpacesLoading] = useState(false);
+  const [page, setPage] = useState(1);
+  const spacesReqSeqRef = useRef(0);
   const [rollout, setRollout] = useState<SandboxRolloutSummary | null>(null);
   const [controlPlane, setControlPlane] = useState<ControlPlaneLifecycleStatus | null>(null);
   const [browserPool, setBrowserPool] = useState<BrowserPoolStatusSummary | null>(null);
@@ -74,7 +85,49 @@ export const WorkspacesView: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
 
-  const load = async () => {
+  const loadSpacesPage = async (
+    nextPage = page,
+    nextQuery = searchQuery,
+    nextStatus: SpaceStatusFilter = statusFilter,
+    nextUpgrade: UpgradeFilter = upgradeFilter
+  ) => {
+    const seq = ++spacesReqSeqRef.current;
+    setSpacesLoading(true);
+    setError(null);
+    try {
+      const res =
+        typeof client.listSessionSpacesPage === "function"
+          ? await client.listSessionSpacesPage({
+              limit: SPACES_PAGE_SIZE,
+              offset: (nextPage - 1) * SPACES_PAGE_SIZE,
+              ...(nextQuery.trim() ? { query: nextQuery.trim() } : {}),
+              ...(nextStatus !== "all" ? { spaceStatus: nextStatus } : {}),
+              ...(nextUpgrade !== "all" ? { upgradeState: nextUpgrade } : {})
+            })
+          : await client.listSessionSpaces();
+      if (seq !== spacesReqSeqRef.current) return;
+      const serverPaginated = !Array.isArray(res);
+      const normalized = normalizePaginatedResult(res);
+      setIsServerPaginated(serverPaginated);
+      setSpaces(normalized.items);
+      setSpacesTotal(normalized.total);
+    } catch (err) {
+      if (seq !== spacesReqSeqRef.current) return;
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === spacesReqSeqRef.current) {
+        setSpacesLoading(false);
+        setSpacesLoaded(true);
+      }
+    }
+  };
+
+  const load = async (
+    nextPage = page,
+    nextQuery = searchQuery,
+    nextStatus: SpaceStatusFilter = statusFilter,
+    nextUpgrade: UpgradeFilter = upgradeFilter
+  ) => {
     setLoading(true);
     setError(null);
     const rolloutPromise =
@@ -100,10 +153,7 @@ export const WorkspacesView: React.FC<{
         });
     }
     try {
-      const spaceList = await client.listSessionSpaces();
-      setSpaces(spaceList);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      await loadSpacesPage(nextPage, nextQuery, nextStatus, nextUpgrade);
     } finally {
       setLoading(false);
     }
@@ -244,8 +294,19 @@ export const WorkspacesView: React.FC<{
     });
   }, [spaces, searchQuery, statusFilter, upgradeFilter]);
 
+  const displayedSpaces = isServerPaginated ? spaces : filteredSpaces;
+  const hasActiveFilter =
+    Boolean(searchQuery.trim()) || statusFilter !== "all" || upgradeFilter !== "all";
+  const spacesPanelTitle = formatPaginatedTitle(
+    "全部会话空间",
+    isServerPaginated ? spacesTotal : filteredSpaces.length
+  );
+
   const toggleUpgradeFilter = (target: UpgradeFilter) => {
-    setUpgradeFilter((prev) => (prev === target ? "all" : target));
+    const next = upgradeFilter === target ? "all" : target;
+    setUpgradeFilter(next);
+    setPage(1);
+    void loadSpacesPage(1, searchQuery, statusFilter, next);
   };
 
   return (
@@ -364,14 +425,15 @@ export const WorkspacesView: React.FC<{
         </div>
       )}
 
-      <PanelCard
-        title={
-          filteredSpaces.length !== spaces.length
-            ? `会话空间 (${filteredSpaces.length} / ${spaces.length})`
-            : `全部会话空间 (${spaces.length})`
-        }
-      >
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+      <PanelCard title={spacesPanelTitle}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setPage(1);
+            void loadSpacesPage(1, searchQuery, statusFilter, upgradeFilter);
+          }}
+          className="mb-3 flex flex-wrap items-center gap-2"
+        >
           <div className="relative w-64 max-w-full sm:w-72">
             <Input
               type="text"
@@ -388,7 +450,11 @@ export const WorkspacesView: React.FC<{
               <button
                 type="button"
                 aria-label="清空会话空间搜索"
-                onClick={() => setSearchQuery("")}
+                onClick={() => {
+                  setSearchQuery("");
+                  setPage(1);
+                  void loadSpacesPage(1, "", statusFilter, upgradeFilter);
+                }}
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
               >
                 <X className="h-3 w-3" />
@@ -401,7 +467,12 @@ export const WorkspacesView: React.FC<{
             controlSize="md"
             alignWidth="content"
             value={statusFilter}
-            onValueChange={(val) => setStatusFilter(val as SpaceStatusFilter)}
+            onValueChange={(val) => {
+              const next = val as SpaceStatusFilter;
+              setStatusFilter(next);
+              setPage(1);
+              void loadSpacesPage(1, searchQuery, next, upgradeFilter);
+            }}
             options={[
               { value: "all", label: "全部空间状态" },
               { value: "running", label: "运行中" },
@@ -416,7 +487,12 @@ export const WorkspacesView: React.FC<{
             controlSize="md"
             alignWidth="content"
             value={upgradeFilter}
-            onValueChange={(val) => setUpgradeFilter(val as UpgradeFilter)}
+            onValueChange={(val) => {
+              const next = val as UpgradeFilter;
+              setUpgradeFilter(next);
+              setPage(1);
+              void loadSpacesPage(1, searchQuery, statusFilter, next);
+            }}
             options={[
               { value: "all", label: "全部镜像状态" },
               { value: "current", label: "最新" },
@@ -425,14 +501,26 @@ export const WorkspacesView: React.FC<{
               { value: "failed", label: "升级失败" }
             ]}
           />
-        </div>
+          <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
+            查询
+          </Button>
+        </form>
 
-        {spaces.length === 0 ? (
-          <div className="py-6 text-center text-xs text-fg-muted">
-            暂无会话空间
+        {!spacesLoaded && (loading || spacesLoading) ? (
+          <div
+            data-testid="admin-workspaces-loading"
+            className="py-6 text-center text-xs text-fg-muted"
+          >
+            加载中...
           </div>
-        ) : filteredSpaces.length === 0 ? (
-          <TableEmptyState testId="admin-workspaces-filtered-empty" />
+        ) : displayedSpaces.length === 0 ? (
+          hasActiveFilter ? (
+            <TableEmptyState testId="admin-workspaces-filtered-empty" />
+          ) : (
+            <div className="py-6 text-center text-xs text-fg-muted">
+              暂无会话空间
+            </div>
+          )
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -447,7 +535,7 @@ export const WorkspacesView: React.FC<{
                 </tr>
               </thead>
               <tbody>
-                {filteredSpaces.map((sp) => {
+                {displayedSpaces.map((sp) => {
                   const busy = spaceBusy.isBusy(sp.sessionId);
                   const tone =
                     sp.spaceStatus === "running"
@@ -555,12 +643,26 @@ export const WorkspacesView: React.FC<{
                         )}
                       </td>
                       <td className="py-2.5 pr-3">
-                        <StatusBadge tone={tone} label={formatSandboxStatusLabel(sp.spaceStatus)} />
-                        {(busyLabels.length > 0 || needsAttentionSessionStatus) && (
-                          <div className="mt-1 text-[11px] text-fg-secondary">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge tone={tone} label={formatSandboxStatusLabel(sp.spaceStatus)} />
+                          {sp.sessionStatus === "error" && sp.spaceStatus !== "error" && (
+                            <StatusBadge tone="danger" label="会话异常" />
+                          )}
+                        </div>
+                        {(busyLabels.length > 0 ||
+                          (needsAttentionSessionStatus && sp.sessionStatus !== "error")) && (
+                          <div
+                            className={`mt-1 text-[11px] ${
+                              sp.sessionStatus === "awaiting_approval" ||
+                              sp.sessionStatus === "awaiting_clarification" ||
+                              sp.sessionStatus === "awaiting_takeover"
+                                ? "text-status-warn-fg"
+                                : "text-fg-secondary"
+                            }`}
+                          >
                             {[
                               ...busyLabels,
-                              ...(needsAttentionSessionStatus
+                              ...(needsAttentionSessionStatus && sp.sessionStatus !== "error"
                                 ? [formatSessionStatusLabel(sp.sessionStatus)]
                                 : [])
                             ].join("、")}
@@ -687,6 +789,18 @@ export const WorkspacesView: React.FC<{
             </table>
           </div>
         )}
+        <TablePagination
+          testId="workspaces-pagination"
+          page={page}
+          pageSize={SPACES_PAGE_SIZE}
+          total={isServerPaginated ? spacesTotal : null}
+          itemCount={displayedSpaces.length}
+          loading={loading || spacesLoading}
+          onPageChange={(nextPage) => {
+            setPage(nextPage);
+            void loadSpacesPage(nextPage, searchQuery, statusFilter, upgradeFilter);
+          }}
+        />
       </PanelCard>
 
       {browserPoolError && !browserPool && (

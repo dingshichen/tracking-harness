@@ -22,6 +22,7 @@ import { Button, Select } from "@tracking-harness/ui/primitives";
 import {
   formatHealthStatusLabel,
   formatRuntimeModeLabel,
+  formatSandboxStatusLabel,
   formatSessionStatusLabel
 } from "../utils/labels.js";
 import {
@@ -99,8 +100,13 @@ function summarizeReplayEvent(event: Record<string, unknown>): {
   };
 }
 
+function shortSessionIdSuffix(sessionId: string): string {
+  const cleaned = sessionId.replace(/^sess_/, "");
+  return cleaned.length > 8 ? cleaned.slice(0, 8) : cleaned;
+}
+
 /**
- * 会话空间运行数据巡检视图：支持可搜索空间切换、结构化弹窗回放审计、降噪例行任务展示及 Webhook 密钥轮换。
+ * 会话空间运行数据巡检视图：支持可搜索空间切换、只读安全观测、显式管理员唤醒、结构化弹窗回放审计及 Webhook 密钥轮换。
  * @author ding.shichen
  */
 export const RuntimeView: React.FC<{
@@ -119,6 +125,8 @@ export const RuntimeView: React.FC<{
   const [copiedSecret, setCopiedSecret] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
   const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null);
+  const [confirmWakeSpace, setConfirmWakeSpace] = useState(false);
+  const [wakingSpace, setWakingSpace] = useState(false);
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [rotatingRoutineId, setRotatingRoutineId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -135,6 +143,7 @@ export const RuntimeView: React.FC<{
     setRotatedSecret(null);
     setCopiedSecret(false);
     setConfirmDeleteSessionId(null);
+    setConfirmWakeSpace(false);
     try {
       const res = await client.getSessionSpaceRuntimeDetail(sessionId);
       setDetail(res);
@@ -149,10 +158,11 @@ export const RuntimeView: React.FC<{
     try {
       const list = await client.listSessionSpaces();
       setSpaces(list);
+      const preferredRunning = list.find((s) => s.spaceStatus === "running");
       const target =
         initialWorkspaceId && list.some((s) => s.sessionId === initialWorkspaceId)
           ? initialWorkspaceId
-          : list[0]?.sessionId ?? "";
+          : preferredRunning?.sessionId ?? list[0]?.sessionId ?? "";
       setSelectedSessionId(target);
       if (target) {
         await inspectSpace(target);
@@ -265,8 +275,38 @@ export const RuntimeView: React.FC<{
     );
   }, [sessionDetail, replayCategory]);
 
+  const handleWakeSpace = async (sessionId: string) => {
+    if (!canWrite || typeof client.wakeSessionSpace !== "function" || wakingSpace) return;
+    setWakingSpace(true);
+    setError(null);
+    try {
+      await client.wakeSessionSpace(sessionId);
+      setConfirmWakeSpace(false);
+      const list = await client.listSessionSpaces();
+      setSpaces(list);
+      await inspectSpace(sessionId);
+      toast.success("已唤醒云端会话空间");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
+    } finally {
+      setWakingSpace(false);
+    }
+  };
+
   const isLocalMode =
     detail?.health?.mode === "local" || detail?.space?.sandboxImage === "local-process";
+  const effectiveHealthStatus = detail?.health?.status ?? detail?.space?.spaceStatus;
+  const isSpaceOffline = Boolean(
+    detail && !detail.health?.ok && detail.space.spaceStatus !== "running"
+  );
+  const healthBadgeTone: "success" | "neutral" | "warn" | "danger" = detail?.health?.ok
+    ? "success"
+    : effectiveHealthStatus === "stopped"
+      ? "neutral"
+      : effectiveHealthStatus === "starting"
+        ? "warn"
+        : "danger";
   const dbPathLabel =
     detail?.storageStats?.dbPath || (isLocalMode ? ".tracking-harness/harness.db" : "/data/harness.db");
 
@@ -292,11 +332,15 @@ export const RuntimeView: React.FC<{
               void inspectSpace(val);
             }}
             className="max-w-xs py-1.5"
-            options={spaces.map((sp) => ({
-              value: sp.sessionId,
-              label: `${sp.title} (${sp.ownerEmail || sp.ownerUserId})`,
-              searchKeywords: `${sp.title} ${sp.ownerDisplayName ?? ""} ${sp.ownerEmail ?? ""} ${sp.ownerUserId} ${sp.sessionId}`
-            }))}
+            options={spaces.map((sp) => {
+              const statusLabel = formatSandboxStatusLabel(sp.spaceStatus);
+              const shortId = shortSessionIdSuffix(sp.sessionId);
+              return {
+                value: sp.sessionId,
+                label: `[${statusLabel}] ${sp.title} · ${sp.ownerEmail || sp.ownerUserId} (${shortId})`,
+                searchKeywords: `${statusLabel} ${sp.spaceStatus} ${sp.title} ${sp.ownerDisplayName ?? ""} ${sp.ownerEmail ?? ""} ${sp.ownerUserId} ${sp.sessionId}`
+              };
+            })}
           />
           <Button
             variant="secondary"
@@ -373,6 +417,55 @@ export const RuntimeView: React.FC<{
       {detail && (
         <>
           <PanelCard title={isLocalMode ? "本地运行存储" : "沙箱持久卷"}>
+            {isSpaceOffline && (
+              <div
+                data-testid="runtime-offline-notice"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
+              >
+                <div className="min-w-0 flex-1 text-fg-secondary">
+                  当前空间处于「{formatSandboxStatusLabel(effectiveHealthStatus ?? detail.space.spaceStatus)}」状态，只读巡检不会自动唤醒容器。
+                </div>
+                {canWrite && typeof client.wakeSessionSpace === "function" && (
+                  confirmWakeSpace ? (
+                    <div
+                      className="flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                      data-testid="runtime-wake-confirm"
+                    >
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        disabled={wakingSpace}
+                        loading={wakingSpace}
+                        onClick={() => void handleWakeSpace(detail.space.sessionId)}
+                        className="whitespace-nowrap"
+                      >
+                        确认唤醒
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={wakingSpace}
+                        onClick={() => setConfirmWakeSpace(false)}
+                        className="whitespace-nowrap font-normal"
+                      >
+                        取消
+                      </Button>
+                    </div>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      data-testid="runtime-wake-space-btn"
+                      disabled={wakingSpace}
+                      onClick={() => setConfirmWakeSpace(true)}
+                      className="shrink-0 whitespace-nowrap font-normal"
+                    >
+                      唤醒并巡检
+                    </Button>
+                  )
+                )}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-3 text-xs md:grid-cols-5">
               <div>
                 <div className="text-fg-muted">
@@ -380,8 +473,8 @@ export const RuntimeView: React.FC<{
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <StatusBadge
-                    tone={detail.health?.ok ? "success" : "danger"}
-                    label={formatHealthStatusLabel(detail.health?.ok)}
+                    tone={healthBadgeTone}
+                    label={formatHealthStatusLabel(detail.health?.ok, effectiveHealthStatus)}
                   />
                   {detail.health?.mode && (
                     <StatusBadge tone="neutral" label={formatRuntimeModeLabel(detail.health.mode)} />
@@ -593,7 +686,11 @@ export const RuntimeView: React.FC<{
             </div>
 
             {filteredReplayEvents.length === 0 ? (
-              <div className="py-6 text-center text-xs text-fg-muted">暂无匹配的事件记录</div>
+              <div className="py-6 text-center text-xs text-fg-muted">
+                {sessionDetail.snapshotUnavailable
+                  ? "当前空间已停止且暂无离线快照，需容器运行后查看完整事件回放"
+                  : "暂无匹配的事件记录"}
+              </div>
             ) : (
               <div className="space-y-1.5">
                 {filteredReplayEvents.map((ev) => {
