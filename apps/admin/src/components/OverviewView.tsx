@@ -206,13 +206,20 @@ export const OverviewView: React.FC<{
           )}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <PanelCard title="模型调用">
+            <PanelCard
+              title={data.modelHealthPeriod === "month" ? "本月模型调用" : "今日模型调用"}
+              actions={
+                data.modelHealthPeriod === "month" ? (
+                  <span className="text-[11px] text-fg-muted">今日暂无调用</span>
+                ) : undefined
+              }
+            >
               {data.modelHealth.length === 0 ? (
                 <div
                   data-testid="admin-overview-model-health-empty"
                   className="py-3 text-xs text-fg-muted"
                 >
-                  暂无调用记录
+                  今日暂无调用记录
                 </div>
               ) : (
                 <div className="overflow-x-auto">

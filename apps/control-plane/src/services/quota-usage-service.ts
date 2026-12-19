@@ -1011,24 +1011,24 @@ export class QuotaUsageService {
       now: opts.now
     });
 
-    const clauses = [
+    const baseClauses = [
       "l.org_id = $1",
       "l.created_at >= $2::timestamptz",
-      "l.created_at <= $3::timestamptz",
-      billableUsageClause("l")
+      "l.created_at <= $3::timestamptz"
     ];
     const params: unknown[] = [orgId, fromIso, toIsoStr];
     if (opts.userId) {
       params.push(opts.userId);
-      clauses.push(`l.user_id = $${params.length}`);
+      baseClauses.push(`l.user_id = $${params.length}`);
     }
     if (opts.workspaceId) {
       params.push(opts.workspaceId);
-      clauses.push(`l.workspace_id = $${params.length}`);
+      baseClauses.push(`l.workspace_id = $${params.length}`);
     }
-    const whereSql = `WHERE ${clauses.join(" AND ")}`;
+    const baseWhereSql = `WHERE ${baseClauses.join(" AND ")}`;
+    const whereSql = `WHERE ${[...baseClauses, billableUsageClause("l")].join(" AND ")}`;
 
-    const totals = await this.aggregateTotals(whereSql, params);
+    const totals = await this.aggregateWindowTotals(baseWhereSql, params);
     const byDayParams = [...params, timezone];
     const tzParam = `$${byDayParams.length}`;
 
@@ -1046,14 +1046,29 @@ export class QuotaUsageService {
          LIMIT 20`,
         params
       ),
-      this.db.query<{ key: string; label: string; requests: unknown; total_tokens: unknown; cost_usd: unknown }>(
-        `SELECT l.model_id AS key, l.model_key AS label,
+      this.db.query<{
+        key: string;
+        label: string;
+        display_label: string;
+        provider_name: string | null;
+        has_active_model: unknown;
+        requests: unknown;
+        total_tokens: unknown;
+        cost_usd: unknown;
+      }>(
+        `SELECT l.model_key AS key,
+                l.model_key AS label,
+                COALESCE(MAX(m.label), l.model_key) AS display_label,
+                CASE WHEN COUNT(DISTINCT p.name) = 1 THEN MAX(p.name) ELSE NULL END AS provider_name,
+                COALESCE(MAX(CASE WHEN m.id IS NOT NULL THEN 1 ELSE 0 END), 0)::int AS has_active_model,
                 COUNT(*)::int AS requests,
                 COALESCE(SUM(l.total_tokens), 0)::bigint AS total_tokens,
                 COALESCE(SUM(l.cost_usd), 0)::numeric AS cost_usd
          FROM cc_llm_usage_logs l
+         LEFT JOIN cc_models m ON m.id = l.model_id
+         LEFT JOIN cc_providers p ON p.id = l.provider_id
          ${whereSql}
-         GROUP BY l.model_id, l.model_key
+         GROUP BY l.model_key
          ORDER BY total_tokens DESC
          LIMIT 20`,
         params
@@ -1074,12 +1089,18 @@ export class QuotaUsageService {
     const mapBreakdown = (r: {
       key: string;
       label?: string;
+      display_label?: string;
+      provider_name?: string | null;
+      has_active_model?: unknown;
       requests: unknown;
       total_tokens: unknown;
       cost_usd: unknown;
     }): UsageBreakdownItem => ({
       key: r.key,
       label: r.label ?? r.key,
+      ...(r.display_label ? { displayLabel: r.display_label } : {}),
+      ...(r.provider_name ? { providerName: r.provider_name } : {}),
+      ...(r.has_active_model !== undefined ? { isActive: toNum(r.has_active_model) > 0 } : {}),
       requests: toNum(r.requests),
       totalTokens: toNum(r.total_tokens),
       costUsd: toNum(r.cost_usd)
@@ -1155,9 +1176,17 @@ export class QuotaUsageService {
     };
   }
 
-  private async aggregateTotals(whereSql: string, params: unknown[]): Promise<UsageTotals> {
+  /**
+   * 聚合时间窗口内的计费请求统计与全量流水计数（含失败与配额拦截条数），确保看板 KPI 与流水表口径可核对。
+   * @author ding.shichen
+   */
+  private async aggregateWindowTotals(baseWhereSql: string, params: unknown[]): Promise<UsageTotals> {
+    const billable = billableUsageClause("l");
     const res = await this.db.query<{
       requests: unknown;
+      total_requests: unknown;
+      error_requests: unknown;
+      quota_rejected_requests: unknown;
       input_tokens: unknown;
       output_tokens: unknown;
       total_tokens: unknown;
@@ -1167,22 +1196,28 @@ export class QuotaUsageService {
       org_tokens: unknown;
       byok_tokens: unknown;
     }>(
-      `SELECT COUNT(*)::int AS requests,
-              COALESCE(SUM(l.input_tokens), 0)::bigint AS input_tokens,
-              COALESCE(SUM(l.output_tokens), 0)::bigint AS output_tokens,
-              COALESCE(SUM(l.total_tokens), 0)::bigint AS total_tokens,
-              COALESCE(SUM(l.cost_usd), 0)::numeric AS cost_usd,
-              COALESCE(SUM(CASE WHEN l.billing_source = 'org' THEN l.cost_usd ELSE 0 END), 0)::numeric AS org_cost_usd,
-              COALESCE(SUM(CASE WHEN l.billing_source = 'personal_byok' THEN l.cost_usd ELSE 0 END), 0)::numeric AS byok_cost_usd,
-              COALESCE(SUM(CASE WHEN l.billing_source = 'org' THEN l.total_tokens ELSE 0 END), 0)::bigint AS org_tokens,
-              COALESCE(SUM(CASE WHEN l.billing_source = 'personal_byok' THEN l.total_tokens ELSE 0 END), 0)::bigint AS byok_tokens
+      `SELECT COUNT(*) FILTER (WHERE ${billable})::int AS requests,
+              COUNT(*)::int AS total_requests,
+              COUNT(*) FILTER (WHERE l.status = 'error')::int AS error_requests,
+              COUNT(*) FILTER (WHERE l.status = 'quota_rejected')::int AS quota_rejected_requests,
+              COALESCE(SUM(l.input_tokens) FILTER (WHERE ${billable}), 0)::bigint AS input_tokens,
+              COALESCE(SUM(l.output_tokens) FILTER (WHERE ${billable}), 0)::bigint AS output_tokens,
+              COALESCE(SUM(l.total_tokens) FILTER (WHERE ${billable}), 0)::bigint AS total_tokens,
+              COALESCE(SUM(l.cost_usd) FILTER (WHERE ${billable}), 0)::numeric AS cost_usd,
+              COALESCE(SUM(CASE WHEN l.billing_source = 'org' THEN l.cost_usd ELSE 0 END) FILTER (WHERE ${billable}), 0)::numeric AS org_cost_usd,
+              COALESCE(SUM(CASE WHEN l.billing_source = 'personal_byok' THEN l.cost_usd ELSE 0 END) FILTER (WHERE ${billable}), 0)::numeric AS byok_cost_usd,
+              COALESCE(SUM(CASE WHEN l.billing_source = 'org' THEN l.total_tokens ELSE 0 END) FILTER (WHERE ${billable}), 0)::bigint AS org_tokens,
+              COALESCE(SUM(CASE WHEN l.billing_source = 'personal_byok' THEN l.total_tokens ELSE 0 END) FILTER (WHERE ${billable}), 0)::bigint AS byok_tokens
        FROM cc_llm_usage_logs l
-       ${whereSql}`,
+       ${baseWhereSql}`,
       params
     );
     const r = res.rows[0];
     return {
       requests: toNum(r?.requests),
+      totalRequests: toNum(r?.total_requests),
+      errorRequests: toNum(r?.error_requests),
+      quotaRejectedRequests: toNum(r?.quota_rejected_requests),
       inputTokens: toNum(r?.input_tokens),
       outputTokens: toNum(r?.output_tokens),
       totalTokens: toNum(r?.total_tokens),
@@ -1194,12 +1229,52 @@ export class QuotaUsageService {
     };
   }
 
+  private async queryModelHealth(orgId: string, sinceIso: string): Promise<ModelHealthItem[]> {
+    const res = await this.db.query<{
+      model_id: string;
+      model_key: string;
+      display_label: string;
+      provider_type: LlmProviderId;
+      requests: unknown;
+      error_cnt: unknown;
+      avg_latency: unknown;
+    }>(
+      `SELECT MAX(l.model_id) AS model_id,
+              l.model_key,
+              COALESCE(MAX(m.label), l.model_key) AS display_label,
+              l.provider_type,
+              COUNT(*)::int AS requests,
+              COUNT(*) FILTER (WHERE l.status <> 'ok')::int AS error_cnt,
+              COALESCE(AVG(l.latency_ms), 0)::numeric AS avg_latency
+       FROM cc_llm_usage_logs l
+       LEFT JOIN cc_models m ON m.id = l.model_id
+       WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz
+       GROUP BY l.model_key, l.provider_type
+       ORDER BY requests DESC
+       LIMIT 20`,
+      [orgId, sinceIso]
+    );
+    return res.rows.map((r) => {
+      const requests = toNum(r.requests);
+      const errorCount = toNum(r.error_cnt);
+      return {
+        modelId: r.model_id,
+        label: r.display_label || r.model_key,
+        providerType: r.provider_type,
+        requests,
+        errorCount,
+        successRate: requests > 0 ? Number(((requests - errorCount) / requests).toFixed(4)) : 1,
+        avgLatencyMs: Math.round(toNum(r.avg_latency))
+      };
+    });
+  }
+
   async getAdminOverview(orgId: string, opts: { timezone?: string } = {}): Promise<AdminOverviewStats> {
     const now = new Date();
     const todayStart = startOfDayInTimeZone(now, opts.timezone).toISOString();
     const monthStart = startOfMonthInTimeZone(now, opts.timezone).toISOString();
 
-    const [usersRes, sessRes, wsRes, todayUsage, monthUsage, healthRes, quotas] = await Promise.all([
+    const [usersRes, sessRes, wsRes, todayUsage, monthUsage, todayHealth, quotas] = await Promise.all([
       this.db.query<{ active_cnt: unknown; total_cnt: unknown }>(
         `SELECT
            COUNT(*) FILTER (WHERE u.status = 'active' AND m.status = 'active')::int AS active_cnt,
@@ -1221,52 +1296,29 @@ export class QuotaUsageService {
            COUNT(*) FILTER (WHERE space_status = 'running')::int AS running_cnt,
            COUNT(*) FILTER (WHERE space_status = 'error')::int AS error_cnt
          FROM cc_cloud_sessions
-         WHERE org_id = $1`,
+         WHERE org_id = $1 AND space_id IS NOT NULL`,
         [orgId]
       ),
-      this.aggregateTotals(
-        `WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz AND ${billableUsageClause("l")}`,
+      this.aggregateWindowTotals(
+        "WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz",
         [orgId, todayStart]
       ),
-      this.aggregateTotals(
-        `WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz AND ${billableUsageClause("l")}`,
+      this.aggregateWindowTotals(
+        "WHERE l.org_id = $1 AND l.created_at >= $2::timestamptz",
         [orgId, monthStart]
       ),
-      this.db.query<{
-        model_id: string;
-        model_key: string;
-        provider_type: LlmProviderId;
-        requests: unknown;
-        error_cnt: unknown;
-        avg_latency: unknown;
-      }>(
-        `SELECT model_id, model_key, provider_type,
-                COUNT(*)::int AS requests,
-                COUNT(*) FILTER (WHERE status <> 'ok')::int AS error_cnt,
-                COALESCE(AVG(latency_ms), 0)::numeric AS avg_latency
-         FROM cc_llm_usage_logs
-         WHERE org_id = $1 AND created_at >= $2::timestamptz
-         GROUP BY model_id, model_key, provider_type
-         ORDER BY requests DESC
-         LIMIT 20`,
-        [orgId, todayStart]
-      ),
+      this.queryModelHealth(orgId, todayStart),
       this.listQuotas(orgId)
     ]);
 
-    const modelHealth: ModelHealthItem[] = healthRes.rows.map((r) => {
-      const requests = toNum(r.requests);
-      const errorCount = toNum(r.error_cnt);
-      return {
-        modelId: r.model_id,
-        label: r.model_key,
-        providerType: r.provider_type,
-        requests,
-        errorCount,
-        successRate: requests > 0 ? Number(((requests - errorCount) / requests).toFixed(4)) : 1,
-        avgLatencyMs: Math.round(toNum(r.avg_latency))
-      };
-    });
+    let modelHealth = todayHealth;
+    let modelHealthPeriod: "today" | "month" = "today";
+    if (modelHealth.length === 0 && (monthUsage.totalRequests ?? monthUsage.requests) > 0) {
+      modelHealth = await this.queryModelHealth(orgId, monthStart);
+      if (modelHealth.length > 0) {
+        modelHealthPeriod = "month";
+      }
+    }
 
     const quotaWarnings: QuotaWarningItem[] = [];
     for (const q of quotas) {
@@ -1309,6 +1361,7 @@ export class QuotaUsageService {
       todayUsage,
       monthUsage,
       modelHealth,
+      modelHealthPeriod,
       quotaWarnings
     };
   }

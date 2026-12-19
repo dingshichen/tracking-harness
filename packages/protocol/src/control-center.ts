@@ -899,7 +899,10 @@ export const UsageTotalsSchema = z.object({
   orgCostUsd: z.number().nonnegative(),
   personalByokCostUsd: z.number().nonnegative(),
   orgTokens: z.number().int().nonnegative(),
-  personalByokTokens: z.number().int().nonnegative()
+  personalByokTokens: z.number().int().nonnegative(),
+  totalRequests: z.number().int().nonnegative().optional(),
+  errorRequests: z.number().int().nonnegative().optional(),
+  quotaRejectedRequests: z.number().int().nonnegative().optional()
 });
 /**
  * LLM 用量汇总统计指标类型。
@@ -914,6 +917,9 @@ export type UsageTotals = z.infer<typeof UsageTotalsSchema>;
 export const UsageBreakdownItemSchema = z.object({
   key: z.string(),
   label: z.string(),
+  displayLabel: z.string().optional(),
+  providerName: z.string().optional(),
+  isActive: z.boolean().optional(),
   requests: z.number().int().nonnegative(),
   totalTokens: z.number().int().nonnegative(),
   costUsd: z.number().nonnegative()
@@ -1013,6 +1019,7 @@ export const CloudSessionSpaceRuntimeDetailSchema = z.object({
   health: z
     .object({
       ok: z.boolean(),
+      status: z.string().optional(),
       mode: z.string().optional(),
       vncAvailable: z.boolean().optional()
     })
@@ -1032,6 +1039,7 @@ export const WorkspaceRuntimeDetailSchema = z.object({
   health: z
     .object({
       ok: z.boolean(),
+      status: z.string().optional(),
       mode: z.string().optional(),
       vncAvailable: z.boolean().optional()
     })
@@ -1124,6 +1132,7 @@ export const AdminOverviewStatsSchema = z.object({
   todayUsage: UsageTotalsSchema,
   monthUsage: UsageTotalsSchema,
   modelHealth: z.array(ModelHealthItemSchema),
+  modelHealthPeriod: z.enum(["today", "month"]).optional(),
   quotaWarnings: z.array(QuotaWarningItemSchema),
   botsSummary: AdminBotsOverviewSchema.optional()
 });

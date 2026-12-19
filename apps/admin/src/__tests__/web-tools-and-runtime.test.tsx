@@ -721,7 +721,7 @@ describe("apps/admin web tools, runtime & overview", () => {
       .mockResolvedValueOnce({ ...overview, modelHealth: [], quotaWarnings: [] });
     render(<OverviewView client={makeMockAdminClient({ getOverview })} />);
 
-    expect(await screen.findByText("模型调用")).toBeTruthy();
+    expect(await screen.findByText("今日模型调用")).toBeTruthy();
     expect(screen.queryByText("模型网关健康度")).toBeNull();
     expect(screen.getByText("3 / 8")).toBeTruthy();
     expect(screen.queryByText(/异常空间:\s*0/)).toBeNull();

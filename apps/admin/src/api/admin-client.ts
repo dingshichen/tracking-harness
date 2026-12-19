@@ -822,6 +822,33 @@ export class AdminControlCenterClient {
     });
   }
 
+  listSessionSpacesPage(params: {
+    query?: string;
+    spaceStatus?: "running" | "stopped" | "starting" | "error";
+    upgradeState?: "current" | "pending" | "upgrading" | "failed";
+    limit?: number;
+    offset?: number;
+  }): Promise<PaginatedListResponse<CloudSessionSpaceSummary>> {
+    const qs = new URLSearchParams({ paginated: "1" });
+    if (params.query?.trim()) qs.set("query", params.query.trim());
+    if (params.spaceStatus) qs.set("spaceStatus", params.spaceStatus);
+    if (params.upgradeState) qs.set("upgradeState", params.upgradeState);
+    if (params.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params.offset !== undefined) qs.set("offset", String(params.offset));
+    return this.rawRequest<PaginatedListResponse<CloudSessionSpaceSummary>>(
+      `/api/admin/session-spaces?${qs.toString()}`,
+      { method: "GET" }
+    );
+  }
+
+  wakeSessionSpace(
+    sessionId: string
+  ): Promise<{ sandboxId: string; sessionId: string; status: string }> {
+    return this.rawRequest(`/api/admin/session-spaces/${encodeURIComponent(sessionId)}/wake`, {
+      method: "POST"
+    });
+  }
+
   getSandboxRolloutStatus(): Promise<{
     rollout: SandboxRolloutSummary | null;
     controlPlane: ControlPlaneLifecycleStatus | null;

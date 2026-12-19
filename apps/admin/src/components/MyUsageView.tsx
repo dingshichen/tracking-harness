@@ -115,14 +115,26 @@ export const MyUsageView: React.FC<{
 
       {dashboard && (() => {
         const hasByok = dashboard.totals.personalByokTokens > 0;
+        const billableRequests = dashboard.totals.requests;
+        const totalRequests = dashboard.totals.totalRequests ?? billableRequests;
+        const nonBillableRequests = Math.max(0, totalRequests - billableRequests);
+        const rejectedCount = dashboard.totals.quotaRejectedRequests ?? 0;
+        const failedNonBillable = Math.max(0, nonBillableRequests - rejectedCount);
+        const requestParts: string[] = [];
+        if (failedNonBillable > 0) requestParts.push(`失败 ${failedNonBillable}`);
+        if (rejectedCount > 0) requestParts.push(`配额超限 ${rejectedCount}`);
+        const requestsHint =
+          nonBillableRequests > 0
+            ? `共 ${totalRequests} 条流水（含${requestParts.join("、") || `未计费 ${nonBillableRequests}`}）`
+            : undefined;
         const orgSpendHint = hasByok
           ? `组织模型 ${formatTokens(dashboard.totals.orgTokens)}`
-          : dashboard.totals.requests > 0
-            ? `均耗 ${formatTokens(Math.round(dashboard.totals.totalTokens / dashboard.totals.requests))} · 均价 ${formatUsd(dashboard.totals.orgCostUsd / dashboard.totals.requests)} / 次`
+          : billableRequests > 0
+            ? `均耗 ${formatTokens(Math.round(dashboard.totals.totalTokens / billableRequests))} · 均价 ${formatUsd(dashboard.totals.orgCostUsd / billableRequests)} / 次`
             : "暂无调用";
         return (
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-            <StatCard label="我的请求总数" value={dashboard.totals.requests} />
+            <StatCard label="我的请求总数" value={billableRequests} hint={requestsHint} />
             <StatCard
               label="总消耗 Token"
               value={formatTokens(dashboard.totals.totalTokens)}
@@ -137,7 +149,7 @@ export const MyUsageView: React.FC<{
             <StatCard
               label="涉及模型数"
               value={dashboard.byModel.length}
-              hint={`活跃工作区 ${dashboard.byWorkspace.length} 个`}
+              hint={dashboard.byDay.length > 0 ? `活跃天数 ${dashboard.byDay.length} 天` : undefined}
             />
           </div>
         );
@@ -214,70 +226,72 @@ export const MyUsageView: React.FC<{
         )}
       </PanelCard>
 
-      {dashboard && (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <PanelCard title="按模型统计">
-            {dashboard.byModel.length === 0 ? (
-              <div data-testid="my-usage-by-model-empty" className="py-3 text-xs text-fg-muted">
-                暂无模型用量记录
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {dashboard.byModel.map((item) => {
-                  const displayModel = resolveFriendlyModelName(item.key, item.label);
-                  return (
+      {dashboard && (() => {
+        const recentDays = [...dashboard.byDay].reverse().slice(0, 14);
+        const hasByDay = recentDays.length > 0;
+        return (
+          <div className={`grid grid-cols-1 gap-4 ${hasByDay ? "lg:grid-cols-2" : ""}`}>
+            <PanelCard title="按模型统计">
+              {dashboard.byModel.length === 0 ? (
+                <div data-testid="my-usage-by-model-empty" className="py-3 text-xs text-fg-muted">
+                  暂无模型用量记录
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {dashboard.byModel.map((item) => {
+                    const displayModel = item.displayLabel || resolveFriendlyModelName(item.key, item.label);
+                    const metaParts: string[] = [`${item.requests} 次请求`];
+                    if (item.providerName) metaParts.push(item.providerName);
+                    if (item.isActive === false) metaParts.push("历史配置");
+                    if (item.label && item.label !== displayModel) metaParts.push(item.label);
+                    return (
+                      <div
+                        key={item.key}
+                        className="flex items-center justify-between gap-2 rounded-xl bg-sidebar px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-fg" title={item.label || item.key}>
+                            {displayModel}
+                          </div>
+                          <div className="truncate text-[11px] text-fg-muted">
+                            {metaParts.join(" · ")}
+                          </div>
+                        </div>
+                        <div className="font-code shrink-0 text-right text-[11px] tabular-nums">
+                          <div>{formatTokens(item.totalTokens)} Token</div>
+                          <div className="text-fg-muted">{formatUsd(item.costUsd)}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </PanelCard>
+
+            {hasByDay && (
+              <PanelCard title="按日期趋势" data-testid="my-usage-by-day-card">
+                <div className="space-y-2">
+                  {recentDays.map((item) => (
                     <div
                       key={item.key}
                       className="flex items-center justify-between gap-2 rounded-xl bg-sidebar px-3 py-2 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="truncate font-medium text-fg" title={item.key}>
-                          {displayModel}
-                        </div>
-                        <div className="text-[11px] text-fg-muted">
-                          {item.requests} 次请求
-                        </div>
+                        <div className="font-code font-medium text-fg">{item.key}</div>
+                        <div className="text-[11px] text-fg-muted">{item.requests} 次请求</div>
                       </div>
                       <div className="font-code shrink-0 text-right text-[11px] tabular-nums">
                         <div>{formatTokens(item.totalTokens)} Token</div>
                         <div className="text-fg-muted">{formatUsd(item.costUsd)}</div>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                  ))}
+                </div>
+              </PanelCard>
             )}
-          </PanelCard>
-
-          <PanelCard title="按工作区统计">
-            {dashboard.byWorkspace.length === 0 ? (
-              <div data-testid="my-usage-by-workspace-empty" className="py-3 text-xs text-fg-muted">
-                暂无工作区用量记录
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {dashboard.byWorkspace.map((item) => (
-                  <div
-                    key={item.key}
-                    className="flex items-center justify-between rounded-xl px-3 py-2 text-xs bg-sidebar"
-                  >
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{item.label}</div>
-                      <div className="text-[11px] text-fg-muted">
-                        {item.requests} 次请求
-                      </div>
-                    </div>
-                    <div className="font-code text-right text-[11px]">
-                      <div>{formatTokens(item.totalTokens)} Token</div>
-                      <div className="text-fg-muted">{formatUsd(item.costUsd)}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </PanelCard>
-        </div>
-      )}
+          </div>
+        );
+      })()}
 
       <PanelCard title="近期个人调用流水">
         {logs.length === 0 ? (

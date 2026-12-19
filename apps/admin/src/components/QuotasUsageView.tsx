@@ -355,27 +355,47 @@ export const QuotasUsageView: React.FC<{
         </div>
       )}
 
-      {dashboard && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <StatCard label="请求总数" value={dashboard.totals.requests} />
-          <StatCard
-            label="总消耗 Token"
-            value={formatTokens(dashboard.totals.totalTokens)}
-            hint={`输入 ${formatTokens(dashboard.totals.inputTokens)} / 输出 ${formatTokens(dashboard.totals.outputTokens)}`}
-          />
-          <StatCard
-            label="组织支出"
-            value={formatUsd(dashboard.totals.orgCostUsd)}
-            hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
-            tone="accent"
-          />
-          <StatCard
-            label="历史 BYOK 统计"
-            value={formatTokens(dashboard.totals.personalByokTokens)}
-            hint={`历史参考: ${formatUsd(dashboard.totals.personalByokCostUsd)}`}
-          />
-        </div>
-      )}
+      {dashboard && (() => {
+        const billableRequests = dashboard.totals.requests;
+        const totalRequests = dashboard.totals.totalRequests ?? billableRequests;
+        const nonBillableRequests = Math.max(0, totalRequests - billableRequests);
+        const rejectedCount = dashboard.totals.quotaRejectedRequests ?? 0;
+        const failedNonBillable = Math.max(0, nonBillableRequests - rejectedCount);
+        const requestParts: string[] = [];
+        if (failedNonBillable > 0) requestParts.push(`失败 ${failedNonBillable}`);
+        if (rejectedCount > 0) requestParts.push(`配额超限 ${rejectedCount}`);
+        const requestsHint =
+          nonBillableRequests > 0
+            ? `共 ${totalRequests} 条流水（含${requestParts.join("、") || `未计费 ${nonBillableRequests}`}）`
+            : undefined;
+        return (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div data-testid="quotas-usage-requests-card">
+              <StatCard
+                label={nonBillableRequests > 0 ? "有效请求数" : "请求总数"}
+                value={billableRequests}
+                hint={requestsHint}
+              />
+            </div>
+            <StatCard
+              label="总消耗 Token"
+              value={formatTokens(dashboard.totals.totalTokens)}
+              hint={`输入 ${formatTokens(dashboard.totals.inputTokens)} / 输出 ${formatTokens(dashboard.totals.outputTokens)}`}
+            />
+            <StatCard
+              label="组织支出"
+              value={formatUsd(dashboard.totals.orgCostUsd)}
+              hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
+              tone="accent"
+            />
+            <StatCard
+              label="历史 BYOK 统计"
+              value={formatTokens(dashboard.totals.personalByokTokens)}
+              hint={`历史参考: ${formatUsd(dashboard.totals.personalByokCostUsd)}`}
+            />
+          </div>
+        );
+      })()}
 
       <PanelCard
         title={`配额规则 (${quotas.length})`}

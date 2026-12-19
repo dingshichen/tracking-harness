@@ -34,6 +34,7 @@ import {
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { decryptSecret, encryptSecret, randomTokenHex } from "../db/crypto.js";
+import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { HttpError, newId, toIso, toNullableIso } from "../errors.js";
 import type { ISandboxLifecycleManager, SandboxEndpointInfo } from "../sandbox-manager.js";
 import type { AuditService } from "./audit-service.js";
@@ -577,16 +578,93 @@ export class CloudSessionSpaceService {
     };
   }
 
-  async listOrgSessionSpaces(orgId: string): Promise<CloudSessionSpaceSummary[]> {
+  private buildOrgSessionSpacesWhere(
+    orgId: string,
+    filters?: { query?: string; spaceStatus?: string }
+  ): { whereSql: string; params: unknown[] } {
+    const clauses = [
+      "s.org_id = $1",
+      "s.space_id IS NOT NULL",
+      "s.space_status <> 'purged'"
+    ];
+    const params: unknown[] = [orgId];
+
+    if (filters?.spaceStatus?.trim()) {
+      params.push(filters.spaceStatus.trim());
+      clauses.push(`s.space_status = $${params.length}`);
+    }
+    if (filters?.query?.trim()) {
+      params.push(`%${escapeSqlLikePattern(filters.query.trim())}%`);
+      const p = `$${params.length}`;
+      clauses.push(
+        `(s.title ILIKE ${p} ESCAPE '\\' OR s.id ILIKE ${p} ESCAPE '\\' OR COALESCE(u.display_name, '') ILIKE ${p} ESCAPE '\\' OR COALESCE(u.email, '') ILIKE ${p} ESCAPE '\\' OR s.owner_user_id ILIKE ${p} ESCAPE '\\')`
+      );
+    }
+
+    return {
+      whereSql: `WHERE ${clauses.join(" AND ")}`,
+      params
+    };
+  }
+
+  async listOrgSessionSpaces(
+    orgId: string,
+    filters?: { query?: string; spaceStatus?: string }
+  ): Promise<CloudSessionSpaceSummary[]> {
+    const { whereSql, params } = this.buildOrgSessionSpacesWhere(orgId, filters);
     const res = await this.db.query<CloudSessionRow>(
       `SELECT s.*, u.email AS owner_email, u.display_name AS owner_display_name
        FROM cc_cloud_sessions s
        JOIN cc_users u ON u.id = s.owner_user_id
-       WHERE s.org_id = $1 AND s.space_id IS NOT NULL AND s.space_status <> 'purged'
-       ORDER BY s.updated_at DESC`,
-      [orgId]
+       ${whereSql}
+       ORDER BY COALESCE(s.last_active_at, s.created_at) DESC, s.id DESC`,
+      params
     );
     return res.rows.map(mapRowToSpaceSummary);
+  }
+
+  /**
+   * 服务端分页查询组织内保留的会话空间列表，默认按最近活跃时间倒序排列。
+   * @author ding.shichen
+   */
+  async listOrgSessionSpacesPage(
+    orgId: string,
+    query: {
+      query?: string;
+      spaceStatus?: string;
+      limit?: number;
+      offset?: number;
+    } = {}
+  ): Promise<{ items: CloudSessionSpaceSummary[]; total: number }> {
+    const { whereSql, params } = this.buildOrgSessionSpacesWhere(orgId, {
+      query: query.query,
+      spaceStatus: query.spaceStatus
+    });
+    const countRes = await this.db.query<{ cnt: string | number }>(
+      `SELECT COUNT(*)::int AS cnt
+       FROM cc_cloud_sessions s
+       JOIN cc_users u ON u.id = s.owner_user_id
+       ${whereSql}`,
+      params
+    );
+    const { limit, offset } = parsePaginationParams(
+      { limit: query.limit, offset: query.offset },
+      { limit: 20, maxLimit: 200 }
+    );
+    const dataParams = [...params, limit, offset];
+    const rowsRes = await this.db.query<CloudSessionRow>(
+      `SELECT s.*, u.email AS owner_email, u.display_name AS owner_display_name
+       FROM cc_cloud_sessions s
+       JOIN cc_users u ON u.id = s.owner_user_id
+       ${whereSql}
+       ORDER BY COALESCE(s.last_active_at, s.created_at) DESC, s.id DESC
+       LIMIT $${dataParams.length - 1} OFFSET $${dataParams.length}`,
+      dataParams
+    );
+    return {
+      items: rowsRes.rows.map(mapRowToSpaceSummary),
+      total: Number(countRes.rows[0]?.cnt ?? 0)
+    };
   }
 
   async getSessionRowOrThrow(sessionId: string): Promise<CloudSessionRow> {
