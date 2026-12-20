@@ -6,6 +6,9 @@ import {
   CreateOrgUserInputSchema,
   LlmProviderIdSchema,
   McpSecurityPolicySchema,
+  type ModelModality,
+  type ModelModalityFilter,
+  ModelModalitySchema,
   OrgMcpCatalogUpsertInputSchema,
   OrgWebToolsSettingsPatchSchema,
   PermissionModeSchema,
@@ -1040,7 +1043,51 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
   app.get("/api/admin/models", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
-    return deps.providerModelService.listModels({ orgId: ctx.activeOrg.id, scope: "org" });
+    const q = (req.query ?? {}) as Record<string, string | string[] | undefined>;
+    const parseModalities = (
+      raw: string | string[] | undefined,
+      fieldName: string
+    ): ModelModality[] | undefined => {
+      if (raw === undefined) return undefined;
+      const list = (Array.isArray(raw) ? raw : [raw])
+        .flatMap((part) => part.split(","))
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean);
+      if (list.length === 0) return undefined;
+      const out: ModelModality[] = [];
+      for (const token of list) {
+        const parsed = ModelModalitySchema.safeParse(token);
+        if (!parsed.success) {
+          throw new HttpError(
+            400,
+            "VALIDATION_ERROR",
+            `Invalid ${fieldName} value: "${token}". Allowed values: text, image, audio, video.`
+          );
+        }
+        if (!out.includes(parsed.data)) out.push(parsed.data);
+      }
+      return out;
+    };
+    const inputModalities = parseModalities(q.inputModalities, "inputModalities");
+    const outputModalities = parseModalities(q.outputModalities, "outputModalities");
+    const rawReasoning = Array.isArray(q.supportsReasoning)
+      ? q.supportsReasoning[0]
+      : (q.supportsReasoning ?? (Array.isArray(q.reasoningOnly) ? q.reasoningOnly[0] : q.reasoningOnly));
+    const supportsReasoning =
+      rawReasoning === "true" ? true : rawReasoning === "false" ? false : undefined;
+    const filter: ModelModalityFilter | undefined =
+      inputModalities || outputModalities || supportsReasoning !== undefined
+        ? {
+            ...(inputModalities ? { inputModalities } : {}),
+            ...(outputModalities ? { outputModalities } : {}),
+            ...(supportsReasoning !== undefined ? { supportsReasoning } : {})
+          }
+        : undefined;
+    return deps.providerModelService.listModels({
+      orgId: ctx.activeOrg.id,
+      scope: "org",
+      filter
+    });
   });
 
   app.post("/api/admin/models", async (req) => {

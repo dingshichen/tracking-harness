@@ -475,6 +475,8 @@ export class ControlCenterClient {
     if (params?.query) qs.set("query", params.query);
     if (params?.vendor) qs.set("vendor", params.vendor);
     if (params?.providerType) qs.set("providerType", params.providerType);
+    if (params?.inputModalities?.length) qs.set("inputModalities", params.inputModalities.join(","));
+    if (params?.outputModalities?.length) qs.set("outputModalities", params.outputModalities.join(","));
     if (params?.visionOnly) qs.set("visionOnly", "true");
     if (params?.reasoningOnly) qs.set("reasoningOnly", "true");
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));

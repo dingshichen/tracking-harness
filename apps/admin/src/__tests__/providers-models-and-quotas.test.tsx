@@ -44,6 +44,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
       createdAt: now,
       updatedAt: now,
       ...input,
+      reasoningEffort: input.reasoningEffort ?? "high",
       enabled: input.enabled ?? true,
       visibility: input.visibility ?? ("org_all" as const),
       fallbackModelIds: input.fallbackModelIds ?? [],
@@ -111,9 +112,9 @@ describe("apps/admin providers, model catalog & quotas", () => {
       )!
     );
 
-    const visionSwitch = within(addForm).getByLabelText("支持读图");
+    const visionToggle = within(addForm).getByLabelText("输入模态：图像");
     const ctxInput = within(addForm).getByLabelText("最大上下文长度") as HTMLInputElement;
-    expect(visionSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(visionToggle.getAttribute("aria-pressed")).toBe("true");
     expect(ctxInput.value).toBe("200000");
 
     // 3. 手动覆写最大上下文长度为 300000 后提交

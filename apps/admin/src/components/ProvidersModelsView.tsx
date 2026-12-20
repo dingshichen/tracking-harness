@@ -13,20 +13,23 @@ import {
   Trash2,
   Zap
 } from "lucide-react";
-import type {
-  ControlModelSummary,
-  ControlModelUpsertInput,
-  ControlProviderSummary,
-  ControlProviderUpsertInput,
-  DiscoveredModel,
-  LlmProviderId,
-  ModelCatalogEntry,
-  ModelCatalogSyncStatus,
-  ModelVisibility,
-  OrganizationSummary,
-  OrgMemberSummary,
-  ProviderCheckResult,
-  ReasoningEffort
+import {
+  pickDefaultReasoningEffort,
+  resolveModelInputModalities,
+  resolveModelOutputModalities,
+  type ControlModelSummary,
+  type ControlModelUpsertInput,
+  type ControlProviderSummary,
+  type ControlProviderUpsertInput,
+  type DiscoveredModel,
+  type LlmProviderId,
+  type ModelCatalogEntry,
+  type ModelCatalogSyncStatus,
+  type ModelVisibility,
+  type OrganizationSummary,
+  type OrgMemberSummary,
+  type ProviderCheckResult,
+  type ReasoningEffort
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, DropdownButton, Input, Select, Switch } from "@tracking-harness/ui/primitives";
@@ -46,7 +49,9 @@ import {
   useBusyGuard
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
+import { ModelCatalogBrowser } from "./ModelCatalogBrowser.js";
 import { ModelMetadataEditor } from "./ModelMetadataEditor.js";
+import { ModelSpecSummary } from "./ModelSpecSummary.js";
 import { OrgProviderEditorForm } from "./OrgProviderEditorForm.js";
 
 const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: string }> = [
@@ -109,6 +114,7 @@ export const ProvidersModelsView: React.FC<{
   const [catalogEntries, setCatalogEntries] = useState<ModelCatalogEntry[]>([]);
   const [catalogSyncStatus, setCatalogSyncStatus] = useState<ModelCatalogSyncStatus | null>(null);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
+  const [activeSubTab, setActiveSubTab] = useState<"providers" | "catalog">("providers");
   const [editingProvider, setEditingProvider] = useState<ControlProviderSummary | null>(null);
   const [modelModal, setModelModal] = useState<ModelModalState | null>(null);
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
@@ -124,7 +130,7 @@ export const ProvidersModelsView: React.FC<{
         client.listProviders(),
         client.listModels(),
         client.listUsers(),
-        client.listModelCatalog({ limit: 500 }).catch(() => null),
+        client.listModelCatalog({ limit: 2000 }).catch(() => null),
         typeof client.getOrganization === "function"
           ? client.getOrganization().catch(() => null)
           : Promise.resolve(null)
@@ -311,7 +317,7 @@ export const ProvidersModelsView: React.FC<{
     try {
       const res = await client.syncModelCatalog();
       setCatalogSyncStatus(res.syncStatus);
-      const catalogRes = await client.listModelCatalog({ limit: 500 });
+      const catalogRes = await client.listModelCatalog({ limit: 2000 });
       setCatalogEntries(catalogRes.items);
       toast.success(
         `已同步 ${res.total} 个知名大模型元数据（状态：${formatCatalogSyncStatusLabel(res.syncStatus.status)}）`
@@ -329,21 +335,31 @@ export const ProvidersModelsView: React.FC<{
     setError(null);
     try {
       const supportsReasoning = dm.supportsReasoning ?? false;
-      const supportedEfforts = supportsReasoning ? (dm.supportedReasoningEfforts ?? []) : [];
+      const supportedEfforts = supportsReasoning
+        ? dm.supportedReasoningEfforts && dm.supportedReasoningEfforts.length > 0
+          ? dm.supportedReasoningEfforts
+          : (["low", "medium", "high"] as ReasoningEffort[])
+        : [];
+      const inputModalities = resolveModelInputModalities(dm);
+      const outputModalities = resolveModelOutputModalities(dm);
       await client.upsertModel({
         providerId,
         modelKey: dm.model,
         label: dm.label || dm.model,
         enabled: true,
         catalogModelId: dm.catalogModelId ?? null,
-        supportsVision: dm.supportsVision ?? false,
-        supportsImageGeneration: dm.supportsImageGeneration ?? false,
+        inputModalities,
+        outputModalities,
+        supportsVision: inputModalities.includes("image"),
+        supportsImageGeneration: outputModalities.includes("image"),
         imageGenerationConfig: dm.imageGenerationConfig ?? null,
-        supportsVideoGeneration: dm.supportsVideoGeneration ?? false,
+        supportsVideoGeneration: outputModalities.includes("video"),
         videoGenerationConfig: dm.videoGenerationConfig ?? null,
         supportsReasoning,
         supportedReasoningEfforts: supportedEfforts,
-        reasoningEffort: dm.defaultReasoningEffort ?? supportedEfforts[supportedEfforts.length - 1] ?? "high",
+        reasoningEffort: supportsReasoning
+          ? (pickDefaultReasoningEffort(supportedEfforts, dm.defaultReasoningEffort) ?? "high")
+          : "off",
         contextWindowTokens: dm.contextWindowTokens ?? 128_000,
         maxOutputTokens: dm.maxOutputTokens ?? 16_384,
         temperature: 0.2,
@@ -396,6 +412,8 @@ export const ProvidersModelsView: React.FC<{
           label: m.label,
           enabled: m.enabled,
           catalogModelId: m.catalogModelId ?? null,
+          inputModalities: resolveModelInputModalities(m),
+          outputModalities: resolveModelOutputModalities(m),
           supportsVision: m.supportsVision,
           supportsImageGeneration: m.supportsImageGeneration ?? false,
           imageGenerationConfig: m.imageGenerationConfig ?? null,
@@ -436,6 +454,8 @@ export const ProvidersModelsView: React.FC<{
           label: m.label,
           enabled: nextEnabled,
           catalogModelId: m.catalogModelId ?? null,
+          inputModalities: resolveModelInputModalities(m),
+          outputModalities: resolveModelOutputModalities(m),
           supportsVision: m.supportsVision,
           supportsImageGeneration: m.supportsImageGeneration ?? false,
           imageGenerationConfig: m.imageGenerationConfig ?? null,
@@ -606,9 +626,52 @@ export const ProvidersModelsView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-providers-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="font-editorial text-xl font-semibold">供应商与模型目录</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="font-editorial text-xl font-semibold">供应商与模型目录</h1>
+          <div
+            role="tablist"
+            aria-label="模型管理视图切换"
+            className="inline-flex items-center rounded-xl border border-subtle bg-sidebar p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === "providers"}
+              data-testid="admin-models-tab-providers"
+              onClick={() => setActiveSubTab("providers")}
+              className={`rounded-lg px-3 py-1 font-medium transition ${
+                activeSubTab === "providers"
+                  ? "bg-elevated text-fg shadow-xs"
+                  : "text-fg-secondary hover:text-fg"
+              }`}
+            >
+              组织供应商与模型
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === "catalog"}
+              data-testid="admin-models-tab-catalog"
+              onClick={() => setActiveSubTab("catalog")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
+                activeSubTab === "catalog"
+                  ? "bg-elevated text-fg shadow-xs"
+                  : "text-fg-secondary hover:text-fg"
+              }`}
+            >
+              <span>标准模型目录</span>
+              <span className="font-code text-[10.5px] text-fg-muted">
+                {catalogSyncStatus?.totalModels ?? catalogEntries.length}
+              </span>
+            </button>
+          </div>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 rounded-xl bg-sidebar px-2.5 py-1 text-[11px] text-fg-secondary">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab("catalog")}
+            className="flex items-center gap-1.5 rounded-xl bg-sidebar px-2.5 py-1 text-[11px] text-fg-secondary transition hover:bg-hover"
+          >
             <Database className="h-3.5 w-3.5 text-accent" />
             <span>
               知名模型库: {catalogSyncStatus?.totalModels ?? catalogEntries.length} 个
@@ -616,7 +679,7 @@ export const ProvidersModelsView: React.FC<{
                 ? ` · 同步于 ${formatDateTime(catalogSyncStatus.lastSyncedAt)}`
                 : " · 内置快照"}
             </span>
-          </div>
+          </button>
           {canWrite && (
             <Button
               variant="secondary"
@@ -638,7 +701,7 @@ export const ProvidersModelsView: React.FC<{
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
           </Button>
-          {canWrite && (
+          {canWrite && activeSubTab === "providers" && (
             <Button
               variant="primary"
               size="md"
@@ -660,6 +723,17 @@ export const ProvidersModelsView: React.FC<{
           {error}
         </div>
       )}
+
+      {activeSubTab === "catalog" ? (
+        <ModelCatalogBrowser
+          entries={catalogEntries}
+          syncStatus={catalogSyncStatus}
+          canWrite={canWrite}
+          syncing={syncingCatalog}
+          onSync={handleSyncCatalog}
+        />
+      ) : (
+        <>
 
       <PanelCard
         data-testid="admin-bot-model-card"
@@ -1156,21 +1230,8 @@ export const ProvidersModelsView: React.FC<{
                       <div className="divide-y divide-subtle rounded-xl border border-subtle bg-sidebar">
                         {provModels.map((m) => {
                           const modBusy = modelBusy.isBusy(m.id);
-                          const capabilityParts: string[] = [
-                            `${formatContextWindow(m.contextWindowTokens)} 上下文 / ${formatContextWindow(m.maxOutputTokens)} 输出`
-                          ];
-                          if (m.supportsVision) capabilityParts.push("读图");
-                          if (m.supportsImageGeneration) capabilityParts.push("生图");
-                          if (m.supportsVideoGeneration) capabilityParts.push("生视频");
-                          if (m.supportsReasoning) {
-                            capabilityParts.push(`推理(${formatReasoningEffortLabel(m.reasoningEffort)})`);
-                          }
-                          capabilityParts.push(
-                            `$${m.inputPricePerMtok}/$${m.outputPricePerMtok} /Mtok`
-                          );
-                          if (!canWrite) {
-                            capabilityParts.push(formatModelVisibilityLabel(m.visibility));
-                          }
+                          const pricingText = `$${m.inputPricePerMtok}/$${m.outputPricePerMtok} /Mtok`;
+                          const extraText = !canWrite ? formatModelVisibilityLabel(m.visibility) : null;
 
                           return (
                             <div
@@ -1180,7 +1241,7 @@ export const ProvidersModelsView: React.FC<{
                                 m.enabled ? "" : "opacity-65"
                               }`}
                             >
-                              <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="min-w-0 flex-1 space-y-1">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="font-medium text-fg">{m.label}</span>
                                   <span className="font-code text-[11px] text-fg-muted">
@@ -1194,16 +1255,20 @@ export const ProvidersModelsView: React.FC<{
                                     <StatusBadge tone="accent" label="Bot 调度" />
                                   )}
                                 </div>
-                                <div
-                                  className="font-code truncate text-[11px] text-fg-secondary"
-                                  title={
-                                    m.catalogModelId
-                                      ? `${capabilityParts.join(" · ")} · 关联：${m.catalogModelId}`
-                                      : capabilityParts.join(" · ")
-                                  }
-                                >
-                                  {capabilityParts.join(" · ")}
-                                </div>
+                                <ModelSpecSummary
+                                  inputModalities={m.inputModalities}
+                                  outputModalities={m.outputModalities}
+                                  supportsVision={m.supportsVision}
+                                  supportsImageGeneration={m.supportsImageGeneration}
+                                  supportsVideoGeneration={m.supportsVideoGeneration}
+                                  supportsReasoning={m.supportsReasoning}
+                                  supportedReasoningEfforts={m.supportedReasoningEfforts}
+                                  defaultReasoningEffort={m.supportsReasoning ? m.reasoningEffort : null}
+                                  contextWindowTokens={m.contextWindowTokens}
+                                  maxOutputTokens={m.maxOutputTokens}
+                                  pricingText={pricingText}
+                                  extraText={extraText}
+                                />
                               </div>
 
                               {canWrite && (
@@ -1308,6 +1373,8 @@ export const ProvidersModelsView: React.FC<{
           })}
         </div>
       )}
+        </>
+      )}
 
       {canWrite && editingProvider && (
         <AdminModal
@@ -1357,6 +1424,8 @@ export const ProvidersModelsView: React.FC<{
                     label: modelModal.model.label,
                     enabled: modelModal.model.enabled,
                     catalogModelId: modelModal.model.catalogModelId ?? null,
+                    inputModalities: resolveModelInputModalities(modelModal.model),
+                    outputModalities: resolveModelOutputModalities(modelModal.model),
                     supportsVision: modelModal.model.supportsVision,
                     supportsImageGeneration: modelModal.model.supportsImageGeneration ?? false,
                     imageGenerationConfig: modelModal.model.imageGenerationConfig ?? null,

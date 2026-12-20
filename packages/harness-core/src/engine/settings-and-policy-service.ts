@@ -402,6 +402,8 @@ export class SettingsAndPolicyService {
         label: item.label,
         enabled: item.enabled,
         catalogModelId: item.catalogModelId ?? null,
+        inputModalities: item.inputModalities,
+        outputModalities: item.outputModalities,
         supportsVision: item.supportsVision ?? false,
         supportsImageGeneration: item.supportsImageGeneration ?? false,
         imageGenerationConfig: item.imageGenerationConfig ?? null,

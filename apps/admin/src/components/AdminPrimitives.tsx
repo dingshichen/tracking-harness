@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronLeft, ChevronRight, X } from "lucide-react";
-import { formatUsdAmount } from "@tracking-harness/protocol";
+import { formatContextWindowTokens, formatUsdAmount } from "@tracking-harness/protocol";
 import { Badge, Button, Card } from "@tracking-harness/ui/primitives";
 
 /**
@@ -254,24 +254,7 @@ export function formatTokens(n: number | null | undefined): string {
  * @author ding.shichen
  */
 export function formatContextWindow(tokens: number | null | undefined): string {
-  if (tokens === null || tokens === undefined || !Number.isFinite(tokens) || tokens <= 0) {
-    return "—";
-  }
-  if (tokens >= 1_000_000) {
-    const millions = tokens / 1_000_000;
-    const formatted = Number.isInteger(millions)
-      ? String(millions)
-      : String(Number(millions.toFixed(1)));
-    return `${formatted}M`;
-  }
-  if (tokens >= 1_000) {
-    const thousands = tokens / 1_000;
-    const formatted = Number.isInteger(thousands)
-      ? String(thousands)
-      : String(Math.round(thousands));
-    return `${formatted}K`;
-  }
-  return String(Math.round(tokens));
+  return formatContextWindowTokens(tokens);
 }
 
 export function formatUsd(n: number | null | undefined): string {

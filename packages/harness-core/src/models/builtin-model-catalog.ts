@@ -1,7 +1,11 @@
-import type {
-  LlmProviderId,
-  ModelCatalogEntry,
-  ReasoningEffort
+import {
+  normalizeModalities,
+  pickDefaultReasoningEffort,
+  sortUniqueReasoningEfforts,
+  type LlmProviderId,
+  type ModelCatalogEntry,
+  type ModelModality,
+  type ReasoningEffort
 } from "@tracking-harness/protocol";
 
 const BUILTIN_UPDATED_AT = "2026-11-25T00:00:00.000Z";
@@ -15,8 +19,8 @@ interface BuiltinSeedInput {
   aliases?: string[];
   suggestedProviderTypes: LlmProviderId[];
   supportsVision: boolean;
-  inputModalities?: string[];
-  outputModalities?: string[];
+  inputModalities?: readonly ModelModality[];
+  outputModalities?: readonly ModelModality[];
   supportsImageGeneration?: boolean;
   supportsVideoGeneration?: boolean;
   contextWindowTokens: number;
@@ -34,6 +38,23 @@ function makeBuiltinEntry(input: BuiltinSeedInput): ModelCatalogEntry {
     !input.suggestedProviderTypes.includes("openai-responses")
       ? [...input.suggestedProviderTypes, "openai-responses" as LlmProviderId]
       : input.suggestedProviderTypes;
+  const inputModalities = normalizeModalities(
+    input.inputModalities,
+    input.supportsVision ? ["text", "image"] : ["text"]
+  );
+  const derivedOutputFallback: ModelModality[] = ["text"];
+  if (input.supportsImageGeneration) derivedOutputFallback.push("image");
+  if (input.supportsVideoGeneration) derivedOutputFallback.push("video");
+  const outputModalities = normalizeModalities(input.outputModalities, derivedOutputFallback);
+  const supportsVision = inputModalities.includes("image");
+  const supportsImageGeneration = outputModalities.includes("image");
+  const supportsVideoGeneration = outputModalities.includes("video");
+  const supportedReasoningEfforts = input.supportsReasoning
+    ? sortUniqueReasoningEfforts(input.supportedReasoningEfforts ?? ["low", "medium", "high"])
+    : [];
+  const defaultReasoningEffort = input.supportsReasoning
+    ? pickDefaultReasoningEffort(supportedReasoningEfforts, input.defaultReasoningEffort)
+    : undefined;
   return {
     id: input.id,
     vendor: input.vendor,
@@ -42,20 +63,16 @@ function makeBuiltinEntry(input: BuiltinSeedInput): ModelCatalogEntry {
     name: input.name,
     aliases: input.aliases ?? [],
     suggestedProviderTypes,
-    supportsVision: input.supportsVision,
-    inputModalities: input.inputModalities ?? (input.supportsVision ? ["text", "image"] : ["text"]),
-    outputModalities: input.outputModalities ?? ["text"],
-    supportsImageGeneration: input.supportsImageGeneration ?? false,
-    supportsVideoGeneration: input.supportsVideoGeneration ?? false,
+    supportsVision,
+    inputModalities,
+    outputModalities,
+    supportsImageGeneration,
+    supportsVideoGeneration,
     contextWindowTokens: input.contextWindowTokens,
     maxOutputTokens: input.maxOutputTokens,
     supportsReasoning: input.supportsReasoning,
-    supportedReasoningEfforts: input.supportsReasoning
-      ? (input.supportedReasoningEfforts ?? ["low", "medium", "high"])
-      : [],
-    defaultReasoningEffort: input.supportsReasoning
-      ? (input.defaultReasoningEffort ?? "high")
-      : undefined,
+    supportedReasoningEfforts,
+    defaultReasoningEffort,
     inputPricePerMtok: input.inputPricePerMtok ?? 0,
     outputPricePerMtok: input.outputPricePerMtok ?? 0,
     source: "builtin",
@@ -81,7 +98,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 400_000,
     maxOutputTokens: 128_000,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high", "xhigh"],
     defaultReasoningEffort: "high",
     inputPricePerMtok: 1.25,
     outputPricePerMtok: 10
@@ -174,6 +191,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     aliases: ["gpt-4o-2024-11-20", "gpt-4o-2024-08-06", "chatgpt-4o-latest"],
     suggestedProviderTypes: ["openai"],
     supportsVision: true,
+    inputModalities: ["text", "image", "audio"],
     contextWindowTokens: 128_000,
     maxOutputTokens: 16_384,
     supportsReasoning: false,
@@ -294,7 +312,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 200_000,
     maxOutputTokens: 32_000,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high", "xhigh"],
     defaultReasoningEffort: "high",
     inputPricePerMtok: 15,
     outputPricePerMtok: 75
@@ -311,7 +329,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 200_000,
     maxOutputTokens: 32_000,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high", "xhigh"],
     defaultReasoningEffort: "high",
     inputPricePerMtok: 15,
     outputPricePerMtok: 75
@@ -328,7 +346,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 200_000,
     maxOutputTokens: 64_000,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high", "xhigh"],
     defaultReasoningEffort: "high",
     inputPricePerMtok: 3,
     outputPricePerMtok: 15
@@ -345,7 +363,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 200_000,
     maxOutputTokens: 64_000,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high", "xhigh"],
     defaultReasoningEffort: "high",
     inputPricePerMtok: 3,
     outputPricePerMtok: 15
@@ -362,7 +380,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 200_000,
     maxOutputTokens: 64_000,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high", "xhigh"],
     defaultReasoningEffort: "medium",
     inputPricePerMtok: 3,
     outputPricePerMtok: 15
@@ -408,11 +426,11 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     aliases: ["gemini-3-pro", "gemini-3.0-pro-preview"],
     suggestedProviderTypes: ["google-genai", "openai"],
     supportsVision: true,
-    inputModalities: ["text", "image", "audio", "video", "pdf"],
+    inputModalities: ["text", "image", "audio", "video"],
     contextWindowTokens: 1_048_576,
     maxOutputTokens: 65_536,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high"],
     defaultReasoningEffort: "high",
     inputPricePerMtok: 2,
     outputPricePerMtok: 12
@@ -426,11 +444,11 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     aliases: ["gemini-3-flash", "gemini-3.0-flash-preview"],
     suggestedProviderTypes: ["google-genai", "openai"],
     supportsVision: true,
-    inputModalities: ["text", "image", "audio", "video", "pdf"],
+    inputModalities: ["text", "image", "audio", "video"],
     contextWindowTokens: 1_048_576,
     maxOutputTokens: 65_536,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high"],
     defaultReasoningEffort: "medium",
     inputPricePerMtok: 0.5,
     outputPricePerMtok: 3
@@ -446,6 +464,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     supportsVision: true,
     supportsImageGeneration: true,
     inputModalities: ["text", "image"],
+    outputModalities: ["text", "image"],
     contextWindowTokens: 65_536,
     maxOutputTokens: 32_768,
     supportsReasoning: false,
@@ -463,6 +482,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     supportsVision: true,
     supportsImageGeneration: true,
     inputModalities: ["text", "image"],
+    outputModalities: ["text", "image"],
     contextWindowTokens: 65_536,
     maxOutputTokens: 32_768,
     supportsReasoning: true,
@@ -482,6 +502,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     supportsVision: false,
     supportsImageGeneration: true,
     inputModalities: ["text"],
+    outputModalities: ["image"],
     contextWindowTokens: 8_192,
     maxOutputTokens: 4_096,
     supportsReasoning: false,
@@ -497,7 +518,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     aliases: ["gemini-2.5-pro-preview-06-05", "gemini-2.5-pro-exp-03-25"],
     suggestedProviderTypes: ["google-genai", "openai"],
     supportsVision: true,
-    inputModalities: ["text", "image", "audio", "video", "pdf"],
+    inputModalities: ["text", "image", "audio", "video"],
     contextWindowTokens: 1_048_576,
     maxOutputTokens: 65_536,
     supportsReasoning: true,
@@ -515,11 +536,11 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     aliases: ["gemini-2.5-flash-preview-05-20"],
     suggestedProviderTypes: ["google-genai", "openai"],
     supportsVision: true,
-    inputModalities: ["text", "image", "audio", "video", "pdf"],
+    inputModalities: ["text", "image", "audio", "video"],
     contextWindowTokens: 1_048_576,
     maxOutputTokens: 65_536,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high"],
     defaultReasoningEffort: "medium",
     inputPricePerMtok: 0.3,
     outputPricePerMtok: 2.5
@@ -533,11 +554,11 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     aliases: ["gemini-2.5-flash-lite-preview-06-17"],
     suggestedProviderTypes: ["google-genai", "openai"],
     supportsVision: true,
-    inputModalities: ["text", "image", "audio", "video", "pdf"],
+    inputModalities: ["text", "image", "audio", "video"],
     contextWindowTokens: 1_048_576,
     maxOutputTokens: 65_536,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high"],
     defaultReasoningEffort: "low",
     inputPricePerMtok: 0.1,
     outputPricePerMtok: 0.4
@@ -801,7 +822,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 128_000,
     maxOutputTokens: 96_000,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "high"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high"],
     defaultReasoningEffort: "medium",
     inputPricePerMtok: 0.2,
     outputPricePerMtok: 1.1
@@ -818,7 +839,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 64_000,
     maxOutputTokens: 16_384,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "high"],
+    supportedReasoningEfforts: ["off", "low", "medium", "high"],
     defaultReasoningEffort: "medium"
   }),
 

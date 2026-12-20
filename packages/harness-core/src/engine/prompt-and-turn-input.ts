@@ -3,6 +3,7 @@ import { HumanMessage } from "@langchain/core/messages";
 import {
   extractLeadingSlashSkillToken,
   inferImageMimeTypeFromFilename,
+  resolveModelInputModalities,
   type AttachmentRef,
   type ContextAssetItem,
   type HarnessSettings,
@@ -356,15 +357,16 @@ export async function prepareHumanMessageForTurn(
   workspaceRoot?: string
 ): Promise<HumanMessage> {
   const imageAttachments = attachments.filter((a) => a.kind === "image");
+  const supportsVision = resolveModelInputModalities(modelConfig).includes("image");
 
-  if (imageAttachments.length > 0 && !modelConfig.supportsVision) {
+  if (imageAttachments.length > 0 && !supportsVision) {
     throw new Error(
       `模型“${modelConfig.label}”不支持读图能力，请切换支持读图的模型或在设置中开启读图。`
     );
   }
 
   const imageParts: Array<{ type: "image_url"; image_url: { url: string } }> = [];
-  if (imageAttachments.length > 0 && modelConfig.supportsVision) {
+  if (imageAttachments.length > 0 && supportsVision) {
     const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
     const sessionFs = resolveFsForRoot(driver, workspaceRoot);
     for (const att of imageAttachments) {

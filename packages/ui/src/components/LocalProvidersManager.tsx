@@ -337,7 +337,11 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
         model: dm.model,
         label: dm.label || dm.model,
         catalogModelId: dm.catalogModelId ?? null,
+        inputModalities: dm.inputModalities,
+        outputModalities: dm.outputModalities,
         supportsVision: dm.supportsVision,
+        supportsImageGeneration: dm.supportsImageGeneration,
+        supportsVideoGeneration: dm.supportsVideoGeneration,
         contextWindowTokens: dm.contextWindowTokens,
         maxOutputTokens: dm.maxOutputTokens,
         supportsReasoning,
@@ -779,11 +783,16 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                                   </div>
                                 )}
                                 <ModelCapabilityBadges
+                                  inputModalities={m.inputModalities}
+                                  outputModalities={m.outputModalities}
                                   supportsVision={m.supportsVision}
+                                  supportsImageGeneration={m.supportsImageGeneration}
+                                  supportsVideoGeneration={m.supportsVideoGeneration}
                                   contextWindowTokens={m.contextWindowTokens}
                                   maxOutputTokens={m.maxOutputTokens}
                                   supportsReasoning={m.supportsReasoning}
                                   supportedReasoningEfforts={m.supportedReasoningEfforts}
+                                  defaultReasoningEffort={m.supportsReasoning ? m.reasoningEffort : null}
                                   catalogModelId={m.catalogModelId}
                                 />
                               </div>
@@ -882,7 +891,11 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                 await updateModelConfig(modelModal.model.id, {
                   label: payload.label,
                   catalogModelId: payload.catalogModelId,
+                  inputModalities: payload.inputModalities,
+                  outputModalities: payload.outputModalities,
                   supportsVision: payload.supportsVision,
+                  supportsImageGeneration: payload.supportsImageGeneration,
+                  supportsVideoGeneration: payload.supportsVideoGeneration,
                   contextWindowTokens: payload.contextWindowTokens,
                   maxOutputTokens: payload.maxOutputTokens,
                   supportsReasoning: payload.supportsReasoning,

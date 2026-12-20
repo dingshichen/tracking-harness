@@ -150,7 +150,7 @@ describe("apps/admin theme preference & top-right toast notifications", () => {
       videoGenerationConfig: input.videoGenerationConfig ?? null,
       supportsReasoning: Boolean(input.supportsReasoning),
       supportedReasoningEfforts: input.supportedReasoningEfforts ?? [],
-      reasoningEffort: input.reasoningEffort,
+      reasoningEffort: input.reasoningEffort ?? "high",
       contextWindowTokens: input.contextWindowTokens ?? 128_000,
       maxOutputTokens: input.maxOutputTokens ?? 16_384,
       temperature: 0.2,
@@ -191,13 +191,13 @@ describe("apps/admin theme preference & top-right toast notifications", () => {
     fireEvent.change(within(form).getByLabelText("为 prov-org-1 添加模型 ID"), {
       target: { value: "omni-studio-v1" }
     });
-    fireEvent.click(within(form).getByLabelText("支持生图"));
+    fireEvent.click(within(form).getByLabelText("输出模态：图像"));
     selectCustomSelectOption(within(form).getByLabelText("生图默认分辨率"), "1024x1024");
     selectCustomSelectOption(within(form).getByLabelText("生图默认宽高比"), "1:1");
     selectCustomSelectOption(within(form).getByLabelText("生图默认画质"), "hd");
     fireEvent.change(within(form).getByLabelText("单次最大生图张数"), { target: { value: "4" } });
 
-    fireEvent.click(within(form).getByLabelText("支持生视频"));
+    fireEvent.click(within(form).getByLabelText("输出模态：视频"));
     selectCustomSelectOption(within(form).getByLabelText("生视频默认分辨率"), "1080p");
     selectCustomSelectOption(within(form).getByLabelText("生视频默认宽高比"), "16:9");
     fireEvent.change(within(form).getByLabelText("生视频默认时长"), { target: { value: "10" } });

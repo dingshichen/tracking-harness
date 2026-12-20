@@ -603,6 +603,7 @@ describe("Google Gemini native LLM API protocol", () => {
     const writtenBinaries = new Map<string, Uint8Array>();
     driver.fs.writeBinary = async (filePath, data) => {
       writtenBinaries.set(filePath, data);
+      return { path: filePath, bytesWritten: data.byteLength };
     };
 
     const imgBytes = Buffer.from("DIRECT_GEMINI_PNG");

@@ -9,7 +9,9 @@ import { useShallow } from "zustand/react/shallow";
 import { ComposerPrimitive, useAui, useAuiState } from "@assistant-ui/react";
 import { Paperclip, Plus } from "lucide-react";
 import {
+  filterModelsByModalities,
   getEnabledModels,
+  modelSupportsModalities,
   normalizePermissionMode,
   PERMISSION_MODES,
   ReasoningEffortSchema,
@@ -322,9 +324,15 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     [allowedPermissionModes]
   );
 
-  const visionModels = useMemo(() => enabledModels.filter((m) => m.supportsVision), [enabledModels]);
+  const visionModels = useMemo(
+    () => filterModelsByModalities(enabledModels, { inputModalities: ["image"] }),
+    [enabledModels]
+  );
   const visionUnsupported = Boolean(
-    !isCloudImSession && activeModel && hasImageAttachment && !activeModel.supportsVision
+    !isCloudImSession &&
+      activeModel &&
+      hasImageAttachment &&
+      !modelSupportsModalities(activeModel, { inputModalities: ["image"] })
   );
   const isCloudOfflineReadOnly =
     executionMode === "cloud" &&

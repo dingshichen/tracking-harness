@@ -379,6 +379,7 @@ export function makeMockAdminClient(overrides: Partial<AdminControlCenterClient>
       suggestedProviderTypes: ["anthropic", "openai"],
       supportsVision: true,
       inputModalities: ["text", "image"],
+      outputModalities: ["text"],
       contextWindowTokens: 200_000,
       maxOutputTokens: 64_000,
       supportsReasoning: true,

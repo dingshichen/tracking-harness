@@ -5,6 +5,9 @@ import {
   LlmProviderIdSchema,
   ModelCatalogListQuerySchema,
   type ManagedRuntimeContext,
+  type ModelModality,
+  type ModelModalityFilter,
+  ModelModalitySchema,
   UpdateCloudPreferencesInputSchema,
   UpdateMyProfileInputSchema
 } from "@tracking-harness/protocol";
@@ -139,8 +142,58 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
     );
   });
 
+  const parseStrictModalitiesQuery = (
+    raw: string | string[] | undefined,
+    fieldName: string
+  ): ModelModality[] | undefined => {
+    if (raw === undefined) return undefined;
+    const rawList = Array.isArray(raw) ? raw : [raw];
+    const tokens = rawList
+      .flatMap((part) => part.split(","))
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean);
+    if (tokens.length === 0) return undefined;
+    const parsed: ModelModality[] = [];
+    for (const token of tokens) {
+      const check = ModelModalitySchema.safeParse(token);
+      if (!check.success) {
+        throw new HttpError(
+          400,
+          "VALIDATION_ERROR",
+          `Invalid ${fieldName} value: "${token}". Allowed values: text, image, audio, video.`
+        );
+      }
+      if (!parsed.includes(check.data)) {
+        parsed.push(check.data);
+      }
+    }
+    return parsed;
+  };
+
+  const parseModelModalityFilterFromQuery = (
+    q: Record<string, string | string[] | undefined>
+  ): ModelModalityFilter | undefined => {
+    const inputModalities = parseStrictModalitiesQuery(q.inputModalities, "inputModalities");
+    const outputModalities = parseStrictModalitiesQuery(q.outputModalities, "outputModalities");
+    const rawReasoning = Array.isArray(q.supportsReasoning)
+      ? q.supportsReasoning[0]
+      : (q.supportsReasoning ?? (Array.isArray(q.reasoningOnly) ? q.reasoningOnly[0] : q.reasoningOnly));
+    const supportsReasoning =
+      rawReasoning === "true" ? true : rawReasoning === "false" ? false : undefined;
+    if (!inputModalities && !outputModalities && supportsReasoning === undefined) {
+      return undefined;
+    }
+    return {
+      ...(inputModalities ? { inputModalities } : {}),
+      ...(outputModalities ? { outputModalities } : {}),
+      ...(supportsReasoning !== undefined ? { supportsReasoning } : {})
+    };
+  };
+
   app.get("/api/me/catalog", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
+    const q = (req.query ?? {}) as Record<string, string | string[] | undefined>;
+    const modalityFilter = parseModelModalityFilterFromQuery(q);
     const webToolsUrl = deps.resolvePublicWebToolsGatewayUrl(
       req.headers.host,
       typeof req.headers["x-forwarded-proto"] === "string"
@@ -148,7 +201,7 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
         : "http"
     );
     const [catalog, mcpCatalog, webTools] = await Promise.all([
-      deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
+      deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id, modalityFilter),
       deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true }),
       deps.webToolsService.getManagedRuntimeConfig(ctx.activeOrg.id, webToolsUrl)
     ]);
@@ -161,14 +214,20 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
 
   app.get("/api/model-catalog", async (req) => {
     await requireAuth(req, deps.authService);
-    const q = (req.query ?? {}) as Record<string, string | undefined>;
+    const q = (req.query ?? {}) as Record<string, string | string[] | undefined>;
+    const single = (v: string | string[] | undefined): string | undefined =>
+      Array.isArray(v) ? v[0] : v;
+    const inputModalities = parseStrictModalitiesQuery(q.inputModalities, "inputModalities");
+    const outputModalities = parseStrictModalitiesQuery(q.outputModalities, "outputModalities");
     const parsed = ModelCatalogListQuerySchema.safeParse({
-      query: q.query,
-      vendor: q.vendor,
-      providerType: q.providerType,
-      visionOnly: q.visionOnly === "true" ? true : undefined,
-      reasoningOnly: q.reasoningOnly === "true" ? true : undefined,
-      limit: q.limit ? Number(q.limit) : undefined
+      query: single(q.query),
+      vendor: single(q.vendor),
+      providerType: single(q.providerType),
+      inputModalities,
+      outputModalities,
+      visionOnly: single(q.visionOnly) === "true" ? true : undefined,
+      reasoningOnly: single(q.reasoningOnly) === "true" ? true : undefined,
+      limit: single(q.limit) ? Number(single(q.limit)) : undefined
     });
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid model-catalog query.", parsed.error.flatten());

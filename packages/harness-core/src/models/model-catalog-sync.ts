@@ -1,14 +1,20 @@
-import type {
-  DiscoveredModel,
-  LlmProviderId,
-  ModelCatalogEntry,
-  ModelCatalogListQuery,
-  ModelCatalogMatchResult,
-  ModelCatalogResponse,
-  ModelCatalogSyncSourceStatus,
-  ModelCatalogSyncStatus,
-  ModelCatalogVendorSummary,
-  ReasoningEffort
+import {
+  modelSupportsModalities,
+  normalizeModalities,
+  pickDefaultReasoningEffort,
+  REASONING_EFFORTS,
+  sortUniqueReasoningEfforts,
+  type DiscoveredModel,
+  type LlmProviderId,
+  type ModelCatalogEntry,
+  type ModelCatalogListQuery,
+  type ModelCatalogMatchResult,
+  type ModelCatalogResponse,
+  type ModelCatalogSyncSourceStatus,
+  type ModelCatalogSyncStatus,
+  type ModelCatalogVendorSummary,
+  type ModelModality,
+  type ReasoningEffort
 } from "@tracking-harness/protocol";
 import { BUILTIN_MODEL_CATALOG } from "./builtin-model-catalog.js";
 
@@ -17,7 +23,24 @@ export const DEFAULT_MODELS_DEV_URL = "https://models.dev/api.json";
 /** 同步公开模型目录时默认使用的 OpenRouter 地址。 */
 export const DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/models";
 
-const EFFORT_ORDER: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+/** 规格字段来源权重：外部公开源显式标注(3) > 内置快照显式标注(2) > 启发式推断默认值(1) */
+type FieldProvenanceLevel = 1 | 2 | 3;
+
+interface CatalogFieldProvenance {
+  inputModalities: FieldProvenanceLevel;
+  outputModalities: FieldProvenanceLevel;
+  supportsReasoning: FieldProvenanceLevel;
+  supportedReasoningEfforts: FieldProvenanceLevel;
+  defaultReasoningEffort: FieldProvenanceLevel;
+  contextWindowTokens: FieldProvenanceLevel;
+  maxOutputTokens: FieldProvenanceLevel;
+  pricing: FieldProvenanceLevel;
+}
+
+interface CatalogCandidate {
+  entry: ModelCatalogEntry;
+  provenance: CatalogFieldProvenance;
+}
 
 const VENDOR_CANONICAL_NAMES: Record<string, { id: string; name: string }> = {
   openai: { id: "openai", name: "OpenAI" },
@@ -88,8 +111,32 @@ function toNonNegativeNum(val: unknown): number | undefined {
   return undefined;
 }
 
+function parseReasoningEffortToken(raw: unknown): ReasoningEffort | undefined {
+  if (typeof raw !== "string") return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (lower === "off" || lower === "none" || lower === "disabled" || lower === "false") {
+    return "off";
+  }
+  if (lower === "minimal" || lower === "low") return "low";
+  if (lower === "medium" || lower === "mid") return "medium";
+  if (lower === "high") return "high";
+  if (lower === "xhigh" || lower === "extra_high" || lower === "extra-high") return "xhigh";
+  if (lower === "max" || lower === "maximum") return "max";
+  return undefined;
+}
+
+function parseExplicitEfforts(rawEfforts: unknown): ReasoningEffort[] {
+  if (!Array.isArray(rawEfforts)) return [];
+  const collected = new Set<ReasoningEffort>();
+  for (const item of rawEfforts) {
+    const mapped = parseReasoningEffortToken(item);
+    if (mapped) collected.add(mapped);
+  }
+  return REASONING_EFFORTS.filter((e) => collected.has(e));
+}
+
 /**
- * 将外部数据源中的推理强度列表归一化到系统支持的 5 档（low | medium | high | xhigh | max）。
+ * 将外部数据源中的推理强度列表归一化到系统支持的 6 档（off | low | medium | high | xhigh | max）。
  * @author ding.shichen
  */
 export function normalizeSupportedEfforts(
@@ -99,70 +146,48 @@ export function normalizeSupportedEfforts(
 ): ReasoningEffort[] {
   if (!supportsReasoning) return [];
 
+  const explicit = parseExplicitEfforts(rawEfforts);
+  if (explicit.length > 0) {
+    return explicit;
+  }
+
   const collected = new Set<ReasoningEffort>();
-  if (Array.isArray(rawEfforts)) {
-    for (const item of rawEfforts) {
-      if (typeof item !== "string") continue;
-      const lower = item.trim().toLowerCase();
-      if (lower === "minimal" || lower === "low") collected.add("low");
-      else if (lower === "medium") collected.add("medium");
-      else if (lower === "high") collected.add("high");
-      else if (lower === "xhigh") collected.add("xhigh");
-      else if (lower === "max") collected.add("max");
-    }
+  const key = (modelKey ?? "").toLowerCase();
+  if (/deepseek-r1|deepseek-reasoner|qwq|magistral|kimi-k2-thinking/.test(key)) {
+    collected.add("high");
+  } else if (/gpt-5|claude-3-7|claude-3\.7|claude-sonnet-4|claude-opus-4/.test(key)) {
+    collected.add("off");
+    collected.add("low");
+    collected.add("medium");
+    collected.add("high");
+    collected.add("xhigh");
+  } else if (/gemini-2\.5|gemini-3/.test(key)) {
+    collected.add("off");
+    collected.add("low");
+    collected.add("medium");
+    collected.add("high");
+  } else {
+    collected.add("low");
+    collected.add("medium");
+    collected.add("high");
   }
 
-  if (collected.size === 0) {
-    const key = (modelKey ?? "").toLowerCase();
-    if (/deepseek-r1|deepseek-reasoner|qwq|magistral/.test(key)) {
-      collected.add("high");
-    } else if (/gpt-5|claude-3-7|claude-3\.7|claude-sonnet-4|claude-opus-4/.test(key)) {
-      collected.add("low");
-      collected.add("medium");
-      collected.add("high");
-      collected.add("xhigh");
-    } else {
-      collected.add("low");
-      collected.add("medium");
-      collected.add("high");
-    }
-  }
-
-  return EFFORT_ORDER.filter((e) => collected.has(e));
+  return REASONING_EFFORTS.filter((e) => collected.has(e));
 }
 
 function mapSingleEffort(raw: unknown, allowed: ReasoningEffort[]): ReasoningEffort | undefined {
   if (allowed.length === 0) return undefined;
-  if (typeof raw === "string") {
-    const lower = raw.trim().toLowerCase();
-    const mapped: ReasoningEffort | undefined =
-      lower === "minimal" || lower === "low"
-        ? "low"
-        : lower === "medium"
-          ? "medium"
-          : lower === "high"
-            ? "high"
-            : lower === "xhigh"
-              ? "xhigh"
-              : lower === "max"
-                ? "max"
-                : undefined;
-    if (mapped && allowed.includes(mapped)) return mapped;
-  }
-  if (allowed.includes("high")) return "high";
-  return allowed[allowed.length - 1];
+  const mapped = parseReasoningEffortToken(raw);
+  if (mapped && allowed.includes(mapped)) return mapped;
+  return pickDefaultReasoningEffort(allowed);
 }
 
-/**
- * 解析 models.dev/api.json 结构为标准目录条目。
- * @author ding.shichen
- */
-export function parseModelsDevCatalog(payload: unknown, nowIso: string): ModelCatalogEntry[] {
+function buildModelsDevCandidates(payload: unknown, nowIso: string): CatalogCandidate[] {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return [];
   }
 
-  const out: ModelCatalogEntry[] = [];
+  const out: CatalogCandidate[] = [];
   for (const [providerKey, rawProvider] of Object.entries(payload as Record<string, unknown>)) {
     if (!rawProvider || typeof rawProvider !== "object") continue;
     const provObj = rawProvider as Record<string, unknown>;
@@ -186,54 +211,86 @@ export function parseModelsDevCatalog(payload: unknown, nowIso: string): ModelCa
         m.modalities && typeof m.modalities === "object"
           ? (m.modalities as Record<string, unknown>)
           : undefined;
-      const inputModalities = Array.isArray(modalitiesObj?.input)
-        ? modalitiesObj.input.filter((x): x is string => typeof x === "string")
-        : ["text"];
-      const outputModalities = Array.isArray(modalitiesObj?.output)
-        ? modalitiesObj.output.filter((x): x is string => typeof x === "string")
-        : ["text"];
-      const supportsVision = inputModalities.some((mod) => mod.toLowerCase() === "image");
-      const supportsImageGeneration = outputModalities.some((mod) => mod.toLowerCase() === "image");
-      const supportsVideoGeneration = outputModalities.some((mod) => mod.toLowerCase() === "video");
+      const explicitInputs = normalizeModalities(modalitiesObj?.input, []);
+      const explicitOutputs = normalizeModalities(modalitiesObj?.output, []);
+      const inputModalities: ModelModality[] =
+        explicitInputs.length > 0 ? explicitInputs : ["text"];
+      const outputModalities: ModelModality[] =
+        explicitOutputs.length > 0 ? explicitOutputs : ["text"];
+      const supportsVision = inputModalities.includes("image");
+      const supportsImageGeneration = outputModalities.includes("image");
+      const supportsVideoGeneration = outputModalities.includes("video");
 
       const limitObj =
         m.limit && typeof m.limit === "object" ? (m.limit as Record<string, unknown>) : undefined;
-      const contextWindowTokens = toPositiveInt(limitObj?.context) ?? 128_000;
-      const maxOutputTokens = toPositiveInt(limitObj?.output) ?? 16_384;
+      const parsedContext = toPositiveInt(limitObj?.context);
+      const parsedOutput = toPositiveInt(limitObj?.output);
+      const contextWindowTokens = parsedContext ?? 128_000;
+      const maxOutputTokens = parsedOutput ?? 16_384;
 
+      const reasoningObj =
+        m.reasoning && typeof m.reasoning === "object"
+          ? (m.reasoning as Record<string, unknown>)
+          : undefined;
+      const hasExplicitReasoningFlag = typeof m.reasoning === "boolean" || Boolean(reasoningObj);
       const supportsReasoning = Boolean(m.reasoning);
-      const supportedReasoningEfforts = normalizeSupportedEfforts(
-        undefined,
-        supportsReasoning,
-        modelKey
+      const rawExplicitEfforts = parseExplicitEfforts(
+        reasoningObj?.supported_efforts ?? m.supported_reasoning_efforts ?? m.reasoning_efforts
       );
-      const defaultReasoningEffort = mapSingleEffort(undefined, supportedReasoningEfforts);
+      const supportedReasoningEfforts = supportsReasoning
+        ? rawExplicitEfforts.length > 0
+          ? rawExplicitEfforts
+          : normalizeSupportedEfforts(undefined, true, modelKey)
+        : [];
+      const rawDefaultEffort = parseReasoningEffortToken(
+        reasoningObj?.default_effort ?? m.default_reasoning_effort
+      );
+      const hasExplicitDefaultEffort = Boolean(
+        supportsReasoning && rawDefaultEffort && supportedReasoningEfforts.includes(rawDefaultEffort)
+      );
+      const defaultReasoningEffort = supportsReasoning
+        ? mapSingleEffort(rawDefaultEffort, supportedReasoningEfforts)
+        : undefined;
 
       const costObj =
         m.cost && typeof m.cost === "object" ? (m.cost as Record<string, unknown>) : undefined;
+      const inputPrice = toNonNegativeNum(costObj?.input);
+      const outputPrice = toNonNegativeNum(costObj?.output);
 
       out.push({
-        id: `${vendorInfo.id}/${modelKey}`,
-        vendor: vendorInfo.id,
-        vendorName: vendorInfo.name,
-        modelKey,
-        name,
-        aliases: rawKey !== modelKey ? [rawKey] : [],
-        suggestedProviderTypes: inferProviderTypesFromVendor(vendorInfo.id),
-        supportsVision,
-        inputModalities: inputModalities.length > 0 ? inputModalities : ["text"],
-        outputModalities: outputModalities.length > 0 ? outputModalities : ["text"],
-        supportsImageGeneration,
-        supportsVideoGeneration,
-        contextWindowTokens,
-        maxOutputTokens,
-        supportsReasoning,
-        supportedReasoningEfforts,
-        defaultReasoningEffort,
-        inputPricePerMtok: toNonNegativeNum(costObj?.input) ?? 0,
-        outputPricePerMtok: toNonNegativeNum(costObj?.output) ?? 0,
-        source: "models.dev",
-        updatedAt: nowIso
+        entry: {
+          id: `${vendorInfo.id}/${modelKey}`,
+          vendor: vendorInfo.id,
+          vendorName: vendorInfo.name,
+          modelKey,
+          name,
+          aliases: rawKey !== modelKey ? [rawKey] : [],
+          suggestedProviderTypes: inferProviderTypesFromVendor(vendorInfo.id),
+          supportsVision,
+          inputModalities,
+          outputModalities,
+          supportsImageGeneration,
+          supportsVideoGeneration,
+          contextWindowTokens,
+          maxOutputTokens,
+          supportsReasoning,
+          supportedReasoningEfforts,
+          defaultReasoningEffort,
+          inputPricePerMtok: inputPrice ?? 0,
+          outputPricePerMtok: outputPrice ?? 0,
+          source: "models.dev",
+          updatedAt: nowIso
+        },
+        provenance: {
+          inputModalities: explicitInputs.length > 0 ? 3 : 1,
+          outputModalities: explicitOutputs.length > 0 ? 3 : 1,
+          supportsReasoning: hasExplicitReasoningFlag ? 3 : 1,
+          supportedReasoningEfforts: rawExplicitEfforts.length > 0 ? 3 : 1,
+          defaultReasoningEffort: hasExplicitDefaultEffort ? 3 : 1,
+          contextWindowTokens: parsedContext !== undefined ? 3 : 1,
+          maxOutputTokens: parsedOutput !== undefined ? 3 : 1,
+          pricing: (inputPrice ?? 0) > 0 || (outputPrice ?? 0) > 0 ? 3 : 1
+        }
       });
     }
   }
@@ -241,10 +298,14 @@ export function parseModelsDevCatalog(payload: unknown, nowIso: string): ModelCa
 }
 
 /**
- * 解析 OpenRouter /api/v1/models 响应结构为标准目录条目。
+ * 解析 models.dev/api.json 结构为标准目录条目。
  * @author ding.shichen
  */
-export function parseOpenRouterCatalog(payload: unknown, nowIso: string): ModelCatalogEntry[] {
+export function parseModelsDevCatalog(payload: unknown, nowIso: string): ModelCatalogEntry[] {
+  return buildModelsDevCandidates(payload, nowIso).map((c) => c.entry);
+}
+
+function buildOpenRouterCandidates(payload: unknown, nowIso: string): CatalogCandidate[] {
   if (!payload || typeof payload !== "object") return [];
   const rawList = Array.isArray((payload as { data?: unknown }).data)
     ? ((payload as { data: unknown[] }).data)
@@ -252,7 +313,7 @@ export function parseOpenRouterCatalog(payload: unknown, nowIso: string): ModelC
       ? payload
       : [];
 
-  const out: ModelCatalogEntry[] = [];
+  const out: CatalogCandidate[] = [];
   for (const item of rawList) {
     if (!item || typeof item !== "object") continue;
     const obj = item as Record<string, unknown>;
@@ -270,24 +331,26 @@ export function parseOpenRouterCatalog(payload: unknown, nowIso: string): ModelC
       obj.architecture && typeof obj.architecture === "object"
         ? (obj.architecture as Record<string, unknown>)
         : undefined;
-    const inputModalities = Array.isArray(arch?.input_modalities)
-      ? arch.input_modalities.filter((x): x is string => typeof x === "string")
-      : ["text"];
-    const outputModalities = Array.isArray(arch?.output_modalities)
-      ? arch.output_modalities.filter((x): x is string => typeof x === "string")
-      : ["text"];
-    const supportsVision = inputModalities.some((mod) => mod.toLowerCase() === "image");
-    const supportsImageGeneration = outputModalities.some((mod) => mod.toLowerCase() === "image");
-    const supportsVideoGeneration = outputModalities.some((mod) => mod.toLowerCase() === "video");
+    const explicitInputs = normalizeModalities(arch?.input_modalities, []);
+    const explicitOutputs = normalizeModalities(arch?.output_modalities, []);
+    const inputModalities: ModelModality[] =
+      explicitInputs.length > 0 ? explicitInputs : ["text"];
+    const outputModalities: ModelModality[] =
+      explicitOutputs.length > 0 ? explicitOutputs : ["text"];
+    const supportsVision = inputModalities.includes("image");
+    const supportsImageGeneration = outputModalities.includes("image");
+    const supportsVideoGeneration = outputModalities.includes("video");
 
     const topProvider =
       obj.top_provider && typeof obj.top_provider === "object"
         ? (obj.top_provider as Record<string, unknown>)
         : undefined;
-    const contextWindowTokens =
-      toPositiveInt(obj.context_length ?? topProvider?.context_length) ?? 128_000;
-    const maxOutputTokens =
-      toPositiveInt(topProvider?.max_completion_tokens ?? obj.max_completion_tokens) ?? 16_384;
+    const parsedContext = toPositiveInt(obj.context_length ?? topProvider?.context_length);
+    const parsedOutput = toPositiveInt(
+      topProvider?.max_completion_tokens ?? obj.max_completion_tokens
+    );
+    const contextWindowTokens = parsedContext ?? 128_000;
+    const maxOutputTokens = parsedOutput ?? 16_384;
 
     const supportedParams = Array.isArray(obj.supported_parameters)
       ? obj.supported_parameters.filter((x): x is string => typeof x === "string")
@@ -297,20 +360,29 @@ export function parseOpenRouterCatalog(payload: unknown, nowIso: string): ModelC
         ? (obj.reasoning as Record<string, unknown>)
         : undefined;
 
+    const hasExplicitReasoningFlag = Boolean(reasoningObj || supportedParams.length > 0);
     const supportsReasoning = Boolean(
       reasoningObj ||
         supportedParams.includes("reasoning") ||
         supportedParams.includes("include_reasoning")
     );
-    const supportedReasoningEfforts = normalizeSupportedEfforts(
-      reasoningObj?.supported_efforts,
-      supportsReasoning,
-      modelKey
+    const rawExplicitEfforts = parseExplicitEfforts(reasoningObj?.supported_efforts);
+    const rawDefaultEffort = parseReasoningEffortToken(reasoningObj?.default_effort);
+    const combinedExplicitEfforts =
+      rawExplicitEfforts.length > 0 && rawDefaultEffort && !rawExplicitEfforts.includes(rawDefaultEffort)
+        ? sortUniqueReasoningEfforts([...rawExplicitEfforts, rawDefaultEffort])
+        : rawExplicitEfforts;
+    const supportedReasoningEfforts = supportsReasoning
+      ? combinedExplicitEfforts.length > 0
+        ? combinedExplicitEfforts
+        : normalizeSupportedEfforts(undefined, true, modelKey)
+      : [];
+    const hasExplicitDefaultEffort = Boolean(
+      supportsReasoning && rawDefaultEffort && supportedReasoningEfforts.includes(rawDefaultEffort)
     );
-    const defaultReasoningEffort = mapSingleEffort(
-      reasoningObj?.default_effort,
-      supportedReasoningEfforts
-    );
+    const defaultReasoningEffort = supportsReasoning
+      ? mapSingleEffort(rawDefaultEffort, supportedReasoningEfforts)
+      : undefined;
 
     const pricingObj =
       obj.pricing && typeof obj.pricing === "object"
@@ -318,33 +390,117 @@ export function parseOpenRouterCatalog(payload: unknown, nowIso: string): ModelC
         : undefined;
     const promptPerTok = toNonNegativeNum(pricingObj?.prompt);
     const completionPerTok = toNonNegativeNum(pricingObj?.completion);
+    const inputPricePerMtok =
+      promptPerTok !== undefined ? Number((promptPerTok * 1_000_000).toFixed(4)) : 0;
+    const outputPricePerMtok =
+      completionPerTok !== undefined ? Number((completionPerTok * 1_000_000).toFixed(4)) : 0;
 
     out.push({
-      id: `${vendorInfo.id}/${modelKey}`,
-      vendor: vendorInfo.id,
-      vendorName: vendorInfo.name,
-      modelKey,
-      name,
-      aliases: fullId !== `${vendorInfo.id}/${modelKey}` ? [fullId] : [],
-      suggestedProviderTypes: inferProviderTypesFromVendor(vendorInfo.id),
-      supportsVision,
-      inputModalities: inputModalities.length > 0 ? inputModalities : ["text"],
-      outputModalities: outputModalities.length > 0 ? outputModalities : ["text"],
-      supportsImageGeneration,
-      supportsVideoGeneration,
-      contextWindowTokens,
-      maxOutputTokens,
-      supportsReasoning,
-      supportedReasoningEfforts,
-      defaultReasoningEffort,
-      inputPricePerMtok: promptPerTok !== undefined ? Number((promptPerTok * 1_000_000).toFixed(4)) : 0,
-      outputPricePerMtok:
-        completionPerTok !== undefined ? Number((completionPerTok * 1_000_000).toFixed(4)) : 0,
-      source: "openrouter",
-      updatedAt: nowIso
+      entry: {
+        id: `${vendorInfo.id}/${modelKey}`,
+        vendor: vendorInfo.id,
+        vendorName: vendorInfo.name,
+        modelKey,
+        name,
+        aliases: fullId !== `${vendorInfo.id}/${modelKey}` ? [fullId] : [],
+        suggestedProviderTypes: inferProviderTypesFromVendor(vendorInfo.id),
+        supportsVision,
+        inputModalities,
+        outputModalities,
+        supportsImageGeneration,
+        supportsVideoGeneration,
+        contextWindowTokens,
+        maxOutputTokens,
+        supportsReasoning,
+        supportedReasoningEfforts,
+        defaultReasoningEffort,
+        inputPricePerMtok,
+        outputPricePerMtok,
+        source: "openrouter",
+        updatedAt: nowIso
+      },
+      provenance: {
+        inputModalities: explicitInputs.length > 0 ? 3 : 1,
+        outputModalities: explicitOutputs.length > 0 ? 3 : 1,
+        supportsReasoning: hasExplicitReasoningFlag ? 3 : 1,
+        supportedReasoningEfforts: combinedExplicitEfforts.length > 0 ? 3 : 1,
+        defaultReasoningEffort: hasExplicitDefaultEffort ? 3 : 1,
+        contextWindowTokens: parsedContext !== undefined ? 3 : 1,
+        maxOutputTokens: parsedOutput !== undefined ? 3 : 1,
+        pricing: inputPricePerMtok > 0 || outputPricePerMtok > 0 ? 3 : 1
+      }
     });
   }
   return out;
+}
+
+/**
+ * 解析 OpenRouter /api/v1/models 响应结构为标准目录条目。
+ * @author ding.shichen
+ */
+export function parseOpenRouterCatalog(payload: unknown, nowIso: string): ModelCatalogEntry[] {
+  return buildOpenRouterCandidates(payload, nowIso).map((c) => c.entry);
+}
+
+function toCandidateFromEntry(entry: ModelCatalogEntry): CatalogCandidate {
+  const inputModalities = normalizeModalities(
+    entry.inputModalities,
+    entry.supportsVision ? ["text", "image"] : ["text"]
+  );
+  const outputFallback: ModelModality[] = ["text"];
+  if (entry.supportsImageGeneration) outputFallback.push("image");
+  if (entry.supportsVideoGeneration) outputFallback.push("video");
+  const outputModalities = normalizeModalities(entry.outputModalities, outputFallback);
+  const supportedReasoningEfforts = entry.supportsReasoning
+    ? sortUniqueReasoningEfforts(entry.supportedReasoningEfforts)
+    : [];
+  const defaultReasoningEffort = entry.supportsReasoning
+    ? pickDefaultReasoningEffort(supportedReasoningEfforts, entry.defaultReasoningEffort)
+    : undefined;
+
+  const isBuiltin = entry.source === "builtin";
+  const baseLevel: FieldProvenanceLevel = isBuiltin ? 2 : 3;
+  return {
+    entry: {
+      ...entry,
+      inputModalities,
+      outputModalities,
+      supportsVision: inputModalities.includes("image"),
+      supportsImageGeneration: outputModalities.includes("image"),
+      supportsVideoGeneration: outputModalities.includes("video"),
+      supportedReasoningEfforts,
+      defaultReasoningEffort
+    },
+    provenance: {
+      inputModalities: baseLevel,
+      outputModalities:
+        isBuiltin
+          ? 2
+          : entry.outputModalities && entry.outputModalities.length > 0
+            ? 3
+            : 1,
+      supportsReasoning: baseLevel,
+      supportedReasoningEfforts:
+        isBuiltin
+          ? supportedReasoningEfforts.length > 0
+            ? 2
+            : 1
+          : entry.source === "openrouter" && supportedReasoningEfforts.length > 0
+            ? 3
+            : 1,
+      defaultReasoningEffort:
+        isBuiltin
+          ? defaultReasoningEffort
+            ? 2
+            : 1
+          : entry.source === "openrouter" && defaultReasoningEffort
+            ? 3
+            : 1,
+      contextWindowTokens: baseLevel,
+      maxOutputTokens: baseLevel,
+      pricing: entry.inputPricePerMtok > 0 || entry.outputPricePerMtok > 0 ? baseLevel : 1
+    }
+  };
 }
 
 function canonicalCatalogKey(entry: ModelCatalogEntry): string {
@@ -354,64 +510,211 @@ function canonicalCatalogKey(entry: ModelCatalogEntry): string {
     .replace(/:(free|extended|thinking)$/, "")}`;
 }
 
-function mergeTwoEntries(base: ModelCatalogEntry, incoming: ModelCatalogEntry): ModelCatalogEntry {
+function mergeModalitiesByProvenance(
+  baseMods: ModelModality[],
+  baseLevel: FieldProvenanceLevel,
+  incomingMods: ModelModality[],
+  incomingLevel: FieldProvenanceLevel
+): { modalities: ModelModality[]; level: FieldProvenanceLevel } {
+  if (incomingLevel > baseLevel) {
+    return { modalities: normalizeModalities(incomingMods, ["text"]), level: incomingLevel };
+  }
+  if (baseLevel > incomingLevel) {
+    return { modalities: normalizeModalities(baseMods, ["text"]), level: baseLevel };
+  }
+  // 同为外部显式来源（level === 3）时取规范化并集以互补多源缺失模态；同为低级别时保持去重并集
+  return {
+    modalities: normalizeModalities([...baseMods, ...incomingMods], ["text"]),
+    level: baseLevel
+  };
+}
+
+function mergeTwoCandidates(
+  baseCand: CatalogCandidate,
+  incomingCand: CatalogCandidate
+): CatalogCandidate {
+  const base = baseCand.entry;
+  const incoming = incomingCand.entry;
+  const bp = baseCand.provenance;
+  const ip = incomingCand.provenance;
+
   const aliases = Array.from(
     new Set([...base.aliases, ...incoming.aliases, base.modelKey, incoming.modelKey])
   ).filter((a) => a && a !== base.modelKey);
 
-  const inputModalities = Array.from(new Set([...base.inputModalities, ...incoming.inputModalities]));
-  const outputModalities = Array.from(
-    new Set([...(base.outputModalities ?? ["text"]), ...(incoming.outputModalities ?? ["text"])])
+  const mergedInput = mergeModalitiesByProvenance(
+    base.inputModalities,
+    bp.inputModalities,
+    incoming.inputModalities,
+    ip.inputModalities
   );
-  const supportsVision = base.supportsVision || incoming.supportsVision;
-  const supportsImageGeneration =
-    Boolean(base.supportsImageGeneration) || Boolean(incoming.supportsImageGeneration);
-  const supportsVideoGeneration =
-    Boolean(base.supportsVideoGeneration) || Boolean(incoming.supportsVideoGeneration);
-  const supportsReasoning = base.supportsReasoning || incoming.supportsReasoning;
+  const mergedOutput = mergeModalitiesByProvenance(
+    base.outputModalities,
+    bp.outputModalities,
+    incoming.outputModalities,
+    ip.outputModalities
+  );
 
-  // 若有一方来自 OpenRouter 且提供了具体 supportedReasoningEfforts，优先取其精细档位，否则取并集
-  const effortSet = new Set<ReasoningEffort>(
-    incoming.source === "openrouter" && incoming.supportedReasoningEfforts.length > 0
-      ? incoming.supportedReasoningEfforts
-      : base.supportedReasoningEfforts.length > 0
-        ? [...base.supportedReasoningEfforts, ...incoming.supportedReasoningEfforts]
-        : incoming.supportedReasoningEfforts
-  );
-  const supportedReasoningEfforts = supportsReasoning
-    ? EFFORT_ORDER.filter((e) => effortSet.has(e))
-    : [];
+  const supportsVision = mergedInput.modalities.includes("image");
+  const supportsImageGeneration = mergedOutput.modalities.includes("image");
+  const supportsVideoGeneration = mergedOutput.modalities.includes("video");
+
+  const supportsReasoningLevel = Math.max(
+    bp.supportsReasoning,
+    ip.supportsReasoning
+  ) as FieldProvenanceLevel;
+  const supportsReasoning =
+    ip.supportsReasoning > bp.supportsReasoning
+      ? incoming.supportsReasoning || base.supportsReasoning
+      : base.supportsReasoning || incoming.supportsReasoning;
+
+  // 支持档位：高权重显式标注优先于内置快照与启发式推断
+  let supportedReasoningEfforts: ReasoningEffort[] = [];
+  let effortsLevel: FieldProvenanceLevel = 1;
+  if (supportsReasoning) {
+    if (ip.supportedReasoningEfforts > bp.supportedReasoningEfforts && incoming.supportedReasoningEfforts.length > 0) {
+      supportedReasoningEfforts = sortUniqueReasoningEfforts(incoming.supportedReasoningEfforts);
+      effortsLevel = ip.supportedReasoningEfforts;
+    } else if (bp.supportedReasoningEfforts > ip.supportedReasoningEfforts && base.supportedReasoningEfforts.length > 0) {
+      supportedReasoningEfforts = sortUniqueReasoningEfforts(base.supportedReasoningEfforts);
+      effortsLevel = bp.supportedReasoningEfforts;
+    } else {
+      const union = sortUniqueReasoningEfforts([
+        ...base.supportedReasoningEfforts,
+        ...incoming.supportedReasoningEfforts
+      ]);
+      supportedReasoningEfforts =
+        union.length > 0 ? union : normalizeSupportedEfforts(undefined, true, base.modelKey);
+      effortsLevel = Math.max(bp.supportedReasoningEfforts, ip.supportedReasoningEfforts) as FieldProvenanceLevel;
+    }
+  }
+
+  // 默认思考强度：高权重显式标注优先，并严格约束落在 supportedReasoningEfforts 范围内
+  let defaultReasoningEffort: ReasoningEffort | undefined = undefined;
+  let defaultEffortLevel: FieldProvenanceLevel = 1;
+  if (supportsReasoning) {
+    const incomingValid =
+      incoming.defaultReasoningEffort &&
+      supportedReasoningEfforts.includes(incoming.defaultReasoningEffort)
+        ? incoming.defaultReasoningEffort
+        : undefined;
+    const baseValid =
+      base.defaultReasoningEffort &&
+      supportedReasoningEfforts.includes(base.defaultReasoningEffort)
+        ? base.defaultReasoningEffort
+        : undefined;
+
+    if (ip.defaultReasoningEffort > bp.defaultReasoningEffort && incomingValid) {
+      defaultReasoningEffort = incomingValid;
+      defaultEffortLevel = ip.defaultReasoningEffort;
+    } else if (bp.defaultReasoningEffort > ip.defaultReasoningEffort && baseValid) {
+      defaultReasoningEffort = baseValid;
+      defaultEffortLevel = bp.defaultReasoningEffort;
+    } else if (incomingValid && incoming.source === "openrouter" && ip.defaultReasoningEffort >= bp.defaultReasoningEffort) {
+      defaultReasoningEffort = incomingValid;
+      defaultEffortLevel = ip.defaultReasoningEffort;
+    } else if (baseValid) {
+      defaultReasoningEffort = baseValid;
+      defaultEffortLevel = bp.defaultReasoningEffort;
+    } else if (incomingValid) {
+      defaultReasoningEffort = incomingValid;
+      defaultEffortLevel = ip.defaultReasoningEffort;
+    } else {
+      defaultReasoningEffort = pickDefaultReasoningEffort(supportedReasoningEfforts);
+      defaultEffortLevel = 1;
+    }
+  }
+
+  const contextWindowTokens =
+    ip.contextWindowTokens > bp.contextWindowTokens
+      ? incoming.contextWindowTokens
+      : bp.contextWindowTokens > ip.contextWindowTokens
+        ? base.contextWindowTokens
+        : Math.max(base.contextWindowTokens, incoming.contextWindowTokens);
+  const contextLevel = Math.max(bp.contextWindowTokens, ip.contextWindowTokens) as FieldProvenanceLevel;
+
+  const maxOutputTokens =
+    ip.maxOutputTokens > bp.maxOutputTokens
+      ? incoming.maxOutputTokens
+      : bp.maxOutputTokens > ip.maxOutputTokens
+        ? base.maxOutputTokens
+        : Math.max(base.maxOutputTokens, incoming.maxOutputTokens);
+  const maxOutputLevel = Math.max(bp.maxOutputTokens, ip.maxOutputTokens) as FieldProvenanceLevel;
+
+  const useIncomingPricing =
+    ip.pricing > bp.pricing ||
+    (ip.pricing === bp.pricing && (incoming.inputPricePerMtok > 0 || incoming.outputPricePerMtok > 0));
+  const inputPricePerMtok = useIncomingPricing ? incoming.inputPricePerMtok : base.inputPricePerMtok;
+  const outputPricePerMtok = useIncomingPricing ? incoming.outputPricePerMtok : base.outputPricePerMtok;
+  const pricingLevel = Math.max(bp.pricing, ip.pricing) as FieldProvenanceLevel;
 
   return {
-    ...base,
-    name: incoming.name.length > base.name.length ? incoming.name : base.name,
-    aliases,
-    suggestedProviderTypes: Array.from(
-      new Set([...base.suggestedProviderTypes, ...incoming.suggestedProviderTypes])
-    ),
-    supportsVision,
-    inputModalities,
-    outputModalities,
-    supportsImageGeneration,
-    supportsVideoGeneration,
-    contextWindowTokens: Math.max(base.contextWindowTokens, incoming.contextWindowTokens),
-    maxOutputTokens: Math.max(base.maxOutputTokens, incoming.maxOutputTokens),
-    supportsReasoning,
-    supportedReasoningEfforts,
-    defaultReasoningEffort:
-      base.defaultReasoningEffort ??
-      incoming.defaultReasoningEffort ??
-      mapSingleEffort(undefined, supportedReasoningEfforts),
-    inputPricePerMtok: incoming.inputPricePerMtok > 0 ? incoming.inputPricePerMtok : base.inputPricePerMtok,
-    outputPricePerMtok:
-      incoming.outputPricePerMtok > 0 ? incoming.outputPricePerMtok : base.outputPricePerMtok,
-    source: base.source === incoming.source ? base.source : "merged",
-    updatedAt: incoming.updatedAt || base.updatedAt
+    entry: {
+      ...base,
+      name: incoming.name.length > base.name.length ? incoming.name : base.name,
+      aliases,
+      suggestedProviderTypes: Array.from(
+        new Set([...base.suggestedProviderTypes, ...incoming.suggestedProviderTypes])
+      ),
+      supportsVision,
+      inputModalities: mergedInput.modalities,
+      outputModalities: mergedOutput.modalities,
+      supportsImageGeneration,
+      supportsVideoGeneration,
+      contextWindowTokens,
+      maxOutputTokens,
+      supportsReasoning,
+      supportedReasoningEfforts,
+      defaultReasoningEffort,
+      inputPricePerMtok,
+      outputPricePerMtok,
+      source: base.source === incoming.source ? base.source : "merged",
+      updatedAt: incoming.updatedAt || base.updatedAt
+    },
+    provenance: {
+      inputModalities: mergedInput.level,
+      outputModalities: mergedOutput.level,
+      supportsReasoning: supportsReasoningLevel,
+      supportedReasoningEfforts: effortsLevel,
+      defaultReasoningEffort: defaultEffortLevel,
+      contextWindowTokens: contextLevel,
+      maxOutputTokens: maxOutputLevel,
+      pricing: pricingLevel
+    }
   };
+}
+
+function mergeCatalogCandidates(candidates: CatalogCandidate[]): ModelCatalogEntry[] {
+  const byId = new Map<string, CatalogCandidate>();
+  const keyToId = new Map<string, string>();
+
+  const upsert = (cand: CatalogCandidate) => {
+    const normId = cand.entry.id.toLowerCase();
+    const canonKey = canonicalCatalogKey(cand.entry);
+    const existingId = byId.has(normId) ? normId : keyToId.get(canonKey);
+    if (existingId && byId.has(existingId)) {
+      const merged = mergeTwoCandidates(byId.get(existingId)!, cand);
+      byId.set(existingId, merged);
+      keyToId.set(canonKey, existingId);
+      return;
+    }
+    byId.set(normId, cand);
+    keyToId.set(canonKey, normId);
+  };
+
+  for (const cand of candidates) upsert(cand);
+
+  return Array.from(byId.values())
+    .map((c) => c.entry)
+    .sort((a, b) => {
+      const v = a.vendor.localeCompare(b.vendor);
+      return v !== 0 ? v : a.name.localeCompare(b.name);
+    });
 }
 
 /**
  * 融合多数据源（内置快照 + models.dev + OpenRouter）的知名大模型目录条目并去重排序。
+ * 显式标注的能力参数优先于缺省/推断值。
  * @author ding.shichen
  */
 export function mergeModelCatalogEntries(sources: {
@@ -419,31 +722,11 @@ export function mergeModelCatalogEntries(sources: {
   modelsDev?: ModelCatalogEntry[];
   openRouter?: ModelCatalogEntry[];
 }): ModelCatalogEntry[] {
-  const byId = new Map<string, ModelCatalogEntry>();
-  const keyToId = new Map<string, string>();
-
-  const upsert = (item: ModelCatalogEntry) => {
-    const normId = item.id.toLowerCase();
-    const canonKey = canonicalCatalogKey(item);
-    const existingId = byId.has(normId) ? normId : keyToId.get(canonKey);
-    if (existingId && byId.has(existingId)) {
-      const merged = mergeTwoEntries(byId.get(existingId)!, item);
-      byId.set(existingId, merged);
-      keyToId.set(canonKey, existingId);
-      return;
-    }
-    byId.set(normId, item);
-    keyToId.set(canonKey, normId);
-  };
-
-  for (const item of sources.builtin) upsert(item);
-  for (const item of sources.modelsDev ?? []) upsert(item);
-  for (const item of sources.openRouter ?? []) upsert(item);
-
-  return Array.from(byId.values()).sort((a, b) => {
-    const v = a.vendor.localeCompare(b.vendor);
-    return v !== 0 ? v : a.name.localeCompare(b.name);
-  });
+  return mergeCatalogCandidates([
+    ...sources.builtin.map(toCandidateFromEntry),
+    ...(sources.modelsDev ?? []).map(toCandidateFromEntry),
+    ...(sources.openRouter ?? []).map(toCandidateFromEntry)
+  ]);
 }
 
 /**
@@ -487,17 +770,17 @@ export async function fetchExternalModelCatalog(
   };
 
   const [devResult, orResult] = await Promise.allSettled([
-    fetchJson(modelsDevUrl).then((data) => parseModelsDevCatalog(data, nowIso)),
-    fetchJson(openRouterUrl).then((data) => parseOpenRouterCatalog(data, nowIso))
+    fetchJson(modelsDevUrl).then((data) => buildModelsDevCandidates(data, nowIso)),
+    fetchJson(openRouterUrl).then((data) => buildOpenRouterCandidates(data, nowIso))
   ]);
 
   const sourcesStatus: ModelCatalogSyncSourceStatus[] = [];
-  let modelsDevEntries: ModelCatalogEntry[] = [];
-  let openRouterEntries: ModelCatalogEntry[] = [];
+  let modelsDevCandidates: CatalogCandidate[] = [];
+  let openRouterCandidates: CatalogCandidate[] = [];
 
   if (devResult.status === "fulfilled") {
-    modelsDevEntries = devResult.value;
-    sourcesStatus.push({ name: "models.dev", ok: true, count: modelsDevEntries.length });
+    modelsDevCandidates = devResult.value;
+    sourcesStatus.push({ name: "models.dev", ok: true, count: modelsDevCandidates.length });
   } else {
     sourcesStatus.push({
       name: "models.dev",
@@ -508,8 +791,8 @@ export async function fetchExternalModelCatalog(
   }
 
   if (orResult.status === "fulfilled") {
-    openRouterEntries = orResult.value;
-    sourcesStatus.push({ name: "openrouter", ok: true, count: openRouterEntries.length });
+    openRouterCandidates = orResult.value;
+    sourcesStatus.push({ name: "openrouter", ok: true, count: openRouterCandidates.length });
   } else {
     sourcesStatus.push({
       name: "openrouter",
@@ -519,11 +802,11 @@ export async function fetchExternalModelCatalog(
     });
   }
 
-  const entries = mergeModelCatalogEntries({
-    builtin: BUILTIN_MODEL_CATALOG,
-    modelsDev: modelsDevEntries,
-    openRouter: openRouterEntries
-  });
+  const entries = mergeCatalogCandidates([
+    ...BUILTIN_MODEL_CATALOG.map(toCandidateFromEntry),
+    ...modelsDevCandidates,
+    ...openRouterCandidates
+  ]);
 
   const okCount = sourcesStatus.filter((s) => s.ok).length;
   const status: ModelCatalogSyncStatus["status"] =
@@ -567,12 +850,24 @@ export function queryModelCatalog(
   const kw = query?.query?.trim().toLowerCase() ?? "";
   const vendorFilter = query?.vendor?.trim().toLowerCase() ?? "";
   const providerType = query?.providerType;
+  const requiredInputs = normalizeModalities(
+    [...(query?.inputModalities ?? []), ...(query?.visionOnly ? (["image"] as const) : [])],
+    []
+  );
+  const requiredOutputs = normalizeModalities(query?.outputModalities, []);
 
   let filtered = entries.filter((item) => {
     if (vendorFilter && item.vendor.toLowerCase() !== vendorFilter) return false;
     if (providerType && !item.suggestedProviderTypes.includes(providerType)) return false;
-    if (query?.visionOnly && !item.supportsVision) return false;
-    if (query?.reasoningOnly && !item.supportsReasoning) return false;
+    if (
+      !modelSupportsModalities(item, {
+        ...(requiredInputs.length > 0 ? { inputModalities: requiredInputs } : {}),
+        ...(requiredOutputs.length > 0 ? { outputModalities: requiredOutputs } : {}),
+        ...(query?.reasoningOnly ? { supportsReasoning: true } : {})
+      })
+    ) {
+      return false;
+    }
     if (!kw) return true;
     return (
       item.id.toLowerCase().includes(kw) ||
@@ -702,12 +997,29 @@ export function enrichDiscoveredModels(
       return item;
     }
     const matched = best.entry;
+    const inputModalities =
+      item.inputModalities && item.inputModalities.length > 0
+        ? normalizeModalities(item.inputModalities, ["text"])
+        : normalizeModalities(matched.inputModalities, ["text"]);
+    const outputModalities =
+      item.outputModalities && item.outputModalities.length > 0
+        ? normalizeModalities(item.outputModalities, ["text"])
+        : normalizeModalities(
+            matched.outputModalities,
+            item.supportsImageGeneration ? ["text", "image"] : ["text"]
+          );
     return {
       ...item,
       catalogModelId: matched.id,
       contextWindowTokens: item.contextWindowTokens ?? matched.contextWindowTokens,
       maxOutputTokens: item.maxOutputTokens ?? matched.maxOutputTokens,
-      supportsVision: item.supportsVision ?? matched.supportsVision,
+      inputModalities,
+      outputModalities,
+      supportsVision: item.supportsVision ?? inputModalities.includes("image"),
+      supportsImageGeneration:
+        item.supportsImageGeneration ?? outputModalities.includes("image"),
+      supportsVideoGeneration:
+        item.supportsVideoGeneration ?? outputModalities.includes("video"),
       supportsReasoning: item.supportsReasoning ?? matched.supportsReasoning,
       supportedReasoningEfforts:
         item.supportedReasoningEfforts ?? matched.supportedReasoningEfforts,

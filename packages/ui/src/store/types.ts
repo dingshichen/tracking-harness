@@ -1185,7 +1185,11 @@ export interface HarnessUiState {
       model: string;
       label?: string;
       catalogModelId?: string | null;
+      inputModalities?: ModelConfig["inputModalities"];
+      outputModalities?: ModelConfig["outputModalities"];
       supportsVision?: boolean;
+      supportsImageGeneration?: boolean;
+      supportsVideoGeneration?: boolean;
       contextWindowTokens?: number;
       maxOutputTokens?: number;
       supportsReasoning?: boolean;
@@ -1202,7 +1206,11 @@ export interface HarnessUiState {
         ModelConfig,
         | "label"
         | "catalogModelId"
+        | "inputModalities"
+        | "outputModalities"
         | "supportsVision"
+        | "supportsImageGeneration"
+        | "supportsVideoGeneration"
         | "supportsReasoning"
         | "supportedReasoningEfforts"
         | "reasoningEffort"

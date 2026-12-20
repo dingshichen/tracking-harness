@@ -8,6 +8,7 @@ import {
   ImageGenerationConfigSchema,
   LlmProviderIdSchema,
   McpServerConfigSchema,
+  ModelModalitySchema,
   PermissionModeSchema,
   ReasoningEffortSchema,
   RoutineDefinitionSchema,
@@ -678,6 +679,8 @@ export const ControlModelSummarySchema = z.object({
   label: z.string(),
   enabled: z.boolean(),
   catalogModelId: z.string().nullable().optional(),
+  inputModalities: z.array(ModelModalitySchema).min(1).optional(),
+  outputModalities: z.array(ModelModalitySchema).min(1).optional(),
   supportsVision: z.boolean().optional(),
   supportsImageGeneration: z.boolean().optional(),
   imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
@@ -708,31 +711,57 @@ export type ControlModelSummary = z.infer<typeof ControlModelSummarySchema>;
  * 中控新增或更新模型配置入参数据结构 Schema。
  * @author ding.shichen
  */
-export const ControlModelUpsertInputSchema = z.object({
-  id: z.string().optional(),
-  providerId: z.string(),
-  modelKey: z.string().trim().min(1),
-  label: z.string().trim().min(1),
-  enabled: z.boolean().default(true),
-  catalogModelId: z.string().nullable().optional(),
-  supportsVision: z.boolean().optional(),
-  supportsImageGeneration: z.boolean().optional(),
-  imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
-  supportsVideoGeneration: z.boolean().optional(),
-  videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
-  supportsReasoning: z.boolean().optional(),
-  supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
-  reasoningEffort: ReasoningEffortSchema.default("xhigh"),
-  contextWindowTokens: z.number().int().positive().default(1_000_000),
-  maxOutputTokens: z.number().int().positive().default(16_384),
-  temperature: z.number().min(0).max(2).default(0.2),
-  fallbackModelIds: z.array(z.string()).default([]),
-  inputPricePerMtok: z.number().nonnegative().default(0),
-  outputPricePerMtok: z.number().nonnegative().default(0),
-  currency: z.string().default("USD"),
-  visibility: ModelVisibilitySchema.optional(),
-  grantedUserIds: z.array(z.string()).optional()
-});
+export const ControlModelUpsertInputSchema = z
+  .object({
+    id: z.string().optional(),
+    providerId: z.string(),
+    modelKey: z.string().trim().min(1),
+    label: z.string().trim().min(1),
+    enabled: z.boolean().default(true),
+    catalogModelId: z.string().nullable().optional(),
+    inputModalities: z.array(ModelModalitySchema).min(1).optional(),
+    outputModalities: z.array(ModelModalitySchema).min(1).optional(),
+    supportsVision: z.boolean().optional(),
+    supportsImageGeneration: z.boolean().optional(),
+    imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
+    supportsVideoGeneration: z.boolean().optional(),
+    videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
+    supportsReasoning: z.boolean().optional(),
+    supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
+    reasoningEffort: ReasoningEffortSchema.optional(),
+    contextWindowTokens: z.number().int().positive().default(1_000_000),
+    maxOutputTokens: z.number().int().positive().default(16_384),
+    temperature: z.number().min(0).max(2).default(0.2),
+    fallbackModelIds: z.array(z.string()).default([]),
+    inputPricePerMtok: z.number().nonnegative().default(0),
+    outputPricePerMtok: z.number().nonnegative().default(0),
+    currency: z.string().default("USD"),
+    visibility: ModelVisibilitySchema.optional(),
+    grantedUserIds: z.array(z.string()).optional()
+  })
+  .superRefine((val, ctx) => {
+    if (!val.supportsReasoning) return;
+    if (val.supportedReasoningEfforts !== undefined && val.supportedReasoningEfforts.length === 0) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["supportedReasoningEfforts"],
+        message: "启用推理能力时至少需要配置 1 个支持的思考强度档位"
+      });
+      return;
+    }
+    if (
+      val.reasoningEffort !== undefined &&
+      val.supportedReasoningEfforts &&
+      val.supportedReasoningEfforts.length > 0 &&
+      !val.supportedReasoningEfforts.includes(val.reasoningEffort)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["reasoningEffort"],
+        message: "默认思考强度必须位于支持的思考强度档位范围内"
+      });
+    }
+  });
 /**
  * 中控新增或更新模型配置入参类型。
  * @author ding.shichen
@@ -770,6 +799,8 @@ export const EffectiveModelCatalogItemSchema = z.object({
   label: z.string(),
   enabled: z.boolean(),
   catalogModelId: z.string().nullable().optional(),
+  inputModalities: z.array(ModelModalitySchema).min(1).optional(),
+  outputModalities: z.array(ModelModalitySchema).min(1).optional(),
   supportsVision: z.boolean().optional(),
   supportsImageGeneration: z.boolean().optional(),
   imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),

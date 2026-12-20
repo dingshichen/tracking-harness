@@ -36,6 +36,7 @@ import type {
   ModelCatalogMatchResult,
   ModelCatalogResponse,
   ModelCatalogSyncStatus,
+  ModelModalityFilter,
   MyQuotaStatusItem,
   OrganizationSummary,
   OrgMcpCatalogItem,
@@ -486,8 +487,15 @@ export class AdminControlCenterClient {
     );
   }
 
-  getMyCatalog(): Promise<EffectiveCatalogResponse> {
-    return this.rawRequest<EffectiveCatalogResponse>("/api/me/catalog", { method: "GET" });
+  getMyCatalog(filter?: ModelModalityFilter): Promise<EffectiveCatalogResponse> {
+    const qs = new URLSearchParams();
+    if (filter?.inputModalities?.length) qs.set("inputModalities", filter.inputModalities.join(","));
+    if (filter?.outputModalities?.length) qs.set("outputModalities", filter.outputModalities.join(","));
+    if (filter?.supportsReasoning !== undefined) {
+      qs.set("supportsReasoning", filter.supportsReasoning ? "true" : "false");
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<EffectiveCatalogResponse>(`/api/me/catalog${suffix}`, { method: "GET" });
   }
 
   // --- 概览与组织策略 ---
@@ -997,8 +1005,15 @@ export class AdminControlCenterClient {
     });
   }
 
-  listModels(): Promise<ControlModelSummary[]> {
-    return this.rawRequest<ControlModelSummary[]>("/api/admin/models", { method: "GET" });
+  listModels(filter?: ModelModalityFilter): Promise<ControlModelSummary[]> {
+    const qs = new URLSearchParams();
+    if (filter?.inputModalities?.length) qs.set("inputModalities", filter.inputModalities.join(","));
+    if (filter?.outputModalities?.length) qs.set("outputModalities", filter.outputModalities.join(","));
+    if (filter?.supportsReasoning !== undefined) {
+      qs.set("supportsReasoning", filter.supportsReasoning ? "true" : "false");
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.rawRequest<ControlModelSummary[]>(`/api/admin/models${suffix}`, { method: "GET" });
   }
 
   upsertModel(input: ControlModelUpsertInput): Promise<ControlModelSummary> {
@@ -1021,6 +1036,8 @@ export class AdminControlCenterClient {
     if (params?.query) qs.set("query", params.query);
     if (params?.vendor) qs.set("vendor", params.vendor);
     if (params?.providerType) qs.set("providerType", params.providerType);
+    if (params?.inputModalities?.length) qs.set("inputModalities", params.inputModalities.join(","));
+    if (params?.outputModalities?.length) qs.set("outputModalities", params.outputModalities.join(","));
     if (params?.visionOnly) qs.set("visionOnly", "true");
     if (params?.reasoningOnly) qs.set("reasoningOnly", "true");
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
