@@ -227,6 +227,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     return deps.orgUserService.updateMember(ctx.activeOrg.id, userId, parsed.data, {
       userId: ctx.user.id,
       email: ctx.user.email,
+      platformRole: ctx.user.platformRole,
       sourceIp: ctx.sourceIp
     });
   });
@@ -263,6 +264,59 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin"]);
     const { sessionId } = req.params as { sessionId: string };
+    const target = await deps.authService.getSessionTargetInfo(sessionId);
+    if (!target) {
+      throw new HttpError(404, "SESSION_NOT_FOUND", "登录会话不存在。");
+    }
+    if (ctx.user.platformRole !== "platform_admin") {
+      const isMember = await deps.orgUserService.hasMember(ctx.activeOrg.id, target.userId);
+      if (!isMember) {
+        await deps.auditService.record({
+          orgId: ctx.activeOrg.id,
+          actorUserId: ctx.user.id,
+          actorEmail: ctx.user.email,
+          action: "auth.session.revoke",
+          targetType: "auth_session",
+          targetId: sessionId,
+          sourceIp: ctx.sourceIp,
+          result: "denied",
+          detail: { reason: "cross_org_session_forbidden", targetUserId: target.userId }
+        });
+        throw new HttpError(404, "SESSION_NOT_FOUND", "登录会话不存在。");
+      }
+      if (target.platformRole === "platform_admin") {
+        await deps.auditService.record({
+          orgId: ctx.activeOrg.id,
+          actorUserId: ctx.user.id,
+          actorEmail: ctx.user.email,
+          action: "auth.session.revoke",
+          targetType: "auth_session",
+          targetId: sessionId,
+          sourceIp: ctx.sourceIp,
+          result: "denied",
+          detail: { reason: "platform_admin_session_protected", targetUserId: target.userId }
+        });
+        throw new HttpError(403, "PLATFORM_ADMIN_PROTECTED", "仅平台管理员可吊销平台管理员的登录会话。");
+      }
+      if (target.activeOrgId !== ctx.activeOrg.id) {
+        await deps.auditService.record({
+          orgId: ctx.activeOrg.id,
+          actorUserId: ctx.user.id,
+          actorEmail: ctx.user.email,
+          action: "auth.session.revoke",
+          targetType: "auth_session",
+          targetId: sessionId,
+          sourceIp: ctx.sourceIp,
+          result: "denied",
+          detail: {
+            reason: "session_belongs_to_other_org",
+            targetUserId: target.userId,
+            targetOrgId: target.activeOrgId
+          }
+        });
+        throw new HttpError(404, "SESSION_NOT_FOUND", "登录会话不存在。");
+      }
+    }
     const revoked = await deps.authService.revokeSession(sessionId, {
       userId: ctx.user.id,
       email: ctx.user.email,
@@ -957,6 +1011,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         scope: "org",
         actorUserId: ctx.user.id,
         actorEmail: ctx.user.email,
+        actorPlatformRole: ctx.user.platformRole,
         sourceIp: ctx.sourceIp
       },
       parsed.data
@@ -978,6 +1033,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         scope: "org",
         actorUserId: ctx.user.id,
         actorEmail: ctx.user.email,
+        actorPlatformRole: ctx.user.platformRole,
         sourceIp: ctx.sourceIp
       },
       providerId,
@@ -1007,7 +1063,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     assertOrgRole(ctx, ["org_admin"]);
     const { providerId } = req.params as { providerId: string };
     return deps.providerModelService.checkProviderConnectivity(
-      { orgId: ctx.activeOrg.id, scope: "org" },
+      { orgId: ctx.activeOrg.id, scope: "org", actorPlatformRole: ctx.user.platformRole },
       providerId
     );
   });
@@ -1020,7 +1076,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid fetch-models payload.", parsed.error.flatten());
     }
     const models = await deps.providerModelService.fetchModelsForProvider(
-      { orgId: ctx.activeOrg.id, scope: "org" },
+      { orgId: ctx.activeOrg.id, scope: "org", actorPlatformRole: ctx.user.platformRole },
       parsed.data
     );
     return { models };
@@ -1411,6 +1467,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         orgId: ctx.activeOrg.id,
         actorUserId: ctx.user.id,
         actorEmail: ctx.user.email,
+        actorPlatformRole: ctx.user.platformRole,
         sourceIp: ctx.sourceIp
       },
       parsed.data
@@ -1431,6 +1488,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         orgId: ctx.activeOrg.id,
         actorUserId: ctx.user.id,
         actorEmail: ctx.user.email,
+        actorPlatformRole: ctx.user.platformRole,
         sourceIp: ctx.sourceIp
       },
       providerId,
@@ -1463,6 +1521,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         orgId: ctx.activeOrg.id,
         actorUserId: ctx.user.id,
         actorEmail: ctx.user.email,
+        actorPlatformRole: ctx.user.platformRole,
         sourceIp: ctx.sourceIp
       },
       providerId

@@ -407,11 +407,16 @@ export class WorkspaceService {
     return stopped;
   }
 
-  async stopAllUserSandboxes(userId: string): Promise<void> {
-    const res = await this.db.query<{ id: string }>(
-      "SELECT id FROM cc_workspaces WHERE owner_user_id = $1 AND sandbox_status = 'running'",
-      [userId]
-    );
+  async stopAllUserSandboxes(userId: string, orgId?: string): Promise<void> {
+    const res = orgId
+      ? await this.db.query<{ id: string }>(
+          "SELECT id FROM cc_workspaces WHERE owner_user_id = $1 AND org_id = $2 AND sandbox_status = 'running'",
+          [userId, orgId]
+        )
+      : await this.db.query<{ id: string }>(
+          "SELECT id FROM cc_workspaces WHERE owner_user_id = $1 AND sandbox_status = 'running'",
+          [userId]
+        );
     for (const row of res.rows) {
       await this.stopWorkspaceSandbox(row.id).catch(() => {});
     }

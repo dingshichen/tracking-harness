@@ -75,6 +75,7 @@ function mapMemberRow(row: MemberRow): OrgMemberSummary {
  */
 export interface UserDisabledContext {
   orgId: string;
+  scope: "global" | "org";
   actor: { userId: string; email: string; sourceIp?: string };
 }
 
@@ -630,10 +631,18 @@ export class OrgUserService {
     orgId: string,
     targetUserId: string,
     patch: UpdateOrgMemberInput,
-    actor: { userId: string; email: string; sourceIp?: string }
+    actor: { userId: string; email: string; platformRole?: PlatformRole; sourceIp?: string }
   ): Promise<OrgMemberSummary> {
     let wasDisabled = false;
+    let disableScope: "global" | "org" = "global";
     let passwordWasReset = false;
+    const actorIsPlatformAdmin = actor.platformRole === "platform_admin";
+    let deniedAudit: {
+      reason: string;
+      statusCode: number;
+      code: string;
+      message: string;
+    } | null = null;
 
     const updated = await this.db.transaction(async (tx) => {
       const currentRes = await tx.query<MemberRow>(
@@ -649,6 +658,17 @@ export class OrgUserService {
       const current = currentRes.rows[0];
       if (!current) {
         throw new HttpError(404, "MEMBER_NOT_FOUND", "Organization member not found.");
+      }
+
+      // 防纵向提权：普通组织管理员禁止修改平台管理员的密码、状态、角色或停用其成员资格
+      if (current.platform_role === "platform_admin" && !actorIsPlatformAdmin) {
+        deniedAudit = {
+          reason: "platform_admin_target_protected",
+          statusCode: 403,
+          code: "PLATFORM_ADMIN_PROTECTED",
+          message: "仅平台管理员可修改平台管理员账号信息、密码或组织权限。"
+        };
+        return null;
       }
 
       // 保护：不允许停用或降级组织内最后一个活跃管理员
@@ -672,7 +692,39 @@ export class OrgUserService {
         }
       }
 
-      if (patch.displayName !== undefined || patch.status !== undefined || patch.resetPassword) {
+      // 多组织隔离：非平台管理员不得对归属其他组织的成员执行全局账号级操作（重置全局密码、全局停用、修改全局显示名）
+      const otherOrgsRes = await tx.query<{ cnt: string | number }>(
+        "SELECT COUNT(*)::int AS cnt FROM cc_org_memberships WHERE user_id = $1 AND org_id <> $2",
+        [targetUserId, orgId]
+      );
+      const belongsToOtherOrgs = Number(otherOrgsRes.rows[0]?.cnt ?? 0) > 0;
+      const orgScopedOnly = !actorIsPlatformAdmin && belongsToOtherOrgs;
+
+      if (orgScopedOnly) {
+        if (patch.resetPassword) {
+          deniedAudit = {
+            reason: "cross_org_user_password_reset_forbidden",
+            statusCode: 403,
+            code: "CROSS_ORG_USER_PROTECTED",
+            message: "该成员同时归属其他组织，仅平台管理员可重置其全局登录密码。"
+          };
+          return null;
+        }
+        if (patch.displayName !== undefined && patch.displayName.trim() !== current.display_name) {
+          deniedAudit = {
+            reason: "cross_org_user_profile_update_forbidden",
+            statusCode: 403,
+            code: "CROSS_ORG_USER_PROTECTED",
+            message: "该成员同时归属其他组织，仅平台管理员可修改其全局显示名称。"
+          };
+          return null;
+        }
+      }
+
+      if (
+        !orgScopedOnly &&
+        (patch.displayName !== undefined || patch.status !== undefined || patch.resetPassword)
+      ) {
         const sets: string[] = ["updated_at = NOW()"];
         const params: unknown[] = [];
         if (patch.displayName !== undefined) {
@@ -684,6 +736,7 @@ export class OrgUserService {
           sets.push(`status = $${params.length}`);
           if (patch.status === "disabled") {
             wasDisabled = true;
+            disableScope = "global";
           }
         }
         if (patch.resetPassword) {
@@ -694,6 +747,9 @@ export class OrgUserService {
         }
         params.push(targetUserId);
         await tx.query(`UPDATE cc_users SET ${sets.join(", ")} WHERE id = $${params.length}`, params);
+      } else if (orgScopedOnly && patch.status === "disabled") {
+        wasDisabled = true;
+        disableScope = "org";
       }
 
       if (patch.orgRole !== undefined || patch.status !== undefined) {
@@ -715,11 +771,20 @@ export class OrgUserService {
       }
 
       if (wasDisabled || passwordWasReset) {
-        await this.authService.revokeAllUserSessions(
-          targetUserId,
-          { userId: actor.userId, email: actor.email, orgId, sourceIp: actor.sourceIp },
-          tx
-        );
+        if (disableScope === "org" && !passwordWasReset) {
+          await this.authService.revokeUserSessionsForOrg(
+            targetUserId,
+            orgId,
+            { userId: actor.userId, email: actor.email, orgId, sourceIp: actor.sourceIp },
+            tx
+          );
+        } else {
+          await this.authService.revokeAllUserSessions(
+            targetUserId,
+            { userId: actor.userId, email: actor.email, orgId, sourceIp: actor.sourceIp },
+            tx
+          );
+        }
       }
 
       await this.audit.record(
@@ -735,7 +800,8 @@ export class OrgUserService {
           detail: {
             orgRole: patch.orgRole,
             status: patch.status,
-            passwordReset: Boolean(patch.resetPassword)
+            passwordReset: Boolean(patch.resetPassword),
+            scope: orgScopedOnly ? "org" : "global"
           }
         },
         tx
@@ -744,11 +810,37 @@ export class OrgUserService {
       return this.queryMemberSummary(tx, orgId, targetUserId);
     });
 
+    if (deniedAudit) {
+      const denied = deniedAudit as {
+        reason: string;
+        statusCode: number;
+        code: string;
+        message: string;
+      };
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "user.update",
+        targetType: "user",
+        targetId: targetUserId,
+        sourceIp: actor.sourceIp,
+        result: "denied",
+        detail: {
+          reason: denied.reason,
+          orgRole: patch.orgRole,
+          status: patch.status,
+          passwordReset: Boolean(patch.resetPassword)
+        }
+      });
+      throw new HttpError(denied.statusCode, denied.code, denied.message);
+    }
+
     if (wasDisabled) {
-      await this.onUserDisabled?.(targetUserId, { orgId, actor });
+      await this.onUserDisabled?.(targetUserId, { orgId, scope: disableScope, actor });
       return this.queryMemberSummary(this.db, orgId, targetUserId);
     }
-    return updated;
+    return updated!;
   }
 
   private async queryMemberSummary(

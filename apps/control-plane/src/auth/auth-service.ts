@@ -358,7 +358,10 @@ export class AuthService {
       initialized: count > 0,
       oidcEnabled: this.oidcProvider.isEnabled(),
       registrationAllowed: false,
-      portalUrl: this.resolvePortalUrl(reqMeta)
+      portalUrl: this.resolvePortalUrl(reqMeta),
+      ...(this.allowedRedirectOrigins.length > 0
+        ? { ssoAllowedRedirectOrigins: [...this.allowedRedirectOrigins] }
+        : {})
     };
   }
 
@@ -1601,6 +1604,39 @@ export class AuthService {
     return res.rows.length > 0;
   }
 
+  /**
+   * 查询指定登录会话的归属用户、激活组织与目标用户平台角色，供管理接口实施跨组织与防提权校验。
+   * @author ding.shichen
+   */
+  async getSessionTargetInfo(sessionId: string): Promise<{
+    id: string;
+    userId: string;
+    activeOrgId: string;
+    platformRole: PlatformRole;
+  } | null> {
+    const res = await this.db.query<{
+      id: string;
+      user_id: string;
+      active_org_id: string;
+      platform_role: PlatformRole;
+    }>(
+      `SELECT s.id, s.user_id, s.active_org_id, u.platform_role
+       FROM cc_auth_sessions s
+       JOIN cc_users u ON u.id = s.user_id
+       WHERE s.id = $1
+       LIMIT 1`,
+      [sessionId]
+    );
+    const row = res.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id,
+      userId: row.user_id,
+      activeOrgId: row.active_org_id,
+      platformRole: row.platform_role
+    };
+  }
+
   async listUserSessions(userId: string): Promise<AuthSessionSummary[]> {
     const res = await this.db.query<AuthSessionRow>(
       "SELECT * FROM cc_auth_sessions WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT 50",
@@ -1726,6 +1762,50 @@ export class AuthService {
       )
       .catch(() => {});
     return res.rowCount ?? 0;
+  }
+
+  /**
+   * 仅吊销目标用户在指定组织下的活跃会话与一次性连接票据，不影响其在其他组织的登录会话。
+   * @author ding.shichen
+   */
+  async revokeUserSessionsForOrg(
+    targetUserId: string,
+    orgId: string,
+    actor: { userId: string; email: string; orgId?: string; sourceIp?: string },
+    runner: PgQueryable = this.db
+  ): Promise<number> {
+    const res = await runner.query<{ id: string }>(
+      `UPDATE cc_auth_sessions
+       SET revoked_at = COALESCE(revoked_at, NOW())
+       WHERE user_id = $1 AND active_org_id = $2 AND revoked_at IS NULL
+       RETURNING id`,
+      [targetUserId, orgId]
+    );
+    await this.invalidateTicketsForUserInOrg(targetUserId, orgId, runner);
+    await this.audit.record(
+      {
+        orgId: actor.orgId ?? orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "auth.session.revoke_org",
+        targetType: "user",
+        targetId: targetUserId,
+        sourceIp: actor.sourceIp,
+        result: "success",
+        detail: { orgId, revokedCount: res.rows.length }
+      },
+      runner
+    );
+    for (const row of res.rows) {
+      await this.onSessionRevoked?.(targetUserId, row.id);
+      await this.db
+        .publishChannel?.(
+          "th_cp_events",
+          JSON.stringify({ type: "session_revoked", userId: targetUserId, sessionId: row.id })
+        )
+        .catch(() => {});
+    }
+    return res.rows.length;
   }
 
   /**
@@ -2110,6 +2190,19 @@ export class AuthService {
   ): Promise<void> {
     await runner
       .query("DELETE FROM cc_ws_tickets WHERE user_id = $1 AND consumed_at IS NULL", [userId])
+      .catch(() => {});
+  }
+
+  private async invalidateTicketsForUserInOrg(
+    userId: string,
+    orgId: string,
+    runner: PgQueryable = this.db
+  ): Promise<void> {
+    await runner
+      .query("DELETE FROM cc_ws_tickets WHERE user_id = $1 AND org_id = $2 AND consumed_at IS NULL", [
+        userId,
+        orgId
+      ])
       .catch(() => {});
   }
 

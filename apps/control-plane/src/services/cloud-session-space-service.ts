@@ -1093,11 +1093,16 @@ export class CloudSessionSpaceService {
     return endpoint;
   }
 
-  async stopAllUserSpaces(userId: string): Promise<void> {
-    const res = await this.db.query<{ id: string }>(
-      "SELECT id FROM cc_cloud_sessions WHERE owner_user_id = $1 AND space_status = 'running'",
-      [userId]
-    );
+  async stopAllUserSpaces(userId: string, orgId?: string): Promise<void> {
+    const res = orgId
+      ? await this.db.query<{ id: string }>(
+          "SELECT id FROM cc_cloud_sessions WHERE owner_user_id = $1 AND org_id = $2 AND space_status = 'running'",
+          [userId, orgId]
+        )
+      : await this.db.query<{ id: string }>(
+          "SELECT id FROM cc_cloud_sessions WHERE owner_user_id = $1 AND space_status = 'running'",
+          [userId]
+        );
     for (const row of res.rows) {
       await this.stopSessionSpace(row.id).catch(() => {});
     }
