@@ -581,15 +581,18 @@ export async function createControlPlaneServer(
     connections.disconnectUser(userId);
   });
   orgUserService.setUserDisabledHandler(async (userId, context) => {
-    connections.disconnectUser(userId);
+    const targetOrgId = context.scope === "org" ? context.orgId : undefined;
+    if (context.scope !== "org") {
+      connections.disconnectUser(userId);
+    }
     await browserPoolService.releaseLeasesByUser(context.orgId, userId).catch(() => {});
     await superagentOrchestrator.botDirectory.disableActiveBotsByOwnerAsAdmin(
       context.orgId,
       userId,
       context.actor
     );
-    await cloudSessionSpaceService.stopAllUserSpaces(userId);
-    await workspaceService.stopAllUserSandboxes(userId);
+    await cloudSessionSpaceService.stopAllUserSpaces(userId, targetOrgId);
+    await workspaceService.stopAllUserSandboxes(userId, targetOrgId);
   });
   cloudSessionSpaceService.setSessionDeletedHandler(async ({ orgId, sessionId }) => {
     await browserPoolService

@@ -21,6 +21,7 @@ import {
   type ModelModalityFilter,
   type ModelVisibility,
   type OrgPolicyConfig,
+  type PlatformRole,
   type ProviderCheckResult,
   type ProviderScope,
   type ReasoningEffort,
@@ -30,6 +31,11 @@ import type { ControlPlaneDatabase } from "../db/client.js";
 import { decryptSecret, encryptSecret, maskApiKey } from "../db/crypto.js";
 import { HttpError, newId, toIso, toNullableIso, toNum } from "../errors.js";
 import type { AuditService } from "./audit-service.js";
+import {
+  assertAllowedProviderApiKeyEnvName,
+  assertProviderApiKeyEnvAllowed,
+  resolveSafeProviderEnv
+} from "./env-secret-policy.js";
 import type { ModelCatalogService } from "./model-catalog-service.js";
 import type { OrgUserService } from "./org-user-service.js";
 
@@ -253,8 +259,7 @@ export class ProviderModelService {
   ) {}
 
   private resolveEnv(key: string): string | undefined {
-    const fn = this.options.envLookup ?? ((k) => process.env[k]);
-    return fn(key);
+    return resolveSafeProviderEnv(key, this.options.envLookup);
   }
 
   private decryptProviderKey(row: ProviderRow): string | undefined {
@@ -315,6 +320,7 @@ export class ProviderModelService {
       ownerUserId?: string;
       actorUserId: string;
       actorEmail: string;
+      actorPlatformRole?: PlatformRole;
       sourceIp?: string;
     },
     input: ControlProviderUpsertInput
@@ -324,7 +330,10 @@ export class ProviderModelService {
     const encryptedKey = rawKey ? encryptSecret(rawKey, this.options.encryptionKey) : null;
     const masked = rawKey ? maskApiKey(rawKey) : null;
     const baseUrl = input.baseUrl?.trim() || null;
-    const apiKeyEnv = ctx.scope === "org" ? input.apiKeyEnv?.trim() || null : null;
+    const rawApiKeyEnv = ctx.scope === "org" ? input.apiKeyEnv?.trim() || null : null;
+    const apiKeyEnv = rawApiKeyEnv
+      ? assertProviderApiKeyEnvAllowed(rawApiKeyEnv, { platformRole: ctx.actorPlatformRole })
+      : null;
 
     const res = await this.db.query<ProviderRow>(
       `INSERT INTO cc_providers
@@ -369,6 +378,7 @@ export class ProviderModelService {
       ownerUserId?: string;
       actorUserId: string;
       actorEmail: string;
+      actorPlatformRole?: PlatformRole;
       sourceIp?: string;
     },
     providerId: string,
@@ -405,6 +415,9 @@ export class ProviderModelService {
         ctx.scope === "org" && patch.apiKeyEnv !== undefined
           ? patch.apiKeyEnv.trim() || null
           : undefined;
+      if (trimmedEnvPatch) {
+        assertProviderApiKeyEnvAllowed(trimmedEnvPatch, { platformRole: ctx.actorPlatformRole });
+      }
 
       if (hasNewDirectKey) {
         apiKeyEncrypted = encryptSecret(patch.apiKey!.trim(), this.options.encryptionKey);
@@ -428,6 +441,20 @@ export class ProviderModelService {
           apiKeyMasked = null;
         }
       }
+    }
+
+    // 防止普通组织管理员通过篡改已绑定 apiKeyEnv 的供应商 baseUrl/type 将服务端环境变量外泄至自定义地址
+    if (
+      ctx.scope === "org" &&
+      nextApiKeyEnv &&
+      (nextBaseUrl !== existing.base_url || nextType !== existing.type) &&
+      ctx.actorPlatformRole !== "platform_admin"
+    ) {
+      throw new HttpError(
+        403,
+        "PLATFORM_ADMIN_REQUIRED",
+        "仅平台管理员可修改使用服务端环境变量密钥的供应商地址或类型。"
+      );
     }
 
     const endpointOrCredChanged =
@@ -518,7 +545,7 @@ export class ProviderModelService {
   }
 
   async fetchModelsForProvider(
-    ctx: { orgId: string; scope: ProviderScope; ownerUserId?: string },
+    ctx: { orgId: string; scope: ProviderScope; ownerUserId?: string; actorPlatformRole?: PlatformRole },
     input: {
       providerId?: string;
       type?: LlmProviderId;
@@ -538,11 +565,33 @@ export class ProviderModelService {
       throw new HttpError(400, "PROVIDER_TYPE_REQUIRED", "Provider type is required.");
     }
 
+    const explicitApiKeyEnv = ctx.scope === "org" ? input.apiKeyEnv?.trim() || undefined : undefined;
+    if (explicitApiKeyEnv) {
+      assertProviderApiKeyEnvAllowed(explicitApiKeyEnv, { platformRole: ctx.actorPlatformRole });
+    }
+
+    const baseUrl = input.baseUrl?.trim() || existing?.base_url || undefined;
+    const inheritedApiKeyEnv =
+      ctx.scope === "org" && !explicitApiKeyEnv && !input.apiKey?.trim()
+        ? existing?.api_key_env || undefined
+        : undefined;
+    if (inheritedApiKeyEnv) {
+      assertAllowedProviderApiKeyEnvName(inheritedApiKeyEnv);
+      const overriddenBaseUrl =
+        Boolean(input.baseUrl?.trim()) && input.baseUrl!.trim() !== (existing?.base_url ?? "");
+      const overriddenType = Boolean(input.type) && input.type !== existing?.type;
+      if ((overriddenBaseUrl || overriddenType) && ctx.actorPlatformRole !== "platform_admin") {
+        throw new HttpError(
+          403,
+          "PLATFORM_ADMIN_REQUIRED",
+          "仅平台管理员可在使用服务端环境变量密钥时指定自定义供应商地址。"
+        );
+      }
+    }
+
     const apiKey =
       input.apiKey?.trim() || (existing ? this.decryptProviderKey(existing) : undefined);
-    const baseUrl = input.baseUrl?.trim() || existing?.base_url || undefined;
-    const apiKeyEnv =
-      ctx.scope === "org" ? input.apiKeyEnv?.trim() || existing?.api_key_env || undefined : undefined;
+    const apiKeyEnv = explicitApiKeyEnv ?? inheritedApiKeyEnv;
 
     const discovered = await fetchProviderModels(
       { type, baseUrl, apiKey, apiKeyEnv },
@@ -559,7 +608,7 @@ export class ProviderModelService {
   }
 
   async checkProviderConnectivity(
-    ctx: { orgId: string; scope: ProviderScope; ownerUserId?: string },
+    ctx: { orgId: string; scope: ProviderScope; ownerUserId?: string; actorPlatformRole?: PlatformRole },
     providerId: string
   ): Promise<ProviderCheckResult> {
     const existing = await this.getProviderRowOrThrow(providerId);

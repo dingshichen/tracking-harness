@@ -218,14 +218,32 @@ const AdminPortalRoot: React.FC<{
   const [authError, setAuthError] = useState<string | null>(null);
   const [ssoAuthorizing, setSsoAuthorizing] = useState(false);
   const [ssoCompleted, setSsoCompleted] = useState(false);
+  const [ssoAllowedRedirectOrigins, setSsoAllowedRedirectOrigins] = useState<string[] | undefined>(
+    undefined
+  );
+
+  const isSsoRoutePath = useMemo(() => {
+    if (typeof window === "undefined") return false;
+    const sp = new URLSearchParams(window.location.search);
+    return window.location.pathname === "/sso/authorize" || sp.get("sso") === "1";
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [typeof window !== "undefined" ? window.location.pathname + window.location.search : ""]);
+
+  const [ssoPolicyLoaded, setSsoPolicyLoaded] = useState(() => !isSsoRoutePath);
 
   const ssoParsed = useMemo(() => {
     if (typeof window === "undefined") {
       return { isSsoRoute: false, params: null, parseError: null };
     }
-    return parseSsoAuthorizeParams(window.location);
+    return parseSsoAuthorizeParams(window.location, {
+      currentOrigin: window.location.origin,
+      allowedRedirectOrigins: ssoAllowedRedirectOrigins
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [typeof window !== "undefined" ? window.location.pathname + window.location.search : ""]);
+  }, [
+    typeof window !== "undefined" ? window.location.pathname + window.location.search : "",
+    ssoAllowedRedirectOrigins
+  ]);
 
   const redirectTo = useRef<(url: string) => void>((url) => {
     window.location.assign(url);
@@ -287,6 +305,32 @@ const AdminPortalRoot: React.FC<{
     setOrganizations(tokens.organizations ?? []);
     setAuthState("authenticated");
   };
+
+  useEffect(() => {
+    if (!isSsoRoutePath) {
+      setSsoPolicyLoaded(true);
+      return;
+    }
+    let cancelled = false;
+    setSsoPolicyLoaded(false);
+    void client
+      .getAuthStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setSsoAllowedRedirectOrigins(status?.ssoAllowedRedirectOrigins);
+          setSsoPolicyLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSsoAllowedRedirectOrigins(undefined);
+          setSsoPolicyLoaded(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, isSsoRoutePath]);
 
   useEffect(() => {
     if (authState !== "authenticated" || ssoParsed.isSsoRoute) return;
@@ -419,37 +463,6 @@ const AdminPortalRoot: React.FC<{
     }
   };
 
-  const handleSwitchOrganization = async (orgId: string, notify = false) => {
-    const saved = loadPersistedAdminSession();
-    if (!saved?.refreshToken) return;
-    setSwitchingOrgId(orgId);
-    try {
-      const nextTokens = await client.refreshWithToken(saved.refreshToken, orgId);
-      setBotOwnerFilter(null);
-      setBotsInitialTarget(null);
-      setSelectedBotId(null);
-      setInspectWorkspaceId(null);
-      if (!ssoParsed.isSsoRoute && typeof window !== "undefined") {
-        const params = new URLSearchParams(window.location.search);
-        if (params.has("botId")) {
-          const nextTab = readLocationNavigation().tab ?? "overview";
-          writeNavigationToUrl(nextTab, { botId: null, replace: true });
-        }
-      }
-      applyTokens(nextTokens);
-      if (notify) {
-        toast.success(`已切换至组织「${nextTokens.activeOrg.name}」`);
-      }
-    } catch (err) {
-      if (notify) {
-        toast.error(err instanceof Error ? err.message : String(err));
-      }
-      throw err;
-    } finally {
-      setSwitchingOrgId(null);
-    }
-  };
-
   const hasAdminAccess =
     orgRole === "org_admin" || orgRole === "auditor" || user?.platformRole === "platform_admin";
   const canWrite = orgRole === "org_admin" || user?.platformRole === "platform_admin";
@@ -465,6 +478,56 @@ const AdminPortalRoot: React.FC<{
   const currentTab: AdminTabId =
     activeTab && allVisibleItems.some((n) => n.id === activeTab) ? activeTab : defaultTab;
 
+  const handleSwitchOrganization = async (orgId: string, notify = false) => {
+    const saved = loadPersistedAdminSession();
+    if (!saved?.refreshToken) return;
+    setSwitchingOrgId(orgId);
+    try {
+      const nextTokens = await client.refreshWithToken(saved.refreshToken, orgId);
+      const nextHasAdminAccess =
+        nextTokens.orgRole === "org_admin" ||
+        nextTokens.orgRole === "auditor" ||
+        nextTokens.user.platformRole === "platform_admin";
+      const nextEffectiveRole: OrgRole =
+        nextTokens.user.platformRole === "platform_admin" || nextTokens.orgRole === "org_admin"
+          ? "org_admin"
+          : nextTokens.orgRole;
+      const nextVisibleItems = [
+        ...PERSONAL_NAV_ITEMS,
+        ...(nextHasAdminAccess
+          ? ADMIN_NAV_ITEMS.filter((item) => item.allowedRoles.includes(nextEffectiveRole))
+          : [])
+      ];
+      const nextDefaultTab: AdminTabId = nextHasAdminAccess ? "overview" : "my-usage";
+      const resolvedNextTab: AdminTabId =
+        currentTab && nextVisibleItems.some((item) => item.id === currentTab)
+          ? currentTab
+          : nextDefaultTab;
+
+      setBotOwnerFilter(null);
+      setBotsInitialTarget(null);
+      setSelectedBotId(null);
+      setInspectWorkspaceId(null);
+      if (resolvedNextTab !== activeTab && (activeTab !== null || resolvedNextTab !== currentTab)) {
+        setActiveTab(resolvedNextTab);
+      }
+      if (!ssoParsed.isSsoRoute && typeof window !== "undefined") {
+        writeNavigationToUrl(resolvedNextTab, { botId: null, replace: true });
+      }
+      applyTokens(nextTokens);
+      if (notify) {
+        toast.success(`已切换至组织「${nextTokens.activeOrg.name}」`);
+      }
+    } catch (err) {
+      if (notify) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+      throw err;
+    } finally {
+      setSwitchingOrgId(null);
+    }
+  };
+
   // 若地址栏携带了无权限或已失效的 tab/botId 参数，登录后修正为当前实际展示菜单，保证刷新后不指错页面 (#589)
   useEffect(() => {
     if (authState !== "authenticated" || ssoParsed.isSsoRoute || typeof window === "undefined") {
@@ -479,7 +542,7 @@ const AdminPortalRoot: React.FC<{
     }
   }, [authState, ssoParsed.isSsoRoute, currentTab, selectedBotId]);
 
-  if (authState === "checking" || ssoAuthorizing) {
+  if (authState === "checking" || ssoAuthorizing || (isSsoRoutePath && !ssoPolicyLoaded)) {
     return (
       <div
         className="relative flex h-screen w-screen items-center justify-center overflow-hidden bg-canvas text-xs text-fg-secondary"
@@ -590,6 +653,7 @@ const AdminPortalRoot: React.FC<{
         activeOrg={activeOrg}
         orgRole={orgRole}
         organizations={organizations}
+        allowedRedirectOrigins={ssoAllowedRedirectOrigins}
         onSwitchAccount={handleLogout}
         onRedirect={(url) => redirectTo.current(url)}
         themePreference={themePreference}
@@ -777,7 +841,7 @@ const AdminPortalRoot: React.FC<{
       </aside>
 
       <main className="slim-scroll min-w-0 flex-1 overflow-y-auto p-4 xl:p-6">
-        <div className="mx-auto max-w-6xl">
+        <div key={activeOrg?.id ?? "no-org"} className="mx-auto max-w-6xl">
           {currentTab === "my-usage" && <MyUsageView client={client} />}
           {currentTab === "profile" && user && activeOrg && (
             <MyProfileView

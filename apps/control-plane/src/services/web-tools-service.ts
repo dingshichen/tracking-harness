@@ -9,6 +9,7 @@ import {
   type ManagedWebToolsRuntimeConfig,
   type OrgWebToolsSettings,
   type OrgWebToolsSettingsPatch,
+  type PlatformRole,
   type WebFetchRequest,
   type WebFetchResponse,
   type WebSearchRequest,
@@ -28,6 +29,11 @@ import type { ControlPlaneDatabase } from "../db/client.js";
 import { decryptSecret, encryptSecret, maskApiKey } from "../db/crypto.js";
 import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { HttpError, newId, toIso, toNullableIso, toNum } from "../errors.js";
+import {
+  assertAllowedProviderApiKeyEnvName,
+  assertProviderApiKeyEnvAllowed,
+  resolveSafeProviderEnv
+} from "./env-secret-policy.js";
 import { DeepSeekWebToolsAdapter } from "../web-tools/deepseek-adapter.js";
 import {
   WebToolsAdapterRegistry,
@@ -227,8 +233,7 @@ export class WebToolsService {
   }
 
   private resolveEnv(key: string): string | undefined {
-    const fn = this.options.envLookup ?? ((k) => process.env[k]);
-    return fn(key)?.trim() || undefined;
+    return resolveSafeProviderEnv(key, this.options.envLookup)?.trim() || undefined;
   }
 
   private get fetchImpl(): typeof fetch {
@@ -359,6 +364,7 @@ export class WebToolsService {
       orgId: string;
       actorUserId: string;
       actorEmail: string;
+      actorPlatformRole?: PlatformRole;
       sourceIp?: string;
     },
     input: WebToolProviderUpsertInput
@@ -379,13 +385,28 @@ export class WebToolsService {
         input.linkedLlmProviderId.trim(),
         input.type
       );
+      if (
+        linked.api_key_env &&
+        !linked.api_key_encrypted &&
+        input.baseUrl?.trim() &&
+        input.baseUrl.trim() !== (linked.base_url ?? "") &&
+        ctx.actorPlatformRole !== "platform_admin"
+      ) {
+        throw new HttpError(
+          403,
+          "PLATFORM_ADMIN_REQUIRED",
+          "仅平台管理员可在复用服务端环境变量密钥的供应商时指定自定义地址。"
+        );
+      }
       linkedLlmProviderId = linked.id;
       apiKeyMasked = linked.api_key_masked;
     } else if (input.credentialSource === "env") {
       if (!input.apiKeyEnv?.trim()) {
         throw new HttpError(400, "VALIDATION_ERROR", "请填写服务端环境变量名。");
       }
-      apiKeyEnv = input.apiKeyEnv.trim();
+      apiKeyEnv = assertProviderApiKeyEnvAllowed(input.apiKeyEnv, {
+        platformRole: ctx.actorPlatformRole
+      });
     } else {
       const cleanKey = input.apiKey?.trim();
       if (!cleanKey) {
@@ -449,6 +470,7 @@ export class WebToolsService {
       orgId: string;
       actorUserId: string;
       actorEmail: string;
+      actorPlatformRole?: PlatformRole;
       sourceIp?: string;
     },
     providerId: string,
@@ -466,6 +488,8 @@ export class WebToolsService {
     const nextType = patch.type ?? existing.type;
     this.assertAdapterImplemented(nextType);
     const nextSource = patch.credentialSource ?? existing.credential_source;
+    const nextBaseUrl =
+      patch.baseUrl !== undefined ? patch.baseUrl.trim() || null : existing.base_url;
 
     let apiKeyEncrypted = existing.api_key_encrypted;
     let apiKeyMasked = existing.api_key_masked;
@@ -481,6 +505,19 @@ export class WebToolsService {
         throw new HttpError(400, "VALIDATION_ERROR", "请选择要复用的组织模型供应商。");
       }
       const linked = await this.resolveLinkedLlmProvider(ctx.orgId, targetLinkedId, nextType);
+      if (
+        linked.api_key_env &&
+        !linked.api_key_encrypted &&
+        nextBaseUrl &&
+        nextBaseUrl !== (linked.base_url ?? null) &&
+        ctx.actorPlatformRole !== "platform_admin"
+      ) {
+        throw new HttpError(
+          403,
+          "PLATFORM_ADMIN_REQUIRED",
+          "仅平台管理员可在复用服务端环境变量密钥的供应商时指定自定义地址。"
+        );
+      }
       linkedLlmProviderId = linked.id;
       apiKeyEncrypted = null;
       apiKeyEnv = null;
@@ -490,6 +527,16 @@ export class WebToolsService {
         patch.apiKeyEnv !== undefined ? patch.apiKeyEnv.trim() : existing.api_key_env ?? "";
       if (!targetEnv) {
         throw new HttpError(400, "VALIDATION_ERROR", "请填写服务端环境变量名。");
+      }
+      const envConfigChanged =
+        existing.credential_source !== "env" ||
+        targetEnv !== (existing.api_key_env ?? "") ||
+        nextBaseUrl !== existing.base_url ||
+        nextType !== existing.type;
+      if (envConfigChanged) {
+        assertProviderApiKeyEnvAllowed(targetEnv, { platformRole: ctx.actorPlatformRole });
+      } else {
+        assertAllowedProviderApiKeyEnvName(targetEnv);
       }
       linkedLlmProviderId = null;
       apiKeyEncrypted = null;
@@ -508,8 +555,6 @@ export class WebToolsService {
     }
 
     const nextName = patch.name?.trim() || existing.name;
-    const nextBaseUrl =
-      patch.baseUrl !== undefined ? patch.baseUrl.trim() || null : existing.base_url;
     const nextEnabled = patch.enabled !== undefined ? patch.enabled : existing.enabled;
     const nextRemark =
       patch.remark !== undefined ? patch.remark.trim() || null : existing.remark;
@@ -621,6 +666,7 @@ export class WebToolsService {
       orgId: string;
       actorUserId: string;
       actorEmail: string;
+      actorPlatformRole?: PlatformRole;
       sourceIp?: string;
     },
     providerId: string
@@ -632,6 +678,13 @@ export class WebToolsService {
     const row = res.rows[0];
     if (!row) {
       throw new HttpError(404, "WEB_TOOL_PROVIDER_NOT_FOUND", "联网工具供应商不存在。");
+    }
+
+    if (row.credential_source === "env") {
+      if (!row.api_key_env?.trim()) {
+        throw new HttpError(400, "VALIDATION_ERROR", "未配置服务端环境变量名。");
+      }
+      assertAllowedProviderApiKeyEnvName(row.api_key_env);
     }
 
     const adapter = this.assertAdapterImplemented(row.type);

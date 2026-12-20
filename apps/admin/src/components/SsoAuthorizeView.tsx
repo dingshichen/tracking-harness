@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { ArrowRight, CheckCircle2, Globe, Laptop, Loader2, LogOut, X } from "lucide-react";
 import type {
   OrganizationSummary,
@@ -27,7 +27,88 @@ export interface SsoAuthorizeParams {
   deviceLabel?: string;
 }
 
-export function parseSsoAuthorizeParams(loc: Pick<Location, "pathname" | "search">): {
+export interface SsoRedirectValidationOptions {
+  currentOrigin?: string;
+  allowedRedirectOrigins?: string[];
+}
+
+/**
+ * 校验 SSO redirect_uri 安全性（防止开放重定向与凭据注入），口径与控制面 AuthService.validateSsoRedirectUri 保持一致。
+ * 合法返回 null，不合法返回面向用户的中文错误提示。
+ * @author ding.shichen
+ */
+export function validateSsoRedirectUri(
+  clientType: SsoClientType,
+  redirectUri: string,
+  options?: SsoRedirectValidationOptions
+): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(redirectUri);
+  } catch {
+    return "redirect_uri 格式不正确。";
+  }
+
+  if (parsed.username || parsed.password) {
+    return "redirect_uri 不能包含用户名或密码凭据。";
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return "无效的 redirect_uri 协议。";
+  }
+  if (parsed.pathname !== "/auth/callback") {
+    return "redirect_uri 回调路径必须严格匹配 /auth/callback。";
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "[::1]";
+  const origin = parsed.origin.replace(/\/+$/, "");
+  const allowedOrigins = (options?.allowedRedirectOrigins ?? [])
+    .map((item) => item.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+
+  if (clientType === "desktop") {
+    if ((isLoopback && parsed.protocol === "http:") || allowedOrigins.includes(origin)) {
+      return null;
+    }
+    return "桌面端 SSO redirect_uri 仅允许本地回环地址或已配置白名单来源。";
+  }
+
+  if (allowedOrigins.length > 0) {
+    if (allowedOrigins.includes(origin)) {
+      return null;
+    }
+    return "Web SSO redirect_uri 来源不在允许的白名单中。";
+  }
+
+  if (isLoopback) {
+    return null;
+  }
+
+  const rawCurrentOrigin =
+    options?.currentOrigin ??
+    (typeof window !== "undefined" && window.location?.origin ? window.location.origin : undefined);
+  if (rawCurrentOrigin) {
+    try {
+      const currentUrl = new URL(rawCurrentOrigin);
+      const currentHost = currentUrl.hostname.toLowerCase();
+      if (
+        host === currentHost &&
+        (parsed.protocol === "https:" || parsed.protocol === currentUrl.protocol)
+      ) {
+        return null;
+      }
+    } catch {
+      // 忽略无效的当前页面 origin
+    }
+  }
+
+  return "Web SSO redirect_uri 来源地址不被允许。";
+}
+
+export function parseSsoAuthorizeParams(
+  loc: Pick<Location, "pathname" | "search"> & Partial<Pick<Location, "origin">>,
+  options?: SsoRedirectValidationOptions
+): {
   isSsoRoute: boolean;
   params: SsoAuthorizeParams | null;
   parseError: string | null;
@@ -67,20 +148,15 @@ export function parseSsoAuthorizeParams(loc: Pick<Location, "pathname" | "search
     };
   }
 
-  try {
-    const parsed = new URL(redirectUri);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return {
-        isSsoRoute: true,
-        params: null,
-        parseError: "无效的 redirect_uri 协议。"
-      };
-    }
-  } catch {
+  const redirectError = validateSsoRedirectUri(clientRaw, redirectUri, {
+    currentOrigin: options?.currentOrigin ?? loc.origin,
+    allowedRedirectOrigins: options?.allowedRedirectOrigins
+  });
+  if (redirectError) {
     return {
       isSsoRoute: true,
       params: null,
-      parseError: "redirect_uri 格式不正确。"
+      parseError: redirectError
     };
   }
 
@@ -111,6 +187,7 @@ export const SsoAuthorizeView: React.FC<{
   organizations: OrgMembershipItem[];
   onSwitchAccount: () => Promise<void>;
   onRedirect: (targetUrl: string) => void;
+  allowedRedirectOrigins?: string[];
   themePreference?: ThemePreference;
   onThemePreferenceChange?: (next: ThemePreference) => void;
 }> = ({
@@ -122,6 +199,7 @@ export const SsoAuthorizeView: React.FC<{
   organizations,
   onSwitchAccount,
   onRedirect,
+  allowedRedirectOrigins,
   themePreference,
   onThemePreferenceChange
 }) => {
@@ -131,11 +209,23 @@ export const SsoAuthorizeView: React.FC<{
   const [completed, setCompleted] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const redirectUriError = useMemo(
+    () =>
+      validateSsoRedirectUri(params.clientType, params.redirectUri, {
+        allowedRedirectOrigins
+      }),
+    [params.clientType, params.redirectUri, allowedRedirectOrigins]
+  );
+
   const selectedMembership =
     organizations.find((o) => o.orgId === selectedOrgId) ?? organizations[0];
   const displayRole = selectedMembership?.role ?? orgRole;
 
   const handleConfirm = async () => {
+    if (redirectUriError) {
+      setError(redirectUriError);
+      return;
+    }
     setError(null);
     setSubmitting(true);
     try {
@@ -161,6 +251,10 @@ export const SsoAuthorizeView: React.FC<{
   };
 
   const handleDeny = () => {
+    if (redirectUriError) {
+      setError(redirectUriError);
+      return;
+    }
     const callbackUrl = new URL(params.redirectUri);
     callbackUrl.searchParams.set("error", "access_denied");
     callbackUrl.searchParams.set("error_description", "用户在浏览器中取消了授权。");
@@ -289,9 +383,9 @@ export const SsoAuthorizeView: React.FC<{
           )}
         </div>
 
-        {error && (
+        {(redirectUriError || error) && (
           <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
-            {error}
+            {redirectUriError ?? error}
           </div>
         )}
 
@@ -300,7 +394,7 @@ export const SsoAuthorizeView: React.FC<{
             variant="primary"
             size="md"
             data-testid="sso-confirm-authorize-btn"
-            disabled={submitting || switching}
+            disabled={submitting || switching || Boolean(redirectUriError)}
             onClick={() => void handleConfirm()}
             className="w-full gap-2 px-4 py-2.5 font-semibold"
           >
@@ -326,7 +420,8 @@ export const SsoAuthorizeView: React.FC<{
             <Button
               variant="ghost"
               size="md"
-              disabled={submitting || switching}
+              data-testid="sso-deny-authorize-btn"
+              disabled={submitting || switching || Boolean(redirectUriError)}
               onClick={handleDeny}
               className="gap-1 px-3 text-danger hover:bg-danger/10 hover:text-danger"
             >

@@ -209,7 +209,8 @@ export const AuthStatusResponseSchema = z.object({
   initialized: z.boolean(),
   oidcEnabled: z.boolean().default(false),
   registrationAllowed: z.boolean().default(false),
-  portalUrl: z.string().optional()
+  portalUrl: z.string().optional(),
+  ssoAllowedRedirectOrigins: z.array(z.string()).optional()
 });
 /**
  * 中控认证初始化状态响应类型。
