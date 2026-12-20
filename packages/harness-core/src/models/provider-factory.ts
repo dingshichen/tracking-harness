@@ -1,7 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatDeepSeek } from "@langchain/deepseek";
-import { ChatGoogleGenerativeAI } from "@langchain/google-genai";
 import {
   ChatOpenAICompletions,
   ChatOpenAIResponses,
@@ -18,12 +17,11 @@ import type {
   ReasoningEffort
 } from "@tracking-harness/protocol";
 import { DeterministicMockChatModel } from "./mock-model.js";
+import { GeminiChatModel } from "./gemini-chat-model.js";
+import { isImagenModel } from "./gemini-image-generator.js";
 import { GlmChatCompletions } from "./glm-tool-names.js";
 import { patchOpenAICompletionsMultimodalContent } from "./openai-completions-multimodal.js";
-import {
-  isExpiredLlmGatewayTokenError,
-  type GatewayTokenResolver
-} from "../utils/gateway-token.js";
+import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import {
   createResilientGatewayFetch,
   isRetryableGatewayError,
@@ -116,21 +114,6 @@ function mapReasoningBudgetAnthropic(effort: Exclude<ReasoningEffort, "off">): n
       return 24_000;
     case "max":
       return 32_000;
-  }
-}
-
-function mapReasoningBudgetGemini(effort: Exclude<ReasoningEffort, "off">): number {
-  switch (effort) {
-    case "low":
-      return 1024;
-    case "medium":
-      return 8192;
-    case "high":
-      return 16_384;
-    case "xhigh":
-      return 24_576;
-    case "max":
-      return 32_768;
   }
 }
 
@@ -253,7 +236,10 @@ const RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
   "gateway_timeout",
   "too_many_requests",
   "capacity_exceeded",
-  "upstream_error"
+  "upstream_error",
+  "resource_exhausted",
+  "unavailable",
+  "deadline_exceeded"
 ]);
 
 const NON_RETRYABLE_MESSAGE_PATTERNS: readonly RegExp[] = [
@@ -301,6 +287,8 @@ const RETRYABLE_MESSAGE_PATTERNS: readonly RegExp[] = [
   /premature close/i,
   /\bterminated\b/i,
   /connection reset/i,
+  /resource[_ ]exhausted/i,
+  /deadline[_ ]exceeded/i,
   /\b(408|429|500|502|503|504|529)\b/
 ];
 
@@ -961,175 +949,6 @@ export function patchChatModelTransientRetry<T extends BaseChatModel>(
   return model;
 }
 
-async function syncGoogleGenAiGatewayToken(
-  model: ChatGoogleGenerativeAI,
-  resolveGatewayToken: GatewayTokenResolver,
-  forceRefresh: boolean,
-  signal?: AbortSignal | null
-): Promise<boolean> {
-  const mutable = model as unknown as { apiKey?: string; client?: { apiKey?: string } };
-  const previousToken = (mutable.client?.apiKey ?? mutable.apiKey)?.trim();
-  const token = (await resolveGatewayToken({ forceRefresh, signal }))?.trim();
-  if (!token) return false;
-  if (forceRefresh && previousToken && token === previousToken) {
-    return false;
-  }
-  mutable.apiKey = token;
-  if (mutable.client && typeof mutable.client === "object") {
-    mutable.client.apiKey = token;
-  }
-  return true;
-}
-
-/**
- * 修补 `@langchain/google-genai` `_streamResponseChunks` 未向 `handleLLMNewToken` 传递第 6 参数 `{ chunk }` 的问题，
- * 确保 LangGraph `messages` 流能实时捕获 Gemini 的思考分片与流式工具调用，
- * 并统一接入中控短期令牌动态续期及首包前瞬时过载/限流重试。
- *
- * @author ding.shichen
- */
-function patchGoogleGenAiStreamChunks(
-  model: ChatGoogleGenerativeAI,
-  retryOptions: TransientModelRetryOptions,
-  resolveGatewayToken?: GatewayTokenResolver
-): ChatGoogleGenerativeAI {
-  const origStream = model._streamResponseChunks.bind(model);
-  model._streamResponseChunks = async function* (
-    messages: BaseMessage[],
-    options: ChatGoogleGenerativeAI["ParsedCallOptions"],
-    runManager?: CallbackManagerForLLMRun
-  ): AsyncGenerator<ChatGenerationChunk> {
-    const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
-    for (let authAttempt = 0; ; authAttempt += 1) {
-      if (resolveGatewayToken && authAttempt === 0) {
-        await syncGoogleGenAiGatewayToken(model, resolveGatewayToken, false, signal);
-      }
-      let yielded = false;
-      try {
-        for await (const chunk of origStream(messages, options, undefined)) {
-          yielded = true;
-          await runManager?.handleLLMNewToken(
-            chunk.text ?? "",
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            { chunk }
-          );
-          yield chunk;
-        }
-        return;
-      } catch (err) {
-        if (
-          !yielded &&
-          resolveGatewayToken &&
-          authAttempt === 0 &&
-          !signal?.aborted &&
-          isExpiredLlmGatewayTokenError(err)
-        ) {
-          const refreshed = await syncGoogleGenAiGatewayToken(
-            model,
-            resolveGatewayToken,
-            true,
-            signal
-          ).catch(() => false);
-          if (refreshed) {
-            continue;
-          }
-        }
-        throw err;
-      }
-    }
-  };
-
-  if (resolveGatewayToken) {
-    const mutableEvents = model as unknown as {
-      _streamChatModelEvents?: (
-        messages: BaseMessage[],
-        options: ChatGoogleGenerativeAI["ParsedCallOptions"],
-        runManager?: CallbackManagerForLLMRun
-      ) => AsyncGenerator<unknown>;
-    };
-    if (typeof mutableEvents._streamChatModelEvents === "function") {
-      const origStreamEvents = mutableEvents._streamChatModelEvents.bind(model);
-      mutableEvents._streamChatModelEvents = async function* (
-        messages: BaseMessage[],
-        options: ChatGoogleGenerativeAI["ParsedCallOptions"],
-        runManager?: CallbackManagerForLLMRun
-      ): AsyncGenerator<unknown> {
-        const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
-        for (let authAttempt = 0; ; authAttempt += 1) {
-          if (authAttempt === 0) {
-            await syncGoogleGenAiGatewayToken(model, resolveGatewayToken, false, signal);
-          }
-          let yielded = false;
-          try {
-            for await (const ev of origStreamEvents(messages, options, runManager)) {
-              yielded = true;
-              yield ev;
-            }
-            return;
-          } catch (err) {
-            if (
-              !yielded &&
-              authAttempt === 0 &&
-              !signal?.aborted &&
-              isExpiredLlmGatewayTokenError(err)
-            ) {
-              const refreshed = await syncGoogleGenAiGatewayToken(
-                model,
-                resolveGatewayToken,
-                true,
-                signal
-              ).catch(() => false);
-              if (refreshed) {
-                continue;
-              }
-            }
-            throw err;
-          }
-        }
-      };
-    }
-
-    const origGenerate = model._generate.bind(model);
-    model._generate = async function (
-      messages: BaseMessage[],
-      options: ChatGoogleGenerativeAI["ParsedCallOptions"],
-      runManager?: CallbackManagerForLLMRun
-    ): Promise<ChatResult> {
-      const signal = (options as { signal?: AbortSignal } | undefined)?.signal;
-      for (let authAttempt = 0; ; authAttempt += 1) {
-        if (authAttempt === 0) {
-          await syncGoogleGenAiGatewayToken(model, resolveGatewayToken, false, signal);
-        }
-        try {
-          return await origGenerate(messages, options, runManager);
-        } catch (err) {
-          if (
-            authAttempt === 0 &&
-            !signal?.aborted &&
-            isExpiredLlmGatewayTokenError(err)
-          ) {
-            const refreshed = await syncGoogleGenAiGatewayToken(
-              model,
-              resolveGatewayToken,
-              true,
-              signal
-            ).catch(() => false);
-            if (refreshed) {
-              continue;
-            }
-          }
-          throw err;
-        }
-      }
-    };
-  }
-
-  return patchChatModelTransientRetry(model, retryOptions);
-}
-
 /**
  * 当模型配置显式启用了读图（`supportsVision: true`）而 LangChain 内置静态 profile 误标为
  * `imageInputs: false` 时，放行 `imageInputs: true`，避免 `UnsupportedContentMiddleware`
@@ -1169,7 +988,12 @@ export function createChatModel(
           ...(options.resolveGatewayToken
             ? {
                 resolveAuthToken: options.resolveGatewayToken,
-                authHeaderMode: config.provider === "anthropic" ? "auto" : "bearer"
+                authHeaderMode:
+                  config.provider === "anthropic"
+                    ? "auto"
+                    : config.provider === "google-genai"
+                      ? "x-goog-api-key"
+                      : "bearer"
               }
             : {})
         })
@@ -1301,35 +1125,27 @@ export function createChatModel(
       if (!apiKey) {
         throw new Error(formatMissingApiKeyMessage(`Google Gemini model ${config.model}`, envName));
       }
-      const geminiModel = new ChatGoogleGenerativeAI({
+      const geminiModel = new GeminiChatModel({
         model: config.model,
         apiKey,
-        maxOutputTokens: config.maxOutputTokens,
-        temperature: config.temperature,
         baseUrl,
+        temperature: config.temperature,
+        maxOutputTokens: config.maxOutputTokens,
         streaming: true,
-        // 统一交由 patchChatModelTransientRetry 与 401 令牌续期包装掌控重试，避免 AsyncCaller 用过期令牌盲目退避重试
-        maxRetries: 0,
-        ...(effectiveEffort !== null
-          ? {
-              thinkingConfig: {
-                thinkingBudget: mapReasoningBudgetGemini(effectiveEffort),
-                includeThoughts: true
-              }
-            }
-          : explicitThinkingOff
-            ? {
-                thinkingConfig: {
-                  thinkingBudget: 0
-                }
-              }
-            : {}),
-        ...(extraHeaders ? { customHeaders: extraHeaders } : {})
+        supportsVision: Boolean(config.supportsVision),
+        supportsReasoning: Boolean(config.supportsReasoning),
+        reasoningEffort: effectiveEffort,
+        explicitThinkingOff,
+        supportsImageGeneration: Boolean(config.supportsImageGeneration),
+        imageGenerationConfig: config.imageGenerationConfig ?? undefined,
+        extraHeaders,
+        fetchImpl: effectiveFetch,
+        viaControlPlaneGateway: Boolean(options.gatewayRetry || options.resolveGatewayToken)
       });
-      return patchGoogleGenAiStreamChunks(
+      syncExplicitVisionProfile(geminiModel, config);
+      return patchChatModelTransientRetry(
         geminiModel,
-        transientRetryOptions,
-        options.resolveGatewayToken
+        transientRetryOptions
       ) as unknown as BaseChatModel;
     }
 
@@ -1553,16 +1369,23 @@ export async function fetchProviderModels(
         throw new Error(formatMissingApiKeyMessage("Google Gemini provider", envName));
       }
       const base = customBase ?? "https://generativelanguage.googleapis.com";
-      const urls = /\/v1(?:beta)?$/i.test(base)
+      const urls = /\/v\d+(?:beta|alpha)?$/i.test(base)
         ? [`${base}/models?pageSize=1000`]
-        : [`${base}/v1beta/models?pageSize=1000`];
-
-      const payload = await fetchJsonWithFallback(fetchImpl, urls, [
+        : [`${base}/v1beta/models?pageSize=1000`, `${base}/v1/models?pageSize=1000`];
+      const headerVariants: Array<Record<string, string>> = [
         {
           Accept: "application/json",
           "x-goog-api-key": apiKey
         }
-      ]);
+      ];
+      if (customBase) {
+        headerVariants.push({
+          Accept: "application/json",
+          Authorization: `Bearer ${apiKey}`
+        });
+      }
+
+      const payload = await fetchJsonWithFallback(fetchImpl, urls, headerVariants);
 
       const rawModels =
         payload &&
@@ -1576,7 +1399,9 @@ export async function fetchProviderModels(
         if (!entry || typeof entry !== "object") continue;
         const obj = entry as Record<string, unknown>;
         const methods = obj.supportedGenerationMethods;
-        if (Array.isArray(methods) && !methods.includes("generateContent")) {
+        const hasGenerateContent = Array.isArray(methods) && methods.includes("generateContent");
+        const hasPredict = Array.isArray(methods) && methods.includes("predict");
+        if (Array.isArray(methods) && methods.length > 0 && !hasGenerateContent && !hasPredict) {
           continue;
         }
         const rawName = typeof obj.name === "string" ? obj.name : "";
@@ -1586,11 +1411,14 @@ export async function fetchProviderModels(
           typeof obj.displayName === "string" && obj.displayName.trim()
             ? obj.displayName.trim()
             : model;
+        const supportsImageGeneration =
+          hasPredict || isImagenModel(model) || /-image(?:-|$)/i.test(model);
         out.push({
           model,
           label,
           contextWindowTokens: toPositiveInt(obj.inputTokenLimit),
           maxOutputTokens: toPositiveInt(obj.outputTokenLimit),
+          ...(supportsImageGeneration ? { supportsImageGeneration: true } : {}),
           ownedBy: "google"
         });
       }

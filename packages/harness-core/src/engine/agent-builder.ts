@@ -48,6 +48,7 @@ import {
 } from "../middleware/artifact-emitter.js";
 import { createBrowserTakeoverMiddleware } from "../middleware/browser-takeover.js";
 import { createClarifyingCardMiddleware } from "../middleware/clarifying-cards.js";
+import { createImageGenerationMiddleware } from "../middleware/image-generation.js";
 import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
 import {
   buildContextSnapshot,
@@ -879,6 +880,41 @@ export class SessionAgentBuilder {
         callSource,
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
       }),
+      createImageGenerationMiddleware({
+        availableImageModels: enabledModels,
+        preferredModelId: modelConfig.id,
+        resolveTarget: (modelId) => {
+          const target = this.modelService.resolveModelExecutionTarget(settings, modelId, true);
+          return {
+            config: target.config,
+            factoryOptions: this.modelService.createModelFactoryOptionsForTarget(
+              target,
+              session.id,
+              callSource,
+              isEphemeral,
+              options?.runId
+            )
+          };
+        },
+        fsDriver: sessionFs,
+        onImageProduced: (info) => {
+          emitForRun({
+            type: "file.produced",
+            file: {
+              fileId: createId("file"),
+              path: info.path,
+              name: info.name,
+              category: classifyLibraryCategoryFromPath(info.path, info.mimeType),
+              mimeType: info.mimeType,
+              sizeBytes: info.sizeBytes,
+              deliveryRole: info.deliveryRole,
+              ...(info.deliverableId ? { deliverableId: info.deliverableId } : {}),
+              source: "bot_produced",
+              createdAt: nowIso()
+            }
+          });
+        }
+      }),
       dynamicAssetsRefreshMiddleware,
       ...(selectedSkillPromptBlock
         ? [createSelectedSkillTurnMiddleware(selectedSkillPromptBlock)]
@@ -1225,6 +1261,38 @@ export class SessionAgentBuilder {
         sessionId: input.sessionId,
         callSource: input.callSource,
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
+      }),
+      createImageGenerationMiddleware({
+        availableImageModels: getEnabledModels(settings),
+        preferredModelId: modelConfig.id,
+        resolveTarget: (modelId) => {
+          const target = this.modelService.resolveModelExecutionTarget(
+            settings,
+            modelId,
+            true,
+            effectiveCtx
+          );
+          return {
+            config: target.config,
+            factoryOptions: this.modelService.createModelFactoryOptionsForTarget(
+              target,
+              input.sessionId,
+              input.callSource,
+              false,
+              undefined,
+              effectiveTokenResolver
+            )
+          };
+        },
+        fsDriver: sessionFs,
+        onImageProduced: (info) => {
+          emitWorkerFileWritten({
+            path: info.path,
+            sizeBytes: info.sizeBytes,
+            deliveryRole: info.deliveryRole,
+            ...(info.deliverableId ? { deliverableId: info.deliverableId } : {})
+          });
+        }
       }),
       ...(input.browserDriver ?? this.driver.browser
         ? [

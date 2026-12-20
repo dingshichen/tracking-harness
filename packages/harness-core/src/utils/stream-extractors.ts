@@ -173,7 +173,13 @@ export function extractReasoningAndTextFromMessage(
         blockType === "tool_call_chunk" ||
         blockType === "functionCall" ||
         blockType === "functionResponse" ||
-        blockType === "redacted_thinking"
+        blockType === "redacted_thinking" ||
+        blockType === "image" ||
+        blockType === "image_url" ||
+        blockType === "file" ||
+        blockType === "audio" ||
+        blockType === "video" ||
+        blockType === "inlineData"
       ) {
         continue;
       }
@@ -227,6 +233,48 @@ export function extractReasoningAndTextFromMessage(
     reasoningDelta: parsed.reasoningDelta,
     textDelta: parsed.textDelta
   };
+}
+
+/**
+ * 从 LangChain `AIMessage` / `AIMessageChunk` 中提取模型原生直出的图片块（如 Gemini Native Image）。
+ *
+ * @author ding.shichen
+ */
+export function extractGeneratedImagesFromMessage(
+  message: BaseMessage
+): Array<{ mimeType: string; data: string }> {
+  const content = message.content;
+  if (!Array.isArray(content)) return [];
+  const images: Array<{ mimeType: string; data: string }> = [];
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    const rec = part as Record<string, unknown>;
+    if (rec.thought === true) continue;
+    if (rec.type === "image" && typeof rec.data === "string" && rec.data.trim()) {
+      images.push({
+        mimeType:
+          typeof rec.mimeType === "string" && rec.mimeType.trim()
+            ? rec.mimeType.trim()
+            : "image/png",
+        data: rec.data.replace(/\s+/g, "")
+      });
+      continue;
+    }
+    const inlineData =
+      rec.inlineData && typeof rec.inlineData === "object"
+        ? (rec.inlineData as Record<string, unknown>)
+        : undefined;
+    if (inlineData && typeof inlineData.data === "string" && inlineData.data.trim()) {
+      images.push({
+        mimeType:
+          typeof inlineData.mimeType === "string" && inlineData.mimeType.trim()
+            ? inlineData.mimeType.trim()
+            : "image/png",
+        data: inlineData.data.replace(/\s+/g, "")
+      });
+    }
+  }
+  return images;
 }
 
 const PREVIEW_TARGET_KEYS = [

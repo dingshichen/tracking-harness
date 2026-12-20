@@ -33,7 +33,7 @@ const PROVIDER_TYPE_OPTIONS: Array<{
   },
   {
     id: "google-genai",
-    label: "Google Gemini",
+    label: "Google Gemini 协议",
     placeholderUrl: "https://generativelanguage.googleapis.com",
     envPlaceholder: "GEMINI_API_KEY"
   },

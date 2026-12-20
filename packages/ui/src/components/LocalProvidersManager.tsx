@@ -49,7 +49,7 @@ const PROVIDER_TYPE_META: Record<
     baseUrlPlaceholder: "https://api.anthropic.com"
   },
   "google-genai": {
-    label: "Google Gemini",
+    label: "Google Gemini 协议",
     defaultName: "Google Gemini",
     baseUrlPlaceholder: "https://generativelanguage.googleapis.com"
   },

@@ -53,7 +53,7 @@ const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: 
   { id: "openai", label: "OpenAI Completions 协议", placeholderUrl: "https://api.openai.com/v1" },
   { id: "openai-responses", label: "OpenAI Responses 协议", placeholderUrl: "https://api.openai.com/v1" },
   { id: "anthropic", label: "Anthropic", placeholderUrl: "https://api.anthropic.com" },
-  { id: "google-genai", label: "Google Gemini", placeholderUrl: "https://generativelanguage.googleapis.com" },
+  { id: "google-genai", label: "Google Gemini 协议", placeholderUrl: "https://generativelanguage.googleapis.com" },
   { id: "deepseek", label: "DeepSeek", placeholderUrl: "https://api.deepseek.com" },
   { id: "mock", label: "Mock（离线测试）", placeholderUrl: "离线 Mock 无需地址" }
 ];

@@ -56,6 +56,42 @@ export function createEmptySessionUsageSummary(): SessionUsageSummary {
 }
 
 /**
+ * 从 Google Gemini `usageMetadata` 提取标准化 Token 用量。
+ *
+ * 官方 Gemini API 中 `candidatesTokenCount` 不包含 `thoughtsTokenCount`（但二者均按输出单价计费）；
+ * 同时通过 `totalTokenCount` 守卫防止兼容代理已将思考 Token 预合并进 `candidatesTokenCount` 时重复累加。
+ *
+ * @author ding.shichen
+ */
+export function extractGeminiUsageCounts(meta: Record<string, unknown>): RawTokenCounts | null {
+  const inputTokens =
+    asNonNegInt(meta.promptTokenCount) + asNonNegInt(meta.toolUsePromptTokenCount);
+  const candidates = asNonNegInt(meta.candidatesTokenCount);
+  const thoughts = asNonNegInt(meta.thoughtsTokenCount);
+  const cachedInputTokens = asNonNegInt(meta.cachedContentTokenCount);
+  const rawTotal = asNonNegInt(meta.totalTokenCount);
+
+  const alreadyMerged =
+    thoughts > 0 &&
+    rawTotal > 0 &&
+    inputTokens + candidates + thoughts > rawTotal &&
+    inputTokens + candidates <= rawTotal;
+  const outputTokens = alreadyMerged ? candidates : candidates + thoughts;
+  const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens;
+
+  if (totalTokens <= 0 && inputTokens <= 0 && outputTokens <= 0 && thoughts <= 0) {
+    return null;
+  }
+  return {
+    inputTokens,
+    outputTokens,
+    cachedInputTokens,
+    reasoningTokens: thoughts,
+    totalTokens
+  };
+}
+
+/**
  * 从 LangChain AIMessage / AIMessageChunk 响应 metadata 中提取结构化 Token 消耗。
  * 优先解析标准的 `usage_metadata`，其次兜底 `response_metadata` 中的各家供应商字段。
  * @author ding.shichen
@@ -151,20 +187,9 @@ export function extractTokenUsageFromMessage(message: unknown): RawTokenCounts |
 
     const gemMeta = rm.usageMetadata as Record<string, unknown> | undefined;
     if (gemMeta && typeof gemMeta === "object") {
-      const inputTokens = asNonNegInt(gemMeta.promptTokenCount);
-      const outputTokens = asNonNegInt(gemMeta.candidatesTokenCount);
-      const cachedInputTokens = asNonNegInt(gemMeta.cachedContentTokenCount);
-      const reasoningTokens = asNonNegInt(gemMeta.thoughtsTokenCount);
-      const rawTotal = asNonNegInt(gemMeta.totalTokenCount);
-      const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens;
-      if (totalTokens > 0) {
-        return {
-          inputTokens,
-          outputTokens,
-          cachedInputTokens,
-          reasoningTokens,
-          totalTokens
-        };
+      const counts = extractGeminiUsageCounts(gemMeta);
+      if (counts) {
+        return counts;
       }
     }
   }

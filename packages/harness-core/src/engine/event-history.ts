@@ -218,6 +218,7 @@ export function classifyToolCategory(toolName: string): ToolCategory {
   if (toolName === "write_todos" || toolName === EXIT_PLAN_MODE_TOOL_NAME) return "planning";
   if (toolName === "task" || toolName === "bg_subagent") return "subagent";
   if (toolName === "bg_output" || toolName === "bg_stop" || toolName === "bg_list") return "shell";
+  if (toolName === "generate_image") return "system";
   if (toolName.includes("__")) return "mcp";
   return "system";
 }

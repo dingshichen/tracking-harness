@@ -12,7 +12,11 @@ import type { AuditService } from "../services/audit-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import { applyOutputTokenCap, estimateLlmRequestBudget } from "./quota-estimator.js";
-import { extractUsageFromJsonObject, SseUsageAccumulator } from "./usage-extractor.js";
+import {
+  extractUsageFromJsonObject,
+  GeminiJsonStreamUsageAccumulator,
+  SseUsageAccumulator
+} from "./usage-extractor.js";
 
 export interface LlmProxyDeps {
   authService: AuthService;
@@ -84,11 +88,13 @@ function buildUpstreamUrl(
   const base = (configuredBaseUrl?.trim() || DEFAULT_UPSTREAM_BASE[protocol]).replace(/\/+$/, "");
   let cleanRest = wildcardPath.replace(/^\/+/, "");
 
-  // 智能去重：避免 base 已含 /v1 或 /v1beta 时再次拼接导致 /v1/v1/...
-  if (/\/v1$/i.test(base) && /^v1\//i.test(cleanRest)) {
-    cleanRest = cleanRest.slice(3);
-  } else if (/\/v1beta$/i.test(base) && /^v1beta\//i.test(cleanRest)) {
-    cleanRest = cleanRest.slice(7);
+  // 智能去重：避免 base 已含 /v1、/v1beta 或 /v1alpha 时再次拼接导致 /v1/v1/...
+  const baseVerMatch = base.match(/\/(v\d+(?:beta|alpha)?)$/i);
+  if (baseVerMatch?.[1]) {
+    const verPrefix = new RegExp(`^${baseVerMatch[1]}\\/`, "i");
+    if (verPrefix.test(cleanRest)) {
+      cleanRest = cleanRest.slice(baseVerMatch[1].length + 1);
+    }
   }
 
   const target = cleanRest ? `${base}/${cleanRest}` : base;
@@ -125,6 +131,8 @@ function prepareOutboundBody(
   if (rawBody === undefined || rawBody === null) {
     return { isStreamingRequest: false };
   }
+  const skipOutputCap =
+    protocol === "google-genai" && /:predict\b/i.test(wildcardPath);
   const shouldInjectCacheKey =
     (protocol === "openai" || protocol === "openai-responses") &&
     Boolean(cacheOptions?.sessionId) &&
@@ -132,7 +140,9 @@ function prepareOutboundBody(
 
   if (typeof rawBody === "string" || Buffer.isBuffer(rawBody)) {
     if (
-      (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) ||
+      (!skipOutputCap &&
+        effectiveMaxOutputTokens !== null &&
+        effectiveMaxOutputTokens !== undefined) ||
       shouldInjectCacheKey
     ) {
       try {
@@ -140,7 +150,11 @@ function prepareOutboundBody(
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const obj = { ...(parsed as Record<string, unknown>) };
           applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
-          if (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) {
+          if (
+            !skipOutputCap &&
+            effectiveMaxOutputTokens !== null &&
+            effectiveMaxOutputTokens !== undefined
+          ) {
             applyOutputTokenCap(protocol, obj, effectiveMaxOutputTokens);
           }
           return { body: JSON.stringify(obj), isStreamingRequest: obj.stream === true };
@@ -171,7 +185,11 @@ function prepareOutboundBody(
       }
     }
     applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
-    if (effectiveMaxOutputTokens !== null && effectiveMaxOutputTokens !== undefined) {
+    if (
+      !skipOutputCap &&
+      effectiveMaxOutputTokens !== null &&
+      effectiveMaxOutputTokens !== undefined
+    ) {
       applyOutputTokenCap(protocol, obj, effectiveMaxOutputTokens);
     }
     return { body: JSON.stringify(obj), isStreamingRequest: isStream };
@@ -417,9 +435,14 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       }
 
       const contentType = upstream.headers.get("content-type") ?? "";
-      const isSse = contentType.toLowerCase().includes("text/event-stream");
+      const lowerContentType = contentType.toLowerCase();
+      const isSse = lowerContentType.includes("text/event-stream");
+      const isGeminiJsonArrayStream =
+        protocol === "google-genai" &&
+        /:streamGenerateContent\b/i.test(wildcard) &&
+        lowerContentType.includes("application/json");
 
-      if (upstream.ok && isSse && upstream.body) {
+      if (upstream.ok && (isSse || isGeminiJsonArrayStream) && upstream.body) {
         const forwardHeaders: Record<string, string> = {};
         upstream.headers.forEach((value, key) => {
           const lower = key.toLowerCase();
@@ -434,7 +457,9 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         reply.raw.writeHead(upstream.status, forwardHeaders);
         reply.raw.flushHeaders?.();
 
-        const accumulator = new SseUsageAccumulator(protocol);
+        const accumulator = isGeminiJsonArrayStream
+          ? new GeminiJsonStreamUsageAccumulator()
+          : new SseUsageAccumulator(protocol);
         const reader = upstream.body.getReader();
         let streamFailed = false;
         let clientDisconnected = false;

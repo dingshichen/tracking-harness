@@ -1905,4 +1905,317 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
     expect(adminOverview.modelHealth[0]?.errorCount).toBe(5);
     expect(adminOverview.quotaWarnings[0]?.usedTokens).toBe(280);
   }, 20_000);
+
+  it("proxies /llm/google-genai SSE, chunked JSON array streams, Imagen :predict, thoughtsTokenCount billing & thinkingBudget cap", async () => {
+    const upstreamCalls: Array<{
+      url: string;
+      apiKey: string | null;
+      body: Record<string, unknown>;
+    }> = [];
+    const encoder = new TextEncoder();
+
+    const mockFetch: typeof fetch = async (url, init) => {
+      const urlStr = String(url);
+      const headers = new Headers(init?.headers);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      upstreamCalls.push({
+        url: urlStr,
+        apiKey: headers.get("x-goog-api-key"),
+        body
+      });
+
+      if (urlStr.includes(":streamGenerateContent") && urlStr.includes("alt=sse")) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    candidates: [{ content: { parts: [{ text: "Hi " }] } }],
+                    usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, thoughtsTokenCount: 20 }
+                  })}\n\n`
+                )
+              );
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({
+                    candidates: [{ content: { parts: [{ text: "Gemini" }] }, finishReason: "STOP" }],
+                    usageMetadata: {
+                      promptTokenCount: 100,
+                      candidatesTokenCount: 30,
+                      thoughtsTokenCount: 50,
+                      cachedContentTokenCount: 20,
+                      totalTokenCount: 180
+                    }
+                  })}\n\n`
+                )
+              );
+              controller.close();
+            }
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } }
+        );
+      }
+
+      if (urlStr.includes(":streamGenerateContent")) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  `[${JSON.stringify({
+                    candidates: [{ content: { parts: [{ text: "Chunk1 " }] } }]
+                  })},`
+                )
+              );
+              controller.enqueue(
+                encoder.encode(
+                  `${JSON.stringify({
+                    candidates: [{ content: { parts: [{ text: "Chunk2" }] }, finishReason: "STOP" }],
+                    usageMetadata: {
+                      promptTokenCount: 40,
+                      candidatesTokenCount: 10,
+                      thoughtsTokenCount: 15,
+                      totalTokenCount: 65
+                    }
+                  })}]`
+                )
+              );
+              controller.close();
+            }
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      if (urlStr.includes(":predict")) {
+        return new Response(
+          JSON.stringify({
+            predictions: [
+              { bytesBase64Encoded: Buffer.from("IMG").toString("base64"), mimeType: "image/png" }
+            ]
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 5, totalTokenCount: 25 }
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-gemini-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager, fetchImpl: mockFetch });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Gemini Lab",
+          email: "owner@gemini.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const gemProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Google Gemini Proxy",
+          type: "google-genai",
+          baseUrl: "https://gemini.proxy.test/v1beta",
+          apiKey: "gm-secret-upstream"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const gemModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: gemProv.id,
+          modelKey: "gemini-2.5-pro",
+          label: "Gemini 2.5 Pro",
+          supportsReasoning: true,
+          contextWindowTokens: 1_048_576,
+          maxOutputTokens: 8192,
+          inputPricePerMtok: 2,
+          outputPricePerMtok: 10,
+          visibility: "org_all"
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const imagenModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: gemProv.id,
+          modelKey: "imagen-4.0-generate-001",
+          label: "Imagen 4.0",
+          supportsImageGeneration: true,
+          visibility: "org_all"
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    // 设置组织日配额为 500 token，以验证后续 thinkingBudget 联合收敛
+    const quotaRes = await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        targetType: "org",
+        targetId: boot.activeOrg.id,
+        period: "daily",
+        maxTotalTokens: 500,
+        enabled: true
+      })
+    });
+    expect(quotaRes.ok).toBe(true);
+
+    // 1. 协议不匹配校验
+    const mismatchRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai/${gemModel.id}/chat/completions`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({ model: "gemini-2.5-pro", messages: [] })
+      }
+    );
+    expect(mismatchRes.status).toBe(400);
+    expect(((await mismatchRes.json()) as { code: string }).code).toBe("PROTOCOL_MISMATCH");
+
+    // 2. SSE 流式（验证 ?key= 被剥离、x-goog-api-key 注入解密密钥、thoughtsTokenCount 合并计入 output_tokens）
+    const sseRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/google-genai/${gemModel.id}/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse&key=client_junk`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "hello" }] }],
+          generationConfig: {
+            maxOutputTokens: 4096,
+            thinkingConfig: { thinkingBudget: 2048, includeThoughts: true }
+          }
+        })
+      }
+    );
+    expect(sseRes.status).toBe(200);
+    expect(await sseRes.text()).toContain("Gemini");
+
+    expect(upstreamCalls[0]!.url).toBe(
+      "https://gemini.proxy.test/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+    );
+    expect(upstreamCalls[0]!.apiKey).toBe("gm-secret-upstream");
+    // 剩余配额约 500 - estimatedInput(~20) < 4096，thinkingBudget 必须随 maxOutputTokens 收敛
+    const cappedGenCfg = upstreamCalls[0]!.body.generationConfig as {
+      maxOutputTokens: number;
+      thinkingConfig: { thinkingBudget: number };
+    };
+    expect(cappedGenCfg.maxOutputTokens).toBeLessThan(500);
+    expect(cappedGenCfg.thinkingConfig.thinkingBudget).toBeLessThan(cappedGenCfg.maxOutputTokens);
+
+    // 3. 非 SSE 分块 JSON 数组流式
+    const jsonStreamRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/google-genai/${gemModel.id}/v1beta/models/gemini-2.5-pro:streamGenerateContent`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: "stream json" }] }],
+          generationConfig: { maxOutputTokens: 100 }
+        })
+      }
+    );
+    expect(jsonStreamRes.status).toBe(200);
+    expect(await jsonStreamRes.text()).toContain("Chunk2");
+
+    // 4. Imagen :predict 透传（不注入 generationConfig）
+    const imagenRes = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/google-genai/${imagenModel.id}/v1beta/models/imagen-4.0-generate-001:predict`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          instances: [{ prompt: "a blue bird" }],
+          parameters: { sampleCount: 1 }
+        })
+      }
+    );
+    expect(imagenRes.status).toBe(200);
+    expect(upstreamCalls[2]!.body.generationConfig).toBeUndefined();
+
+    // 校验用量记账：thoughtsTokenCount 准确计入 output_tokens 与 reasoning_tokens
+    const logs = await cp.db.query<{
+      input_tokens: number;
+      output_tokens: number;
+      cached_input_tokens: number;
+      reasoning_tokens: number;
+    }>(
+      `SELECT input_tokens, output_tokens, cached_input_tokens, reasoning_tokens
+       FROM cc_llm_usage_logs
+       WHERE org_id = $1 AND provider_type = 'google-genai'
+       ORDER BY created_at ASC`,
+      [boot.activeOrg.id]
+    );
+    expect(logs.rows).toHaveLength(3);
+    expect(logs.rows[0]).toMatchObject({
+      input_tokens: 100,
+      output_tokens: 80, // candidates(30) + thoughts(50)
+      cached_input_tokens: 20,
+      reasoning_tokens: 50
+    });
+    expect(logs.rows[1]).toMatchObject({
+      input_tokens: 40,
+      output_tokens: 25, // candidates(10) + thoughts(15)
+      reasoning_tokens: 15
+    });
+  }, 20_000);
 });
