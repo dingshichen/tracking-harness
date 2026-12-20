@@ -1058,7 +1058,7 @@ export const LeftSidebar: React.FC = () => {
               >
                 <GitBranch
                   className="h-3 w-3 text-accent"
-                  aria-label="独立工作区"
+                  aria-label="独立 Git Worktree"
                 />
               </span>
             )}
@@ -1731,8 +1731,8 @@ export const LeftSidebar: React.FC = () => {
                   <SidebarRowActionButton
                     tone="accent"
                     data-testid="sidebar-new-worktree-session-btn"
-                    aria-label="新建独立工作区对话"
-                    title="新建独立工作区对话"
+                    aria-label="新建 Worktree 对话"
+                    title="新建 Worktree 对话"
                     onClick={() => {
                       setNewPresetMenuOpen(false);
                       void createNewSession({ useWorktree: true });

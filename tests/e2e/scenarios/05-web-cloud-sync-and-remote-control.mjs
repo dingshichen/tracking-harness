@@ -1931,12 +1931,12 @@ export async function runWebCloudSyncAndRemoteControlScenarios(ctx) {
         await popupB.locator('button[type="submit"]').click();
         await expandSidebarIfNeeded(pageB);
 
-        // 2. 云端模式下「独立工作区」菜单已隐藏，通过 RPC 关闭「新建会话默认允许远程接管」并刷新验证持久化生效
+        // 2. 云端模式下「Git Worktree」菜单已隐藏，通过 RPC 关闭「新建会话默认允许远程接管」并刷新验证持久化生效
         await page.locator('button[title="设置"]').click();
         const settingsDialog = page.locator('div[role="dialog"][aria-label="设置"]');
         await settingsDialog.waitFor({ state: "visible", timeout: 8_000 });
         if ((await settingsDialog.getByTestId("settings-nav-worktree").count()) !== 0) {
-          throw new Error("20 云端模式下设置菜单不应显示独立工作区入口 (#435)");
+          throw new Error("20 云端模式下设置菜单不应显示 Git Worktree 入口 (#435)");
         }
 
         const settingsTelemetry = await collectDomTelemetry(page);

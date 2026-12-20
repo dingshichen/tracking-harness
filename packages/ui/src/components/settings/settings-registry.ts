@@ -147,8 +147,8 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
   {
     id: "worktree",
     groupId: "workspace",
-    label: "独立工作区",
-    title: "独立工作区",
+    label: "Git Worktree",
+    title: "Git Worktree",
     Icon: GitBranch
   },
   {
@@ -482,7 +482,7 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
     id: "worktree-preferences",
     menuId: "worktree",
     anchorId: "worktree-preferences",
-    title: "独立工作区偏好",
+    title: "Git Worktree 隔离偏好",
     keywords: ["git", "worktree", "branch", "prefix", "隔离", "分支", "前缀"],
     isVisible: (ctx) => ctx.hasSettings
   },

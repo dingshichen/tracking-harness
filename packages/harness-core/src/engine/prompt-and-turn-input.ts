@@ -72,7 +72,7 @@ export function normalizeWorkspaceOverrideKey(workspaceRoot: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-/** 选择当前回合应读写的文件系统；独立工作区会切到对应根目录。 */
+/** 选择当前回合应读写的文件系统；独立 Git Worktree 会切到对应根目录。 */
 export function resolveFsForRoot(
   driver: IHarnessDriver,
   workspaceRoot?: string

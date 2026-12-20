@@ -623,7 +623,7 @@ describe("Desktop 统一本机与云端会话视图与交互", () => {
     useHarnessStore.getState().setModalOpen("settings", true);
     render(<SettingsModal />);
     expect(useHarnessStore.getState().configTargetMode).toBe("local-daemon");
-    expect(screen.getByText("独立工作区")).toBeTruthy();
+    expect(screen.getByText("Git Worktree")).toBeTruthy();
     cleanup();
 
     // 打开自定义弹窗默认回显本机指令，并可切换至云端指令

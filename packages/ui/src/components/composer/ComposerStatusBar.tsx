@@ -136,7 +136,7 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
             type="button"
             role="checkbox"
             aria-checked={worktreeChecked}
-            aria-label="独立工作区"
+            aria-label="Worktree"
             data-testid="composer-worktree-toggle"
             disabled={hasActiveSessionWorktree}
             title={
@@ -153,12 +153,12 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
               ctxMenu.openContextMenu(e, [
                 {
                   id: "toggle-worktree",
-                  label: pendingSessionUseWorktree ? "关闭独立工作区" : "开启独立工作区",
+                  label: pendingSessionUseWorktree ? "关闭 Worktree" : "开启 Worktree",
                   onSelect: () => setPendingSessionUseWorktree(!pendingSessionUseWorktree)
                 },
                 {
                   id: "worktree-settings",
-                  label: "修改独立工作区分支前缀...",
+                  label: "修改 Worktree 分支前缀...",
                   onSelect: () => openSettings("worktree")
                 }
               ]);
@@ -181,7 +181,7 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
             >
               {worktreeChecked && <Check className="h-2.5 w-2.5 stroke-[2.75]" />}
             </span>
-            <span>独立工作区</span>
+            <span>Worktree</span>
           </button>
         )}
       </div>
