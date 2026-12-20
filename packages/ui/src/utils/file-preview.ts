@@ -2,6 +2,8 @@ import {
   inferMimeTypeFromFilename,
   isMarkdownFilename,
   isPreviewableImageMimeType,
+  isPreviewableSpreadsheetFilename,
+  type SpreadsheetSheetPreview,
   type WorkspaceFilePreviewKind,
   type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
@@ -44,13 +46,24 @@ function buildPreviewCacheKey(options: {
 function isValidPreviewResult(raw: unknown): raw is WorkspaceFilePreviewResult {
   if (!raw || typeof raw !== "object") return false;
   const candidate = raw as Partial<WorkspaceFilePreviewResult>;
+  if (
+    typeof candidate.path !== "string" ||
+    typeof candidate.name !== "string" ||
+    typeof candidate.mimeType !== "string"
+  ) {
+    return false;
+  }
+  if (candidate.kind === "spreadsheet") {
+    return Boolean(
+      candidate.spreadsheet &&
+        typeof candidate.spreadsheet === "object" &&
+        Array.isArray(candidate.spreadsheet.sheets)
+    );
+  }
   return (
-    typeof candidate.path === "string" &&
-    typeof candidate.name === "string" &&
-    typeof candidate.mimeType === "string" &&
-    (candidate.kind === "image" ||
-      candidate.kind === "text" ||
-      candidate.kind === "unsupported")
+    candidate.kind === "image" ||
+    candidate.kind === "text" ||
+    candidate.kind === "unsupported"
   );
 }
 
@@ -169,6 +182,7 @@ export function formatPreviewKindBadge(
   kind?: WorkspaceFilePreviewKind
 ): string {
   if (kind === "image") return "图片";
+  if (kind === "spreadsheet" || isPreviewableSpreadsheetFilename(filename, mimeType)) return "表格";
   if (isMarkdownFilename(filename, mimeType)) return "Markdown";
   const lowerName = filename.toLowerCase();
   const cleanMime = mimeType?.split(";")[0]?.trim().toLowerCase();
@@ -176,6 +190,40 @@ export function formatPreviewKindBadge(
   if (lowerName.endsWith(".pdf") || cleanMime === "application/pdf") return "PDF";
   if (kind === "text") return "文本";
   return "文件";
+}
+
+/**
+ * 将 0-based 列索引转换为 Excel 列字母标头（0 -> A, 25 -> Z, 26 -> AA）。
+ * @author ding.shichen
+ */
+export function indexToSpreadsheetColLabel(colIndex: number): string {
+  let n = colIndex + 1;
+  let label = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    label = String.fromCharCode(65 + rem) + label;
+    n = Math.floor((n - 1) / 26);
+  }
+  return label || "A";
+}
+
+/**
+ * 将工作表预览数据格式化为制表符分隔文本（TSV），便于直接粘贴至 Excel、WPS 或飞书表格。
+ * @author ding.shichen
+ */
+export function formatSpreadsheetSheetAsTsv(sheet: Pick<SpreadsheetSheetPreview, "rows">): string {
+  return sheet.rows
+    .map((row) =>
+      row
+        .map((cell) => {
+          if (/[\t\r\n"]/.test(cell)) {
+            return `"${cell.replaceAll('"', '""')}"`;
+          }
+          return cell;
+        })
+        .join("\t")
+    )
+    .join("\n");
 }
 
 /**

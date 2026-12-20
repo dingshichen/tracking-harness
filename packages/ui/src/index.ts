@@ -32,6 +32,7 @@ export * from "./components/TerminalPane.js";
 export * from "./components/FileTreePane.js";
 export * from "./components/FileTypeIcon.js";
 export * from "./components/FilePreviewModal.js";
+export * from "./components/SpreadsheetPreview.js";
 export * from "./components/BuiltInBrowserPane.js";
 export * from "./components/VncTakeoverViewport.js";
 export * from "./components/SideChatDrawer.js";

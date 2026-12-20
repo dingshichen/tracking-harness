@@ -34,6 +34,7 @@ import {
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import { MarkdownContent } from "./MarkdownContent.js";
+import { SpreadsheetPreview } from "./SpreadsheetPreview.js";
 
 const TreeNodeItem: React.FC<{
   node: WorkspaceTreeNode;
@@ -570,6 +571,12 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
                 </Button>
               </div>
             )
+          ) : previewResult?.kind === "spreadsheet" && previewResult.spreadsheet ? (
+            <SpreadsheetPreview
+              data={previewResult.spreadsheet}
+              compact
+              className="rounded-none border-0"
+            />
           ) : previewResult?.kind === "text" ? (
             isMarkdownPreview && markdownMode === "preview" ? (
               <div

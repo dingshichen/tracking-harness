@@ -476,4 +476,87 @@ describe("apps/admin anthropomorphic Bot office view, activity timeline & delive
       "已通过互斥锁解决并发 refreshToken 竞态"
     );
   });
+
+  it("classifies .xlsx deliverables under docs and renders interactive spreadsheet preview in modal", async () => {
+    const previewFileSpy = vi.fn(async () => ({
+      path: "/work/q4-report/budget.xlsx",
+      name: "budget.xlsx",
+      kind: "spreadsheet" as const,
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      sizeBytes: 8192,
+      truncated: false,
+      spreadsheet: {
+        totalSheets: 2,
+        sheets: [
+          {
+            name: "预算汇总",
+            rows: [
+              ["部门", "金额"],
+              ["研发", "500000"]
+            ],
+            totalRows: 2,
+            totalCols: 2
+          },
+          {
+            name: "说明",
+            rows: [["备注"], ["Q4 终版"]],
+            totalRows: 2,
+            totalCols: 1
+          }
+        ]
+      }
+    }));
+
+    const detail = makeDetail("running");
+    detail.deliverables = [
+      ...(detail.deliverables ?? []),
+      {
+        id: "file:file-xlsx",
+        kind: "file",
+        title: "budget.xlsx",
+        deliveryRole: "final",
+        filePath: "/work/q4-report/budget.xlsx",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        sizeBytes: 8192,
+        createdAt: now
+      }
+    ];
+
+    const client = makeMockAdminClient({
+      listBots: vi.fn(async () => ({
+        items: [sampleBots[0]!],
+        total: 1
+      })) as AdminControlCenterClient["listBots"],
+      getBotRuntimeDetail: vi.fn(async () => detail),
+      previewBotDeliverableFile: previewFileSpy
+    });
+
+    render(
+      <AdminToastProvider>
+        <BotsView client={client} canWrite={true} />
+      </AdminToastProvider>
+    );
+
+    const card = await screen.findByTestId("admin-bot-row-bot-working");
+    fireEvent.click(within(card).getByRole("button", { name: "查看员工 研发小李 详情" }));
+    const detailView = await screen.findByTestId("admin-bot-detail-view");
+    fireEvent.click(within(detailView).getByTestId("bot-detail-tab-deliverables"));
+
+    const deliverablesTab = await screen.findByTestId("admin-bot-deliverables-tab");
+    // 筛选「文档与报告」分类可包含 .xlsx 产物，且显示「表格文件」类型标签
+    fireEvent.click(within(deliverablesTab).getByTestId("bot-deliverables-filter-docs"));
+    const xlsxCard = within(deliverablesTab).getByTestId("bot-deliverable-card-file:file-xlsx");
+    expect(xlsxCard.textContent).toContain("表格文件");
+
+    fireEvent.click(within(xlsxCard).getByRole("button", { name: "预览产物 budget.xlsx" }));
+    await waitFor(() =>
+      expect(previewFileSpy).toHaveBeenCalledWith("bot-working", "/work/q4-report/budget.xlsx")
+    );
+
+    const modal = await screen.findByTestId("bot-deliverable-preview-modal");
+    expect(within(modal).getByTestId("spreadsheet-preview")).toBeTruthy();
+    expect(within(modal).getByText("500000")).toBeTruthy();
+    fireEvent.click(within(modal).getByTestId("spreadsheet-sheet-tab-1"));
+    expect(within(modal).getByText("Q4 终版")).toBeTruthy();
+  });
 });
