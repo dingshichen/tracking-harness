@@ -8,6 +8,7 @@ import {
 } from "@langchain/core/messages";
 import { Command, isInterrupted } from "@langchain/langgraph";
 import {
+  classifyLibraryCategoryFromPath,
   normalizePermissionMode,
   normalizeTracePolicy,
   resolveEffectiveTraceLevel,
@@ -37,6 +38,7 @@ import type { ToolApprovalResumePayload } from "../middleware/tool-permissions.j
 import { createChatModel } from "../models/provider-factory.js";
 import { createId, nowIso } from "../utils/id.js";
 import {
+  extractGeneratedImagesFromMessage,
   extractReasoningAndTextFromMessage,
   ThinkTagStreamParser,
   ToolCallStreamAssembler
@@ -55,6 +57,7 @@ import type { ModelAndCatalogService } from "./model-and-catalog-service.js";
 import {
   prepareHumanMessageForTurn,
   resolveExplicitSkillForTurn,
+  resolveFsForRoot,
   syncPreSessionUploadsToSessionWorkspace
 } from "./prompt-and-turn-input.js";
 import type { SessionAndWorkspaceService } from "./session-and-workspace-service.js";
@@ -909,6 +912,7 @@ export class AgentRunExecutor {
       }
       const thinkParser = new ThinkTagStreamParser();
       const streamedMessageIds = new Set<string>();
+      const emittedImageMessageIds = new Set<string>();
       const subThinkParsersByParent = new Map<string, ThinkTagStreamParser>();
       const subActiveStepKeyByParent = new Map<string, string>();
       const subStepHadStreamByParent = new Map<string, boolean>();
@@ -1418,6 +1422,53 @@ export class AgentRunExecutor {
                       `update:${lastMsg.id ?? "ai"}`
                     );
                     await emitToolStreamActions(reconcileActions);
+
+                    const imgMsgKey = lastMsg.id || `step:${assistantMessageId}:${currentRunEmittedAiMessageIds.size}`;
+                    if (!isHitlEcho && !emittedImageMessageIds.has(imgMsgKey)) {
+                      const generatedImages = extractGeneratedImagesFromMessage(lastMsg);
+                      if (generatedImages.length > 0) {
+                        emittedImageMessageIds.add(imgMsgKey);
+                        const sessionFs = resolveFsForRoot(this.driver, session.workspaceRoot);
+                        for (const img of generatedImages) {
+                          const lowerMime = img.mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+                          const ext =
+                            lowerMime === "image/jpeg" || lowerMime === "image/jpg"
+                              ? "jpg"
+                              : lowerMime === "image/webp"
+                                ? "webp"
+                                : lowerMime === "image/gif"
+                                  ? "gif"
+                                  : "png";
+                          const fileName = `img_${createId("gen")}.${ext}`;
+                          const filePath = `/generated/${fileName}`;
+                          const bytes = Buffer.from(img.data, "base64");
+                          try {
+                            if (sessionFs.writeBinary) {
+                              await sessionFs.writeBinary(filePath, bytes);
+                            } else {
+                              await sessionFs.write(filePath, `[base64:${img.mimeType}]\n${img.data}`);
+                            }
+                            await this.runtimeState.emitEvent(sessionId, runId, {
+                              type: "file.produced",
+                              messageId: assistantMessageId,
+                              file: {
+                                fileId: createId("file"),
+                                path: filePath,
+                                name: fileName,
+                                category: classifyLibraryCategoryFromPath(filePath, img.mimeType),
+                                mimeType: img.mimeType,
+                                sizeBytes: bytes.byteLength,
+                                deliveryRole: "final",
+                                source: "bot_produced",
+                                createdAt: nowIso()
+                              }
+                            });
+                          } catch {
+                            // 忽略单张图片落盘失败以免中断文本回合
+                          }
+                        }
+                      }
+                    }
                   }
                 }
                 const updatedTodos = extractTodosFromUpdateValue(nodeVal);

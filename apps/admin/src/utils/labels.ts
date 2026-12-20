@@ -263,7 +263,7 @@ export function formatProviderTypeLabel(type: string): string {
     case "anthropic":
       return "Anthropic";
     case "google-genai":
-      return "Google Gemini";
+      return "Google Gemini 协议";
     case "deepseek":
       return "DeepSeek";
     case "mock":

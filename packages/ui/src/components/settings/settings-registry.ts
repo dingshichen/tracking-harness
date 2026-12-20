@@ -418,6 +418,7 @@ const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
       "responses",
       "completions",
       "anthropic",
+      "google-genai",
       "gemini",
       "deepseek",
       "mock",

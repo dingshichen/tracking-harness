@@ -255,6 +255,35 @@ export function classifyAutoToolCallStatic(
     return { decision: "allow", source: "static_rule" };
   }
 
+  if (toolName === "generate_image") {
+    const outputPath = typeof args.output_path === "string" ? args.output_path.trim() : "";
+    if (outputPath) {
+      const sensitiveReason = checkSensitivePath(outputPath);
+      if (sensitiveReason) {
+        return {
+          decision: "ask",
+          source: "static_rule",
+          reason: `生成图片目标路径受限（${sensitiveReason}）：${outputPath}`
+        };
+      }
+    }
+    if (Array.isArray(args.reference_image_paths)) {
+      for (const refPath of args.reference_image_paths) {
+        if (typeof refPath === "string") {
+          const sensitiveReason = checkSensitivePath(refPath.trim());
+          if (sensitiveReason) {
+            return {
+              decision: "ask",
+              source: "static_rule",
+              reason: `参考图片路径受限（${sensitiveReason}）：${refPath}`
+            };
+          }
+        }
+      }
+    }
+    return { decision: "allow", source: "static_rule" };
+  }
+
   if (toolName === "delete") {
     const targetPath = extractPathFromArgs(args);
     const sensitiveReason = checkSensitivePath(targetPath);

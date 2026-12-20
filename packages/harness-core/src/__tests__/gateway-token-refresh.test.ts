@@ -450,7 +450,7 @@ describe("gateway token auto-refresh & 401 self-healing", () => {
     expect(extractTextContent(anthOut.content)).toContain("anthropic ok");
     expect(seenAnthropicAuths).toEqual(["Bearer anth-expired", "Bearer anth-fresh"]);
 
-    // Google Gemini 同样在调用前刷新 apiKey，并在遇到 401 INVALID_LLM_TOKEN 时强制续期重试
+    // Google Gemini 同样在调用前刷新 x-goog-api-key，并在遇到 401 INVALID_LLM_TOKEN 时强制续期重试
     let geminiToken = "gem-expired";
     const seenGeminiKeys: string[] = [];
     const geminiModel = createChatModel(
@@ -470,6 +470,36 @@ describe("gateway token auto-refresh & 401 self-healing", () => {
       },
       {
         gatewayRetry: true,
+        fetchImpl: async (_url, init) => {
+          const headers = new Headers(init?.headers);
+          const sentKey = headers.get("x-goog-api-key") ?? "";
+          seenGeminiKeys.push(sentKey);
+          if (sentKey === "gem-expired") {
+            return new Response(
+              JSON.stringify({
+                error: "Invalid or expired LLM gateway token.",
+                code: "INVALID_LLM_TOKEN"
+              }),
+              { status: 401, headers: { "content-type": "application/json" } }
+            );
+          }
+          const sse =
+            `data: ${JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    role: "model",
+                    parts: [{ text: "gemini refreshed ok" }]
+                  },
+                  finishReason: "STOP"
+                }
+              ]
+            })}\n\n`;
+          return new Response(sse, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" }
+          });
+        },
         resolveGatewayToken: async (opts) => {
           if (opts?.forceRefresh) {
             geminiToken = "gem-fresh";
@@ -478,35 +508,6 @@ describe("gateway token auto-refresh & 401 self-healing", () => {
         }
       }
     );
-    const mutableGemini = geminiModel as unknown as {
-      client: {
-        apiKey: string;
-        generateContentStream: () => Promise<{ stream: AsyncGenerator<unknown> }>;
-      };
-    };
-    mutableGemini.client.generateContentStream = async () => {
-      seenGeminiKeys.push(mutableGemini.client.apiKey);
-      if (mutableGemini.client.apiKey === "gem-expired") {
-        throw new Error(
-          '[GoogleGenerativeAI Error]: [401 Unauthorized] {"error":"Invalid or expired LLM gateway token.","code":"INVALID_LLM_TOKEN"}'
-        );
-      }
-      return {
-        stream: (async function* () {
-          yield {
-            candidates: [
-              {
-                content: {
-                  role: "model",
-                  parts: [{ text: "gemini refreshed ok" }]
-                },
-                finishReason: "STOP"
-              }
-            ]
-          };
-        })()
-      };
-    };
     const gemChunks: string[] = [];
     for await (const c of await geminiModel.stream([new HumanMessage("hi")])) {
       gemChunks.push(extractTextContent(c.content));

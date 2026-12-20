@@ -171,20 +171,33 @@ export function estimateLlmRequestBudget(
     "messages",
     "input",
     "contents",
+    "instances",
     "tools"
   ];
   for (const field of promptFields) {
     const val = obj[field];
     if (val === undefined || val === null) continue;
     inputTokens += estimatePayloadValueTokens(val);
-    if (Array.isArray(val) && (field === "messages" || field === "input" || field === "contents")) {
+    if (
+      Array.isArray(val) &&
+      (field === "messages" || field === "input" || field === "contents" || field === "instances")
+    ) {
       itemOverhead += val.length * 3;
     }
   }
 
   const estimatedInputTokens = Math.max(1, inputTokens + itemOverhead);
   const requestedMaxOutputTokens = extractRequestedMaxOutputTokens(protocol, obj);
-  const desiredOutputTokens = requestedMaxOutputTokens ?? fallbackMaxOutput;
+  const isImagenPredict =
+    protocol === "google-genai" && Array.isArray(obj.instances) && !Array.isArray(obj.contents);
+  const imagenDesiredOutput = isImagenPredict
+    ? Math.min(
+        16,
+        toPositiveInt((obj.parameters as Record<string, unknown> | undefined)?.sampleCount) ?? 1
+      ) * 1024
+    : null;
+  const desiredOutputTokens =
+    requestedMaxOutputTokens ?? imagenDesiredOutput ?? fallbackMaxOutput;
 
   return {
     estimatedInputTokens,
@@ -239,6 +252,10 @@ export function applyOutputTokenCap(
     return;
   }
   if (protocol === "google-genai") {
+    // Imagen :predict 请求体使用 instances/parameters，不可注入 generationConfig
+    if (Array.isArray(obj.instances) && !Array.isArray(obj.contents)) {
+      return;
+    }
     const key = obj.generation_config && !obj.generationConfig ? "generation_config" : "generationConfig";
     const field = key === "generation_config" ? "max_output_tokens" : "maxOutputTokens";
     const existingCfg =
@@ -246,7 +263,37 @@ export function applyOutputTokenCap(
         ? { ...(obj[key] as Record<string, unknown>) }
         : {};
     const existing = toPositiveInt(existingCfg[field]);
-    existingCfg[field] = existing !== null ? Math.min(existing, safeCap) : safeCap;
+    const nextMax = existing !== null ? Math.min(existing, safeCap) : safeCap;
+    existingCfg[field] = nextMax;
+
+    // 同步收敛 thinkingConfig.thinkingBudget，避免超过 maxOutputTokens 触发 Gemini 400
+    const thinkKey =
+      existingCfg.thinking_config && !existingCfg.thinkingConfig
+        ? "thinking_config"
+        : "thinkingConfig";
+    const budgetField =
+      thinkKey === "thinking_config" ? "thinking_budget" : "thinkingBudget";
+    if (
+      existingCfg[thinkKey] &&
+      typeof existingCfg[thinkKey] === "object" &&
+      !Array.isArray(existingCfg[thinkKey])
+    ) {
+      const thinkCfg = { ...(existingCfg[thinkKey] as Record<string, unknown>) };
+      const budget = toPositiveInt(thinkCfg[budgetField]);
+      if (budget !== null && budget >= nextMax) {
+        if (nextMax > 128) {
+          thinkCfg[budgetField] = Math.max(128, nextMax - 1);
+          existingCfg[thinkKey] = thinkCfg;
+        } else {
+          delete thinkCfg[budgetField];
+          if (Object.keys(thinkCfg).length === 0) {
+            delete existingCfg[thinkKey];
+          } else {
+            existingCfg[thinkKey] = thinkCfg;
+          }
+        }
+      }
+    }
     obj[key] = existingCfg;
   }
 }

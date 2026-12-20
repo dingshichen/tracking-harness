@@ -20,7 +20,6 @@
     "@langchain/anthropic": "^1.6.5",
     "@langchain/core": "^1.4.1",
     "@langchain/deepseek": "^1.1.25",
-    "@langchain/google-genai": "^2.3.6",
     "@langchain/langgraph": "^1.7.4",
     "@langchain/langgraph-checkpoint": "^1.2.2",
     "@langchain/mcp-adapters": "^2.0.3",

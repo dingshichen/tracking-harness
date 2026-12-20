@@ -1,0 +1,242 @@
+/**
+ * 原生图片生成内置工具中间件（`generate_image`）：
+ * 当可用模型列表中存在已启用且 `supportsImageGeneration: true` 的 `google-genai` 模型时动态挂载，
+ * 统一支持 Gemini Native Image（文生图 / 参考图编辑）与 Imagen `:predict`，
+ * 生成的图片通过工作区文件系统落盘并发出 `file.produced` 终稿交付事件。
+ *
+ * @author ding.shichen
+ */
+import { tool } from "@langchain/core/tools";
+import { createMiddleware } from "langchain";
+import { z } from "zod";
+import {
+  ArtifactDeliveryRoleSchema,
+  inferImageMimeTypeFromFilename,
+  type ArtifactDeliveryRole,
+  type IFileSystemDriver,
+  type ModelConfig
+} from "@tracking-harness/protocol";
+import { generateGeminiImages } from "../models/gemini-image-generator.js";
+import type { ModelFactoryOptions } from "../models/provider-factory.js";
+import { createId, normalizePosixPath } from "../utils/id.js";
+
+export interface ImageGenerationTargetResolution {
+  config: ModelConfig;
+  factoryOptions: ModelFactoryOptions;
+}
+
+export interface ImageGenerationMiddlewareOptions {
+  /** 当前会话/工作区可用的已启用 `google-genai` 生图模型列表。 */
+  availableImageModels: readonly ModelConfig[];
+  /** 当前主会话模型 ID（若也在 availableImageModels 中则作为默认生图模型）。 */
+  preferredModelId?: string;
+  /** 按模型 ID 解析实际执行目标（直连或中控网关 + 短期令牌解析器）。 */
+  resolveTarget: (modelId: string) => ImageGenerationTargetResolution;
+  /** 目标工作区文件系统驱动（用于读取参考图与写入生成图片）。 */
+  fsDriver: IFileSystemDriver;
+  /** 图片落盘后的事件通知回调（通常发射 `file.produced`）。 */
+  onImageProduced: (info: {
+    path: string;
+    name: string;
+    mimeType: string;
+    sizeBytes: number;
+    deliveryRole: ArtifactDeliveryRole;
+    deliverableId?: string;
+  }) => void;
+}
+
+const SENSITIVE_OR_TRAVERSAL_RE =
+  /(^|\/)\.\.(\/|$)|(^|\/)\.git(\/|$)|(^|\/)\.env(\.|$)|(^|\/)\.ssh(\/|$)/i;
+
+function extensionForMimeType(mimeType: string): string {
+  const lower = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  switch (lower) {
+    case "image/jpeg":
+    case "image/jpg":
+      return "jpg";
+    case "image/webp":
+      return "webp";
+    case "image/gif":
+      return "gif";
+    case "image/svg+xml":
+      return "svg";
+    default:
+      return "png";
+  }
+}
+
+function validateSafeVirtualPath(rawPath: string): string {
+  const trimmed = rawPath.trim().replaceAll("\\", "/");
+  if (!trimmed || trimmed.includes("\0") || /^[A-Za-z]:/.test(trimmed)) {
+    throw new Error(`非法路径：${rawPath}`);
+  }
+  const normalized = normalizePosixPath(trimmed);
+  if (SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
+    throw new Error(`禁止访问受限或越界路径：${rawPath}`);
+  }
+  return normalized;
+}
+
+function buildOutputPath(
+  requestedPath: string | undefined,
+  index: number,
+  total: number,
+  mimeType: string
+): string {
+  const ext = extensionForMimeType(mimeType);
+  if (!requestedPath?.trim()) {
+    return `/generated/image_${Date.now()}_${createId("img")}.${ext}`;
+  }
+  const safe = validateSafeVirtualPath(requestedPath);
+  if (total <= 1) {
+    return safe;
+  }
+  const dotIdx = safe.lastIndexOf(".");
+  const slashIdx = safe.lastIndexOf("/");
+  if (dotIdx > slashIdx) {
+    return `${safe.slice(0, dotIdx)}_${index + 1}${safe.slice(dotIdx)}`;
+  }
+  return `${safe}_${index + 1}.${ext}`;
+}
+
+/**
+ * 构建 `generate_image` 图片生成中间件；无可用 Gemini/Imagen 生图模型时返回空工具列表。
+ *
+ * @author ding.shichen
+ */
+export function createImageGenerationMiddleware(options: ImageGenerationMiddlewareOptions) {
+  const imageModels = options.availableImageModels.filter(
+    (m) => m.enabled && m.provider === "google-genai" && m.supportsImageGeneration
+  );
+  if (imageModels.length === 0) {
+    return createMiddleware({
+      name: "ImageGenerationMiddleware",
+      tools: []
+    });
+  }
+
+  const modelSummary = imageModels.map((m) => `${m.id} (${m.label})`).join(", ");
+
+  const generateImageTool = tool(
+    async (input) => {
+      try {
+        const chosenId =
+          input.model_id?.trim() ||
+          (options.preferredModelId && imageModels.some((m) => m.id === options.preferredModelId)
+            ? options.preferredModelId
+            : imageModels[0]!.id);
+        if (!imageModels.some((m) => m.id === chosenId)) {
+          return JSON.stringify({
+            ok: false,
+            error: `指定的生图模型不可用或未启用：${chosenId}。可用模型：${modelSummary}`
+          });
+        }
+
+        const referenceImages: Array<{ mimeType: string; base64Data: string }> = [];
+        for (const refPath of input.reference_image_paths ?? []) {
+          const safeRef = validateSafeVirtualPath(refPath);
+          let bytes: Uint8Array | null = null;
+          if (options.fsDriver.readBinary) {
+            bytes = await options.fsDriver.readBinary(safeRef).catch(() => null);
+          }
+          if (!bytes || bytes.byteLength === 0) {
+            return JSON.stringify({
+              ok: false,
+              error: `无法读取参考图片：${safeRef}`
+            });
+          }
+          const mimeType = inferImageMimeTypeFromFilename(safeRef) || "image/png";
+          referenceImages.push({
+            mimeType,
+            base64Data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
+              "base64"
+            )
+          });
+        }
+
+        const resolved = options.resolveTarget(chosenId);
+        const result = await generateGeminiImages(
+          resolved.config,
+          {
+            prompt: input.prompt,
+            aspectRatio: input.aspect_ratio,
+            resolution: input.resolution,
+            count: input.count,
+            referenceImages
+          },
+          resolved.factoryOptions
+        );
+
+        if (result.images.length === 0) {
+          return JSON.stringify({
+            ok: false,
+            error: result.text || "模型未返回任何图片数据。",
+            model: result.model
+          });
+        }
+
+        const deliveryRole: ArtifactDeliveryRole = input.delivery_role ?? "final";
+        const deliverableId = input.deliverable_id?.trim() || undefined;
+        const saved: Array<{ path: string; name: string; mimeType: string; sizeBytes: number }> = [];
+
+        for (let i = 0; i < result.images.length; i += 1) {
+          const img = result.images[i]!;
+          const outPath = buildOutputPath(input.output_path, i, result.images.length, img.mimeType);
+          const bytes = Buffer.from(img.base64Data, "base64");
+          if (options.fsDriver.writeBinary) {
+            await options.fsDriver.writeBinary(outPath, bytes);
+          } else {
+            await options.fsDriver.write(outPath, `[base64:${img.mimeType}]\n${img.base64Data}`);
+          }
+          const name = outPath.split("/").pop() || outPath;
+          options.onImageProduced({
+            path: outPath,
+            name,
+            mimeType: img.mimeType,
+            sizeBytes: bytes.byteLength,
+            deliveryRole,
+            ...(deliverableId ? { deliverableId } : {})
+          });
+          saved.push({
+            path: outPath,
+            name,
+            mimeType: img.mimeType,
+            sizeBytes: bytes.byteLength
+          });
+        }
+
+        return JSON.stringify({
+          ok: true,
+          model: result.model,
+          ...(result.text ? { text: result.text } : {}),
+          images: saved
+        });
+      } catch (err) {
+        return JSON.stringify({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    },
+    {
+      name: "generate_image",
+      description: `Generate or edit images using configured Google Gemini / Imagen models (${modelSummary}) and save them into the workspace. Supports optional workspace reference_image_paths for image editing.`,
+      schema: z.object({
+        prompt: z.string().min(1),
+        model_id: z.string().min(1).optional(),
+        aspect_ratio: z.string().min(1).optional(),
+        resolution: z.enum(["1K", "2K", "4K"]).optional(),
+        count: z.number().int().min(1).max(16).optional(),
+        reference_image_paths: z.array(z.string().min(1)).optional(),
+        output_path: z.string().min(1).optional(),
+        delivery_role: ArtifactDeliveryRoleSchema.optional(),
+        deliverable_id: z.string().min(1).optional()
+      })
+    }
+  );
+
+  return createMiddleware({
+    name: "ImageGenerationMiddleware",
+    tools: [generateImageTool]
+  });
+}
