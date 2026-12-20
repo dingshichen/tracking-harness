@@ -79,6 +79,7 @@ export const WorkspacesView: React.FC<{
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [appliedSearchQuery, setAppliedSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<SpaceStatusFilter>("all");
   const [upgradeFilter, setUpgradeFilter] = useState<UpgradeFilter>("all");
   const spaceBusy = useBusyGuard();
@@ -87,7 +88,7 @@ export const WorkspacesView: React.FC<{
 
   const loadSpacesPage = async (
     nextPage = page,
-    nextQuery = searchQuery,
+    nextQuery = appliedSearchQuery,
     nextStatus: SpaceStatusFilter = statusFilter,
     nextUpgrade: UpgradeFilter = upgradeFilter
   ) => {
@@ -124,7 +125,7 @@ export const WorkspacesView: React.FC<{
 
   const load = async (
     nextPage = page,
-    nextQuery = searchQuery,
+    nextQuery = appliedSearchQuery,
     nextStatus: SpaceStatusFilter = statusFilter,
     nextUpgrade: UpgradeFilter = upgradeFilter
   ) => {
@@ -271,7 +272,7 @@ export const WorkspacesView: React.FC<{
     : 0;
 
   const filteredSpaces = useMemo(() => {
-    const kw = searchQuery.trim().toLowerCase();
+    const kw = appliedSearchQuery.trim().toLowerCase();
     return spaces.filter((sp) => {
       if (statusFilter !== "all" && sp.spaceStatus !== statusFilter) {
         return false;
@@ -292,11 +293,11 @@ export const WorkspacesView: React.FC<{
         .toLowerCase();
       return haystack.includes(kw);
     });
-  }, [spaces, searchQuery, statusFilter, upgradeFilter]);
+  }, [spaces, appliedSearchQuery, statusFilter, upgradeFilter]);
 
   const displayedSpaces = isServerPaginated ? spaces : filteredSpaces;
   const hasActiveFilter =
-    Boolean(searchQuery.trim()) || statusFilter !== "all" || upgradeFilter !== "all";
+    Boolean(appliedSearchQuery.trim()) || statusFilter !== "all" || upgradeFilter !== "all";
   const spacesPanelTitle = formatPaginatedTitle(
     "全部会话空间",
     isServerPaginated ? spacesTotal : filteredSpaces.length
@@ -306,7 +307,7 @@ export const WorkspacesView: React.FC<{
     const next = upgradeFilter === target ? "all" : target;
     setUpgradeFilter(next);
     setPage(1);
-    void loadSpacesPage(1, searchQuery, statusFilter, next);
+    void loadSpacesPage(1, appliedSearchQuery, statusFilter, next);
   };
 
   return (
@@ -429,6 +430,7 @@ export const WorkspacesView: React.FC<{
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setAppliedSearchQuery(searchQuery);
             setPage(1);
             void loadSpacesPage(1, searchQuery, statusFilter, upgradeFilter);
           }}
@@ -452,6 +454,7 @@ export const WorkspacesView: React.FC<{
                 aria-label="清空会话空间搜索"
                 onClick={() => {
                   setSearchQuery("");
+                  setAppliedSearchQuery("");
                   setPage(1);
                   void loadSpacesPage(1, "", statusFilter, upgradeFilter);
                 }}
@@ -471,7 +474,7 @@ export const WorkspacesView: React.FC<{
               const next = val as SpaceStatusFilter;
               setStatusFilter(next);
               setPage(1);
-              void loadSpacesPage(1, searchQuery, next, upgradeFilter);
+              void loadSpacesPage(1, appliedSearchQuery, next, upgradeFilter);
             }}
             options={[
               { value: "all", label: "全部空间状态" },
@@ -491,7 +494,7 @@ export const WorkspacesView: React.FC<{
               const next = val as UpgradeFilter;
               setUpgradeFilter(next);
               setPage(1);
-              void loadSpacesPage(1, searchQuery, statusFilter, next);
+              void loadSpacesPage(1, appliedSearchQuery, statusFilter, next);
             }}
             options={[
               { value: "all", label: "全部镜像状态" },
@@ -798,7 +801,7 @@ export const WorkspacesView: React.FC<{
           loading={loading || spacesLoading}
           onPageChange={(nextPage) => {
             setPage(nextPage);
-            void loadSpacesPage(nextPage, searchQuery, statusFilter, upgradeFilter);
+            void loadSpacesPage(nextPage, appliedSearchQuery, statusFilter, upgradeFilter);
           }}
         />
       </PanelCard>
@@ -812,7 +815,12 @@ export const WorkspacesView: React.FC<{
         </div>
       )}
 
-      {browserPool && (
+      {browserPool && (() => {
+        const poolRuntimeCounts = [
+          browserPool.leasedSlots > 0 ? `使用中 ${browserPool.leasedSlots}` : null,
+          browserPool.idleSlots > 0 ? `空闲 ${browserPool.idleSlots}` : null
+        ].filter((item): item is string => Boolean(item));
+        return (
         <PanelCard
           data-testid="admin-browser-pool-card"
           header={
@@ -821,11 +829,15 @@ export const WorkspacesView: React.FC<{
                 <span className="text-sm font-semibold text-fg">
                   弹性浏览器池 ({browserPool.leasedSlots + browserPool.takeoverSlots}/{browserPool.orgMaxSlots})
                 </span>
-                {!browserPool.enabled && <StatusBadge tone="neutral" label="未启用" />}
-                {browserPool.idleSlots > 0 && (
-                  <StatusBadge tone="neutral" label={`暖池空闲 ${browserPool.idleSlots}`} />
+                {poolRuntimeCounts.length > 0 && (
+                  <span
+                    data-testid="browser-pool-counts"
+                    className="text-[11px] text-fg-muted"
+                  >
+                    {poolRuntimeCounts.join(" · ")}
+                  </span>
                 )}
-                <StatusBadge tone="accent" label={`使用中 ${browserPool.leasedSlots}`} />
+                {!browserPool.enabled && <StatusBadge tone="neutral" label="未启用" />}
                 {browserPool.takeoverSlots > 0 && (
                   <StatusBadge tone="warn" label={`人工接管中 ${browserPool.takeoverSlots}`} />
                 )}
@@ -875,13 +887,13 @@ export const WorkspacesView: React.FC<{
             </div>
           )}
           {browserPool.slots.length === 0 ? (
-            <div className="py-4 text-center text-xs text-fg-muted">暂无活跃浏览器槽位</div>
+            <div className="py-4 text-center text-xs text-fg-muted">暂无活跃浏览器实例</div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-subtle text-fg-muted">
-                    <th className="py-2 pr-3 font-medium">槽位标识</th>
+                    <th className="py-2 pr-3 font-medium">实例 ID</th>
                     <th className="py-2 pr-3 font-medium">状态</th>
                     <th className="py-2 pr-3 font-medium">所属作用域</th>
                     <th className="py-2 pr-3 font-medium">累计服务</th>
@@ -925,9 +937,9 @@ export const WorkspacesView: React.FC<{
                               confirming={confirmReleaseSlotId === slot.slotId}
                               busy={busy}
                               triggerLabel="强制回收"
-                              triggerAriaLabel={`强制回收浏览器槽位 ${slot.slotId}`}
+                              triggerAriaLabel={`强制回收浏览器实例 ${slot.slotId}`}
                               confirmLabel="确认回收"
-                              confirmAriaLabel={`确认强制回收浏览器槽位 ${slot.slotId}`}
+                              confirmAriaLabel={`确认强制回收浏览器实例 ${slot.slotId}`}
                               testId={`browser-slot-release-${slot.slotId}`}
                               onRequestConfirm={() => setConfirmReleaseSlotId(slot.slotId)}
                               onCancel={() => setConfirmReleaseSlotId(null)}
@@ -938,7 +950,7 @@ export const WorkspacesView: React.FC<{
                                     await client.releaseBrowserPoolSlot(slot.slotId);
                                     setConfirmReleaseSlotId(null);
                                   },
-                                  `已回收浏览器槽位「${slot.slotId}」`
+                                  `已回收浏览器实例「${slot.slotId}」`
                                 )
                               }
                             />
@@ -952,7 +964,8 @@ export const WorkspacesView: React.FC<{
             </div>
           )}
         </PanelCard>
-      )}
+        );
+      })()}
     </div>
   );
 };

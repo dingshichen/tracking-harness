@@ -186,13 +186,15 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     });
 
     const provCard = screen.getByTestId("admin-provider-card-prov-org-1");
-    fireEvent.click(within(provCard).getByRole("button", { name: "删除供应商 Enterprise OpenAI" }));
+    fireEvent.click(within(provCard).getByTestId("admin-provider-more-prov-org-1"));
+    fireEvent.click(screen.getByTestId("admin-provider-delete-btn-prov-org-1"));
     expect(deleteProviderSpy).not.toHaveBeenCalled();
     expect(within(provCard).getByTestId("provider-delete-confirm-prov-org-1")).toBeTruthy();
     fireEvent.click(within(provCard).getByRole("button", { name: "取消" }));
     expect(within(provCard).queryByTestId("provider-delete-confirm-prov-org-1")).toBeNull();
 
-    fireEvent.click(within(provCard).getByRole("button", { name: "删除供应商 Enterprise OpenAI" }));
+    fireEvent.click(within(provCard).getByTestId("admin-provider-more-prov-org-1"));
+    fireEvent.click(screen.getByTestId("admin-provider-delete-btn-prov-org-1"));
     provDef = createDeferred<{ deleted: boolean }>();
     const provConfirmBtn = within(provCard).getByRole("button", { name: "确认删除供应商 Enterprise OpenAI" }) as HTMLButtonElement;
     fireEvent.click(provConfirmBtn);
@@ -200,7 +202,7 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     expect(deleteProviderSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => {
       expect(provConfirmBtn.disabled).toBe(true);
-      expect((within(provCard).getByRole("button", { name: "测速" }) as HTMLButtonElement).disabled).toBe(true);
+      expect((within(provCard).getByRole("button", { name: "取消" }) as HTMLButtonElement).disabled).toBe(true);
     });
     provDef.reject(new Error("Provider still has active models"));
     await waitFor(() => {

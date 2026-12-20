@@ -104,6 +104,7 @@ export const WebToolsView: React.FC<{
   const [usageRange, setUsageRange] = useState<"today" | "7d" | "30d">("30d");
   const [usagePage, setUsagePage] = useState(1);
   const [usageQuery, setUsageQuery] = useState("");
+  const [appliedUsageQuery, setAppliedUsageQuery] = useState("");
   const [usageToolFilter, setUsageToolFilter] = useState<"" | WebToolName>("");
   const [usageStatusFilter, setUsageStatusFilter] = useState<"" | WebToolLogStatus>("");
   const [usageLoading, setUsageLoading] = useState(false);
@@ -157,7 +158,7 @@ export const WebToolsView: React.FC<{
   const loadAll = async (
     rangeOverride = usageRange,
     pageOverride = usagePage,
-    queryOverride = usageQuery,
+    queryOverride = appliedUsageQuery,
     toolOverride = usageToolFilter,
     statusOverride = usageStatusFilter
   ) => {
@@ -212,7 +213,7 @@ export const WebToolsView: React.FC<{
   const loadUsage = async (
     nextRange: "today" | "7d" | "30d" = usageRange,
     nextPage = usagePage,
-    nextQuery = usageQuery,
+    nextQuery = appliedUsageQuery,
     nextTool = usageToolFilter,
     nextStatus = usageStatusFilter
   ) => {
@@ -243,7 +244,7 @@ export const WebToolsView: React.FC<{
   const handleRangeChange = async (nextRange: "today" | "7d" | "30d") => {
     setUsageRange(nextRange);
     setUsagePage(1);
-    await loadUsage(nextRange, 1, usageQuery, usageToolFilter, usageStatusFilter);
+    await loadUsage(nextRange, 1, appliedUsageQuery, usageToolFilter, usageStatusFilter);
   };
 
   const draftConfig = useMemo<OrgWebToolsSettings>(
@@ -622,53 +623,61 @@ export const WebToolsView: React.FC<{
           </div>
 
           <div className="grid gap-3 md:grid-cols-2">
-            <label className="space-y-1 text-xs">
-              <span className="font-medium">默认搜索供应商</span>
+            <div className="space-y-1 text-xs">
+              <label htmlFor="web-tools-default-search-provider" className="block font-medium">
+                默认搜索供应商
+              </label>
               <Select
+                id="web-tools-default-search-provider"
+                aria-label="默认搜索供应商"
                 value={config.defaultSearchProviderId ?? ""}
                 disabled={!canWrite}
-                onChange={(e) => {
+                onValueChange={(val) => {
                   setConfig((p) => ({
                     ...p,
-                    defaultSearchProviderId: e.target.value || null
+                    defaultSearchProviderId: val || null
                   }));
                 }}
                 surface="composer"
                 controlSize="md"
                 fullWidth
-              >
-                <option value="">未绑定（请先添加并启用供应商）</option>
-                {enabledSearchProviders.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}（{formatWebToolProviderTypeLabel(p.type)}）
-                  </option>
-                ))}
-              </Select>
-            </label>
+                options={[
+                  { value: "", label: "未绑定" },
+                  ...enabledSearchProviders.map((p) => ({
+                    value: p.id,
+                    label: `${p.name}（${formatWebToolProviderTypeLabel(p.type)}）`
+                  }))
+                ]}
+              />
+            </div>
 
-            <label className="space-y-1 text-xs">
-              <span className="font-medium">默认抓取供应商</span>
+            <div className="space-y-1 text-xs">
+              <label htmlFor="web-tools-default-fetch-provider" className="block font-medium">
+                默认抓取供应商
+              </label>
               <Select
+                id="web-tools-default-fetch-provider"
+                aria-label="默认抓取供应商"
                 value={config.defaultFetchProviderId ?? ""}
                 disabled={!canWrite}
-                onChange={(e) => {
+                onValueChange={(val) => {
                   setConfig((p) => ({
                     ...p,
-                    defaultFetchProviderId: e.target.value || null
+                    defaultFetchProviderId: val || null
                   }));
                 }}
                 surface="composer"
                 controlSize="md"
                 fullWidth
-              >
-                <option value="">未绑定（请先添加并启用供应商）</option>
-                {enabledFetchProviders.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}（{formatWebToolProviderTypeLabel(p.type)}）
-                  </option>
-                ))}
-              </Select>
-            </label>
+                options={[
+                  { value: "", label: "未绑定" },
+                  ...enabledFetchProviders.map((p) => ({
+                    value: p.id,
+                    label: `${p.name}（${formatWebToolProviderTypeLabel(p.type)}）`
+                  }))
+                ]}
+              />
+            </div>
           </div>
 
           {(enabledSearchProviders.length > 1 || enabledFetchProviders.length > 1) && (
@@ -1432,6 +1441,7 @@ export const WebToolsView: React.FC<{
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setAppliedUsageQuery(usageQuery);
             setUsagePage(1);
             void loadUsage(usageRange, 1, usageQuery, usageToolFilter, usageStatusFilter);
           }}
@@ -1455,6 +1465,7 @@ export const WebToolsView: React.FC<{
                 aria-label="清空联网明细搜索"
                 onClick={() => {
                   setUsageQuery("");
+                  setAppliedUsageQuery("");
                   setUsagePage(1);
                   void loadUsage(usageRange, 1, "", usageToolFilter, usageStatusFilter);
                 }}
@@ -1474,7 +1485,7 @@ export const WebToolsView: React.FC<{
               const next = val as "" | WebToolName;
               setUsageToolFilter(next);
               setUsagePage(1);
-              void loadUsage(usageRange, 1, usageQuery, next, usageStatusFilter);
+              void loadUsage(usageRange, 1, appliedUsageQuery, next, usageStatusFilter);
             }}
             options={[
               { value: "", label: "全部工具" },
@@ -1492,7 +1503,7 @@ export const WebToolsView: React.FC<{
               const next = val as "" | WebToolLogStatus;
               setUsageStatusFilter(next);
               setUsagePage(1);
-              void loadUsage(usageRange, 1, usageQuery, usageToolFilter, next);
+              void loadUsage(usageRange, 1, appliedUsageQuery, usageToolFilter, next);
             }}
             options={[
               { value: "", label: "全部状态" },
@@ -1570,7 +1581,7 @@ export const WebToolsView: React.FC<{
           loading={loading || usageLoading}
           onPageChange={(nextPage) => {
             setUsagePage(nextPage);
-            void loadUsage(usageRange, nextPage, usageQuery, usageToolFilter, usageStatusFilter);
+            void loadUsage(usageRange, nextPage, appliedUsageQuery, usageToolFilter, usageStatusFilter);
           }}
         />
       </PanelCard>

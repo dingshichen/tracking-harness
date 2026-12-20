@@ -5,9 +5,13 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
+  Download,
   KeyRound,
+  MoreHorizontal,
   Pencil,
   Plus,
+  Power,
+  PowerOff,
   RefreshCw,
   Save,
   Trash2,
@@ -156,18 +160,27 @@ export const ProvidersModelsView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const confirmDeleteProviderBusy = confirmDeleteProviderId
+    ? providerBusy.isBusy(confirmDeleteProviderId)
+    : false;
+
   useEffect(() => {
-    if (!formOpen || !canWrite || Boolean(editingProvider) || Boolean(modelModal)) return;
+    if (!confirmDeleteProviderId || confirmDeleteProviderBusy) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       if (e.key === "Escape") {
         e.preventDefault();
-        setFormOpen(false);
+        setConfirmDeleteProviderId(null);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [formOpen, canWrite, editingProvider, modelModal]);
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [confirmDeleteProviderId, confirmDeleteProviderBusy]);
+
+  const closeCreateProviderModal = () => {
+    if (savingProvider) return;
+    setFormOpen(false);
+  };
 
   const handleCreateProvider = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -644,8 +657,7 @@ export const ProvidersModelsView: React.FC<{
               size="md"
               data-testid="admin-providers-add-btn"
               aria-expanded={formOpen}
-              aria-controls="admin-create-provider-form"
-              onClick={() => setFormOpen((v) => !v)}
+              onClick={() => setFormOpen(true)}
               className="px-3 py-1.5"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -833,103 +845,6 @@ export const ProvidersModelsView: React.FC<{
         </div>
       </PanelCard>
 
-      {formOpen && canWrite && (
-        <div id="admin-create-provider-form">
-          <PanelCard title="添加组织级模型供应商">
-            <form onSubmit={(e) => void handleCreateProvider(e)} className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">协议类型</label>
-                <Select
-                  aria-label="组织供应商协议类型"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={pType}
-                  onValueChange={(val) => setPType(val as LlmProviderId)}
-                  options={PROVIDER_TYPES.map((t) => ({ value: t.id, label: t.label }))}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">供应商显示名</label>
-                <Input
-                  type="text"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  aria-label="组织供应商名称"
-                  placeholder="例如：公司 OpenAI 主线路"
-                  value={pName}
-                  onChange={(e) => setPName(e.target.value)}
-                  required
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">Base URL（可选）</label>
-                <Input
-                  type="text"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  aria-label="组织供应商 Base URL"
-                  placeholder={PROVIDER_TYPES.find((t) => t.id === pType)?.placeholderUrl}
-                  value={pBaseUrl}
-                  onChange={(e) => setPBaseUrl(e.target.value)}
-                  className="font-code"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="mb-1 block text-[11px] text-fg-secondary">API Key</label>
-                  <Input
-                    type="password"
-                    surface="composer"
-                    controlSize="md"
-                    fullWidth
-                    aria-label="组织供应商 API Key"
-                    placeholder="sk-..."
-                    value={pApiKey}
-                    onChange={(e) => setPApiKey(e.target.value)}
-                    className="font-code"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] text-fg-secondary">或中控环境变量名</label>
-                  <Input
-                    type="text"
-                    surface="composer"
-                    controlSize="md"
-                    fullWidth
-                    aria-label="组织供应商 API Key 环境变量"
-                    placeholder="OPENAI_API_KEY"
-                    value={pEnv}
-                    onChange={(e) => setPEnv(e.target.value)}
-                    className="font-code"
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 md:col-span-2">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="md"
-                  onClick={() => setFormOpen(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="md"
-                  disabled={savingProvider}
-                >
-                  {savingProvider ? "保存中..." : "保存供应商"}
-                </Button>
-              </div>
-            </form>
-          </PanelCard>
-        </div>
-      )}
-
       {loading && providers.length === 0 ? (
         <PanelCard data-testid="admin-providers-loading">
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-fg-muted">
@@ -937,7 +852,7 @@ export const ProvidersModelsView: React.FC<{
             <span>正在加载组织供应商与模型目录...</span>
           </div>
         </PanelCard>
-      ) : providers.length === 0 && !formOpen ? (
+      ) : providers.length === 0 ? (
         <PanelCard data-testid="admin-providers-empty">
           <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent-soft text-accent">
@@ -1030,62 +945,111 @@ export const ProvidersModelsView: React.FC<{
                       className="flex shrink-0 items-center gap-1.5 whitespace-nowrap"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={provBusy}
-                        onClick={() => void handleCheck(prov.id)}
-                        className="gap-1 whitespace-nowrap font-normal"
-                      >
-                        <Zap className="h-3 w-3" />
-                        <span>测速</span>
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={provBusy}
-                        onClick={() => void handleFetchModels(prov.id)}
-                        className="whitespace-nowrap font-normal"
-                      >
-                        拉取模型
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        data-testid={`admin-provider-toggle-btn-${prov.id}`}
-                        disabled={provBusy}
-                        onClick={() => void handleToggleProviderEnabled(prov)}
-                        className="whitespace-nowrap font-normal"
-                      >
-                        {prov.enabled ? "停用" : "启用"}
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        data-testid={`admin-provider-edit-btn-${prov.id}`}
-                        aria-label={`编辑供应商 ${prov.name}`}
-                        title="编辑供应商"
-                        disabled={provBusy}
-                        onClick={() => handleOpenEditProvider(prov)}
-                        className="gap-1 whitespace-nowrap font-normal"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        <span>编辑</span>
-                      </Button>
-                      <InlineConfirmAction
-                        confirming={confirmDeleteProviderId === prov.id}
-                        busy={provBusy}
-                        triggerAriaLabel={`删除供应商 ${prov.name}`}
-                        triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                        triggerClassName="px-1.5"
-                        confirmLabel="确认删除"
-                        confirmAriaLabel={`确认删除供应商 ${prov.name}`}
-                        confirmIcon={<Trash2 className="h-3 w-3" />}
-                        testId={`provider-delete-confirm-${prov.id}`}
-                        onRequestConfirm={() => setConfirmDeleteProviderId(prov.id)}
-                        onConfirm={() => void handleDeleteProvider(prov.id)}
-                        onCancel={() => setConfirmDeleteProviderId(null)}
-                      />
+                      {confirmDeleteProviderId === prov.id ? (
+                        <div
+                          className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                          data-testid={`provider-delete-confirm-${prov.id}`}
+                        >
+                          <Button
+                            variant="dangerSolid"
+                            size="xs"
+                            disabled={provBusy}
+                            aria-label={`确认删除供应商 ${prov.name}`}
+                            onClick={() => void handleDeleteProvider(prov.id)}
+                            className="gap-1 whitespace-nowrap"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>确认删除</span>
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={provBusy}
+                            onClick={() => setConfirmDeleteProviderId(null)}
+                            className="whitespace-nowrap font-normal"
+                          >
+                            取消
+                          </Button>
+                        </div>
+                      ) : (
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            disabled={provBusy}
+                            onClick={() => void handleCheck(prov.id)}
+                            className="shrink-0 gap-1 whitespace-nowrap font-normal"
+                          >
+                            <Zap className="h-3 w-3" />
+                            <span>测速</span>
+                          </Button>
+                          <DropdownButton
+                            variant="secondary"
+                            size="xs"
+                            hideChevron
+                            disabled={provBusy}
+                            placement="bottom-end"
+                            data-testid={`admin-provider-more-${prov.id}`}
+                            menuTestId={`admin-provider-more-menu-${prov.id}`}
+                            aria-label={`更多操作 ${prov.name}`}
+                            menuAriaLabel={`供应商 ${prov.name} 更多操作`}
+                            triggerClassName="shrink-0 gap-1 whitespace-nowrap font-normal"
+                            icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                            label="更多"
+                            groups={[
+                              {
+                                id: "ops",
+                                items: [
+                                  {
+                                    id: "fetch-models",
+                                    label: "拉取模型",
+                                    icon: <Download className="h-3.5 w-3.5" />,
+                                    disabled: provBusy,
+                                    testId: `admin-provider-fetch-btn-${prov.id}`,
+                                    onSelect: () => void handleFetchModels(prov.id)
+                                  },
+                                  {
+                                    id: "edit",
+                                    label: "编辑",
+                                    ariaLabel: `编辑供应商 ${prov.name}`,
+                                    icon: <Pencil className="h-3.5 w-3.5" />,
+                                    disabled: provBusy,
+                                    testId: `admin-provider-edit-btn-${prov.id}`,
+                                    onSelect: () => handleOpenEditProvider(prov)
+                                  },
+                                  {
+                                    id: "toggle",
+                                    label: prov.enabled ? "停用" : "启用",
+                                    icon: prov.enabled ? (
+                                      <PowerOff className="h-3.5 w-3.5" />
+                                    ) : (
+                                      <Power className="h-3.5 w-3.5" />
+                                    ),
+                                    disabled: provBusy,
+                                    testId: `admin-provider-toggle-btn-${prov.id}`,
+                                    onSelect: () => void handleToggleProviderEnabled(prov)
+                                  }
+                                ]
+                              },
+                              {
+                                id: "danger",
+                                items: [
+                                  {
+                                    id: "delete",
+                                    label: "删除供应商",
+                                    ariaLabel: `删除供应商 ${prov.name}`,
+                                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                                    tone: "danger",
+                                    disabled: provBusy,
+                                    testId: `admin-provider-delete-btn-${prov.id}`,
+                                    onSelect: () => setConfirmDeleteProviderId(prov.id)
+                                  }
+                                ]
+                              }
+                            ]}
+                          />
+                        </>
+                      )}
                     </div>
                   ) : undefined
                 }
@@ -1307,6 +1271,111 @@ export const ProvidersModelsView: React.FC<{
             );
           })}
         </div>
+      )}
+
+      {canWrite && (
+        <AdminModal
+          open={formOpen}
+          data-testid="admin-create-provider-modal"
+          title="添加组织级模型供应商"
+          onClose={closeCreateProviderModal}
+        >
+          <form
+            id="admin-create-provider-form"
+            onSubmit={(e) => void handleCreateProvider(e)}
+            className="space-y-4 text-xs"
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-fg-secondary">协议类型</label>
+                <Select
+                  aria-label="组织供应商协议类型"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  value={pType}
+                  onValueChange={(val) => setPType(val as LlmProviderId)}
+                  options={PROVIDER_TYPES.map((t) => ({ value: t.id, label: t.label }))}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-fg-secondary">供应商显示名</label>
+                <Input
+                  type="text"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  aria-label="组织供应商名称"
+                  placeholder="例如：公司 OpenAI 主线路"
+                  value={pName}
+                  onChange={(e) => setPName(e.target.value)}
+                  required
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-[11px] font-medium text-fg-secondary">Base URL（可选）</label>
+                <Input
+                  type="text"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  aria-label="组织供应商 Base URL"
+                  placeholder={PROVIDER_TYPES.find((t) => t.id === pType)?.placeholderUrl}
+                  value={pBaseUrl}
+                  onChange={(e) => setPBaseUrl(e.target.value)}
+                  className="font-code"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-fg-secondary">API Key</label>
+                <Input
+                  type="password"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  aria-label="组织供应商 API Key"
+                  placeholder="sk-..."
+                  value={pApiKey}
+                  onChange={(e) => setPApiKey(e.target.value)}
+                  className="font-code"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium text-fg-secondary">或中控环境变量名</label>
+                <Input
+                  type="text"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  aria-label="组织供应商 API Key 环境变量"
+                  placeholder="OPENAI_API_KEY"
+                  value={pEnv}
+                  onChange={(e) => setPEnv(e.target.value)}
+                  className="font-code"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                disabled={savingProvider}
+                onClick={closeCreateProviderModal}
+              >
+                取消
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={savingProvider}
+              >
+                {savingProvider ? "保存中..." : "保存供应商"}
+              </Button>
+            </div>
+          </form>
+        </AdminModal>
       )}
 
       {canWrite && editingProvider && (
