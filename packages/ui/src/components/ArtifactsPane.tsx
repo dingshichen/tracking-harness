@@ -37,6 +37,7 @@ import {
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
+import { SpreadsheetPreview } from "./SpreadsheetPreview.js";
 import {
   ExpandedPaneLeftSidebarButton,
   ExpandedPaneWindowControls,
@@ -465,6 +466,17 @@ export const ArtifactsPane: React.FC = () => {
                 </Button>
               </div>
             )
+          ) : filePreview?.kind === "spreadsheet" && filePreview.spreadsheet ? (
+            <SpreadsheetPreview
+              data={filePreview.spreadsheet}
+              onCopySheet={(tsv, sheetName) => {
+                void copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`);
+              }}
+              onCopyCell={(value, cellRef) => {
+                void copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`);
+              }}
+              className="min-h-[260px] flex-1"
+            />
           ) : filePreview?.kind === "text" ? (
             <div className="flex min-h-0 flex-1 flex-col gap-2">
               {isHtmlOrSvg && tab === "preview" ? (

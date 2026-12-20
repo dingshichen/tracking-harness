@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import { deflateRawSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
 import { createLocalDriver, LocalFileSystemDriver, LocalShellDriver } from "@tracking-harness/driver-local";
 import {
@@ -470,11 +471,20 @@ describe("harness-server workspace files, uploads & preview", () => {
         result?: {
           path: string;
           name: string;
-          kind: "image" | "text" | "unsupported";
+          kind: "image" | "text" | "spreadsheet" | "unsupported";
           mimeType: string;
           sizeBytes: number;
           contentBase64?: string;
           textContent?: string;
+          spreadsheet?: {
+            sheets: Array<{
+              name: string;
+              rows: string[][];
+              totalRows: number;
+              totalCols: number;
+            }>;
+            totalSheets: number;
+          };
           truncated?: boolean;
           reason?: string;
         };
@@ -537,6 +547,120 @@ describe("harness-server workspace files, uploads & preview", () => {
       expect(badRes.result?.reason).toContain("暂不支持");
       expect(badRes.result?.textContent).toBeUndefined();
     }
+
+    // 3.5 .xlsx 电子表格返回结构化 spreadsheet 预览，且损坏的 .xlsx 优雅降级为 unsupported
+    const buildMinimalXlsx = (sheetName: string, rows: string[][]): Buffer => {
+      const crc32 = (buf: Uint8Array): number => {
+        let crc = 0xffffffff;
+        for (let i = 0; i < buf.byteLength; i += 1) {
+          crc ^= buf[i]!;
+          for (let j = 0; j < 8; j += 1) {
+            crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+          }
+        }
+        return (crc ^ 0xffffffff) >>> 0;
+      };
+      const sheetRowsXml = rows
+        .map(
+          (row, rIdx) =>
+            `<row r="${rIdx + 1}">${row
+              .map(
+                (cell, cIdx) =>
+                  `<c r="${String.fromCharCode(65 + cIdx)}${rIdx + 1}" t="inlineStr"><is><t>${cell}</t></is></c>`
+              )
+              .join("")}</row>`
+        )
+        .join("");
+      const entries = [
+        {
+          name: "xl/workbook.xml",
+          data: Buffer.from(
+            `<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${sheetName}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+            "utf8"
+          )
+        },
+        {
+          name: "xl/_rels/workbook.xml.rels",
+          data: Buffer.from(
+            `<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+            "utf8"
+          )
+        },
+        {
+          name: "xl/worksheets/sheet1.xml",
+          data: Buffer.from(`<worksheet><sheetData>${sheetRowsXml}</sheetData></worksheet>`, "utf8")
+        }
+      ];
+      const locals: Buffer[] = [];
+      const centrals: Buffer[] = [];
+      let off = 0;
+      for (const e of entries) {
+        const nameBuf = Buffer.from(e.name, "utf8");
+        const comp = deflateRawSync(e.data);
+        const crc = crc32(e.data);
+        const lh = Buffer.alloc(30);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(0x0800, 6);
+        lh.writeUInt16LE(8, 8);
+        lh.writeUInt32LE(crc, 14);
+        lh.writeUInt32LE(comp.byteLength, 18);
+        lh.writeUInt32LE(e.data.byteLength, 22);
+        lh.writeUInt16LE(nameBuf.byteLength, 26);
+        locals.push(lh, nameBuf, comp);
+        const ch = Buffer.alloc(46);
+        ch.writeUInt32LE(0x02014b50, 0);
+        ch.writeUInt16LE(20, 4);
+        ch.writeUInt16LE(20, 6);
+        ch.writeUInt16LE(0x0800, 8);
+        ch.writeUInt16LE(8, 10);
+        ch.writeUInt32LE(crc, 16);
+        ch.writeUInt32LE(comp.byteLength, 20);
+        ch.writeUInt32LE(e.data.byteLength, 24);
+        ch.writeUInt16LE(nameBuf.byteLength, 28);
+        ch.writeUInt32LE(off, 42);
+        centrals.push(ch, nameBuf);
+        off += lh.byteLength + nameBuf.byteLength + comp.byteLength;
+      }
+      const cBuf = Buffer.concat(centrals);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(cBuf.byteLength, 12);
+      eocd.writeUInt32LE(off, 16);
+      return Buffer.concat([...locals, cBuf, eocd]);
+    };
+
+    const xlsxBytes = buildMinimalXlsx("销售报表", [
+      ["区域", "营收"],
+      ["华北", "9800"]
+    ]);
+    await driver.fs.writeBinary!("/reports/sales.xlsx", xlsxBytes);
+    await driver.fs.writeBinary!("/reports/corrupt.xlsx", Buffer.from("broken-xlsx", "utf8"));
+
+    const xlsxRes = await rpc("workspace.previewFile", { path: "/reports/sales.xlsx" });
+    expect(xlsxRes.error).toBeUndefined();
+    expect(xlsxRes.result?.kind).toBe("spreadsheet");
+    expect(xlsxRes.result?.mimeType).toBe(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    expect(xlsxRes.result?.sizeBytes).toBe(xlsxBytes.byteLength);
+    expect(xlsxRes.result?.spreadsheet?.totalSheets).toBe(1);
+    expect(xlsxRes.result?.spreadsheet?.sheets[0]).toMatchObject({
+      name: "销售报表",
+      rows: [
+        ["区域", "营收"],
+        ["华北", "9800"]
+      ],
+      totalRows: 2,
+      totalCols: 2
+    });
+
+    const corruptXlsxRes = await rpc("workspace.previewFile", { path: "/reports/corrupt.xlsx" });
+    expect(corruptXlsxRes.error).toBeUndefined();
+    expect(corruptXlsxRes.result?.kind).toBe("unsupported");
+    expect(corruptXlsxRes.result?.reason).toContain("无法在线预览");
 
     // 4. Worktree 会话通过 sessionId 隔离读取 worktree 内文件
     const wtCreateRes = await rpc("session.create", {

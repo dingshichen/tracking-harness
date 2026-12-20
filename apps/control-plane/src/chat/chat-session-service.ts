@@ -5,12 +5,14 @@ import {
   collapseLatestFinalFiles,
   filterFinalArtifacts,
   hitKindMatchesScope,
+  inferPreviewFileKindFromFilename,
   isExcludedLibraryFilePath,
   isFinalArtifact,
   matchesSearchText,
   normalizeLibraryFilePath,
   resolveAttachmentMimeAndKind,
   tokenizeSearchTerms,
+  XLSX_MIME_TYPE,
   type ArtifactRecord,
   type AttachmentRef,
   type BotTicketAttention,
@@ -30,6 +32,10 @@ import {
   type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
+import {
+  DEFAULT_SPREADSHEET_PREVIEW_MAX_BYTES,
+  parseXlsxPreview
+} from "@tracking-harness/harness-server";
 import { HttpError, newId, toIso } from "../errors.js";
 import type { ISandboxLifecycleManager } from "../sandbox-manager.js";
 import type { AuditService } from "../services/audit-service.js";
@@ -2209,6 +2215,33 @@ export class ChatSessionService {
           mimeType: att.mime_type,
           sizeBytes: att.byte_size,
           contentBase64: att.data_base64
+        };
+      }
+      if (inferPreviewFileKindFromFilename(att.name, att.mime_type) === "spreadsheet") {
+        const buf = Buffer.from(att.data_base64, "base64");
+        const maxFileBytes = Math.min(
+          input.maxBytes ?? DEFAULT_SPREADSHEET_PREVIEW_MAX_BYTES,
+          DEFAULT_SPREADSHEET_PREVIEW_MAX_BYTES
+        );
+        const parsed = parseXlsxPreview(buf, { maxFileBytes });
+        if (!parsed.ok) {
+          return {
+            path: normPath,
+            name: att.name,
+            kind: "unsupported",
+            mimeType: att.mime_type || XLSX_MIME_TYPE,
+            sizeBytes: att.byte_size,
+            reason: parsed.reason
+          };
+        }
+        return {
+          path: normPath,
+          name: att.name,
+          kind: "spreadsheet",
+          mimeType: att.mime_type || XLSX_MIME_TYPE,
+          sizeBytes: att.byte_size,
+          spreadsheet: parsed.data,
+          truncated: parsed.truncated
         };
       }
       if (isTextPreviewableAttachment(att.name, att.mime_type)) {

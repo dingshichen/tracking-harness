@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
+  inferPreviewFileKindFromFilename,
   isExcludedLibraryFilePath,
   isFinalArtifact,
   normalizeLibraryFilePath,
@@ -1673,10 +1674,13 @@ export class BotAdminRuntimeService {
       bot,
       rawPath
     );
+    const previewKind = inferPreviewFileKindFromFilename(normPath);
     const preview = await this.callRunningBotSandboxFileRpc<WorkspaceFilePreviewResult>(
       bot,
       "workspace.previewFile",
-      { path: normPath, maxLines: 1000, maxBytes: 512 * 1024 },
+      previewKind === "spreadsheet"
+        ? { path: normPath }
+        : { path: normPath, maxLines: 1000, maxBytes: 512 * 1024 },
       "PREVIEW_FAILED",
       "暂时无法预览该产物文件内容。"
     );

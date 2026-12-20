@@ -8,6 +8,7 @@ import {
   FileCode2,
   FileImage,
   FileJson,
+  FileSpreadsheet,
   FileText,
   Globe,
   Package,
@@ -19,6 +20,7 @@ import type {
   SandboxStatus,
   WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
+import { SpreadsheetPreview } from "@tracking-harness/ui";
 import { Button, Input, Switch } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
@@ -52,7 +54,7 @@ function classifyDeliverable(item: AdminBotDeliverableItem): Exclude<Deliverable
     return "code_web";
   }
   const lower = `${item.title} ${item.filePath ?? ""} ${item.mimeType ?? ""}`.toLowerCase();
-  if (/\.(md|markdown|txt|doc|docx|pdf|csv|json|yaml|yml)\b/.test(lower)) {
+  if (/\.(md|markdown|txt|doc|docx|pdf|csv|xlsx|xls|json|yaml|yml)\b/.test(lower)) {
     return "docs";
   }
   if (/\.(html|htm|svg|tsx|jsx|ts|js|py|go|rs|java|css|sh|sql)\b/.test(lower)) {
@@ -84,6 +86,10 @@ function getDeliverableTypeLabel(item: AdminBotDeliverableItem): string {
   }
   if (item.fileCategory === "page") return "网页文件";
   if (item.fileCategory === "app") return "应用产物";
+  const lower = `${item.title} ${item.filePath ?? ""} ${item.mimeType ?? ""}`.toLowerCase();
+  if (/\.(?:xlsx?|ods)\b/.test(lower) || /excel|spreadsheet/.test(lower)) {
+    return "表格文件";
+  }
   return "文件";
 }
 
@@ -108,6 +114,10 @@ function renderDeliverableIcon(item: AdminBotDeliverableItem) {
   }
   if (item.mimeType?.startsWith("image/")) {
     return <FileImage className="h-4 w-4 text-fg-secondary" aria-hidden="true" />;
+  }
+  const lower = `${item.title} ${item.filePath ?? ""} ${item.mimeType ?? ""}`.toLowerCase();
+  if (/\.(?:xlsx?|ods)\b/.test(lower) || /excel|spreadsheet/.test(lower)) {
+    return <FileSpreadsheet className="h-4 w-4 text-fg-secondary" aria-hidden="true" />;
   }
   return <Package className="h-4 w-4 text-fg-secondary" aria-hidden="true" />;
 }
@@ -679,6 +689,31 @@ export const BotDeliverablesPanel: React.FC<{
                   className="max-h-[440px] max-w-full rounded-lg object-contain"
                 />
               </div>
+            ) : previewState.filePreview?.kind === "spreadsheet" && previewState.filePreview.spreadsheet ? (
+              <SpreadsheetPreview
+                data={previewState.filePreview.spreadsheet}
+                onCopySheet={async (tsv, sheetName) => {
+                  try {
+                    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(tsv);
+                    }
+                    toast.success(`已复制工作表「${sheetName}」`);
+                  } catch {
+                    toast.error("复制失败，请手动选中复制");
+                  }
+                }}
+                onCopyCell={async (value, cellRef) => {
+                  try {
+                    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(value);
+                    }
+                    toast.success(`已复制单元格 ${cellRef}`);
+                  } catch {
+                    toast.error("复制失败，请手动选中复制");
+                  }
+                }}
+                className="max-h-[460px] min-h-[260px]"
+              />
             ) : previewState.filePreview?.kind === "text" ? (
               <div className="space-y-1.5">
                 {previewState.filePreview.truncated && (
