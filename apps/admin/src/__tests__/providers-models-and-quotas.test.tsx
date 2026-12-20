@@ -258,7 +258,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
     fireEvent.click(detailToggle);
     expect(detailToggle.getAttribute("aria-expanded")).toBe("true");
     const expandedRow = screen.getByTestId("audit-detail-row-aud-1");
-    expect(within(expandedRow).getByTestId("audit-detail-kv-aud-1").textContent).toContain("org");
+    expect(within(expandedRow).getByTestId("audit-detail-kv-aud-1").textContent).toContain("组织");
     fireEvent.click(within(expandedRow).getByTestId("audit-detail-raw-toggle-aud-1"));
     expect(expandedRow.textContent).toContain('"scope": "org"');
     const pre = expandedRow.querySelector("pre");
@@ -320,11 +320,11 @@ describe("apps/admin providers, model catalog & quotas", () => {
     const headerAddBtn = screen.getByTestId("admin-providers-add-btn");
     expect(headerAddBtn.getAttribute("aria-expanded")).toBe("false");
 
-    // 点击空态内联新增按钮展开表单，再按 Escape 收起
+    // 点击空态按钮打开新增供应商居中弹窗，再按 Escape 关闭
     fireEvent.click(within(emptyCard).getByTestId("admin-providers-empty-add-btn"));
     expect(headerAddBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("admin-create-provider-modal")).toBeTruthy();
     expect(screen.getByText("添加组织级模型供应商")).toBeTruthy();
-    expect(screen.queryByTestId("admin-providers-empty")).toBeNull();
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
@@ -683,7 +683,8 @@ describe("apps/admin providers, model catalog & quotas", () => {
     const card = await screen.findByTestId("admin-provider-card-prov-org-1");
 
     // 1. 打开编辑弹窗修改名称、协议、Base URL、备注并保留原有密钥（未填 apiKey 时不覆盖）
-    fireEvent.click(within(card).getByTestId("admin-provider-edit-btn-prov-org-1"));
+    fireEvent.click(within(card).getByTestId("admin-provider-more-prov-org-1"));
+    fireEvent.click(screen.getByTestId("admin-provider-edit-btn-prov-org-1"));
     const modal = await screen.findByTestId("admin-provider-editor-modal");
     selectCustomSelectOption(within(modal).getByLabelText("编辑组织供应商协议类型"), "deepseek");
     fireEvent.change(within(modal).getByLabelText("编辑组织供应商名称"), {
@@ -715,9 +716,10 @@ describe("apps/admin providers, model catalog & quotas", () => {
     // 2. 再次编辑并切换至环境变量模式，先校验非法变量名拦截再提交合法变量名
     fireEvent.click(
       within(screen.getByTestId("admin-provider-card-prov-org-1")).getByTestId(
-        "admin-provider-edit-btn-prov-org-1"
+        "admin-provider-more-prov-org-1"
       )
     );
+    fireEvent.click(screen.getByTestId("admin-provider-edit-btn-prov-org-1"));
     const envModal = await screen.findByTestId("admin-provider-editor-modal");
     fireEvent.click(within(envModal).getByRole("radio", { name: /环境变量（apiKeyEnv）/ }));
     fireEvent.change(within(envModal).getByLabelText("编辑组织供应商 API Key 环境变量"), {
@@ -742,9 +744,14 @@ describe("apps/admin providers, model catalog & quotas", () => {
       expect(screen.getByText("环境变量:ACME_DEEPSEEK_KEY")).toBeTruthy();
     });
 
-    // 3. 卡片操作栏快速停用/启用供应商
+    // 3. 卡片「更多」菜单快速停用/启用供应商
+    fireEvent.click(
+      within(screen.getByTestId("admin-provider-card-prov-org-1")).getByTestId(
+        "admin-provider-more-prov-org-1"
+      )
+    );
     const toggleBtn = screen.getByTestId("admin-provider-toggle-btn-prov-org-1");
-    expect(toggleBtn.textContent).toBe("停用");
+    expect(toggleBtn.textContent).toContain("停用");
     fireEvent.click(toggleBtn);
     await waitFor(() => {
       expect(updateProviderSpy).toHaveBeenLastCalledWith("prov-org-1", { enabled: false });
@@ -754,7 +761,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
       expect(screen.getByText("已停用")).toBeTruthy();
     });
 
-    // 4. 审计员只读隔离：不渲染编辑与启停按钮
+    // 4. 审计员只读隔离：不渲染操作菜单与编辑/启停按钮
     cleanup();
     window.history.replaceState({}, "", "/");
     savePersistedAdminSession({
@@ -772,6 +779,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
     });
     fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
     const auditorCard = await screen.findByTestId("admin-provider-card-prov-org-1");
+    expect(within(auditorCard).queryByTestId("admin-provider-more-prov-org-1")).toBeNull();
     expect(within(auditorCard).queryByTestId("admin-provider-edit-btn-prov-org-1")).toBeNull();
     expect(within(auditorCard).queryByTestId("admin-provider-toggle-btn-prov-org-1")).toBeNull();
   });
@@ -846,6 +854,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
     });
 
     // 验证编辑弹窗协议选项同样包含准确的新名称
+    fireEvent.click(screen.getByTestId("admin-provider-more-prov-new-1"));
     fireEvent.click(screen.getByTestId("admin-provider-edit-btn-prov-new-1"));
     const editModal = await screen.findByTestId("admin-provider-editor-modal");
     const editOptions = readCustomSelectOptions(

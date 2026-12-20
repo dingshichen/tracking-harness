@@ -416,56 +416,50 @@ export const RuntimeView: React.FC<{
 
       {detail && (
         <>
-          <PanelCard title={isLocalMode ? "本地运行存储" : "沙箱持久卷"}>
-            {isSpaceOffline && (
-              <div
-                data-testid="runtime-offline-notice"
-                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
-              >
-                <div className="min-w-0 flex-1 text-fg-secondary">
-                  当前空间处于「{formatSandboxStatusLabel(effectiveHealthStatus ?? detail.space.spaceStatus)}」状态，只读巡检不会自动唤醒容器。
-                </div>
-                {canWrite && typeof client.wakeSessionSpace === "function" && (
-                  confirmWakeSpace ? (
-                    <div
-                      className="flex shrink-0 items-center gap-1.5 whitespace-nowrap"
-                      data-testid="runtime-wake-confirm"
+          <PanelCard
+            title={isLocalMode ? "本地运行存储" : "沙箱持久卷"}
+            actions={
+              isSpaceOffline && canWrite && typeof client.wakeSessionSpace === "function" ? (
+                confirmWakeSpace ? (
+                  <div
+                    className="flex shrink-0 items-center gap-1.5 whitespace-nowrap"
+                    data-testid="runtime-wake-confirm"
+                  >
+                    <Button
+                      variant="primary"
+                      size="xs"
+                      disabled={wakingSpace}
+                      loading={wakingSpace}
+                      onClick={() => void handleWakeSpace(detail.space.sessionId)}
+                      className="whitespace-nowrap"
                     >
-                      <Button
-                        variant="primary"
-                        size="xs"
-                        disabled={wakingSpace}
-                        loading={wakingSpace}
-                        onClick={() => void handleWakeSpace(detail.space.sessionId)}
-                        className="whitespace-nowrap"
-                      >
-                        确认唤醒
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        disabled={wakingSpace}
-                        onClick={() => setConfirmWakeSpace(false)}
-                        className="whitespace-nowrap font-normal"
-                      >
-                        取消
-                      </Button>
-                    </div>
-                  ) : (
+                      确认唤醒
+                    </Button>
                     <Button
                       variant="secondary"
                       size="xs"
-                      data-testid="runtime-wake-space-btn"
                       disabled={wakingSpace}
-                      onClick={() => setConfirmWakeSpace(true)}
-                      className="shrink-0 whitespace-nowrap font-normal"
+                      onClick={() => setConfirmWakeSpace(false)}
+                      className="whitespace-nowrap font-normal"
                     >
-                      唤醒并巡检
+                      取消
                     </Button>
-                  )
-                )}
-              </div>
-            )}
+                  </div>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    data-testid="runtime-wake-space-btn"
+                    disabled={wakingSpace}
+                    onClick={() => setConfirmWakeSpace(true)}
+                    className="shrink-0 whitespace-nowrap font-normal"
+                  >
+                    唤醒并巡检
+                  </Button>
+                )
+              ) : undefined
+            }
+          >
             <div className="grid grid-cols-2 gap-3 text-xs md:grid-cols-5">
               <div>
                 <div className="text-fg-muted">
@@ -682,7 +676,6 @@ export const RuntimeView: React.FC<{
                   { value: "error", label: "错误" }
                 ]}
               />
-              <span className="text-[11px] text-fg-muted">点击任意条目展开完整负载</span>
             </div>
 
             {filteredReplayEvents.length === 0 ? (

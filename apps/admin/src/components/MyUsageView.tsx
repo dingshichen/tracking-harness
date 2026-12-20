@@ -131,7 +131,7 @@ export const MyUsageView: React.FC<{
           ? `组织模型 ${formatTokens(dashboard.totals.orgTokens)}`
           : billableRequests > 0
             ? `均耗 ${formatTokens(Math.round(dashboard.totals.totalTokens / billableRequests))} · 均价 ${formatUsd(dashboard.totals.orgCostUsd / billableRequests)} / 次`
-            : "暂无调用";
+            : undefined;
         return (
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard label="我的请求总数" value={billableRequests} hint={requestsHint} />
@@ -158,12 +158,14 @@ export const MyUsageView: React.FC<{
       <PanelCard
         title="配额使用进度"
         actions={
-          <span
-            data-testid="portal-quotas-timezone"
-            className="font-code text-[11px] text-fg-muted"
-          >
-            按 {quotas[0]?.periodTimeZone || "UTC"} 周期统计
-          </span>
+          quotas.length > 0 ? (
+            <span
+              data-testid="portal-quotas-timezone"
+              className="font-code text-[11px] text-fg-muted"
+            >
+              按 {quotas[0]?.periodTimeZone || "UTC"} 周期统计
+            </span>
+          ) : undefined
         }
       >
         {quotas.length === 0 ? (

@@ -339,9 +339,11 @@ describe("apps/admin UX redesign & consistency governance (#560-#569)", () => {
     fireEvent.click(screen.getByTestId("rollout-filter-pending"));
     expect(screen.getByTestId("admin-workspace-row-sess-563-2")).toBeTruthy();
 
-    // 关键字搜索筛选
+    // 关键字搜索筛选（提交「查询」后生效，未提交草稿不静默过滤）
     const searchInput = screen.getByLabelText("搜索会话空间标题或成员");
     fireEvent.change(searchInput, { target: { value: "文档归档" } });
+    expect(screen.getByTestId("admin-workspace-row-sess-563-1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "查询" }));
     expect(screen.queryByTestId("admin-workspace-row-sess-563-1")).toBeNull();
     expect(screen.getByTestId("admin-workspace-row-sess-563-2")).toBeTruthy();
   });

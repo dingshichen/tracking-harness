@@ -122,7 +122,7 @@ describe("apps/admin issues #593, #594, #595", () => {
     ]);
     mixedView.unmount();
 
-    // 2. 全部停止时：展示离线提示卡片；auditor 无唤醒按钮
+    // 2. 全部停止时：不展示冗余离线实现说明横幅；auditor 无唤醒按钮
     inspectSpy.mockClear();
     const auditorOfflineClient = makeMockAdminClient({
       listSessionSpaces: vi.fn(async () => [stoppedSpaceA]),
@@ -134,8 +134,10 @@ describe("apps/admin issues #593, #594, #595", () => {
         <RuntimeView client={auditorOfflineClient} canWrite={false} />
       </AdminToastProvider>
     );
-    const offlineNotice = await screen.findByTestId("runtime-offline-notice");
-    expect(offlineNotice.textContent).toContain("只读巡检不会自动唤醒容器");
+    await waitFor(() => {
+      expect(inspectSpy).toHaveBeenCalledWith(stoppedSpaceA.sessionId);
+    });
+    expect(screen.queryByText(/只读巡检不会自动唤醒容器/)).toBeNull();
     expect(screen.queryByTestId("runtime-wake-space-btn")).toBeNull();
     auditorView.unmount();
 

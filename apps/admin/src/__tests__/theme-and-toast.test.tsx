@@ -90,12 +90,13 @@ describe("apps/admin theme preference & top-right toast notifications", () => {
         </AdminToastProvider>
       );
 
-      // 1. 弹出右上角通知，验证固定右上角容器与手动关闭按钮
+      // 1. 弹出右下角通知，验证固定右下角容器（不遮挡右上角操作栏）与手动关闭按钮
       fireEvent.click(screen.getByRole("button", { name: "触发成功通知" }));
       const viewport = screen.getByTestId("admin-toast-viewport");
       expect(viewport.className).toContain("fixed");
       expect(viewport.className).toContain("right-4");
-      expect(viewport.className).toContain("top-4");
+      expect(viewport.className).toContain("bottom-4");
+      expect(viewport.className).not.toContain("top-4");
 
       const firstItem = screen.getByTestId("admin-toast-item");
       expect(firstItem.textContent).toContain("保存成功");

@@ -43,6 +43,7 @@ export const UsersView: React.FC<{
   const [usersTotal, setUsersTotal] = useState<number | null>(null);
   const [userPage, setUserPage] = useState(1);
   const [userQuery, setUserQuery] = useState("");
+  const [appliedUserQuery, setAppliedUserQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<"" | OrgRole>("");
   const [statusFilter, setStatusFilter] = useState<"" | UserStatus>("");
   const [loading, setLoading] = useState(true);
@@ -61,6 +62,7 @@ export const UsersView: React.FC<{
   const [sessionsTotal, setSessionsTotal] = useState<number | null>(null);
   const [sessionPage, setSessionPage] = useState(1);
   const [sessionQuery, setSessionQuery] = useState("");
+  const [appliedSessionQuery, setAppliedSessionQuery] = useState("");
   const [sessionStatusFilter, setSessionStatusFilter] = useState<"" | "active" | "revoked">("");
   const [sessionsLoading, setSessionsLoading] = useState(false);
   const [confirmDisableUserId, setConfirmDisableUserId] = useState<string | null>(null);
@@ -85,7 +87,7 @@ export const UsersView: React.FC<{
 
   const load = async (
     nextPage = userPage,
-    nextQuery = userQuery,
+    nextQuery = appliedUserQuery,
     nextRole = roleFilter,
     nextStatus = statusFilter
   ) => {
@@ -133,7 +135,7 @@ export const UsersView: React.FC<{
   const loadUserSessions = async (
     member: OrgMemberSummary,
     nextPage = sessionPage,
-    nextQuery = sessionQuery,
+    nextQuery = appliedSessionQuery,
     nextStatus = sessionStatusFilter
   ) => {
     const seq = ++sessionsReqSeqRef.current;
@@ -175,6 +177,7 @@ export const UsersView: React.FC<{
     setConfirmRevokeSessionId(null);
     setSessionPage(1);
     setSessionQuery("");
+    setAppliedSessionQuery("");
     setSessionStatusFilter("");
     await loadUserSessions(member, 1, "", "");
   };
@@ -203,7 +206,7 @@ export const UsersView: React.FC<{
       setPassword("");
       setOrgRole("member");
       setUserPage(1);
-      await load(1, userQuery, roleFilter, statusFilter);
+      await load(1, appliedUserQuery, roleFilter, statusFilter);
       toast.success(`已添加成员「${createdEmail}」`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -252,7 +255,7 @@ export const UsersView: React.FC<{
       try {
         await client.revokeSession(sessionId);
         setConfirmRevokeSessionId((prev) => (prev === sessionId ? null : prev));
-        await loadUserSessions(selectedUser, sessionPage, sessionQuery, sessionStatusFilter);
+        await loadUserSessions(selectedUser, sessionPage, appliedSessionQuery, sessionStatusFilter);
         toast.success("已强制下线该登录会话");
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -299,6 +302,7 @@ export const UsersView: React.FC<{
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setAppliedUserQuery(userQuery);
             setUserPage(1);
             void load(1, userQuery, roleFilter, statusFilter);
           }}
@@ -322,6 +326,7 @@ export const UsersView: React.FC<{
                 aria-label="清空成员搜索"
                 onClick={() => {
                   setUserQuery("");
+                  setAppliedUserQuery("");
                   setUserPage(1);
                   void load(1, "", roleFilter, statusFilter);
                 }}
@@ -341,7 +346,7 @@ export const UsersView: React.FC<{
               const next = val as "" | OrgRole;
               setRoleFilter(next);
               setUserPage(1);
-              void load(1, userQuery, next, statusFilter);
+              void load(1, appliedUserQuery, next, statusFilter);
             }}
             options={[
               { value: "", label: "全部角色" },
@@ -360,7 +365,7 @@ export const UsersView: React.FC<{
               const next = val as "" | UserStatus;
               setStatusFilter(next);
               setUserPage(1);
-              void load(1, userQuery, roleFilter, next);
+              void load(1, appliedUserQuery, roleFilter, next);
             }}
             options={[
               { value: "", label: "全部状态" },
@@ -559,7 +564,7 @@ export const UsersView: React.FC<{
           loading={loading}
           onPageChange={(nextPage) => {
             setUserPage(nextPage);
-            void load(nextPage, userQuery, roleFilter, statusFilter);
+            void load(nextPage, appliedUserQuery, roleFilter, statusFilter);
           }}
         />
       </PanelCard>
@@ -674,6 +679,7 @@ export const UsersView: React.FC<{
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                setAppliedSessionQuery(sessionQuery);
                 setSessionPage(1);
                 void loadUserSessions(selectedUser, 1, sessionQuery, sessionStatusFilter);
               }}
@@ -697,6 +703,7 @@ export const UsersView: React.FC<{
                     aria-label="清空成员会话搜索"
                     onClick={() => {
                       setSessionQuery("");
+                      setAppliedSessionQuery("");
                       setSessionPage(1);
                       void loadUserSessions(selectedUser, 1, "", sessionStatusFilter);
                     }}
@@ -716,7 +723,7 @@ export const UsersView: React.FC<{
                   const next = val as "" | "active" | "revoked";
                   setSessionStatusFilter(next);
                   setSessionPage(1);
-                  void loadUserSessions(selectedUser, 1, sessionQuery, next);
+                  void loadUserSessions(selectedUser, 1, appliedSessionQuery, next);
                 }}
                 options={[
                   { value: "", label: "全部状态" },
@@ -783,7 +790,7 @@ export const UsersView: React.FC<{
               loading={sessionsLoading}
               onPageChange={(nextPage) => {
                 setSessionPage(nextPage);
-                void loadUserSessions(selectedUser, nextPage, sessionQuery, sessionStatusFilter);
+                void loadUserSessions(selectedUser, nextPage, appliedSessionQuery, sessionStatusFilter);
               }}
             />
           </div>

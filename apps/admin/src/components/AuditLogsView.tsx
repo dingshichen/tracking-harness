@@ -7,6 +7,7 @@ import {
   AUDIT_ACTION_CATEGORIES,
   formatAuditActionLabel,
   formatAuditDetailKeyLabel,
+  formatAuditDetailValue,
   formatAuditResultLabel,
   formatAuditTargetTypeLabel
 } from "../utils/labels.js";
@@ -21,16 +22,6 @@ import {
 } from "./AdminPrimitives.js";
 
 const AUDIT_PAGE_SIZE = 20;
-
-function formatDetailValue(val: unknown): string {
-  if (val === null || val === undefined) return "—";
-  if (typeof val === "boolean") return val ? "是" : "否";
-  if (typeof val === "string" || typeof val === "number") return String(val);
-  if (Array.isArray(val)) {
-    return val.map((item) => (typeof item === "object" ? JSON.stringify(item) : String(item))).join("、");
-  }
-  return JSON.stringify(val);
-}
 
 const AUDIT_REASON_SUMMARY_MAP: Record<string, string> = {
   webhook_disabled: "未启用 Webhook",
@@ -75,6 +66,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
   const [page, setPage] = useState(1);
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [actionFilter, setActionFilter] = useState("");
+  const [appliedActionFilter, setAppliedActionFilter] = useState("");
   const [resultFilter, setResultFilter] = useState<"" | "success" | "denied" | "failed">("");
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [rawJsonOpenIds, setRawJsonOpenIds] = useState<Record<string, boolean>>({});
@@ -88,7 +80,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
 
   const load = async (
     nextPage = page,
-    nextAction = actionFilter,
+    nextAction = appliedActionFilter,
     nextResult = resultFilter,
     nextCategory = categoryFilter
   ) => {
@@ -150,6 +142,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setAppliedActionFilter(actionFilter);
             setPage(1);
             setExpandedIds({});
             void load(1, actionFilter, resultFilter, categoryFilter);
@@ -167,7 +160,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
               setCategoryFilter(val);
               setPage(1);
               setExpandedIds({});
-              void load(1, actionFilter, resultFilter, val);
+              void load(1, appliedActionFilter, resultFilter, val);
             }}
             options={AUDIT_ACTION_CATEGORIES.map((c) => ({
               value: c.id,
@@ -194,6 +187,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                 title="清空"
                 onClick={() => {
                   setActionFilter("");
+                  setAppliedActionFilter("");
                   setPage(1);
                   setExpandedIds({});
                   void load(1, "", resultFilter, categoryFilter);
@@ -213,7 +207,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
               setResultFilter(val);
               setPage(1);
               setExpandedIds({});
-              void load(1, actionFilter, val, categoryFilter);
+              void load(1, appliedActionFilter, val, categoryFilter);
             }}
             controlSize="md"
             className="px-2.5"
@@ -358,7 +352,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                                       {formatAuditDetailKeyLabel(key)}
                                     </dt>
                                     <dd className="font-code mt-0.5 break-all text-[11px] text-fg">
-                                      {formatDetailValue(val)}
+                                      {formatAuditDetailValue(key, val, row.action)}
                                     </dd>
                                   </div>
                                 ))}
@@ -404,7 +398,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
           onPageChange={(nextPage) => {
             setPage(nextPage);
             setExpandedIds({});
-            void load(nextPage, actionFilter, resultFilter, categoryFilter);
+            void load(nextPage, appliedActionFilter, resultFilter, categoryFilter);
           }}
         />
       </PanelCard>

@@ -894,25 +894,156 @@ export function formatAuditTargetTypeLabel(targetType: string): string {
 
 const AUDIT_DETAIL_KEY_LABELS: Record<string, string> = {
   changedFields: "变更字段",
+  updatedFields: "更新字段",
   reason: "原因",
+  trigger: "触发原因",
   role: "角色",
+  orgRole: "组织角色",
+  platformRole: "平台身份",
+  isPlatformAdmin: "是否平台管理员",
   status: "状态",
+  spaceStatus: "空间状态",
+  enabled: "是否启用",
   email: "邮箱",
   name: "名称",
+  orgName: "组织名称",
   displayName: "姓名",
+  label: "显示名称",
+  title: "标题",
+  remark: "备注",
+  type: "类型",
+  kind: "类型",
+  key: "键名",
+  scope: "作用域",
+  scopeKind: "作用域类型",
+  scopeId: "作用域 ID",
   providerId: "供应商 ID",
   providerType: "协议类型",
+  baseUrl: "Base URL",
+  apiKeyEnv: "密钥环境变量",
+  rotatedKey: "已轮换密钥",
+  clearedKey: "已清除密钥",
   modelId: "模型 ID",
   modelKey: "模型标识",
+  catalogModelId: "关联目录模型",
+  visibility: "可见范围",
+  grantedUserIds: "授权成员",
+  supportsVision: "支持读图",
+  supportsReasoning: "支持推理",
+  supportsImageGeneration: "支持生图",
+  supportsVideoGeneration: "支持生视频",
+  reasoningEffort: "推理强度",
+  supportedReasoningEfforts: "支持的推理强度",
+  contextWindowTokens: "上下文窗口",
+  maxOutputTokens: "最大输出 Token",
+  inputPricePerMtok: "输入单价（/Mtok）",
+  outputPricePerMtok: "输出单价（/Mtok）",
+  currency: "币种",
+  totalModels: "模型总数",
+  sources: "同步来源",
+  billingSource: "计费来源",
+  inputTokens: "输入 Token",
+  outputTokens: "输出 Token",
+  ttftMs: "首字延迟（ms）",
   botId: "Bot ID",
+  botName: "Bot 名称",
+  botCount: "Bot 数",
+  botModelId: "Bot 执行模型",
+  botReasoningEffort: "Bot 推理强度",
+  botRouterModelId: "Bot 调度模型",
+  botRouterReasoningEffort: "Bot 调度推理强度",
+  botMaxWorkers: "单 Bot 并行上限",
+  ownerUserId: "所属成员 ID",
+  peerUserId: "对话成员 ID",
+  dmSessionId: "私聊会话 ID",
+  runtimeSpaceId: "运行空间 ID",
+  removedDmSessions: "清理私聊会话数",
+  deletedByAdmin: "管理员代删",
   ticketId: "工单 ID",
+  runId: "运行 ID",
   sessionId: "会话 ID",
   workspaceId: "工作区 ID",
+  spaceId: "空间 ID",
+  sandboxId: "沙箱 ID",
+  slotId: "浏览器实例 ID",
   targetType: "目标类型",
   targetId: "目标对象",
+  targetOrgId: "目标组织 ID",
+  targetUserId: "目标成员 ID",
   period: "周期",
+  periodTimeZone: "统计时区",
   maxCostUsd: "费用上限（USD）",
   maxTokens: "Token 上限",
+  maxTotalTokens: "Token 上限",
+  defaultPermissionMode: "默认权限模式",
+  allowedPermissionModes: "允许的权限模式",
+  deniedTools: "强制禁用工具",
+  maxSandboxes: "最大保留会话空间数",
+  maxRetainedSessionSpaces: "最大保留会话空间数",
+  maxRunningSandboxes: "最大同时运行会话空间数",
+  maxRunningSessionSpaces: "最大同时运行会话空间数",
+  retentionDays: "会话空间保留天数",
+  sessionSpaceRetentionDays: "会话空间保留天数",
+  sessionSpaceIdleTimeoutMinutes: "闲置自动停止（分钟）",
+  maxBrowserSlots: "最大浏览器并发数",
+  currentMaxBrowserSlots: "当前浏览器并发上限",
+  requestedMaxBrowserSlots: "申请浏览器并发上限",
+  browserLeaseIdleTimeoutSec: "浏览器闲置回收（秒）",
+  browserTakeoverTimeoutSec: "人工接管超时（秒）",
+  sandboxImage: "默认沙箱镜像",
+  systemInstructionsPrefix: "前置系统提示词",
+  targetImage: "目标镜像",
+  targetImageId: "目标镜像摘要",
+  upgradedCount: "已升级数",
+  pendingBusyCount: "忙碌待升级数",
+  failedCount: "失败数",
+  outcome: "执行结果",
+  busyReasons: "忙碌原因",
+  idleTimeoutMs: "闲置超时（ms）",
+  lastActiveAt: "最近活跃时间",
+  ephemeral: "临时会话",
+  live: "实时状态",
+  stopped: "已停止",
+  destroyed: "已销毁",
+  released: "已释放",
+  reaped: "已回收数",
+  controlEpoch: "控制纪元",
+  interruptId: "中断 ID",
+  resolution: "处理结果",
+  deadlineAt: "截止时间",
+  clearedBeforeSeq: "清理前序号",
+  searchEnabled: "开放网页搜索",
+  fetchEnabled: "开放网页抓取",
+  defaultSearchProviderId: "默认搜索供应商",
+  defaultFetchProviderId: "默认抓取供应商",
+  credentialSource: "密钥来源",
+  linkedLlmProviderId: "关联模型供应商",
+  ok: "检测通过",
+  callSource: "调用来源",
+  mcpServerId: "MCP 服务 ID",
+  serverName: "服务名称",
+  transport: "传输协议",
+  category: "分类",
+  envKeys: "环境变量键",
+  headerKeys: "请求头键",
+  accountLogin: "关联账号",
+  tokenMasked: "令牌掩码",
+  authMethod: "认证方式",
+  passwordReset: "是否重置密码",
+  revokeOtherSessions: "下线其他设备",
+  hasRefreshToken: "包含刷新令牌",
+  redirectUri: "回调地址",
+  expiresAt: "过期时间",
+  familyId: "令牌族 ID",
+  byPlatformAdminOrgId: "平台管理员来源组织",
+  affectedOrgIds: "受影响组织",
+  profileSaved: "资料已保存",
+  userCount: "成员数",
+  viewCount: "查看次数",
+  path: "路径",
+  httpStatus: "HTTP 状态码",
+  errorCode: "错误码",
+  requestId: "请求 ID",
   error: "错误信息",
   message: "说明",
   clientType: "客户端类型",
@@ -924,4 +1055,167 @@ const AUDIT_DETAIL_KEY_LABELS: Record<string, string> = {
 
 export function formatAuditDetailKeyLabel(key: string): string {
   return AUDIT_DETAIL_KEY_LABELS[key] ?? key;
+}
+
+const AUDIT_REASON_LABELS: Record<string, string> = {
+  webhook_disabled: "未启用 Webhook",
+  forbidden: "权限不足",
+  unauthorized: "未授权",
+  quota_exceeded: "配额超限",
+  invalid_credentials: "凭据无效",
+  not_found: "对象不存在",
+  refresh_token_reuse: "检测到刷新令牌重放",
+  concurrent_rotation_conflict: "并发刷新令牌冲突",
+  platform_admin_required_to_raise_max_browser_slots: "提高浏览器并发上限需要平台管理员权限"
+};
+
+const AUDIT_OUTCOME_LABELS: Record<string, string> = {
+  upgraded: "已完成升级",
+  queued_pending: "已排入空闲升级队列",
+  already_current: "已是最新版本",
+  failed: "升级失败"
+};
+
+const AUDIT_CLIENT_TYPE_LABELS: Record<string, string> = {
+  web: "Web 工作台",
+  desktop: "桌面端",
+  admin: "中控管理台",
+  cli: "CLI"
+};
+
+const AUDIT_SCOPE_LABELS: Record<string, string> = {
+  org: "组织",
+  personal: "个人"
+};
+
+function formatAuditGenericStatusLabel(status: string, action?: string): string {
+  if (action?.startsWith("user.")) return formatUserStatusLabel(status);
+  if (action?.startsWith("bot.")) return formatAdminBotStatusLabel(status);
+  if (action?.startsWith("session_space.") || action?.startsWith("sandbox.")) {
+    return formatSandboxStatusLabel(status);
+  }
+  if (action?.startsWith("web_tool.")) return formatWebToolLogStatusLabel(status);
+  switch (status) {
+    case "active":
+      return "正常";
+    case "disabled":
+      return "已禁用";
+    case "running":
+      return "运行中";
+    case "stopped":
+      return "已停止";
+    case "starting":
+      return "启动中";
+    case "creating":
+      return "创建中";
+    case "purged":
+      return "已清理";
+    case "revoked":
+      return "已吊销";
+    case "ok":
+    case "success":
+      return "成功";
+    case "denied":
+      return "已拒绝";
+    case "failed":
+    case "error":
+      return "失败";
+    case "quota_rejected":
+      return "配额超限";
+    default:
+      return status;
+  }
+}
+
+function formatSingleAuditDetailValue(key: string, val: string, action?: string): string {
+  switch (key) {
+    case "period":
+      return formatQuotaPeriodLabel(val);
+    case "targetType": {
+      const quotaMapped = formatQuotaTargetTypeLabel(val);
+      if (quotaMapped !== val) return quotaMapped;
+      return formatAuditTargetTypeLabel(val);
+    }
+    case "role":
+    case "orgRole":
+      return formatOrgRoleLabel(val);
+    case "platformRole":
+      return formatPlatformRoleLabel(val);
+    case "status":
+      return formatAuditGenericStatusLabel(val, action);
+    case "spaceStatus":
+      return formatSandboxStatusLabel(val);
+    case "visibility":
+      return formatModelVisibilityLabel(val);
+    case "providerType":
+      return action?.startsWith("web_tool.")
+        ? formatWebToolProviderTypeLabel(val)
+        : formatProviderTypeLabel(val);
+    case "type":
+      if (action?.startsWith("web_tool.")) return formatWebToolProviderTypeLabel(val);
+      if (action?.startsWith("provider.") || action?.startsWith("admin.providers.")) {
+        return formatProviderTypeLabel(val);
+      }
+      return val;
+    case "scope":
+      return AUDIT_SCOPE_LABELS[val] ?? val;
+    case "scopeKind":
+      return formatBrowserScopeKindLabel(val);
+    case "billingSource":
+      return formatBillingSourceLabel(val);
+    case "credentialSource":
+      return formatWebToolCredentialSourceLabel(val);
+    case "defaultPermissionMode":
+    case "allowedPermissionModes":
+      return formatPermissionModeLabel(val);
+    case "reasoningEffort":
+    case "supportedReasoningEfforts":
+    case "botReasoningEffort":
+    case "botRouterReasoningEffort":
+      return formatReasoningEffortLabel(val);
+    case "transport":
+      return formatMcpTransportLabel(val);
+    case "category":
+      return formatMcpCategoryLabel(val);
+    case "busyReasons":
+      return formatBusyReasonLabel(val);
+    case "changedFields":
+    case "updatedFields":
+      return formatAuditDetailKeyLabel(val);
+    case "outcome":
+      return AUDIT_OUTCOME_LABELS[val] ?? val;
+    case "clientType":
+      return AUDIT_CLIENT_TYPE_LABELS[val] ?? val;
+    case "reason":
+    case "trigger":
+      return AUDIT_REASON_LABELS[val] ?? val;
+    default:
+      return val;
+  }
+}
+
+/**
+ * 结合审计详情字段名与动作类型，将结构化详情值映射为面向管理员的中文可读文本。
+ * @author ding.shichen
+ */
+export function formatAuditDetailValue(key: string, val: unknown, action?: string): string {
+  if (val === null || val === undefined) return "—";
+  if (typeof val === "boolean") return val ? "是" : "否";
+  if (typeof val === "number") return String(val);
+  if (typeof val === "string") {
+    return val.trim() ? formatSingleAuditDetailValue(key, val, action) : "—";
+  }
+  if (Array.isArray(val)) {
+    if (val.length === 0) return "—";
+    return val
+      .map((item) =>
+        typeof item === "string"
+          ? formatSingleAuditDetailValue(key, item, action)
+          : typeof item === "object"
+            ? JSON.stringify(item)
+            : String(item)
+      )
+      .join("、");
+  }
+  return JSON.stringify(val);
 }

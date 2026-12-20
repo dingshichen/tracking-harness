@@ -275,12 +275,7 @@ export const PolicyView: React.FC<{
               <div className="flex min-w-0 flex-wrap items-center gap-2.5">
                 <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
                 {canWrite && isDirty && (
-                  <>
-                    <StatusBadge tone="warn" label="存在未保存变更" />
-                    <span data-testid="policy-unsaved-notice" className="text-fg-secondary">
-                      策略草稿尚未保存，点击右侧「保存组织策略」后同步生效
-                    </span>
-                  </>
+                  <StatusBadge tone="warn" label="存在未保存变更" />
                 )}
               </div>
 
@@ -411,18 +406,13 @@ export const PolicyView: React.FC<{
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <label
-                    htmlFor="org-denied-tools-input"
-                    className="flex items-center gap-1.5 font-medium text-fg-secondary"
-                  >
-                    <ShieldAlert className="h-3.5 w-3.5 text-danger" />
-                    <span>组织级强制禁用工具黑名单</span>
-                  </label>
-                  <span className="text-[11px] text-fg-muted">
-                    优先级最高，支持 * 通配符（如 mcp__*），不可被个人放行
-                  </span>
-                </div>
+                <label
+                  htmlFor="org-denied-tools-input"
+                  className="flex items-center gap-1.5 font-medium text-fg-secondary"
+                >
+                  <ShieldAlert className="h-3.5 w-3.5 text-danger" />
+                  <span>组织级强制禁用工具黑名单</span>
+                </label>
 
                 {deniedTools.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5" data-testid="policy-denied-tools-list">
@@ -445,13 +435,9 @@ export const PolicyView: React.FC<{
                       </span>
                     ))}
                   </div>
-                ) : (
-                  <div
-                    className="rounded-xl px-3 py-2 text-[11px] bg-sidebar text-fg-muted"
-                  >
-                    当前未配置组织级禁用工具规则
-                  </div>
-                )}
+                ) : !canWrite ? (
+                  <div className="text-[11px] text-fg-muted">无</div>
+                ) : null}
 
                 {canWrite && (
                   <div className="space-y-2">

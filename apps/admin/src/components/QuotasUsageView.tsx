@@ -60,6 +60,7 @@ export const QuotasUsageView: React.FC<{
   const [billingFilter, setBillingFilter] = useState<"" | BillingSource>("");
   const [statusFilter, setStatusFilter] = useState<"" | "ok" | "error" | "quota_rejected">("");
   const [logsQuery, setLogsQuery] = useState("");
+  const [appliedLogsQuery, setAppliedLogsQuery] = useState("");
   const [logsPage, setLogsPage] = useState(1);
   const [logsTotal, setLogsTotal] = useState<number | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
@@ -92,7 +93,7 @@ export const QuotasUsageView: React.FC<{
 
   const loadLogs = async (
     nextPage = logsPage,
-    nextQuery = logsQuery,
+    nextQuery = appliedLogsQuery,
     nextBilling = billingFilter,
     nextStatus = statusFilter,
     nextRange: "today" | "7d" | "30d" = range
@@ -125,7 +126,7 @@ export const QuotasUsageView: React.FC<{
     nextRange: "today" | "7d" | "30d" = range,
     nextBilling: "" | BillingSource = billingFilter,
     nextPage = logsPage,
-    nextQuery = logsQuery,
+    nextQuery = appliedLogsQuery,
     nextStatus = statusFilter
   ) => {
     const seq = ++logsReqSeqRef.current;
@@ -316,7 +317,7 @@ export const QuotasUsageView: React.FC<{
   const handleRangeChange = (nextRange: "today" | "7d" | "30d") => {
     setRange(nextRange);
     setLogsPage(1);
-    void load(nextRange, billingFilter, 1, logsQuery, statusFilter);
+    void load(nextRange, billingFilter, 1, appliedLogsQuery, statusFilter);
   };
 
   return (
@@ -368,8 +369,16 @@ export const QuotasUsageView: React.FC<{
           nonBillableRequests > 0
             ? `共 ${totalRequests} 条流水（含${requestParts.join("、") || `未计费 ${nonBillableRequests}`}）`
             : undefined;
+        const hasByok = dashboard.totals.personalByokTokens > 0;
         return (
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div
+            data-testid="quotas-usage-stats-grid"
+            className={
+              hasByok
+                ? "grid grid-cols-2 gap-3 lg:grid-cols-4"
+                : "grid grid-cols-1 gap-3 sm:grid-cols-3"
+            }
+          >
             <div data-testid="quotas-usage-requests-card">
               <StatCard
                 label={nonBillableRequests > 0 ? "有效请求数" : "请求总数"}
@@ -388,17 +397,19 @@ export const QuotasUsageView: React.FC<{
               hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
               tone="accent"
             />
-            <StatCard
-              label="历史 BYOK 统计"
-              value={formatTokens(dashboard.totals.personalByokTokens)}
-              hint={`历史参考: ${formatUsd(dashboard.totals.personalByokCostUsd)}`}
-            />
+            {hasByok && (
+              <StatCard
+                label="历史 BYOK 统计"
+                value={formatTokens(dashboard.totals.personalByokTokens)}
+                hint={`历史参考: ${formatUsd(dashboard.totals.personalByokCostUsd)}`}
+              />
+            )}
           </div>
         );
       })()}
 
       <PanelCard
-        title={`配额规则 (${quotas.length})`}
+        title={quotas.length > 0 ? `配额规则 (${quotas.length})` : "配额规则"}
         actions={
           canWrite ? (
             <Button
@@ -512,6 +523,7 @@ export const QuotasUsageView: React.FC<{
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setAppliedLogsQuery(logsQuery);
             setLogsPage(1);
             void loadLogs(1, logsQuery, billingFilter, statusFilter, range);
           }}
@@ -535,6 +547,7 @@ export const QuotasUsageView: React.FC<{
                 aria-label="清空网关流水搜索"
                 onClick={() => {
                   setLogsQuery("");
+                  setAppliedLogsQuery("");
                   setLogsPage(1);
                   void loadLogs(1, "", billingFilter, statusFilter, range);
                 }}
@@ -554,7 +567,7 @@ export const QuotasUsageView: React.FC<{
               const next = val as "" | BillingSource;
               setBillingFilter(next);
               setLogsPage(1);
-              void loadLogs(1, logsQuery, next, statusFilter, range);
+              void loadLogs(1, appliedLogsQuery, next, statusFilter, range);
             }}
             options={[
               { value: "", label: "全部计费来源" },
@@ -572,7 +585,7 @@ export const QuotasUsageView: React.FC<{
               const next = val as "" | "ok" | "error" | "quota_rejected";
               setStatusFilter(next);
               setLogsPage(1);
-              void loadLogs(1, logsQuery, billingFilter, next, range);
+              void loadLogs(1, appliedLogsQuery, billingFilter, next, range);
             }}
             options={[
               { value: "", label: "全部状态" },
@@ -659,7 +672,7 @@ export const QuotasUsageView: React.FC<{
           loading={loading || logsLoading}
           onPageChange={(nextPage) => {
             setLogsPage(nextPage);
-            void loadLogs(nextPage, logsQuery, billingFilter, statusFilter, range);
+            void loadLogs(nextPage, appliedLogsQuery, billingFilter, statusFilter, range);
           }}
         />
       </PanelCard>

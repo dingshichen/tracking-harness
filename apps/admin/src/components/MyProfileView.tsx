@@ -60,6 +60,7 @@ export const MyProfileView: React.FC<{
   const [sessionsTotal, setSessionsTotal] = useState<number | null>(null);
   const [sessionPage, setSessionPage] = useState(1);
   const [sessionQuery, setSessionQuery] = useState("");
+  const [appliedSessionQuery, setAppliedSessionQuery] = useState("");
   const [sessionStatusFilter, setSessionStatusFilter] = useState<"" | "active" | "revoked">("");
   const [loadingSessions, setLoadingSessions] = useState(true);
   const [switchingOrg, setSwitchingOrg] = useState(false);
@@ -75,7 +76,7 @@ export const MyProfileView: React.FC<{
 
   const loadSessions = async (
     nextPage = sessionPage,
-    nextQuery = sessionQuery,
+    nextQuery = appliedSessionQuery,
     nextStatus = sessionStatusFilter
   ) => {
     const seq = ++sessionReqSeqRef.current;
@@ -414,7 +415,7 @@ export const MyProfileView: React.FC<{
           <Button
             variant="secondary"
             size="md"
-            onClick={() => void loadSessions(sessionPage, sessionQuery, sessionStatusFilter)}
+            onClick={() => void loadSessions(sessionPage, appliedSessionQuery, sessionStatusFilter)}
             className="gap-1 bg-sidebar border-0 px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? "animate-spin" : ""}`} />
@@ -425,6 +426,7 @@ export const MyProfileView: React.FC<{
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setAppliedSessionQuery(sessionQuery);
             setSessionPage(1);
             void loadSessions(1, sessionQuery, sessionStatusFilter);
           }}
@@ -448,6 +450,7 @@ export const MyProfileView: React.FC<{
                 aria-label="清空设备搜索"
                 onClick={() => {
                   setSessionQuery("");
+                  setAppliedSessionQuery("");
                   setSessionPage(1);
                   void loadSessions(1, "", sessionStatusFilter);
                 }}
@@ -467,7 +470,7 @@ export const MyProfileView: React.FC<{
               const next = val as "" | "active" | "revoked";
               setSessionStatusFilter(next);
               setSessionPage(1);
-              void loadSessions(1, sessionQuery, next);
+              void loadSessions(1, appliedSessionQuery, next);
             }}
             options={[
               { value: "", label: "全部状态" },
@@ -536,7 +539,7 @@ export const MyProfileView: React.FC<{
           loading={loadingSessions}
           onPageChange={(nextPage) => {
             setSessionPage(nextPage);
-            void loadSessions(nextPage, sessionQuery, sessionStatusFilter);
+            void loadSessions(nextPage, appliedSessionQuery, sessionStatusFilter);
           }}
         />
       </PanelCard>

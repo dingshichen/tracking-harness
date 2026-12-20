@@ -281,17 +281,19 @@ describe("apps/admin security policy & MCP catalog", () => {
 
     // 1. 初始干净态：保存栏位于表单上方，无未保存提示、无放弃按钮、保存按钮禁用
     expect(saveBtn.disabled).toBe(true);
+    expect(within(saveBar).queryByText("存在未保存变更")).toBeNull();
     expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
     expect(within(saveBar).queryByTestId("policy-discard-btn")).toBeNull();
     expect(within(saveBar).queryByTestId("policy-saved-notice")).toBeNull();
 
     // 2. 点击快捷添加禁用工具后：立即进入未保存变更态并可放弃修改回滚
     fireEvent.click(within(policyView).getByRole("button", { name: "+ execute" }));
-    expect(within(saveBar).getByTestId("policy-unsaved-notice")).toBeTruthy();
+    expect(within(saveBar).getByText("存在未保存变更")).toBeTruthy();
+    expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
     expect(saveBtn.disabled).toBe(false);
     const discardBtn = within(saveBar).getByTestId("policy-discard-btn");
     fireEvent.click(discardBtn);
-    expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
+    expect(within(saveBar).queryByText("存在未保存变更")).toBeNull();
     expect(within(within(policyView).getByTestId("policy-denied-tools-list")).queryByText("execute")).toBeNull();
     expect(saveBtn.disabled).toBe(true);
 
@@ -304,7 +306,7 @@ describe("apps/admin security policy & MCP catalog", () => {
     expect(readCustomSelectOptions(defaultSelect).map((o) => o.value)).toEqual(["manual", "plan"]);
     expect(defaultSelect.getAttribute("data-value")).toBe("manual");
 
-    // 4. 展开高级分区修改系统前置提示词并保存，验证右上角通知弹出且脏态归零
+    // 4. 展开高级分区修改系统前置提示词并保存，验证全局通知弹出且脏态归零
     fireEvent.click(within(policyView).getByTestId("policy-section-advanced-toggle"));
     fireEvent.change(within(policyView).getByLabelText("组织强制前置系统提示词约束"), {
       target: { value: "严格遵守组织安全红线" }
@@ -320,12 +322,13 @@ describe("apps/admin security policy & MCP catalog", () => {
       );
       expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已保存组织安全策略");
     });
-    expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
+    expect(within(saveBar).queryByText("存在未保存变更")).toBeNull();
     expect(saveBtn.disabled).toBe(true);
 
-    // 5. 保存后发生任何二次修改，重新展示未保存提示
+    // 5. 保存后发生任何二次修改，重新展示未保存徽章（无多余旁白）
     fireEvent.click(within(policyView).getByRole("button", { name: "+ browser_*" }));
-    expect(within(saveBar).getByTestId("policy-unsaved-notice")).toBeTruthy();
+    expect(within(saveBar).getByText("存在未保存变更")).toBeTruthy();
+    expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
     expect(saveBtn.disabled).toBe(false);
   });
 

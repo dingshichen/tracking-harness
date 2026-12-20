@@ -82,8 +82,8 @@ const TONE_STYLES: Record<
 };
 
 /**
- * 中控台全局右上角自动消失通知容器与状态管理 Provider。
- * 遵循右上角堆叠、显式关闭按钮、自动消失及悬停/聚焦暂停倒计时规范。
+ * 中控台全局右下角自动消失通知容器与状态管理 Provider。
+ * 遵循右下角堆叠（避免遮挡页头右上角主操作栏）、显式关闭按钮、自动消失及悬停/聚焦暂停倒计时规范。
  * @author ding.shichen
  */
 export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -214,7 +214,7 @@ export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         data-testid="admin-toast-viewport"
         data-floating-portal="true"
         aria-label="操作通知"
-        className="pointer-events-none fixed right-4 top-4 z-[110] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2"
+        className="pointer-events-none fixed bottom-4 right-4 z-[110] flex w-[min(24rem,calc(100vw-2rem))] flex-col gap-2"
       >
         {toasts.map((item) => {
           const { borderClass, iconClass, Icon } = TONE_STYLES[item.tone];
@@ -257,7 +257,7 @@ export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 };
 
 /**
- * 获取中控台右上角通知调度方法。
+ * 获取中控台全局通知调度方法。
  * @author ding.shichen
  */
 export function useAdminToast(): AdminToastContextValue {
