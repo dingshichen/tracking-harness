@@ -619,7 +619,7 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
         label: "Mock Fast Off",
         enabled: true,
         supportsReasoning: true,
-        supportedReasoningEfforts: ["low", "medium", "high"],
+        supportedReasoningEfforts: ["off", "low", "medium", "high"],
         reasoningEffort: "off",
         contextWindowTokens: 128_000,
         maxOutputTokens: 8_192,

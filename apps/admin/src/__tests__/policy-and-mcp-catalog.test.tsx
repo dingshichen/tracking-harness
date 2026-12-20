@@ -112,9 +112,11 @@ describe("apps/admin security policy & MCP catalog", () => {
     if (reasoningToggle.getAttribute("aria-checked") !== "true") {
       fireEvent.click(reasoningToggle);
     }
+    const offEffortBtn = within(addForm).getByTestId("admin-model-effort-off");
+    fireEvent.click(offEffortBtn);
     const maxEffortBtn = within(addForm).getByRole("button", { name: "最高" });
     fireEvent.click(maxEffortBtn);
-    const effortSelect = within(addForm).getByLabelText("默认推理强度") as HTMLButtonElement;
+    const effortSelect = within(addForm).getByLabelText("默认思考强度") as HTMLButtonElement;
     const effortOpts = readCustomSelectOptions(effortSelect);
     expect(effortOpts.some((o) => o.value === "off")).toBe(true);
     expect(effortOpts.some((o) => o.value === "max" && o.text === "最高")).toBe(true);

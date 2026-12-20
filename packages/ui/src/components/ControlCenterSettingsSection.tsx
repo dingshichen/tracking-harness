@@ -86,11 +86,16 @@ export const ControlCenterProvidersSection: React.FC<{
                   </div>
                   <div className="mt-1">
                     <ModelCapabilityBadges
+                      inputModalities={m.inputModalities}
+                      outputModalities={m.outputModalities}
                       supportsVision={m.supportsVision}
+                      supportsImageGeneration={m.supportsImageGeneration}
+                      supportsVideoGeneration={m.supportsVideoGeneration}
                       contextWindowTokens={m.contextWindowTokens}
                       maxOutputTokens={m.maxOutputTokens}
                       supportsReasoning={m.supportsReasoning}
                       supportedReasoningEfforts={m.supportedReasoningEfforts}
+                      defaultReasoningEffort={m.supportsReasoning ? m.reasoningEffort : null}
                       catalogModelId={m.catalogModelId}
                     />
                   </div>

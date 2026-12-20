@@ -1,18 +1,41 @@
 import React, { useMemo, useState } from "react";
-import { Eye, Film, Image, Link2, RotateCcw, Sparkles, Unlink } from "lucide-react";
-import type {
-  ControlModelUpsertInput,
-  ImageGenerationConfig,
-  ImageGenerationQuality,
-  LlmProviderId,
-  ModelCatalogEntry,
-  ReasoningEffort,
-  VideoGenerationConfig
+import { Film, Image, Link2, Mic, RotateCcw, Sparkles, Type, Unlink, Video, Volume2 } from "lucide-react";
+import {
+  MODEL_MODALITIES,
+  MODEL_MODALITY_LABELS,
+  REASONING_EFFORTS,
+  formatContextWindowTokens,
+  pickDefaultReasoningEffort,
+  resolveModelInputModalities,
+  resolveModelOutputModalities,
+  sortUniqueReasoningEfforts,
+  type ControlModelUpsertInput,
+  type ImageGenerationConfig,
+  type ImageGenerationQuality,
+  type LlmProviderId,
+  type ModelCatalogEntry,
+  type ModelModality,
+  type ReasoningEffort,
+  type VideoGenerationConfig
 } from "@tracking-harness/protocol";
 import { Button, Select, Switch } from "@tracking-harness/ui/primitives";
 import { formatImageQualityLabel, formatReasoningEffortLabel } from "../utils/labels.js";
 
-const ALL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+const ALL_EFFORTS: readonly ReasoningEffort[] = REASONING_EFFORTS;
+
+const INPUT_MODALITY_ICONS: Record<ModelModality, React.ComponentType<{ className?: string }>> = {
+  text: Type,
+  image: Image,
+  audio: Mic,
+  video: Video
+};
+
+const OUTPUT_MODALITY_ICONS: Record<ModelModality, React.ComponentType<{ className?: string }>> = {
+  text: Type,
+  image: Image,
+  audio: Volume2,
+  video: Film
+};
 
 const IMAGE_RESOLUTION_OPTIONS = [
   { value: "", label: "不指定" },
@@ -131,6 +154,28 @@ function buildVideoGenerationConfig(draft: {
   return Object.keys(cfg).length > 0 ? cfg : null;
 }
 
+function formatCatalogOptionModalities(entry: ModelCatalogEntry): string {
+  const inputs = resolveModelInputModalities(entry);
+  const outputs = resolveModelOutputModalities(entry);
+  const parts: string[] = [formatContextWindowTokens(entry.contextWindowTokens)];
+  const nonTextIn = inputs.filter((m) => m !== "text");
+  if (nonTextIn.length > 0) {
+    parts.push(`输入:${inputs.map((m) => MODEL_MODALITY_LABELS[m]).join("/")}`);
+  }
+  const nonTextOut = outputs.filter((m) => m !== "text");
+  if (nonTextOut.length > 0) {
+    parts.push(`输出:${outputs.map((m) => MODEL_MODALITY_LABELS[m]).join("/")}`);
+  }
+  if (entry.supportsReasoning) {
+    parts.push(
+      entry.defaultReasoningEffort
+        ? `推理(${formatReasoningEffortLabel(entry.defaultReasoningEffort)})`
+        : "推理"
+    );
+  }
+  return parts.join(" · ");
+}
+
 export interface ModelMetadataEditorProps {
   mode: "create" | "edit";
   providerId: string;
@@ -143,7 +188,7 @@ export interface ModelMetadataEditorProps {
 }
 
 /**
- * 组织模型元数据编辑器：单列竖排布局，支持本地搜索过滤关联已知大模型、最高推理强度与生图/生视频参数配置。
+ * 组织模型元数据编辑器：支持输入/输出四项标准模态配置、6 档推理与默认思考强度联动、关联目录一键填充与生图/生视频参数配置。
  * @author ding.shichen
  */
 export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
@@ -156,36 +201,48 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
   onSubmit,
   onCancel
 }) => {
+  const initialInputs = resolveModelInputModalities({
+    inputModalities: initialValue?.inputModalities,
+    supportsVision: initialValue?.supportsVision
+  });
+  const initialOutputs = resolveModelOutputModalities({
+    outputModalities: initialValue?.outputModalities,
+    supportsImageGeneration: initialValue?.supportsImageGeneration,
+    supportsVideoGeneration: initialValue?.supportsVideoGeneration
+  });
+  const initialSupportsReasoning = Boolean(initialValue?.supportsReasoning);
+  const initialEfforts: ReasoningEffort[] = initialSupportsReasoning
+    ? sortUniqueReasoningEfforts(
+        initialValue?.supportedReasoningEfforts && initialValue.supportedReasoningEfforts.length > 0
+          ? initialValue.reasoningEffort &&
+            !initialValue.supportedReasoningEfforts.includes(initialValue.reasoningEffort)
+            ? [...initialValue.supportedReasoningEfforts, initialValue.reasoningEffort]
+            : initialValue.supportedReasoningEfforts
+          : initialValue?.reasoningEffort
+            ? [initialValue.reasoningEffort]
+            : ["low", "medium", "high"]
+      )
+    : [];
+  const initialDefaultEffort: ReasoningEffort = initialSupportsReasoning
+    ? (pickDefaultReasoningEffort(initialEfforts, initialValue?.reasoningEffort) ?? "high")
+    : (initialValue?.reasoningEffort ?? "off");
+
   const [modelKey, setModelKey] = useState(initialValue?.modelKey ?? "");
   const [label, setLabel] = useState(initialValue?.label ?? "");
   const [catalogModelId, setCatalogModelId] = useState<string | null>(
     initialValue?.catalogModelId ?? null
   );
-  const [supportsVision, setSupportsVision] = useState<boolean>(
-    initialValue?.supportsVision ?? false
-  );
+  const [inputModalities, setInputModalities] = useState<ModelModality[]>(initialInputs);
+  const [outputModalities, setOutputModalities] = useState<ModelModality[]>(initialOutputs);
   const [contextWindowTokens, setContextWindowTokens] = useState<number>(
     initialValue?.contextWindowTokens ?? 128_000
   );
   const [maxOutputTokens, setMaxOutputTokens] = useState<number>(
     initialValue?.maxOutputTokens ?? 16_384
   );
-  const [supportsReasoning, setSupportsReasoning] = useState<boolean>(
-    initialValue?.supportsReasoning ?? false
-  );
-  const [supportedEfforts, setSupportedEfforts] = useState<ReasoningEffort[]>(
-    initialValue?.supportedReasoningEfforts && initialValue.supportedReasoningEfforts.length > 0
-      ? initialValue.supportedReasoningEfforts
-      : initialValue?.supportsReasoning
-        ? ["low", "medium", "high"]
-        : []
-  );
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
-    initialValue?.reasoningEffort ?? "high"
-  );
-  const [supportsImageGeneration, setSupportsImageGeneration] = useState<boolean>(
-    initialValue?.supportsImageGeneration ?? false
-  );
+  const [supportsReasoning, setSupportsReasoning] = useState<boolean>(initialSupportsReasoning);
+  const [supportedEfforts, setSupportedEfforts] = useState<ReasoningEffort[]>(initialEfforts);
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(initialDefaultEffort);
   const [imgResolution, setImgResolution] = useState<string>(
     initialValue?.imageGenerationConfig?.defaultResolution ?? ""
   );
@@ -199,9 +256,6 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
     initialValue?.imageGenerationConfig?.maxCount != null
       ? String(initialValue.imageGenerationConfig.maxCount)
       : ""
-  );
-  const [supportsVideoGeneration, setSupportsVideoGeneration] = useState<boolean>(
-    initialValue?.supportsVideoGeneration ?? false
   );
   const [vidResolution, setVidResolution] = useState<string>(
     initialValue?.videoGenerationConfig?.defaultResolution ?? ""
@@ -227,6 +281,10 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
   );
   const [saving, setSaving] = useState(false);
 
+  const supportsVision = inputModalities.includes("image");
+  const supportsImageGeneration = outputModalities.includes("image");
+  const supportsVideoGeneration = outputModalities.includes("video");
+
   const linkedCatalogEntry = useMemo(
     () => (catalogModelId ? catalog.find((c) => c.id === catalogModelId) : undefined),
     [catalog, catalogModelId]
@@ -242,11 +300,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
       { value: "", label: "不关联（完全自定义）", searchKeywords: "custom 自定义 不关联" },
       ...catalog.map((item) => ({
         value: item.id,
-        label: `${item.vendorName} / ${item.name} (${Math.round(item.contextWindowTokens / 1000)}K${
-          item.supportsVision ? " · 读图" : ""
-        }${item.supportsReasoning ? " · 推理" : ""}${
-          item.supportsImageGeneration ? " · 生图" : ""
-        }${item.supportsVideoGeneration ? " · 生视频" : ""})`,
+        label: `${item.vendorName} / ${item.name} (${formatCatalogOptionModalities(item)})`,
         searchKeywords: `${item.vendorName} ${item.vendor} ${item.name} ${item.id} ${item.modelKey} ${item.aliases.join(" ")}`
       }))
     ],
@@ -255,34 +309,51 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
 
   const applyCatalogPreset = (entry: ModelCatalogEntry) => {
     setCatalogModelId(entry.id);
-    setSupportsVision(entry.supportsVision);
-    if (entry.supportsImageGeneration !== undefined) {
-      setSupportsImageGeneration(entry.supportsImageGeneration);
-    }
-    if (entry.supportsVideoGeneration !== undefined) {
-      setSupportsVideoGeneration(entry.supportsVideoGeneration);
-    }
+    setInputModalities(resolveModelInputModalities(entry));
+    setOutputModalities(resolveModelOutputModalities(entry));
     setContextWindowTokens(entry.contextWindowTokens);
     setMaxOutputTokens(entry.maxOutputTokens);
     setSupportsReasoning(entry.supportsReasoning);
     const nextEfforts: ReasoningEffort[] = entry.supportsReasoning
-      ? entry.supportedReasoningEfforts.length > 0
-        ? [...entry.supportedReasoningEfforts]
-        : ["low", "medium", "high"]
+      ? sortUniqueReasoningEfforts(
+          entry.supportedReasoningEfforts.length > 0
+            ? entry.supportedReasoningEfforts
+            : ["low", "medium", "high"]
+        )
       : [];
     setSupportedEfforts(nextEfforts);
     if (entry.supportsReasoning) {
       setReasoningEffort(
-        entry.defaultReasoningEffort && nextEfforts.includes(entry.defaultReasoningEffort)
-          ? entry.defaultReasoningEffort
-          : (nextEfforts[nextEfforts.length - 1] ?? "high")
+        pickDefaultReasoningEffort(nextEfforts, entry.defaultReasoningEffort) ?? "high"
       );
     }
-    setInputPrice(String(entry.inputPricePerMtok));
-    setOutputPrice(String(entry.outputPricePerMtok));
+    if (entry.inputPricePerMtok > 0 || entry.outputPricePerMtok > 0) {
+      setInputPrice(String(entry.inputPricePerMtok));
+      setOutputPrice(String(entry.outputPricePerMtok));
+    }
     if (!label.trim()) {
       setLabel(entry.name);
     }
+  };
+
+  const toggleInputModality = (mod: ModelModality) => {
+    const exists = inputModalities.includes(mod);
+    if (exists && inputModalities.length <= 1) return;
+    setInputModalities(
+      exists
+        ? inputModalities.filter((m) => m !== mod)
+        : MODEL_MODALITIES.filter((m) => m === mod || inputModalities.includes(m))
+    );
+  };
+
+  const toggleOutputModality = (mod: ModelModality) => {
+    const exists = outputModalities.includes(mod);
+    if (exists && outputModalities.length <= 1) return;
+    setOutputModalities(
+      exists
+        ? outputModalities.filter((m) => m !== mod)
+        : MODEL_MODALITIES.filter((m) => m === mod || outputModalities.includes(m))
+    );
   };
 
   const toggleEffort = (effort: ReasoningEffort) => {
@@ -292,8 +363,8 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
       ? supportedEfforts.filter((e) => e !== effort)
       : ALL_EFFORTS.filter((e) => e === effort || supportedEfforts.includes(e));
     setSupportedEfforts(next);
-    if (reasoningEffort !== "off" && !next.includes(reasoningEffort)) {
-      setReasoningEffort(next[next.length - 1] ?? "high");
+    if (!next.includes(reasoningEffort)) {
+      setReasoningEffort(pickDefaultReasoningEffort(next) ?? next[next.length - 1] ?? "high");
     }
   };
 
@@ -303,15 +374,13 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
     setSaving(true);
     try {
       const normalizedEfforts = supportsReasoning
-        ? supportedEfforts.length > 0
-          ? supportedEfforts
-          : (["low", "medium", "high"] as ReasoningEffort[])
+        ? sortUniqueReasoningEfforts(
+            supportedEfforts.length > 0 ? supportedEfforts : ["low", "medium", "high"]
+          )
         : [];
-      const activeEffort = supportsReasoning
-        ? reasoningEffort === "off" || normalizedEfforts.includes(reasoningEffort)
-          ? reasoningEffort
-          : (normalizedEfforts[normalizedEfforts.length - 1] ?? "high")
-        : "high";
+      const activeEffort: ReasoningEffort = supportsReasoning
+        ? (pickDefaultReasoningEffort(normalizedEfforts, reasoningEffort) ?? "high")
+        : "off";
 
       await onSubmit({
         ...(initialValue?.id ? { id: initialValue.id } : {}),
@@ -320,6 +389,8 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
         label: label.trim() || cleanKey,
         enabled: initialValue?.enabled ?? true,
         catalogModelId: catalogModelId || null,
+        inputModalities,
+        outputModalities,
         supportsVision,
         supportsImageGeneration,
         imageGenerationConfig: supportsImageGeneration
@@ -408,17 +479,18 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[11px] font-medium">
             <Link2 className="h-3.5 w-3.5 text-accent" />
-            <span>关联已知大模型</span>
+            <span>关联标准模型目录</span>
           </div>
           {linkedCatalogEntry && (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                data-testid="admin-model-refill-catalog-btn"
                 onClick={() => applyCatalogPreset(linkedCatalogEntry)}
                 className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-0.5 text-[11px] hover:bg-hover"
               >
                 <RotateCcw className="h-3 w-3" />
-                <span>按关联模型重置</span>
+                <span>从目录重新填充</span>
               </button>
               <button
                 type="button"
@@ -436,7 +508,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-accent-soft px-2.5 py-1.5 text-[11px]">
             <span>
               检测到匹配模型：<strong>{recommendedMatch.name}</strong> ({recommendedMatch.vendorName} ·{" "}
-              {Math.round(recommendedMatch.contextWindowTokens / 1000)}K 上下文)
+              {formatContextWindowTokens(recommendedMatch.contextWindowTokens)} 上下文)
             </span>
             <Button
               variant="primary"
@@ -475,75 +547,270 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
       <div className="space-y-3">
         <div className="text-[11px] font-semibold text-fg-secondary">上下文与定价</div>
 
-        <div>
-          <label className="mb-1 block text-[11px] text-fg-secondary">最大上下文 Token</label>
-          <input
-            type="number"
-            min={1024}
-            step={1}
-            aria-label="最大上下文长度"
-            value={contextWindowTokens}
-            onChange={(e) => setContextWindowTokens(Number(e.target.value))}
-            className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
-          />
-        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[11px] text-fg-secondary">
+              <label>上下文窗口（Token）</label>
+              <span className="font-code text-fg-muted">
+                {formatContextWindowTokens(contextWindowTokens)}
+              </span>
+            </div>
+            <input
+              type="number"
+              min={1024}
+              step={1}
+              aria-label="最大上下文长度"
+              value={contextWindowTokens}
+              onChange={(e) => setContextWindowTokens(Number(e.target.value))}
+              className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+            />
+          </div>
 
-        <div>
-          <label className="mb-1 block text-[11px] text-fg-secondary">最大输出 Token</label>
-          <input
-            type="number"
-            min={256}
-            step={1}
-            aria-label="最大输出长度"
-            value={maxOutputTokens}
-            onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
-            className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
-          />
-        </div>
+          <div>
+            <div className="mb-1 flex items-center justify-between text-[11px] text-fg-secondary">
+              <label>最大输出（Token）</label>
+              <span className="font-code text-fg-muted">
+                {formatContextWindowTokens(maxOutputTokens)}
+              </span>
+            </div>
+            <input
+              type="number"
+              min={256}
+              step={1}
+              aria-label="最大输出长度"
+              value={maxOutputTokens}
+              onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
+              className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+            />
+          </div>
 
-        <div>
-          <label className="mb-1 block text-[11px] text-fg-secondary">输入定价 ($/Mtok)</label>
-          <input
-            type="number"
-            step="0.01"
-            min="0"
-            aria-label="输入$/Mtok"
-            value={inputPrice}
-            onChange={(e) => setInputPrice(e.target.value)}
-            className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
-          />
-        </div>
+          <div>
+            <label className="mb-1 block text-[11px] text-fg-secondary">输入定价 ($/Mtok)</label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              aria-label="输入$/Mtok"
+              value={inputPrice}
+              onChange={(e) => setInputPrice(e.target.value)}
+              className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+            />
+          </div>
 
-        <div>
-          <label className="mb-1 block text-[11px] text-fg-secondary">输出定价 ($/Mtok)</label>
-          <input
-            type="number"
-            step="0.01"
-            min="0"
-            aria-label="输出$/Mtok"
-            value={outputPrice}
-            onChange={(e) => setOutputPrice(e.target.value)}
-            className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
-          />
+          <div>
+            <label className="mb-1 block text-[11px] text-fg-secondary">输出定价 ($/Mtok)</label>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              aria-label="输出$/Mtok"
+              value={outputPrice}
+              onChange={(e) => setOutputPrice(e.target.value)}
+              className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+            />
+          </div>
         </div>
       </div>
 
-      {/* 模型能力与参数（竖排） */}
+      {/* 模态与推理规格 */}
       <div className="space-y-2.5">
         <div className="text-[11px] font-semibold text-fg-secondary">模型能力与参数</div>
 
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-subtle bg-sidebar px-3 py-2.5">
-          <div className="flex items-center gap-2 text-xs">
-            <Eye className="h-3.5 w-3.5 text-fg-secondary" />
-            <span>支持读图</span>
+        {/* 输入模态 */}
+        <div className="space-y-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5">
+          <div className="text-[11px] font-medium text-fg-secondary">输入模态</div>
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="输入模态">
+            {MODEL_MODALITIES.map((mod) => {
+              const active = inputModalities.includes(mod);
+              const Icon = INPUT_MODALITY_ICONS[mod];
+              const isOnlySelected = active && inputModalities.length <= 1;
+              return (
+                <button
+                  key={`in-${mod}`}
+                  type="button"
+                  aria-label={`输入模态：${MODEL_MODALITY_LABELS[mod]}`}
+                  aria-pressed={active}
+                  disabled={isOnlySelected}
+                  data-testid={`admin-model-input-modality-${mod}`}
+                  onClick={() => toggleInputModality(mod)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed ${
+                    active
+                      ? "bg-accent text-on-solid"
+                      : "bg-elevated text-fg-secondary hover:bg-hover"
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{MODEL_MODALITY_LABELS[mod]}</span>
+                </button>
+              );
+            })}
           </div>
-          <Switch
-            aria-label="支持读图"
-            checked={supportsVision}
-            onCheckedChange={setSupportsVision}
-          />
         </div>
 
+        {/* 输出模态 + 按需生图/生视频参数 */}
+        <div className="space-y-3 rounded-xl border border-subtle bg-sidebar px-3 py-2.5">
+          <div className="space-y-2">
+            <div className="text-[11px] font-medium text-fg-secondary">输出模态</div>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="输出模态">
+              {MODEL_MODALITIES.map((mod) => {
+                const active = outputModalities.includes(mod);
+                const Icon = OUTPUT_MODALITY_ICONS[mod];
+                const isOnlySelected = active && outputModalities.length <= 1;
+                return (
+                  <button
+                    key={`out-${mod}`}
+                    type="button"
+                    aria-label={`输出模态：${MODEL_MODALITY_LABELS[mod]}`}
+                    aria-pressed={active}
+                    disabled={isOnlySelected}
+                    data-testid={`admin-model-output-modality-${mod}`}
+                    onClick={() => toggleOutputModality(mod)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed ${
+                      active
+                        ? "bg-accent text-on-solid"
+                        : "bg-elevated text-fg-secondary hover:bg-hover"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{MODEL_MODALITY_LABELS[mod]}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {supportsImageGeneration && (
+            <div
+              data-testid="admin-model-image-gen-config"
+              className="space-y-3 border-t border-subtle pt-2.5"
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                <Image className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>生图专属参数</span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">生图默认分辨率</label>
+                  <Select
+                    aria-label="生图默认分辨率"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
+                    value={imgResolution}
+                    onValueChange={setImgResolution}
+                    options={IMAGE_RESOLUTION_OPTIONS}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">生图默认宽高比</label>
+                  <Select
+                    aria-label="生图默认宽高比"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
+                    value={imgAspectRatio}
+                    onValueChange={setImgAspectRatio}
+                    options={IMAGE_ASPECT_RATIO_OPTIONS}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">生图默认画质</label>
+                  <Select
+                    aria-label="生图默认画质"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
+                    value={imgQuality}
+                    onValueChange={setImgQuality}
+                    options={IMAGE_QUALITY_OPTIONS}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">单次最大生成张数</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={16}
+                    step={1}
+                    placeholder="1 - 16，留空默认"
+                    aria-label="单次最大生图张数"
+                    value={imgMaxCount}
+                    onChange={(e) => setImgMaxCount(e.target.value)}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {supportsVideoGeneration && (
+            <div
+              data-testid="admin-model-video-gen-config"
+              className="space-y-3 border-t border-subtle pt-2.5"
+            >
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                <Film className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>生视频专属参数</span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认分辨率</label>
+                  <Select
+                    aria-label="生视频默认分辨率"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
+                    value={vidResolution}
+                    onValueChange={setVidResolution}
+                    options={VIDEO_RESOLUTION_OPTIONS}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认宽高比</label>
+                  <Select
+                    aria-label="生视频默认宽高比"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
+                    value={vidAspectRatio}
+                    onValueChange={setVidAspectRatio}
+                    options={VIDEO_ASPECT_RATIO_OPTIONS}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认时长（秒）</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={600}
+                    step={1}
+                    placeholder="1 - 600，留空默认"
+                    aria-label="生视频默认时长"
+                    value={vidDurationSeconds}
+                    onChange={(e) => setVidDurationSeconds(e.target.value)}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认帧率（FPS）</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={120}
+                    step={1}
+                    placeholder="1 - 120，留空默认"
+                    aria-label="生视频默认帧率"
+                    value={vidFps}
+                    onChange={(e) => setVidFps(e.target.value)}
+                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 推理能力与思考强度联动 */}
         <div className="space-y-3 rounded-xl border border-subtle bg-sidebar px-3 py-2.5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs">
@@ -566,17 +833,20 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           {supportsReasoning && (
             <div className="space-y-3 border-t border-subtle pt-2.5">
               <div>
-                <div className="mb-1.5 text-[11px] text-fg-secondary">支持的推理强度</div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="mb-1.5 text-[11px] text-fg-secondary">支持的思考强度档位</div>
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="支持的思考强度档位">
                   {ALL_EFFORTS.map((eff) => {
                     const active = supportedEfforts.includes(eff);
+                    const isOnlySelected = active && supportedEfforts.length <= 1;
                     return (
                       <button
                         key={eff}
                         type="button"
                         aria-pressed={active}
+                        disabled={isOnlySelected}
+                        data-testid={`admin-model-effort-${eff}`}
                         onClick={() => toggleEffort(eff)}
-                        className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                        className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed ${
                           active
                             ? "bg-accent text-on-solid"
                             : "bg-elevated text-fg-secondary hover:bg-hover"
@@ -590,169 +860,18 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               </div>
 
               <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">默认推理强度</label>
+                <label className="mb-1 block text-[11px] text-fg-secondary">默认思考强度</label>
                 <Select
-                  aria-label="默认推理强度"
+                  aria-label="默认思考强度"
                   surface="composer"
                   controlSize="md"
                   fullWidth
                   value={reasoningEffort}
                   onValueChange={(val) => setReasoningEffort(val as ReasoningEffort)}
-                  options={[
-                    { value: "off", label: "关闭（快速）" },
-                    ...(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => ({
-                      value: eff,
-                      label: formatReasoningEffortLabel(eff)
-                    }))
-                  ]}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 生图能力与参数 */}
-        <div className="space-y-3 rounded-xl border border-subtle bg-sidebar px-3 py-2.5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs">
-              <Image className="h-3.5 w-3.5 text-fg-secondary" />
-              <span>支持生图</span>
-            </div>
-            <Switch
-              aria-label="支持生图"
-              checked={supportsImageGeneration}
-              onCheckedChange={setSupportsImageGeneration}
-            />
-          </div>
-
-          {supportsImageGeneration && (
-            <div className="space-y-3 border-t border-subtle pt-2.5">
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">生图默认分辨率</label>
-                <Select
-                  aria-label="生图默认分辨率"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={imgResolution}
-                  onValueChange={setImgResolution}
-                  options={IMAGE_RESOLUTION_OPTIONS}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">生图默认宽高比</label>
-                <Select
-                  aria-label="生图默认宽高比"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={imgAspectRatio}
-                  onValueChange={setImgAspectRatio}
-                  options={IMAGE_ASPECT_RATIO_OPTIONS}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">生图默认画质</label>
-                <Select
-                  aria-label="生图默认画质"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={imgQuality}
-                  onValueChange={setImgQuality}
-                  options={IMAGE_QUALITY_OPTIONS}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">单次最大生成张数</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={16}
-                  step={1}
-                  placeholder="1 - 16，留空默认"
-                  aria-label="单次最大生图张数"
-                  value={imgMaxCount}
-                  onChange={(e) => setImgMaxCount(e.target.value)}
-                  className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* 生视频能力与参数 */}
-        <div className="space-y-3 rounded-xl border border-subtle bg-sidebar px-3 py-2.5">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2 text-xs">
-              <Film className="h-3.5 w-3.5 text-fg-secondary" />
-              <span>支持生视频</span>
-            </div>
-            <Switch
-              aria-label="支持生视频"
-              checked={supportsVideoGeneration}
-              onCheckedChange={setSupportsVideoGeneration}
-            />
-          </div>
-
-          {supportsVideoGeneration && (
-            <div className="space-y-3 border-t border-subtle pt-2.5">
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认分辨率</label>
-                <Select
-                  aria-label="生视频默认分辨率"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={vidResolution}
-                  onValueChange={setVidResolution}
-                  options={VIDEO_RESOLUTION_OPTIONS}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认宽高比</label>
-                <Select
-                  aria-label="生视频默认宽高比"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={vidAspectRatio}
-                  onValueChange={setVidAspectRatio}
-                  options={VIDEO_ASPECT_RATIO_OPTIONS}
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认时长（秒）</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={600}
-                  step={1}
-                  placeholder="1 - 600，留空默认"
-                  aria-label="生视频默认时长"
-                  value={vidDurationSeconds}
-                  onChange={(e) => setVidDurationSeconds(e.target.value)}
-                  className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认帧率（FPS）</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={120}
-                  step={1}
-                  placeholder="1 - 120，留空默认"
-                  aria-label="生视频默认帧率"
-                  value={vidFps}
-                  onChange={(e) => setVidFps(e.target.value)}
-                  className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                  options={(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => ({
+                    value: eff,
+                    label: eff === "off" ? "关闭（快速）" : formatReasoningEffortLabel(eff)
+                  }))}
                 />
               </div>
             </div>

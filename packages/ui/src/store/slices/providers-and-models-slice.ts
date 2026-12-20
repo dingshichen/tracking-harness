@@ -1,5 +1,8 @@
 import {
   getEnabledModels,
+  pickDefaultReasoningEffort,
+  resolveModelInputModalities,
+  resolveModelOutputModalities,
   type HarnessSettingsPatch,
   type ModelConfig,
   type ProviderConfig
@@ -248,13 +251,32 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
     const syncedModels: ModelConfig[] = res.models.map((d) => {
       const prev = existingByModel.get(d.model);
       if (prev) {
+        const inputModalities =
+          prev.inputModalities && prev.inputModalities.length > 0
+            ? prev.inputModalities
+            : resolveModelInputModalities({
+                inputModalities: d.inputModalities,
+                supportsVision: prev.supportsVision ?? d.supportsVision
+              });
+        const outputModalities =
+          prev.outputModalities && prev.outputModalities.length > 0
+            ? prev.outputModalities
+            : resolveModelOutputModalities({
+                outputModalities: d.outputModalities,
+                supportsImageGeneration: prev.supportsImageGeneration ?? d.supportsImageGeneration,
+                supportsVideoGeneration: prev.supportsVideoGeneration ?? d.supportsVideoGeneration
+              });
         return {
           ...prev,
           provider: provider.type,
           scope: "local",
           managed: false,
           catalogModelId: prev.catalogModelId ?? d.catalogModelId ?? null,
-          supportsVision: prev.supportsVision ?? d.supportsVision,
+          inputModalities,
+          outputModalities,
+          supportsVision: inputModalities.includes("image"),
+          supportsImageGeneration: outputModalities.includes("image"),
+          supportsVideoGeneration: outputModalities.includes("video"),
           supportsReasoning: prev.supportsReasoning ?? d.supportsReasoning,
           supportedReasoningEfforts:
             prev.supportedReasoningEfforts && prev.supportedReasoningEfforts.length > 0
@@ -267,6 +289,8 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
       const supportsReasoning = d.supportsReasoning;
       const supportedEfforts =
         supportsReasoning === true ? (d.supportedReasoningEfforts ?? []) : undefined;
+      const inputModalities = resolveModelInputModalities(d);
+      const outputModalities = resolveModelOutputModalities(d);
       return {
         id: `${providerId}::${d.model}`,
         providerId,
@@ -276,15 +300,16 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
         label: d.label || d.model,
         enabled: false,
         catalogModelId: d.catalogModelId ?? null,
-        supportsVision: d.supportsVision,
+        inputModalities,
+        outputModalities,
+        supportsVision: inputModalities.includes("image"),
+        supportsImageGeneration: outputModalities.includes("image"),
+        supportsVideoGeneration: outputModalities.includes("video"),
         supportsReasoning,
         supportedReasoningEfforts: supportedEfforts,
-        reasoningEffort:
-          d.defaultReasoningEffort ??
-          (supportedEfforts && supportedEfforts.length > 0
-            ? supportedEfforts[supportedEfforts.length - 1]
-            : undefined) ??
-          "xhigh",
+        reasoningEffort: supportsReasoning
+          ? (pickDefaultReasoningEffort(supportedEfforts ?? [], d.defaultReasoningEffort) ?? "xhigh")
+          : "xhigh",
         contextWindowTokens: d.contextWindowTokens ?? 128_000,
         maxOutputTokens: d.maxOutputTokens ?? 16_384,
         temperature: 0.2,
@@ -386,6 +411,28 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
       ? (input.supportedReasoningEfforts ?? match?.supportedReasoningEfforts ?? [])
       : [];
 
+    const nextInputModalities =
+      input.inputModalities !== undefined || input.supportsVision !== undefined
+        ? resolveModelInputModalities({
+            inputModalities: input.inputModalities,
+            supportsVision: input.supportsVision
+          })
+        : match
+          ? resolveModelInputModalities(match)
+          : (["text"] as ModelConfig["inputModalities"]);
+    const nextOutputModalities =
+      input.outputModalities !== undefined ||
+      input.supportsImageGeneration !== undefined ||
+      input.supportsVideoGeneration !== undefined
+        ? resolveModelOutputModalities({
+            outputModalities: input.outputModalities,
+            supportsImageGeneration: input.supportsImageGeneration,
+            supportsVideoGeneration: input.supportsVideoGeneration
+          })
+        : match
+          ? resolveModelOutputModalities(match)
+          : (["text"] as ModelConfig["outputModalities"]);
+
     const nextLocalModels: ModelConfig[] = match
       ? existingLocalModels.map((m) =>
           m.id === match.id
@@ -395,8 +442,11 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
                 label: input.label?.trim() || m.label,
                 catalogModelId:
                   input.catalogModelId !== undefined ? input.catalogModelId : m.catalogModelId,
-                supportsVision:
-                  input.supportsVision !== undefined ? input.supportsVision : m.supportsVision,
+                inputModalities: nextInputModalities,
+                outputModalities: nextOutputModalities,
+                supportsVision: nextInputModalities?.includes("image") ?? false,
+                supportsImageGeneration: nextOutputModalities?.includes("image") ?? false,
+                supportsVideoGeneration: nextOutputModalities?.includes("video") ?? false,
                 supportsReasoning,
                 supportedReasoningEfforts: supportedEfforts,
                 reasoningEffort: input.reasoningEffort ?? m.reasoningEffort,
@@ -418,12 +468,16 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
             label: input.label?.trim() || modelName,
             enabled,
             catalogModelId: input.catalogModelId ?? null,
-            supportsVision: input.supportsVision ?? false,
+            inputModalities: nextInputModalities,
+            outputModalities: nextOutputModalities,
+            supportsVision: nextInputModalities?.includes("image") ?? false,
+            supportsImageGeneration: nextOutputModalities?.includes("image") ?? false,
+            supportsVideoGeneration: nextOutputModalities?.includes("video") ?? false,
             supportsReasoning,
             supportedReasoningEfforts: supportedEfforts,
             reasoningEffort:
               input.reasoningEffort ??
-              supportedEfforts[supportedEfforts.length - 1] ??
+              pickDefaultReasoningEffort(supportedEfforts) ??
               "xhigh",
             contextWindowTokens: input.contextWindowTokens ?? 128_000,
             maxOutputTokens: input.maxOutputTokens ?? 16_384,

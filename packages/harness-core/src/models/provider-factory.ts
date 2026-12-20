@@ -10,11 +10,13 @@ import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager
 import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { ChatGenerationChunk, ChatResult } from "@langchain/core/outputs";
-import type {
-  DiscoveredModel,
-  LlmProviderId,
-  ModelConfig,
-  ReasoningEffort
+import {
+  resolveModelInputModalities,
+  resolveModelOutputModalities,
+  type DiscoveredModel,
+  type LlmProviderId,
+  type ModelConfig,
+  type ReasoningEffort
 } from "@tracking-harness/protocol";
 import { DeterministicMockChatModel } from "./mock-model.js";
 import { GeminiChatModel } from "./gemini-chat-model.js";
@@ -957,7 +959,7 @@ export function patchChatModelTransientRetry<T extends BaseChatModel>(
  * @author ding.shichen
  */
 function syncExplicitVisionProfile(model: BaseChatModel, config: ModelConfig): void {
-  if (!config.supportsVision) return;
+  if (!resolveModelInputModalities(config).includes("image")) return;
   const current = (model as unknown as { profile?: Record<string, unknown> }).profile;
   if (!current || current.imageInputs !== false) return;
   Object.defineProperty(model, "profile", {
@@ -1132,11 +1134,11 @@ export function createChatModel(
         temperature: config.temperature,
         maxOutputTokens: config.maxOutputTokens,
         streaming: true,
-        supportsVision: Boolean(config.supportsVision),
+        supportsVision: resolveModelInputModalities(config).includes("image"),
         supportsReasoning: Boolean(config.supportsReasoning),
         reasoningEffort: effectiveEffort,
         explicitThinkingOff,
-        supportsImageGeneration: Boolean(config.supportsImageGeneration),
+        supportsImageGeneration: resolveModelOutputModalities(config).includes("image"),
         imageGenerationConfig: config.imageGenerationConfig ?? undefined,
         extraHeaders,
         fetchImpl: effectiveFetch,
@@ -1418,7 +1420,12 @@ export async function fetchProviderModels(
           label,
           contextWindowTokens: toPositiveInt(obj.inputTokenLimit),
           maxOutputTokens: toPositiveInt(obj.outputTokenLimit),
-          ...(supportsImageGeneration ? { supportsImageGeneration: true } : {}),
+          ...(supportsImageGeneration
+            ? {
+                supportsImageGeneration: true,
+                outputModalities: isImagenModel(model) ? ["image"] : ["text", "image"]
+              }
+            : {}),
           ownedBy: "google"
         });
       }

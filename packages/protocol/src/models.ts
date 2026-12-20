@@ -30,15 +30,249 @@ export const LlmProviderIdSchema = z.enum([
 export type LlmProviderId = z.infer<typeof LlmProviderIdSchema>;
 
 /**
+ * 模型推理深度有序常量列表（`off` 表示关闭深度思考，`max` 表示最高推理深度）。
+ * @author ding.shichen
+ */
+export const REASONING_EFFORTS = ["off", "low", "medium", "high", "xhigh", "max"] as const;
+
+/**
  * 模型推理深度（Reasoning Effort）枚举 Schema；`off` 表示关闭深度思考（快速模式），`max` 表示最高推理深度。
  * @author ding.shichen
  */
-export const ReasoningEffortSchema = z.enum(["off", "low", "medium", "high", "xhigh", "max"]);
+export const ReasoningEffortSchema = z.enum(REASONING_EFFORTS);
 /**
  * 模型推理深度类型。
  * @author ding.shichen
  */
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
+
+/**
+ * 模型标准模态有序常量列表（严格限定文本、图像、语音、视频四项，不纳入 PDF/文档）。
+ * @author ding.shichen
+ */
+export const MODEL_MODALITIES = ["text", "image", "audio", "video"] as const;
+
+/**
+ * 模型标准模态枚举 Schema。
+ * @author ding.shichen
+ */
+export const ModelModalitySchema = z.enum(MODEL_MODALITIES);
+
+/**
+ * 模型标准模态类型。
+ * @author ding.shichen
+ */
+export type ModelModality = z.infer<typeof ModelModalitySchema>;
+
+/**
+ * 模型标准模态统一简体中文标签映射表。
+ * @author ding.shichen
+ */
+export const MODEL_MODALITY_LABELS: Readonly<Record<ModelModality, string>> = {
+  text: "文本",
+  image: "图像",
+  audio: "语音",
+  video: "视频"
+};
+
+/**
+ * 将任意外部源或用户输入中的单个模态标识归一化为系统标准 4 项模态；不在范围内的项返回 `null`。
+ * @author ding.shichen
+ */
+export function normalizeModalityToken(raw: unknown): ModelModality | null {
+  if (typeof raw !== "string") return null;
+  const lower = raw.trim().toLowerCase();
+  if (!lower) return null;
+  if (lower === "text" || lower === "txt" || lower === "string" || lower === "文本") {
+    return "text";
+  }
+  if (
+    lower === "image" ||
+    lower === "images" ||
+    lower === "vision" ||
+    lower === "img" ||
+    lower === "picture" ||
+    lower === "图像"
+  ) {
+    return "image";
+  }
+  if (
+    lower === "audio" ||
+    lower === "speech" ||
+    lower === "voice" ||
+    lower === "sound" ||
+    lower === "语音" ||
+    lower === "音频"
+  ) {
+    return "audio";
+  }
+  if (lower === "video" || lower === "videos" || lower === "视频") {
+    return "video";
+  }
+  return null;
+}
+
+/**
+ * 将模态列表归一化为去重且按标准顺序排列的 `ModelModality[]`；若无有效项则返回 `fallback` 副本。
+ * @author ding.shichen
+ */
+export function normalizeModalities(
+  raw: unknown,
+  fallback: readonly ModelModality[] = ["text"]
+): ModelModality[] {
+  const collected = new Set<ModelModality>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const normalized = normalizeModalityToken(item);
+      if (normalized) collected.add(normalized);
+    }
+  } else if (typeof raw === "string") {
+    for (const part of raw.split(",")) {
+      const normalized = normalizeModalityToken(part);
+      if (normalized) collected.add(normalized);
+    }
+  }
+  if (collected.size === 0) {
+    return [...fallback];
+  }
+  return MODEL_MODALITIES.filter((mod) => collected.has(mod));
+}
+
+/**
+ * 将模型对象的输入模态解析为标准 `ModelModality[]`：
+ * 优先使用显式 `inputModalities`，缺省时平滑兼容历史 `supportsVision` 标记。
+ * @author ding.shichen
+ */
+export function resolveModelInputModalities(model: {
+  inputModalities?: readonly unknown[] | null;
+  supportsVision?: boolean | null;
+}): ModelModality[] {
+  const explicit = normalizeModalities(model.inputModalities, []);
+  if (explicit.length > 0) return explicit;
+  return model.supportsVision ? ["text", "image"] : ["text"];
+}
+
+/**
+ * 将模型对象的输出模态解析为标准 `ModelModality[]`：
+ * 优先使用显式 `outputModalities`，缺省时平滑兼容历史生图/生视频标记。
+ * @author ding.shichen
+ */
+export function resolveModelOutputModalities(model: {
+  outputModalities?: readonly unknown[] | null;
+  supportsImageGeneration?: boolean | null;
+  supportsVideoGeneration?: boolean | null;
+}): ModelModality[] {
+  const explicit = normalizeModalities(model.outputModalities, []);
+  if (explicit.length > 0) return explicit;
+  const out: ModelModality[] = ["text"];
+  if (model.supportsImageGeneration) out.push("image");
+  if (model.supportsVideoGeneration) out.push("video");
+  return out;
+}
+
+/**
+ * 获取模型标准模态的统一简体中文展示名称。
+ * @author ding.shichen
+ */
+export function getModelModalityLabel(modality: ModelModality | string): string {
+  const normalized = normalizeModalityToken(modality);
+  return normalized ? MODEL_MODALITY_LABELS[normalized] : String(modality);
+}
+
+/**
+ * 按模态与推理能力筛选可用模型的条件定义（同组多选使用 AND 语义，即同时满足全部所需模态）。
+ * @author ding.shichen
+ */
+export interface ModelModalityFilter {
+  inputModalities?: readonly ModelModality[];
+  outputModalities?: readonly ModelModality[];
+  supportsReasoning?: boolean;
+}
+
+/**
+ * 具备基础模态与推理能力描述字段的模型对象最小约束接口。
+ * @author ding.shichen
+ */
+export interface ModelCapabilityLike {
+  inputModalities?: readonly unknown[] | null;
+  outputModalities?: readonly unknown[] | null;
+  supportsVision?: boolean | null;
+  supportsImageGeneration?: boolean | null;
+  supportsVideoGeneration?: boolean | null;
+  supportsReasoning?: boolean | null;
+}
+
+/**
+ * 判断单个模型是否满足目标输入模态、输出模态与推理能力要求（向后兼容仅有布尔能力标记的存量模型）。
+ * @author ding.shichen
+ */
+export function modelSupportsModalities(
+  model: ModelCapabilityLike,
+  filter?: ModelModalityFilter
+): boolean {
+  if (!filter) return true;
+  if (filter.supportsReasoning !== undefined) {
+    if (Boolean(model.supportsReasoning) !== filter.supportsReasoning) {
+      return false;
+    }
+  }
+  const requiredInputs = normalizeModalities(filter.inputModalities, []);
+  if (requiredInputs.length > 0) {
+    const actualInputs = resolveModelInputModalities(model);
+    if (!requiredInputs.every((mod) => actualInputs.includes(mod))) {
+      return false;
+    }
+  }
+  const requiredOutputs = normalizeModalities(filter.outputModalities, []);
+  if (requiredOutputs.length > 0) {
+    const actualOutputs = resolveModelOutputModalities(model);
+    if (!requiredOutputs.every((mod) => actualOutputs.includes(mod))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 按所需输入模态、输出模态与推理能力批量筛选可用模型列表。
+ * @author ding.shichen
+ */
+export function filterModelsByModalities<T extends ModelCapabilityLike>(
+  models: readonly T[],
+  filter?: ModelModalityFilter
+): T[] {
+  if (!filter) return [...models];
+  return models.filter((model) => modelSupportsModalities(model, filter));
+}
+
+/**
+ * 从支持的思考强度档位列表中选取一个合法默认档位（优先 `high`，其次 `medium`，否则取末项）。
+ * @author ding.shichen
+ */
+export function pickDefaultReasoningEffort(
+  supportedEfforts: readonly ReasoningEffort[],
+  preferred?: ReasoningEffort | null
+): ReasoningEffort | undefined {
+  if (supportedEfforts.length === 0) return undefined;
+  if (preferred && supportedEfforts.includes(preferred)) {
+    return preferred;
+  }
+  if (supportedEfforts.includes("high")) return "high";
+  if (supportedEfforts.includes("medium")) return "medium";
+  return supportedEfforts[supportedEfforts.length - 1];
+}
+
+/**
+ * 规范化支持的思考强度档位列表（去重并按 `off`→`max` 标准顺序排列）。
+ * @author ding.shichen
+ */
+export function sortUniqueReasoningEfforts(
+  efforts: readonly ReasoningEffort[] | null | undefined
+): ReasoningEffort[] {
+  if (!efforts || efforts.length === 0) return [];
+  const set = new Set<ReasoningEffort>(efforts);
+  return REASONING_EFFORTS.filter((e) => set.has(e));
+}
 
 /**
  * 生图能力画质枚举 Schema。
@@ -310,6 +544,8 @@ export const DiscoveredModelSchema = z.object({
   maxOutputTokens: z.number().int().positive().optional(),
   ownedBy: z.string().optional(),
   catalogModelId: z.string().optional(),
+  inputModalities: z.array(ModelModalitySchema).min(1).optional(),
+  outputModalities: z.array(ModelModalitySchema).min(1).optional(),
   supportsVision: z.boolean().optional(),
   supportsImageGeneration: z.boolean().optional(),
   imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),
@@ -342,6 +578,8 @@ export const ModelConfigSchema = z.object({
   apiKey: z.string().optional(),
   apiKeyEnv: z.string().optional(),
   catalogModelId: z.string().nullable().optional(),
+  inputModalities: z.array(ModelModalitySchema).min(1).optional(),
+  outputModalities: z.array(ModelModalitySchema).min(1).optional(),
   supportsVision: z.boolean().optional(),
   supportsImageGeneration: z.boolean().optional(),
   imageGenerationConfig: ImageGenerationConfigSchema.nullable().optional(),

@@ -1,26 +1,54 @@
 import React, { useMemo, useState } from "react";
 import {
   Database,
-  Eye,
+  Film,
+  Image,
   Link2,
   Loader2,
+  Mic,
   Plus,
   RefreshCw,
   RotateCcw,
   Sparkles,
-  Unlink
+  Type,
+  Unlink,
+  Video,
+  Volume2
 } from "lucide-react";
-import type {
-  LlmProviderId,
-  ModelCatalogEntry,
-  ModelCatalogSyncStatus,
-  ModelConfig,
-  ReasoningEffort
+import {
+  MODEL_MODALITIES,
+  MODEL_MODALITY_LABELS,
+  REASONING_EFFORTS,
+  formatContextWindowTokens,
+  pickDefaultReasoningEffort,
+  resolveModelInputModalities,
+  resolveModelOutputModalities,
+  sortUniqueReasoningEfforts,
+  type LlmProviderId,
+  type ModelCatalogEntry,
+  type ModelCatalogSyncStatus,
+  type ModelConfig,
+  type ModelModality,
+  type ReasoningEffort
 } from "@tracking-harness/protocol";
-import { Button, Select } from "../primitives/index.js";
+import { Select, Switch } from "../primitives/index.js";
 import { formatReasoningEffortLabel } from "../utils/labels.js";
 
-const ALL_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+const ALL_EFFORTS: readonly ReasoningEffort[] = REASONING_EFFORTS;
+
+const INPUT_MODALITY_ICONS: Record<ModelModality, React.ComponentType<{ className?: string }>> = {
+  text: Type,
+  image: Image,
+  audio: Mic,
+  video: Video
+};
+
+const OUTPUT_MODALITY_ICONS: Record<ModelModality, React.ComponentType<{ className?: string }>> = {
+  text: Type,
+  image: Image,
+  audio: Volume2,
+  video: Film
+};
 
 function findBestLocalCatalogMatch(
   catalog: ModelCatalogEntry[],
@@ -81,9 +109,7 @@ export const ModelCatalogSyncBar: React.FC<{
   };
 
   return (
-    <div
-      className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-[11px] bg-sidebar border border-subtle"
-    >
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2 text-[11px]">
       <div className="flex items-center gap-2 text-fg-secondary">
         <Database className="h-3.5 w-3.5 shrink-0 text-accent" />
         <span>
@@ -99,7 +125,7 @@ export const ModelCatalogSyncBar: React.FC<{
         aria-label="同步模型目录"
         disabled={syncing}
         onClick={() => void handleSyncClick()}
-        className="flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium hover:bg-hover disabled:opacity-50 bg-elevated border border-subtle"
+        className="flex items-center gap-1 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium hover:bg-hover disabled:opacity-50"
       >
         {syncing ? <Loader2 className="h-3 w-3 animate-spin" /> : <RefreshCw className="h-3 w-3" />}
         <span>{syncing ? "正在同步..." : "同步目录"}</span>
@@ -109,62 +135,109 @@ export const ModelCatalogSyncBar: React.FC<{
 };
 
 /**
- * 统一展示模型读图、最大上下文、推理支持与关联目录徽标。
+ * 统一展示模型输入/输出模态图标、最大上下文、推理支持与关联目录徽标。
  * @author ding.shichen
  */
 export const ModelCapabilityBadges: React.FC<{
+  inputModalities?: readonly unknown[] | null;
+  outputModalities?: readonly unknown[] | null;
   supportsVision?: boolean;
+  supportsImageGeneration?: boolean;
+  supportsVideoGeneration?: boolean;
   contextWindowTokens?: number;
   maxOutputTokens?: number;
   supportsReasoning?: boolean;
   supportedReasoningEfforts?: ReasoningEffort[];
+  defaultReasoningEffort?: ReasoningEffort | null;
   catalogModelId?: string | null;
 }> = ({
+  inputModalities,
+  outputModalities,
   supportsVision,
+  supportsImageGeneration,
+  supportsVideoGeneration,
   contextWindowTokens,
   maxOutputTokens,
   supportsReasoning,
   supportedReasoningEfforts,
+  defaultReasoningEffort,
   catalogModelId
 }) => {
+  const inputs = resolveModelInputModalities({ inputModalities, supportsVision });
+  const outputs = resolveModelOutputModalities({
+    outputModalities,
+    supportsImageGeneration,
+    supportsVideoGeneration
+  });
+  const inputTitle = `输入模态：${inputs.map((m) => MODEL_MODALITY_LABELS[m]).join("、")}`;
+  const outputTitle = `输出模态：${outputs.map((m) => MODEL_MODALITY_LABELS[m]).join("、")}`;
+
+  const reasoningLabel =
+    supportedReasoningEfforts && supportedReasoningEfforts.length > 0
+      ? supportedReasoningEfforts.map((eff) => formatReasoningEffortLabel(eff)).join("/")
+      : "支持推理";
+  const reasoningTitle = supportsReasoning
+    ? [
+        `支持推理（${reasoningLabel}）`,
+        defaultReasoningEffort ? `默认：${formatReasoningEffortLabel(defaultReasoningEffort)}` : null
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : undefined;
+
   return (
     <div className="flex flex-wrap items-center gap-1 text-[10px]">
       <span
-        className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-medium ${supportsVision ? "bg-accent-soft" : "bg-sidebar"} ${supportsVision ? "text-accent" : "text-fg-muted"}`}
+        title={inputTitle}
+        aria-label={inputTitle}
+        className="inline-flex items-center gap-1 rounded bg-sidebar px-1.5 py-0.5 text-fg-secondary"
       >
-        {supportsVision && <Eye className="h-2.5 w-2.5" />}
-        <span>{supportsVision ? "支持读图" : "纯文本"}</span>
+        <span className="text-fg-muted">输入</span>
+        {inputs.map((mod) => {
+          const Icon = INPUT_MODALITY_ICONS[mod];
+          return <Icon key={`in-${mod}`} className="h-2.5 w-2.5" aria-hidden="true" />;
+        })}
       </span>
+
+      <span
+        title={outputTitle}
+        aria-label={outputTitle}
+        className="inline-flex items-center gap-1 rounded bg-sidebar px-1.5 py-0.5 text-fg-secondary"
+      >
+        <span className="text-fg-muted">输出</span>
+        {outputs.map((mod) => {
+          const Icon = OUTPUT_MODALITY_ICONS[mod];
+          return <Icon key={`out-${mod}`} className="h-2.5 w-2.5" aria-hidden="true" />;
+        })}
+      </span>
+
       {contextWindowTokens && (
         <span
-          className="font-code rounded px-1.5 py-0.5 bg-sidebar text-fg-secondary"
+          title={`上下文窗口：${contextWindowTokens.toLocaleString("zh-CN")} Token`}
+          className="font-code rounded bg-sidebar px-1.5 py-0.5 text-fg-secondary"
         >
-          上下文 {Math.round(contextWindowTokens / 1000)}K
+          上下文 {formatContextWindowTokens(contextWindowTokens)}
         </span>
       )}
       {maxOutputTokens && (
         <span
-          className="font-code rounded px-1.5 py-0.5 bg-sidebar text-fg-muted"
+          title={`最大输出：${maxOutputTokens.toLocaleString("zh-CN")} Token`}
+          className="font-code rounded bg-sidebar px-1.5 py-0.5 text-fg-muted"
         >
-          最大输出 {Math.round(maxOutputTokens / 1000)}K
+          最大输出 {formatContextWindowTokens(maxOutputTokens)}
         </span>
       )}
       {supportsReasoning && (
         <span
-          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 bg-accent-soft text-accent"
+          title={reasoningTitle}
+          className="inline-flex items-center gap-0.5 rounded bg-accent-soft px-1.5 py-0.5 text-accent"
         >
           <Sparkles className="h-2.5 w-2.5" />
-          <span>
-            {supportedReasoningEfforts && supportedReasoningEfforts.length > 0
-              ? supportedReasoningEfforts.map((eff) => formatReasoningEffortLabel(eff)).join("/")
-              : "支持推理"}
-          </span>
+          <span>{reasoningLabel}</span>
         </span>
       )}
       {catalogModelId && (
-        <span
-          className="font-code inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 bg-sidebar text-fg-muted"
-        >
+        <span className="font-code inline-flex items-center gap-0.5 rounded bg-sidebar px-1.5 py-0.5 text-fg-muted">
           <Link2 className="h-2.5 w-2.5" />
           <span>{catalogModelId}</span>
         </span>
@@ -177,7 +250,11 @@ export interface CustomModelSubmitPayload {
   model: string;
   label?: string;
   catalogModelId: string | null;
+  inputModalities: ModelModality[];
+  outputModalities: ModelModality[];
   supportsVision: boolean;
+  supportsImageGeneration: boolean;
+  supportsVideoGeneration: boolean;
   contextWindowTokens: number;
   maxOutputTokens: number;
   supportsReasoning: boolean;
@@ -187,7 +264,7 @@ export interface CustomModelSubmitPayload {
 }
 
 /**
- * 本地/自定义模型配置编辑器：支持搜索关联知名模型自动带出能力参数，并支持用户自由覆写。
+ * 本地/自定义模型配置编辑器：支持搜索关联知名模型自动带出输入/输出模态、推理与上下文参数，并支持用户自由覆写。
  * @author ding.shichen
  */
 export const CustomModelEditorForm: React.FC<{
@@ -199,32 +276,46 @@ export const CustomModelEditorForm: React.FC<{
   onSubmit: (payload: CustomModelSubmitPayload) => Promise<void> | void;
   onCancel?: () => void;
 }> = ({ mode, providerName, providerType, catalog, initialModel, onSubmit, onCancel }) => {
+  const initialInputs = resolveModelInputModalities({
+    inputModalities: initialModel?.inputModalities,
+    supportsVision: initialModel?.supportsVision
+  });
+  const initialOutputs = resolveModelOutputModalities({
+    outputModalities: initialModel?.outputModalities,
+    supportsImageGeneration: initialModel?.supportsImageGeneration,
+    supportsVideoGeneration: initialModel?.supportsVideoGeneration
+  });
+  const initialSupportsReasoning = Boolean(initialModel?.supportsReasoning);
+  const initialEfforts = initialSupportsReasoning
+    ? sortUniqueReasoningEfforts(
+        initialModel?.supportedReasoningEfforts && initialModel.supportedReasoningEfforts.length > 0
+          ? initialModel.reasoningEffort &&
+            !initialModel.supportedReasoningEfforts.includes(initialModel.reasoningEffort)
+            ? [...initialModel.supportedReasoningEfforts, initialModel.reasoningEffort]
+            : initialModel.supportedReasoningEfforts
+          : ["low", "medium", "high"]
+      )
+    : [];
+
   const [modelKey, setModelKey] = useState(initialModel?.model ?? "");
   const [label, setLabel] = useState(initialModel?.label ?? "");
   const [catalogModelId, setCatalogModelId] = useState<string | null>(
     initialModel?.catalogModelId ?? null
   );
-  const [supportsVision, setSupportsVision] = useState<boolean>(
-    initialModel?.supportsVision ?? false
-  );
+  const [inputModalities, setInputModalities] = useState<ModelModality[]>(initialInputs);
+  const [outputModalities, setOutputModalities] = useState<ModelModality[]>(initialOutputs);
   const [contextWindowTokens, setContextWindowTokens] = useState<number>(
     initialModel?.contextWindowTokens ?? 128_000
   );
   const [maxOutputTokens, setMaxOutputTokens] = useState<number>(
     initialModel?.maxOutputTokens ?? 16_384
   );
-  const [supportsReasoning, setSupportsReasoning] = useState<boolean>(
-    initialModel?.supportsReasoning ?? false
-  );
-  const [supportedEfforts, setSupportedEfforts] = useState<ReasoningEffort[]>(
-    initialModel?.supportedReasoningEfforts && initialModel.supportedReasoningEfforts.length > 0
-      ? initialModel.supportedReasoningEfforts
-      : initialModel?.supportsReasoning
-        ? ["low", "medium", "high"]
-        : []
-  );
+  const [supportsReasoning, setSupportsReasoning] = useState<boolean>(initialSupportsReasoning);
+  const [supportedEfforts, setSupportedEfforts] = useState<ReasoningEffort[]>(initialEfforts);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
-    initialModel?.reasoningEffort ?? "high"
+    initialSupportsReasoning
+      ? (pickDefaultReasoningEffort(initialEfforts, initialModel?.reasoningEffort) ?? "high")
+      : (initialModel?.reasoningEffort ?? "off")
   );
   const [advancedOpen, setAdvancedOpen] = useState(mode === "edit");
   const [catalogSearch, setCatalogSearch] = useState("");
@@ -268,27 +359,48 @@ export const CustomModelEditorForm: React.FC<{
 
   const applyCatalogPreset = (entry: ModelCatalogEntry) => {
     setCatalogModelId(entry.id);
-    setSupportsVision(entry.supportsVision);
+    setInputModalities(resolveModelInputModalities(entry));
+    setOutputModalities(resolveModelOutputModalities(entry));
     setContextWindowTokens(entry.contextWindowTokens);
     setMaxOutputTokens(entry.maxOutputTokens);
     setSupportsReasoning(entry.supportsReasoning);
     const nextEfforts: ReasoningEffort[] = entry.supportsReasoning
-      ? entry.supportedReasoningEfforts.length > 0
-        ? [...entry.supportedReasoningEfforts]
-        : ["low", "medium", "high"]
+      ? sortUniqueReasoningEfforts(
+          entry.supportedReasoningEfforts.length > 0
+            ? entry.supportedReasoningEfforts
+            : ["low", "medium", "high"]
+        )
       : [];
     setSupportedEfforts(nextEfforts);
     if (entry.supportsReasoning) {
       setReasoningEffort(
-        entry.defaultReasoningEffort && nextEfforts.includes(entry.defaultReasoningEffort)
-          ? entry.defaultReasoningEffort
-          : (nextEfforts[nextEfforts.length - 1] ?? "high")
+        pickDefaultReasoningEffort(nextEfforts, entry.defaultReasoningEffort) ?? "high"
       );
     }
     if (!label.trim()) {
       setLabel(entry.name);
     }
     setAdvancedOpen(true);
+  };
+
+  const toggleInputModality = (mod: ModelModality) => {
+    const exists = inputModalities.includes(mod);
+    if (exists && inputModalities.length <= 1) return;
+    setInputModalities(
+      exists
+        ? inputModalities.filter((m) => m !== mod)
+        : MODEL_MODALITIES.filter((m) => m === mod || inputModalities.includes(m))
+    );
+  };
+
+  const toggleOutputModality = (mod: ModelModality) => {
+    const exists = outputModalities.includes(mod);
+    if (exists && outputModalities.length <= 1) return;
+    setOutputModalities(
+      exists
+        ? outputModalities.filter((m) => m !== mod)
+        : MODEL_MODALITIES.filter((m) => m === mod || outputModalities.includes(m))
+    );
   };
 
   const toggleEffort = (effort: ReasoningEffort) => {
@@ -299,7 +411,7 @@ export const CustomModelEditorForm: React.FC<{
       : ALL_EFFORTS.filter((e) => e === effort || supportedEfforts.includes(e));
     setSupportedEfforts(next);
     if (!next.includes(reasoningEffort)) {
-      setReasoningEffort(next[next.length - 1] ?? "high");
+      setReasoningEffort(pickDefaultReasoningEffort(next) ?? next[next.length - 1] ?? "high");
     }
   };
 
@@ -309,20 +421,23 @@ export const CustomModelEditorForm: React.FC<{
     setBusy(true);
     try {
       const normalizedEfforts = supportsReasoning
-        ? supportedEfforts.length > 0
-          ? supportedEfforts
-          : (["low", "medium", "high"] as ReasoningEffort[])
+        ? sortUniqueReasoningEfforts(
+            supportedEfforts.length > 0 ? supportedEfforts : ["low", "medium", "high"]
+          )
         : [];
-      const activeEffort =
-        supportsReasoning && normalizedEfforts.includes(reasoningEffort)
-          ? reasoningEffort
-          : (normalizedEfforts[normalizedEfforts.length - 1] ?? "high");
+      const activeEffort = supportsReasoning
+        ? (pickDefaultReasoningEffort(normalizedEfforts, reasoningEffort) ?? "high")
+        : "off";
 
       await onSubmit({
         model: cleanModel,
         label: label.trim() || cleanModel,
         catalogModelId: catalogModelId || null,
-        supportsVision,
+        inputModalities,
+        outputModalities,
+        supportsVision: inputModalities.includes("image"),
+        supportsImageGeneration: outputModalities.includes("image"),
+        supportsVideoGeneration: outputModalities.includes("video"),
         contextWindowTokens: Math.max(1024, Math.floor(Number(contextWindowTokens) || 128_000)),
         maxOutputTokens: Math.max(256, Math.floor(Number(maxOutputTokens) || 16_384)),
         supportsReasoning,
@@ -341,9 +456,7 @@ export const CustomModelEditorForm: React.FC<{
   };
 
   return (
-    <div
-      className="space-y-2 rounded-lg p-2 text-[11px] bg-elevated border border-subtle"
-    >
+    <div className="space-y-2 rounded-lg border border-subtle bg-elevated p-2 text-[11px]">
       <div className="flex flex-wrap items-center gap-1.5">
         <input
           type="text"
@@ -362,14 +475,14 @@ export const CustomModelEditorForm: React.FC<{
               void submitForm();
             }
           }}
-          className="font-code min-w-[180px] flex-1 rounded-lg px-2.5 py-1 outline-none disabled:opacity-60 bg-sidebar"
+          className="font-code min-w-[180px] flex-1 rounded-lg bg-sidebar px-2.5 py-1 outline-none disabled:opacity-60"
         />
 
         {mode === "create" && (
           <button
             type="button"
             onClick={() => setAdvancedOpen((v) => !v)}
-            className="rounded-lg px-2 py-1 hover:bg-hover bg-sidebar text-fg-secondary"
+            className="rounded-lg bg-sidebar px-2 py-1 text-fg-secondary hover:bg-hover"
           >
             {advancedOpen ? "收起选项" : "关联目录与参数"}
           </button>
@@ -379,7 +492,9 @@ export const CustomModelEditorForm: React.FC<{
           type="button"
           disabled={busy || !modelKey.trim()}
           onClick={() => void submitForm()}
-          className={`flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium hover:bg-hover disabled:opacity-40 border border-subtle ${mode === "edit" ? "bg-accent" : "bg-sidebar"} ${mode === "edit" ? "text-on-solid" : "text-fg"}`}
+          className={`flex items-center gap-1 rounded-lg border border-subtle px-2.5 py-1 font-medium hover:bg-hover disabled:opacity-40 ${
+            mode === "edit" ? "bg-accent text-on-solid" : "bg-sidebar text-fg"
+          }`}
         >
           {mode === "create" && <Plus className="h-3 w-3" />}
           <span>{mode === "edit" ? "保存" : "添加"}</span>
@@ -389,7 +504,7 @@ export const CustomModelEditorForm: React.FC<{
           <button
             type="button"
             onClick={onCancel}
-            className="rounded-lg px-2 py-1 hover:bg-hover text-fg-secondary"
+            className="rounded-lg px-2 py-1 text-fg-secondary hover:bg-hover"
           >
             取消
           </button>
@@ -397,18 +512,15 @@ export const CustomModelEditorForm: React.FC<{
       </div>
 
       {recommendedMatch && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1 bg-accent-soft"
-        >
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-accent-soft px-2.5 py-1">
           <span>
-            已匹配已知模型：<strong>{recommendedMatch.name}</strong>（
-            {recommendedMatch.supportsVision ? "支持读图" : "纯文本"} · 上下文{" "}
-            {Math.round(recommendedMatch.contextWindowTokens / 1000)}K）
+            已匹配已知模型：<strong>{recommendedMatch.name}</strong>（上下文{" "}
+            {formatContextWindowTokens(recommendedMatch.contextWindowTokens)}）
           </span>
           <button
             type="button"
             onClick={() => applyCatalogPreset(recommendedMatch)}
-            className="rounded px-2 py-0.5 font-medium text-on-solid bg-accent"
+            className="rounded bg-accent px-2 py-0.5 font-medium text-on-solid"
           >
             关联并自动填充
           </button>
@@ -416,7 +528,7 @@ export const CustomModelEditorForm: React.FC<{
       )}
 
       {(advancedOpen || mode === "edit") && (
-        <div className="space-y-2 pt-1 border-t border-subtle">
+        <div className="space-y-2 border-t border-subtle pt-1.5">
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <Select
               aria-label="按厂商筛选目录"
@@ -436,7 +548,7 @@ export const CustomModelEditorForm: React.FC<{
               placeholder="搜索已知模型..."
               value={catalogSearch}
               onChange={(e) => setCatalogSearch(e.target.value)}
-              className="rounded-lg px-2 py-1 outline-none bg-sidebar"
+              className="rounded-lg bg-sidebar px-2 py-1 outline-none"
             />
             <Select
               aria-label={`为 ${providerName} 关联已知模型`}
@@ -456,9 +568,9 @@ export const CustomModelEditorForm: React.FC<{
                 { value: "", label: "不关联已知模型（自定义）" },
                 ...filteredCatalog.map((item) => ({
                   value: item.id,
-                  label: `${item.vendorName} / ${item.name}（${Math.round(item.contextWindowTokens / 1000)}K${
-                    item.supportsVision ? " · 支持读图" : ""
-                  }${item.supportsReasoning ? " · 支持推理" : ""}）`
+                  label: `${item.vendorName} / ${item.name}（${formatContextWindowTokens(item.contextWindowTokens)}${
+                    item.supportsReasoning ? " · 推理" : ""
+                  }）`
                 }))
               ]}
             />
@@ -473,15 +585,15 @@ export const CustomModelEditorForm: React.FC<{
                 <button
                   type="button"
                   onClick={() => applyCatalogPreset(linkedCatalogEntry)}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-hover bg-sidebar"
+                  className="inline-flex items-center gap-1 rounded bg-sidebar px-1.5 py-0.5 hover:bg-hover"
                 >
                   <RotateCcw className="h-2.5 w-2.5" />
-                  <span>重置</span>
+                  <span>从目录重新填充</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setCatalogModelId(null)}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-hover bg-sidebar"
+                  className="inline-flex items-center gap-1 rounded bg-sidebar px-1.5 py-0.5 hover:bg-hover"
                 >
                   <Unlink className="h-2.5 w-2.5" />
                   <span>取消关联</span>
@@ -492,21 +604,19 @@ export const CustomModelEditorForm: React.FC<{
 
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
             <div>
-              <label className="mb-0.5 block text-[10px] text-fg-muted">
-                显示名称
-              </label>
+              <label className="mb-0.5 block text-[10px] text-fg-muted">显示名称</label>
               <input
                 type="text"
                 aria-label="模型显示名称"
                 placeholder={modelKey || "显示名称"}
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
-                className="w-full rounded px-2 py-1 outline-none bg-sidebar"
+                className="w-full rounded bg-sidebar px-2 py-1 outline-none"
               />
             </div>
             <div>
               <label className="mb-0.5 block text-[10px] text-fg-muted">
-                最大上下文（Token）
+                上下文窗口（{formatContextWindowTokens(contextWindowTokens)}）
               </label>
               <input
                 type="number"
@@ -515,12 +625,12 @@ export const CustomModelEditorForm: React.FC<{
                 aria-label="最大上下文 Token 数"
                 value={contextWindowTokens}
                 onChange={(e) => setContextWindowTokens(Number(e.target.value))}
-                className="font-code w-full rounded px-2 py-1 outline-none bg-sidebar"
+                className="font-code w-full rounded bg-sidebar px-2 py-1 outline-none"
               />
             </div>
             <div>
               <label className="mb-0.5 block text-[10px] text-fg-muted">
-                最大输出（Token）
+                最大输出（{formatContextWindowTokens(maxOutputTokens)}）
               </label>
               <input
                 type="number"
@@ -529,46 +639,80 @@ export const CustomModelEditorForm: React.FC<{
                 aria-label="最大输出 Token 数"
                 value={maxOutputTokens}
                 onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
-                className="font-code w-full rounded px-2 py-1 outline-none bg-sidebar"
+                className="font-code w-full rounded bg-sidebar px-2 py-1 outline-none"
               />
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-4">
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                aria-label="支持读图"
-                checked={supportsVision}
-                onChange={(e) => setSupportsVision(e.target.checked)}
-              />
-              <Eye className="h-3 w-3" />
-              <span>支持读图（图像识别）</span>
-            </label>
+          <div className="space-y-1.5 rounded-lg bg-sidebar px-2 py-1.5">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="输入模态">
+              <span className="text-fg-muted">输入模态：</span>
+              {MODEL_MODALITIES.map((mod) => {
+                const active = inputModalities.includes(mod);
+                const Icon = INPUT_MODALITY_ICONS[mod];
+                return (
+                  <button
+                    key={`local-in-${mod}`}
+                    type="button"
+                    aria-label={`输入模态：${MODEL_MODALITY_LABELS[mod]}`}
+                    aria-pressed={active}
+                    disabled={active && inputModalities.length <= 1}
+                    onClick={() => toggleInputModality(mod)}
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium disabled:cursor-not-allowed ${
+                      active ? "bg-accent text-on-solid" : "bg-elevated text-fg-secondary"
+                    }`}
+                  >
+                    <Icon className="h-2.5 w-2.5" aria-hidden="true" />
+                    <span>{MODEL_MODALITY_LABELS[mod]}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="输出模态">
+              <span className="text-fg-muted">输出模态：</span>
+              {MODEL_MODALITIES.map((mod) => {
+                const active = outputModalities.includes(mod);
+                const Icon = OUTPUT_MODALITY_ICONS[mod];
+                return (
+                  <button
+                    key={`local-out-${mod}`}
+                    type="button"
+                    aria-label={`输出模态：${MODEL_MODALITY_LABELS[mod]}`}
+                    aria-pressed={active}
+                    disabled={active && outputModalities.length <= 1}
+                    onClick={() => toggleOutputModality(mod)}
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium disabled:cursor-not-allowed ${
+                      active ? "bg-accent text-on-solid" : "bg-elevated text-fg-secondary"
+                    }`}
+                  >
+                    <Icon className="h-2.5 w-2.5" aria-hidden="true" />
+                    <span>{MODEL_MODALITY_LABELS[mod]}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
-                aria-label="支持推理"
-                checked={supportsReasoning}
-                onChange={(e) => {
-                  const checked = e.target.checked;
-                  setSupportsReasoning(checked);
-                  if (checked && supportedEfforts.length === 0) {
-                    setSupportedEfforts(["low", "medium", "high"]);
-                    setReasoningEffort("high");
-                  }
-                }}
-              />
-              <Sparkles className="h-3 w-3" />
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-sidebar px-2 py-1.5">
+            <span className="inline-flex items-center gap-1.5">
+              <Sparkles className="h-3 w-3 text-fg-secondary" />
               <span>支持推理</span>
-            </label>
+            </span>
+            <Switch
+              aria-label="支持推理"
+              checked={supportsReasoning}
+              onCheckedChange={(checked) => {
+                setSupportsReasoning(checked);
+                if (checked && supportedEfforts.length === 0) {
+                  setSupportedEfforts(["low", "medium", "high"]);
+                  setReasoningEffort("high");
+                }
+              }}
+            />
           </div>
 
           {supportsReasoning && (
-            <div
-              className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2 py-1.5 bg-sidebar"
-            >
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-sidebar px-2 py-1.5">
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-fg-muted">推理档位：</span>
                 {ALL_EFFORTS.map((eff) => {
@@ -578,8 +722,11 @@ export const CustomModelEditorForm: React.FC<{
                       key={eff}
                       type="button"
                       aria-pressed={active}
+                      disabled={active && supportedEfforts.length <= 1}
                       onClick={() => toggleEffort(eff)}
-                      className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium ${active ? "bg-accent" : "bg-elevated"} ${active ? "text-on-solid" : "text-fg-secondary"}`}
+                      className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium disabled:cursor-not-allowed ${
+                        active ? "bg-accent text-on-solid" : "bg-elevated text-fg-secondary"
+                      }`}
                     >
                       {formatReasoningEffortLabel(eff)}
                     </button>
@@ -598,7 +745,7 @@ export const CustomModelEditorForm: React.FC<{
                   className="py-0.5"
                   options={(supportedEfforts.length > 0 ? supportedEfforts : ALL_EFFORTS).map((eff) => ({
                     value: eff,
-                    label: formatReasoningEffortLabel(eff)
+                    label: eff === "off" ? "关闭（快速）" : formatReasoningEffortLabel(eff)
                   }))}
                 />
               </div>

@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { LlmProviderIdSchema, ReasoningEffortSchema } from "./models.js";
+import {
+  LlmProviderIdSchema,
+  ModelModalitySchema,
+  normalizeModalities,
+  ReasoningEffortSchema
+} from "./models.js";
 
 /**
  * 模型元数据目录数据源枚举 Schema。
@@ -30,8 +35,14 @@ export const ModelCatalogEntrySchema = z.object({
   aliases: z.array(z.string()).default([]),
   suggestedProviderTypes: z.array(LlmProviderIdSchema).default([]),
   supportsVision: z.boolean().default(false),
-  inputModalities: z.array(z.string()).default(["text"]),
-  outputModalities: z.array(z.string()).optional(),
+  inputModalities: z.preprocess(
+    (val) => (val === undefined ? undefined : normalizeModalities(val, ["text"])),
+    z.array(ModelModalitySchema).min(1).default(["text"])
+  ),
+  outputModalities: z.preprocess(
+    (val) => (val === undefined ? undefined : normalizeModalities(val, ["text"])),
+    z.array(ModelModalitySchema).min(1).default(["text"])
+  ),
   supportsImageGeneration: z.boolean().optional(),
   supportsVideoGeneration: z.boolean().optional(),
   contextWindowTokens: z.number().int().positive(),
@@ -106,6 +117,8 @@ export const ModelCatalogListQuerySchema = z.object({
   query: z.string().optional(),
   vendor: z.string().optional(),
   providerType: LlmProviderIdSchema.optional(),
+  inputModalities: z.array(ModelModalitySchema).optional(),
+  outputModalities: z.array(ModelModalitySchema).optional(),
   visionOnly: z.boolean().optional(),
   reasoningOnly: z.boolean().optional(),
   limit: z.number().int().positive().max(2000).optional()

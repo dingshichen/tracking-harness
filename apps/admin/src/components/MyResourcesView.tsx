@@ -3,11 +3,9 @@ import { Cpu, RefreshCw, Shield } from "lucide-react";
 import type { EffectiveCatalogResponse } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button } from "@tracking-harness/ui/primitives";
-import {
-  formatPermissionModeLabel,
-  formatReasoningEffortLabel
-} from "../utils/labels.js";
-import { PanelCard, StatusBadge, formatContextWindow } from "./AdminPrimitives.js";
+import { formatPermissionModeLabel } from "../utils/labels.js";
+import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
+import { ModelSpecSummary } from "./ModelSpecSummary.js";
 
 /**
  * 面向所有登录用户的「我的可用组织模型与安全策略」自助视图。
@@ -69,20 +67,31 @@ export const MyResourcesView: React.FC<{
               {models.map((m) => (
                 <div
                   key={m.id}
-                  className="flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-sidebar"
+                  className="space-y-1.5 rounded-xl bg-sidebar px-3 py-2.5 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     <Cpu className="h-3.5 w-3.5 shrink-0 text-accent" />
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">{m.label}</div>
-                      <div className="font-code truncate text-[11px] text-fg-muted">
-                        {m.providerName} · {m.modelKey}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate font-medium">{m.label}</span>
+                        <span className="font-code truncate text-[11px] text-fg-muted">
+                          {m.providerName} · {m.modelKey}
+                        </span>
                       </div>
                     </div>
                   </div>
-                  <div className="font-code shrink-0 text-[11px] text-fg-secondary">
-                    {formatContextWindow(m.contextWindowTokens)} · 推理：{formatReasoningEffortLabel(m.reasoningEffort)}
-                  </div>
+                  <ModelSpecSummary
+                    inputModalities={m.inputModalities}
+                    outputModalities={m.outputModalities}
+                    supportsVision={m.supportsVision}
+                    supportsImageGeneration={m.supportsImageGeneration}
+                    supportsVideoGeneration={m.supportsVideoGeneration}
+                    supportsReasoning={m.supportsReasoning}
+                    supportedReasoningEfforts={m.supportedReasoningEfforts}
+                    defaultReasoningEffort={m.supportsReasoning ? m.reasoningEffort : null}
+                    contextWindowTokens={m.contextWindowTokens}
+                    maxOutputTokens={m.maxOutputTokens}
+                  />
                 </div>
               ))}
             </div>
