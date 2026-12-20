@@ -863,7 +863,7 @@ export const RightInspector: React.FC<{
                   className="flex items-center gap-1.5 text-[11.5px] font-medium text-fg"
                 >
                   <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" />
-                  <span>独立工作区</span>
+                  <span>独立 Git Worktree</span>
                 </div>
                 <span
                   className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] ${(environment?.gitDirtyCount ?? 0) > 0 ? "bg-accent-soft" : "bg-hover"} ${(environment?.gitDirtyCount ?? 0) > 0 ? "text-accent" : "text-fg-muted"}`}
@@ -884,7 +884,7 @@ export const RightInspector: React.FC<{
                   </span>
                   <button
                     type="button"
-                    aria-label="复制独立工作区分支名"
+                    aria-label="复制 Worktree 分支名"
                     title="复制分支名"
                     onClick={() =>
                       void handleCopyWorktreeText("branch", activeSession.worktree!.branch)
@@ -913,7 +913,7 @@ export const RightInspector: React.FC<{
                   </span>
                   <button
                     type="button"
-                    aria-label="复制独立工作区目录路径"
+                    aria-label="复制 Worktree 目录路径"
                     title="复制目录路径"
                     onClick={() =>
                       void handleCopyWorktreeText("path", activeSession.worktree!.path)

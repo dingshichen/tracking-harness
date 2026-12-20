@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { AlertCircle, Code, Copy, Eye, FileText, Loader2, RotateCcw, X } from "lucide-react";
+import { AlertCircle, Code, Copy, Download, Eye, FileText, Loader2, RotateCcw, X } from "lucide-react";
 import {
   isMarkdownFilename,
   type WorkspaceFilePreviewResult
@@ -8,6 +8,7 @@ import { Badge, Button } from "../primitives/index.js";
 import { resolveActiveSession, isBotOrGroupSession, useHarnessStore } from "../store/useHarnessStore.js";
 import {
   buildImagePreviewDataUrl,
+  downloadWorkspaceOrChatFile,
   formatPreviewFileSize,
   formatPreviewKindBadge,
   loadWorkspaceFilePreview
@@ -15,6 +16,7 @@ import {
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
+import { SpreadsheetPreview } from "./SpreadsheetPreview.js";
 import {
   ExpandedPaneLeftSidebarButton,
   ExpandedPaneWindowControls,
@@ -185,6 +187,27 @@ export const FilePreviewModal: React.FC = () => {
           <span>复制内容</span>
         </Button>
       )}
+      {preview?.kind === "spreadsheet" && (
+        <Button
+          variant="secondary"
+          size="xs"
+          aria-label="下载文件"
+          onClick={() =>
+            void downloadWorkspaceOrChatFile(client, {
+              path: displayPath,
+              name: displayName,
+              mimeType: displayMime,
+              sessionId: effectiveSessionId,
+              preview
+            }).catch((err) => {
+              showToast(err instanceof Error ? err.message : "下载失败");
+            })
+          }
+        >
+          <Download className="h-3 w-3" aria-hidden="true" />
+          <span>下载</span>
+        </Button>
+      )}
       <Button
         variant="secondary"
         size="xs"
@@ -275,6 +298,17 @@ export const FilePreviewModal: React.FC = () => {
         </Button>
       </div>
     )
+  ) : preview?.kind === "spreadsheet" && preview.spreadsheet ? (
+    <SpreadsheetPreview
+      data={preview.spreadsheet}
+      onCopySheet={(tsv, sheetName) => {
+        void copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`);
+      }}
+      onCopyCell={(value, cellRef) => {
+        void copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`);
+      }}
+      className={isExpanded ? "min-h-[280px] flex-1" : "max-h-[65vh] min-h-[280px]"}
+    />
   ) : preview?.kind === "text" ? (
     <div className={isExpanded ? "flex min-h-0 flex-1 flex-col gap-2" : "space-y-2"}>
       {isMarkdown && viewMode === "preview" ? (

@@ -307,7 +307,7 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     });
     rerender(<SettingsModal />);
     fireEvent.change(searchInput, { target: { value: "worktree" } });
-    expect(within(dialog).getByTestId("settings-nav-count-worktree").textContent).toBe("1");
+    expect(within(dialog).getByTestId("settings-nav-count-worktree").textContent).toBe("2");
     expect(within(dialog).getByTestId("settings-search-hit-worktree-preferences")).toBeTruthy();
     fireEvent.keyDown(searchInput, { key: "Enter" });
     expect(searchInput.value).toBe("");
@@ -494,7 +494,7 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     fireEvent.click(hit);
     expect(within(dialog).getByTestId("settings-appearance-section")).toBeTruthy();
 
-    // 通过搜索“远程接管”直达独立工作区中的默认允许远程接管开关 (#168)
+    // 通过搜索“远程接管”直达 Git Worktree 中的默认允许远程接管开关 (#168)
     fireEvent.change(searchInput, { target: { value: "远程接管" } });
     const rcHit = within(dialog).getByTestId("settings-search-hit-remote-control-default");
     fireEvent.click(rcHit);

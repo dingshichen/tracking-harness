@@ -210,7 +210,20 @@ export function resolveAttachmentMimeAndKind(
  * 工作区文件在线预览分类结果。
  * @author ding.shichen
  */
-export type WorkspacePreviewFileKind = "image" | "text" | "unsupported";
+export type WorkspacePreviewFileKind = "image" | "text" | "spreadsheet" | "unsupported";
+
+/**
+ * 标准 OOXML Excel 工作簿（.xlsx）MIME 类型常量。
+ * @author ding.shichen
+ */
+export const XLSX_MIME_TYPE =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+const PREVIEWABLE_SPREADSHEET_MIME_BY_EXT: Record<string, string> = {
+  xlsx: XLSX_MIME_TYPE
+};
+
+const PREVIEWABLE_SPREADSHEET_MIME_SET = new Set([XLSX_MIME_TYPE]);
 
 const UNSUPPORTED_PREVIEW_EXACT_MIMES = new Set([
   "application/pdf",
@@ -260,7 +273,40 @@ export function isMarkdownFilename(filename: string, mimeType?: string): boolean
 }
 
 /**
- * 按文件名与可选 MIME 类型预判文件预览类别（image / text / unsupported）；
+ * 推断支持在线表格预览的文件（当前为 .xlsx）的 MIME 类型。
+ * @author ding.shichen
+ */
+export function inferPreviewableSpreadsheetMimeTypeFromFilename(
+  filename: string
+): string | undefined {
+  const ext = extractFileExtension(filename);
+  return ext ? PREVIEWABLE_SPREADSHEET_MIME_BY_EXT[ext] : undefined;
+}
+
+/**
+ * 判断指定 MIME 类型是否属于支持在线表格预览的白名单。
+ * @author ding.shichen
+ */
+export function isPreviewableSpreadsheetMimeType(mimeType?: string): boolean {
+  if (!mimeType) return false;
+  const clean = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return PREVIEWABLE_SPREADSHEET_MIME_SET.has(clean);
+}
+
+/**
+ * 判断文件是否为可在线预览的电子表格（.xlsx）。
+ * @author ding.shichen
+ */
+export function isPreviewableSpreadsheetFilename(
+  filename: string,
+  mimeType?: string
+): boolean {
+  if (inferPreviewableSpreadsheetMimeTypeFromFilename(filename)) return true;
+  return isPreviewableSpreadsheetMimeType(mimeType);
+}
+
+/**
+ * 按文件名与可选 MIME 类型预判文件预览类别（image / text / spreadsheet / unsupported）；
  * 对未知扩展名保守归为 text，由服务端读取真实字节再进一步嗅探二进制魔数与 UTF-8 合法性。
  * @author ding.shichen
  */
@@ -271,6 +317,9 @@ export function inferPreviewFileKindFromFilename(
   if (inferPreviewableImageMimeTypeFromFilename(filename)) {
     return "image";
   }
+  if (inferPreviewableSpreadsheetMimeTypeFromFilename(filename)) {
+    return "spreadsheet";
+  }
   if (inferBinaryMimeTypeFromFilename(filename)) {
     return "unsupported";
   }
@@ -278,6 +327,9 @@ export function inferPreviewFileKindFromFilename(
   if (cleanMime) {
     if (isPreviewableImageMimeType(cleanMime)) {
       return "image";
+    }
+    if (isPreviewableSpreadsheetMimeType(cleanMime)) {
+      return "spreadsheet";
     }
     if (
       cleanMime.startsWith("image/") ||

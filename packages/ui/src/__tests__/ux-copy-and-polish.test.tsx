@@ -145,8 +145,8 @@ describe("Issue #185: 精简工作台常驻控件 tooltip 与重复 Toast", () =
       expect(ephemeralBtn.getAttribute("title")).toBe("新建临时会话");
 
       const worktreeNewBtn = screen.getByTestId("sidebar-new-worktree-session-btn");
-      expect(worktreeNewBtn.getAttribute("aria-label")).toBe("新建独立工作区对话");
-      expect(worktreeNewBtn.getAttribute("title")).toBe("新建独立工作区对话");
+      expect(worktreeNewBtn.getAttribute("aria-label")).toBe("新建 Worktree 对话");
+      expect(worktreeNewBtn.getAttribute("title")).toBe("新建 Worktree 对话");
       fireEvent.click(worktreeNewBtn);
       expect(createNewSessionSpy).toHaveBeenCalledWith({ useWorktree: true });
       expect(showToastSpy).not.toHaveBeenCalledWith("已开启独立 Git Worktree 草稿会话");
@@ -795,7 +795,7 @@ describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)"
     expect(within(sidebar).queryByText("暂无对话记录")).toBeNull();
     expect(within(sidebar).queryByText(/Worktree/)).toBeNull();
     expect(within(sidebar).getByTestId("sidebar-new-worktree-session-btn").getAttribute("aria-label")).toBe(
-      "新建独立工作区对话"
+      "新建 Worktree 对话"
     );
 
     // 打开环境预设菜单（#398）：仅显示预设名称，不拼出 MCP 或权限模式说明
@@ -814,7 +814,7 @@ describe("UX 批量优化回归验证 (#392 #393 #395 #396 #397 #398 #399 #416)"
     expect(within(groupForm).getByLabelText("分组专属指令").getAttribute("placeholder")).toBeNull();
     fireEvent.keyDown(window, { key: "Escape" });
 
-    // 2. 云端模式下完全隐藏独立工作区/Worktree 入口与英文词
+    // 2. 云端模式下完全隐藏 Worktree 入口
     act(() => {
       useHarnessStore.setState({ executionMode: "cloud" });
     });
@@ -1037,7 +1037,7 @@ describe("Issues #519-#523: 工作台空态与重复提示文案精简", () => {
     expect(screen.queryByTestId("context-breakdown-table")).toBeNull();
   });
 
-  it("#520: 独立工作区偏好不展示示例分支和隔离开关机制说明，保留非法输入报错", () => {
+  it("#520: Git Worktree 隔离偏好不展示示例分支和隔离开关机制说明，保留非法输入报错", () => {
     useHarnessStore.setState({
       settings: {
         worktreeBranchPrefix: "th/",
@@ -1048,7 +1048,7 @@ describe("Issues #519-#523: 工作台空态与重复提示文案精简", () => {
     render(<WorktreePreferencesSection />);
     expect(screen.queryByText(/示例分支/)).toBeNull();
     expect(screen.queryByText(/当挂载了 Git 仓库时/)).toBeNull();
-    expect(screen.getByText("新建会话默认启用独立工作区")).toBeTruthy();
+    expect(screen.getByText("新建会话默认启用独立 Worktree")).toBeTruthy();
 
     const input = screen.getByTestId("worktree-prefix-input");
     fireEvent.change(input, { target: { value: "bad prefix with space" } });

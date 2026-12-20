@@ -171,15 +171,70 @@ export const WorkspaceTreeNodeSchema: z.ZodType<WorkspaceTreeNode> = z.lazy(() =
 );
 
 /**
- * 工作区文件在线预览类型枚举 Schema（图片 / 文本 / 暂不支持预览）。
+ * 工作区文件在线预览类型枚举 Schema（图片 / 文本 / 电子表格 / 暂不支持预览）。
  * @author ding.shichen
  */
-export const WorkspaceFilePreviewKindSchema = z.enum(["image", "text", "unsupported"]);
+export const WorkspaceFilePreviewKindSchema = z.enum([
+  "image",
+  "text",
+  "spreadsheet",
+  "unsupported"
+]);
 /**
  * 工作区文件在线预览类型。
  * @author ding.shichen
  */
 export type WorkspaceFilePreviewKind = z.infer<typeof WorkspaceFilePreviewKindSchema>;
+
+/**
+ * 电子表格工作表合并单元格区间（0-based 行列索引，均包含起止单元格）。
+ * @author ding.shichen
+ */
+export const SpreadsheetMergeRangeSchema = z.object({
+  startRow: z.number().int().nonnegative(),
+  startCol: z.number().int().nonnegative(),
+  endRow: z.number().int().nonnegative(),
+  endCol: z.number().int().nonnegative()
+});
+/**
+ * 电子表格合并单元格区间类型。
+ * @author ding.shichen
+ */
+export type SpreadsheetMergeRange = z.infer<typeof SpreadsheetMergeRangeSchema>;
+
+/**
+ * 电子表格单个工作表只读预览数据结构 Schema。
+ * @author ding.shichen
+ */
+export const SpreadsheetSheetPreviewSchema = z.object({
+  name: z.string(),
+  rows: z.array(z.array(z.string())),
+  totalRows: z.number().int().nonnegative(),
+  totalCols: z.number().int().nonnegative(),
+  truncatedRows: z.boolean().optional(),
+  truncatedCols: z.boolean().optional(),
+  merges: z.array(SpreadsheetMergeRangeSchema).optional()
+});
+/**
+ * 电子表格单个工作表只读预览类型。
+ * @author ding.shichen
+ */
+export type SpreadsheetSheetPreview = z.infer<typeof SpreadsheetSheetPreviewSchema>;
+
+/**
+ * 电子表格工作簿只读预览数据结构 Schema（支持多工作表与截断信息）。
+ * @author ding.shichen
+ */
+export const SpreadsheetPreviewDataSchema = z.object({
+  sheets: z.array(SpreadsheetSheetPreviewSchema),
+  totalSheets: z.number().int().nonnegative(),
+  truncatedSheets: z.boolean().optional()
+});
+/**
+ * 电子表格工作簿只读预览类型。
+ * @author ding.shichen
+ */
+export type SpreadsheetPreviewData = z.infer<typeof SpreadsheetPreviewDataSchema>;
 
 /**
  * 工作区只读文件预览结果数据结构 Schema。
@@ -193,6 +248,7 @@ export const WorkspaceFilePreviewResultSchema = z.object({
   sizeBytes: z.number().int().nonnegative(),
   contentBase64: z.string().optional(),
   textContent: z.string().optional(),
+  spreadsheet: SpreadsheetPreviewDataSchema.optional(),
   truncated: z.boolean().optional(),
   reason: z.string().optional()
 });

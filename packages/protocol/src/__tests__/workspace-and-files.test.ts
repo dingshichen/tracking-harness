@@ -289,7 +289,14 @@ describe("protocol workspace, git worktree & file MIME schemas", () => {
     expect(inferPreviewFileKindFromFilename("photo.webp")).toBe("image");
     expect(inferPreviewFileKindFromFilename("diagram.svg")).toBe("image");
     expect(inferPreviewFileKindFromFilename("report.pdf")).toBe("unsupported");
-    expect(inferPreviewFileKindFromFilename("sheet.xlsx")).toBe("unsupported");
+    expect(inferPreviewFileKindFromFilename("sheet.xlsx")).toBe("spreadsheet");
+    expect(inferPreviewFileKindFromFilename("legacy.xls")).toBe("unsupported");
+    expect(
+      inferPreviewFileKindFromFilename(
+        "blob",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      )
+    ).toBe("spreadsheet");
     expect(inferPreviewFileKindFromFilename("archive.zip")).toBe("unsupported");
     expect(inferPreviewFileKindFromFilename("clip.mp4")).toBe("unsupported");
     expect(inferPreviewFileKindFromFilename("notes.md")).toBe("text");
@@ -318,5 +325,31 @@ describe("protocol workspace, git worktree & file MIME schemas", () => {
       contentBase64: "AAAA"
     });
     expect(parsedResult.kind).toBe("image");
+
+    const parsedSpreadsheet = WorkspaceFilePreviewResultSchema.parse({
+      path: "/reports/q4.xlsx",
+      name: "q4.xlsx",
+      kind: "spreadsheet",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      sizeBytes: 4096,
+      truncated: false,
+      spreadsheet: {
+        totalSheets: 1,
+        sheets: [
+          {
+            name: "汇总",
+            rows: [
+              ["指标", "数值"],
+              ["收入", "100"]
+            ],
+            totalRows: 2,
+            totalCols: 2,
+            merges: [{ startRow: 0, startCol: 0, endRow: 0, endCol: 1 }]
+          }
+        ]
+      }
+    });
+    expect(parsedSpreadsheet.kind).toBe("spreadsheet");
+    expect(parsedSpreadsheet.spreadsheet?.sheets[0]?.name).toBe("汇总");
   });
 });

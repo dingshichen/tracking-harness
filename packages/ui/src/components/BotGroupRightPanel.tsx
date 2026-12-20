@@ -50,6 +50,7 @@ import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { ModalBackdrop } from "./Modals.js";
+import { SpreadsheetPreview } from "./SpreadsheetPreview.js";
 import {
   ExpandedPaneLeftSidebarButton,
   ExpandedPaneWindowControls,
@@ -1273,6 +1274,17 @@ export const BotGroupRightPanel: React.FC<{
                         <span>暂不支持预览</span>
                       </div>
                     )
+                  ) : filePreview?.kind === "spreadsheet" && filePreview.spreadsheet ? (
+                    <SpreadsheetPreview
+                      data={filePreview.spreadsheet}
+                      onCopySheet={(tsv, sheetName) => {
+                        void copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`);
+                      }}
+                      onCopyCell={(value, cellRef) => {
+                        void copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`);
+                      }}
+                      className={isExpanded ? "min-h-[280px] flex-1" : "min-h-[260px] flex-1"}
+                    />
                   ) : filePreview?.kind === "text" ? (
                     isPreviewFileHtmlOrSvg && fileViewMode === "preview" ? (
                       <iframe

@@ -4,9 +4,11 @@ import {
   inferMimeTypeFromFilename,
   inferPreviewFileKindFromFilename,
   inferPreviewableImageMimeTypeFromFilename,
+  inferPreviewableSpreadsheetMimeTypeFromFilename,
   inferWorkspaceReadMimeType,
   JsonRpcRequestSchema,
   RpcMethodSchemas,
+  XLSX_MIME_TYPE,
   type FileEntryInfo,
   type IFileSystemDriver,
   type IHarnessDriver,
@@ -17,6 +19,10 @@ import {
 } from "@tracking-harness/protocol";
 import type { HarnessEngine } from "@tracking-harness/harness-core";
 import type { PtyManager } from "./pty-manager.js";
+import {
+  DEFAULT_SPREADSHEET_PREVIEW_MAX_BYTES,
+  parseXlsxPreview
+} from "./xlsx-preview.js";
 
 const DEFAULT_IMAGE_PREVIEW_MAX_BYTES = 5 * 1024 * 1024;
 const DEFAULT_TEXT_PREVIEW_MAX_BYTES = 256 * 1024;
@@ -261,6 +267,58 @@ async function previewWorkspaceFile(
       mimeType: imageMime,
       sizeBytes: bytes.byteLength,
       contentBase64: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")
+    };
+  }
+
+  if (initialKind === "spreadsheet") {
+    const spreadsheetMime =
+      inferPreviewableSpreadsheetMimeTypeFromFilename(fileName) ?? XLSX_MIME_TYPE;
+    const spreadsheetMaxBytes = Math.min(
+      params.maxBytes ?? DEFAULT_SPREADSHEET_PREVIEW_MAX_BYTES,
+      DEFAULT_SPREADSHEET_PREVIEW_MAX_BYTES
+    );
+    if (st && st.size > spreadsheetMaxBytes) {
+      return {
+        path: resolvedPath,
+        name: fileName,
+        kind: "unsupported",
+        mimeType: spreadsheetMime,
+        sizeBytes: st.size,
+        reason: "表格文件体积超出预览上限，请下载后查看。"
+      };
+    }
+    let bytes: Uint8Array;
+    try {
+      if (fsDriver.readBinary) {
+        bytes = await fsDriver.readBinary(params.path);
+      } else {
+        throw new Error("当前驱动暂不支持读取二进制表格文件。");
+      }
+    } catch (err) {
+      if (isEnoentError(err)) {
+        throw new Error("文件不存在或已被移除，无法预览。");
+      }
+      throw err;
+    }
+    const parsed = parseXlsxPreview(bytes, { maxFileBytes: spreadsheetMaxBytes });
+    if (!parsed.ok) {
+      return {
+        path: resolvedPath,
+        name: fileName,
+        kind: "unsupported",
+        mimeType: spreadsheetMime,
+        sizeBytes: bytes.byteLength,
+        reason: parsed.reason
+      };
+    }
+    return {
+      path: resolvedPath,
+      name: fileName,
+      kind: "spreadsheet",
+      mimeType: spreadsheetMime,
+      sizeBytes: bytes.byteLength,
+      spreadsheet: parsed.data,
+      truncated: parsed.truncated
     };
   }
 
