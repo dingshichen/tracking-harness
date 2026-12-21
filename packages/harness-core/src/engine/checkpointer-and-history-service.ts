@@ -7,14 +7,15 @@ import {
   type BaseCheckpointSaver,
   type CheckpointTuple
 } from "@langchain/langgraph-checkpoint";
-import type {
-  AttachmentRef,
-  ContextSnapshot,
-  HarnessEventEnvelope,
-  HarnessSettings,
-  IHarnessDriver,
-  SessionDetail,
-  SessionSummary
+import {
+  resolveModelInputModalities,
+  type AttachmentRef,
+  type ContextSnapshot,
+  type HarnessEventEnvelope,
+  type HarnessSettings,
+  type IHarnessDriver,
+  type SessionDetail,
+  type SessionSummary
 } from "@tracking-harness/protocol";
 import { compactConversationMessages } from "../middleware/context-compaction.js";
 import { buildContextSnapshot } from "../middleware/context-telemetry.js";
@@ -23,12 +24,12 @@ import { estimateMessagesTokens } from "../utils/tokens.js";
 import type { SessionAgentBuilder } from "./agent-builder.js";
 import type { ResolvedModelExecutionTarget } from "./engine-types.js";
 import {
-  buildFallbackHumanMessage,
+  buildFallbackHumanMessageWithAttachments,
   findLatestCheckpointId,
   findTurnBoundaryEndIndex,
   findTurnEndSeq,
   findTurnUserEventIndex,
-  reconstructChatHistoryMessages,
+  reconstructChatHistoryMessagesWithAttachments,
   resolveEffectiveEvents,
   restoreDiffFilesAfterSeq
 } from "./event-history.js";
@@ -189,6 +190,18 @@ export class CheckpointerAndHistoryService {
       { source: "update", step: latestStep + 1, parents: {} },
       baseCp.channel_versions
     );
+  }
+
+  private resolveSessionSupportsVision(
+    settings: HarnessSettings,
+    modelId?: string
+  ): boolean {
+    try {
+      const cfg = this.modelService.resolveModelConfig(settings, modelId, false);
+      return resolveModelInputModalities(cfg).includes("image");
+    } catch {
+      return false;
+    }
   }
 
   /** 把会话恢复到指定检查点；找不到时用事件重建的消息兜底。 */
@@ -421,7 +434,11 @@ export class CheckpointerAndHistoryService {
         Array.isArray(checkpointMessages) && checkpointMessages.length > 0;
       const currentMessages: BaseMessage[] = hasCheckpointMessages
         ? checkpointMessages
-        : reconstructChatHistoryMessages(existingEvents);
+        : await reconstructChatHistoryMessagesWithAttachments(existingEvents, {
+            driver: this.driver,
+            workspaceRoot: session.workspaceRoot,
+            supportsVision: resolveModelInputModalities(modelConfig).includes("image")
+          });
 
       const beforeMessageTokens = estimateMessagesTokens(currentMessages);
       const beforeSnapshot = buildContextSnapshot(beforeMessageTokens, telemetryBaseOptions);
@@ -554,7 +571,11 @@ export class CheckpointerAndHistoryService {
       const cutoffSeq = targetIdx > 0 ? events[targetIdx - 1]!.seq : 0;
       const keptEvents = events.slice(0, targetIdx);
       const targetCheckpointId = findLatestCheckpointId(keptEvents);
-      const fallbackMessages = reconstructChatHistoryMessages(keptEvents);
+      const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptEvents, {
+        driver: this.driver,
+        workspaceRoot: session.workspaceRoot,
+        supportsVision: resolveModelInputModalities(modelConfig).includes("image")
+      });
 
       let restoredFiles: string[] = [];
       if (input.restoreFiles) {
@@ -684,7 +705,11 @@ export class CheckpointerAndHistoryService {
 
       const keptBeforeUser = events.slice(0, userIdx);
       const prevCheckpointId = findLatestCheckpointId(keptBeforeUser);
-      const fallbackMessages = reconstructChatHistoryMessages(keptBeforeUser);
+      const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptBeforeUser, {
+        driver: this.driver,
+        workspaceRoot: session.workspaceRoot,
+        supportsVision: resolveModelInputModalities(modelConfig).includes("image")
+      });
       const cutoffSeq = userEnv.seq;
 
       let restoredFiles: string[] = [];
@@ -762,6 +787,9 @@ export class CheckpointerAndHistoryService {
     let prevCheckpointId: string | undefined;
     let extraUserMessage: HumanMessage | undefined;
 
+    const settings = await this.settingsService.getSettings();
+    const forkSupportsVision = this.resolveSessionSupportsVision(settings, sourceSession.modelId);
+
     if (input.checkpointId) {
       const cpIdx = events.findIndex(
         (env) =>
@@ -784,7 +812,11 @@ export class CheckpointerAndHistoryService {
         cutoffSeq = userEnv.seq;
         prevCheckpointId = findLatestCheckpointId(events.slice(0, userAnchorIdx));
         if (userEnv.event.type === "message.user") {
-          extraUserMessage = buildFallbackHumanMessage(userEnv.event);
+          extraUserMessage = await buildFallbackHumanMessageWithAttachments(userEnv.event, {
+            driver: this.driver,
+            workspaceRoot: sourceSession.workspaceRoot,
+            supportsVision: forkSupportsVision
+          });
         }
       } else {
         const turnUserIdx = findTurnUserEventIndex(
@@ -856,8 +888,11 @@ export class CheckpointerAndHistoryService {
     }
     await this.runtimeState.flushEmits(newSession.id);
 
-    const settings = await this.settingsService.getSettings();
-    const fallbackMessages = reconstructChatHistoryMessages(copiedEvents);
+    const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(copiedEvents, {
+      driver: this.driver,
+      workspaceRoot: sourceSession.workspaceRoot,
+      supportsVision: forkSupportsVision
+    });
     await this.cloneCheckpointerForFork({
       sourceSessionId: input.sessionId,
       targetSessionId: newSession.id,
@@ -944,7 +979,11 @@ export class CheckpointerAndHistoryService {
     }
 
     const settings = await this.settingsService.getSettings();
-    const fallbackMessages = reconstructChatHistoryMessages(keptEvents);
+    const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptEvents, {
+      driver: this.driver,
+      workspaceRoot: session.workspaceRoot,
+      supportsVision: this.resolveSessionSupportsVision(settings, session.modelId)
+    });
     await this.restoreCheckpointerState(
       input.sessionId,
       targetCheckpointId,

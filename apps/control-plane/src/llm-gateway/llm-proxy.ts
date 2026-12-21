@@ -3,7 +3,8 @@ import { LlmProviderIdSchema, type LlmProviderId } from "@tracking-harness/proto
 import {
   buildOpenAIPromptCacheKey,
   isOfficialOpenAIEndpoint,
-  normalizeOpenAICompletionsMessages
+  normalizeOpenAICompletionsMessages,
+  normalizeOpenAIResponsesInput
 } from "@tracking-harness/harness-core";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError, newId } from "../errors.js";
@@ -182,6 +183,16 @@ function prepareOutboundBody(
       }
       if (isStream && !obj.stream_options) {
         obj.stream_options = { include_usage: true };
+      }
+    }
+    if (
+      protocol === "openai-responses" &&
+      wildcardPath.includes("responses") &&
+      Array.isArray(obj.input)
+    ) {
+      const normalizedInput = normalizeOpenAIResponsesInput(obj.input);
+      if (normalizedInput !== obj.input) {
+        obj.input = normalizedInput;
       }
     }
     applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);

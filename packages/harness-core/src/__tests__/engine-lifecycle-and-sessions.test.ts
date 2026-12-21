@@ -245,8 +245,11 @@ describe("HarnessEngine session lifecycle, interrupts, artifacts & routines", ()
       name: "ui-screenshot.png",
       path: "/.tracking-harness/uploads/ui-screenshot.png",
       mimeType: "image/png",
-      sizeBytes: 2048
+      sizeBytes: 68
     };
+    const tinyPngB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    driver.files.set(att.path, `[base64:image/png]\n${tinyPngB64}`);
 
     const res = await engine.sendMessage({
       sessionId: session.id,

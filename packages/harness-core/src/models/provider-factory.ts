@@ -23,6 +23,7 @@ import { GeminiChatModel } from "./gemini-chat-model.js";
 import { isImagenModel } from "./gemini-image-generator.js";
 import { GlmChatCompletions } from "./glm-tool-names.js";
 import { patchOpenAICompletionsMultimodalContent } from "./openai-completions-multimodal.js";
+import { patchOpenAIResponsesMultimodalContent } from "./openai-responses-multimodal.js";
 import type { GatewayTokenResolver } from "../utils/gateway-token.js";
 import {
   createResilientGatewayFetch,
@@ -961,13 +962,14 @@ export function patchChatModelTransientRetry<T extends BaseChatModel>(
 function syncExplicitVisionProfile(model: BaseChatModel, config: ModelConfig): void {
   if (!resolveModelInputModalities(config).includes("image")) return;
   const current = (model as unknown as { profile?: Record<string, unknown> }).profile;
-  if (!current || current.imageInputs !== false) return;
+  if (!current || (current.imageInputs !== false && current.imageToolMessage !== false)) return;
   Object.defineProperty(model, "profile", {
     configurable: true,
     enumerable: true,
     get: () => ({
       ...current,
-      imageInputs: true
+      imageInputs: true,
+      ...(current.imageToolMessage === false ? { imageToolMessage: true } : {})
     })
   });
 }
@@ -1049,6 +1051,7 @@ export function createChatModel(
               ? { type: "disabled" }
               : undefined
       });
+      syncExplicitVisionProfile(anthropicModel, config);
       return patchChatModelTransientRetry(
         anthropicModel,
         transientRetryOptions
@@ -1105,7 +1108,8 @@ export function createChatModel(
         configuration
       };
       if (isResponsesProtocol) {
-        const responses = new ChatOpenAIResponses(fields);
+        const responses = patchOpenAIResponsesMultimodalContent(new ChatOpenAIResponses(fields));
+        syncExplicitVisionProfile(responses, config);
         return patchChatModelTransientRetry(
           responses,
           transientRetryOptions

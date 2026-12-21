@@ -9,6 +9,7 @@ import {
   type HarnessEvent,
   type HarnessEventEnvelope,
   type IFileSystemDriver,
+  type IHarnessDriver,
   type SessionDetail,
   type SessionSummary,
   type TodoItem,
@@ -19,6 +20,11 @@ import { EXIT_PLAN_MODE_TOOL_NAME } from "../middleware/plan-mode.js";
 import { buildBackgroundTaskNotificationText } from "./background-task-manager.js";
 import { aggregateTokenUsageFromEvents, extractTextContent } from "../utils/tokens.js";
 import type { RestoredInterruptedTurnState } from "./engine-types.js";
+import {
+  formatAttachmentContextBlock,
+  readImageAttachmentForVision,
+  resolveFsForRoot
+} from "./prompt-and-turn-input.js";
 
 /** 按回退事件裁掉被撤销的历史，得到用户现在仍能看到的事件序列。 */
 export function resolveEffectiveEvents(
@@ -136,15 +142,72 @@ export function findTurnUserEventIndex(
   return -1;
 }
 
-/** 事件日志里没有原始模型消息时，用用户事件拼出可继续对话的人类消息。 */
+/** 事件日志里没有原始模型消息时，用用户事件拼出可继续对话的人类消息（保留完整附件路径说明）。 */
 export function buildFallbackHumanMessage(
   ev: Extract<HarnessEvent, { type: "message.user" }>
 ): HumanMessage {
-  const attachmentNames = ev.attachments?.map((a) => a.name).join(", ");
-  const content = [ev.content, attachmentNames ? `[Attachments: ${attachmentNames}]` : ""]
-    .filter(Boolean)
-    .join("\n");
+  const attachmentBlock = formatAttachmentContextBlock(ev.attachments ?? []);
+  const content = [ev.content, attachmentBlock].filter(Boolean).join("\n\n");
   return new HumanMessage({ id: ev.messageId, content });
+}
+
+/**
+ * 异步从工作区驱动重新加载用户历史消息中的图片附件：
+ * - 当当前模型支持读图且磁盘文件可读时，恢复多模态 `image_url`（带 `detail: "auto"`）与完整路径说明；
+ * - 若图片已从磁盘移除或超出体积上限，保留精确路径并明确标注不可用，避免模型误扫仓库无关图片。
+ *
+ * @author ding.shichen
+ */
+export async function buildFallbackHumanMessageWithAttachments(
+  ev: Extract<HarnessEvent, { type: "message.user" }>,
+  options: {
+    driver: IHarnessDriver;
+    workspaceRoot?: string;
+    supportsVision: boolean;
+  }
+): Promise<HumanMessage> {
+  const attachments = ev.attachments ?? [];
+  const imageAttachments = attachments.filter((a) => a.kind === "image");
+  if (imageAttachments.length === 0 || !options.supportsVision) {
+    return buildFallbackHumanMessage(ev);
+  }
+
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  const sessionFs = resolveFsForRoot(options.driver, options.workspaceRoot);
+  const imageParts: Array<{ type: "image_url"; image_url: { url: string; detail: "auto" } }> = [];
+  const inlineImagePaths = new Set<string>();
+  const missingImagePaths = new Set<string>();
+
+  for (const att of imageAttachments) {
+    let loaded = await readImageAttachmentForVision(sessionFs, att);
+    if (!loaded && sessionFs !== options.driver.fs) {
+      loaded = await readImageAttachmentForVision(options.driver.fs, att);
+    }
+    if (!loaded || loaded.byteLength > MAX_IMAGE_BYTES) {
+      missingImagePaths.add(att.path);
+      continue;
+    }
+    inlineImagePaths.add(att.path);
+    imageParts.push({
+      type: "image_url",
+      image_url: {
+        url: `data:${loaded.mimeType};base64,${loaded.b64}`,
+        detail: "auto"
+      }
+    });
+  }
+
+  const attachmentBlock = formatAttachmentContextBlock(attachments, {
+    inlineImagePaths,
+    missingImagePaths
+  });
+  const fullText = [ev.content, attachmentBlock].filter(Boolean).join("\n\n");
+  return imageParts.length > 0
+    ? new HumanMessage({
+        id: ev.messageId,
+        content: [{ type: "text", text: fullText }, ...imageParts]
+      })
+    : new HumanMessage({ id: ev.messageId, content: fullText });
 }
 
 /** 把有效事件还原成模型可消费的人类与助手消息，不含工具过程细节。 */
@@ -156,6 +219,39 @@ export function reconstructChatHistoryMessages(
   for (const env of effective) {
     if (env.event.type === "message.user") {
       out.push(buildFallbackHumanMessage(env.event));
+    } else if (env.event.type === "message.completed") {
+      out.push(new AIMessage({ id: env.event.messageId, content: env.event.content }));
+    } else if (env.event.type === "background_task.completed" && !env.event.stoppedByUser) {
+      out.push(
+        new HumanMessage({
+          id: `bg_hist_${env.event.task.taskId}`,
+          content: buildBackgroundTaskNotificationText(env.event.task)
+        })
+      );
+    }
+  }
+  return out;
+}
+
+/**
+ * 异步重建会话历史消息，并在支持读图时按需从工作区恢复历史用户消息的图片附件，
+ * 避免 checkpoint 降级、回退/编辑重发、分叉或侧边对话后静默丢失图片与附件路径。
+ *
+ * @author ding.shichen
+ */
+export async function reconstructChatHistoryMessagesWithAttachments(
+  events: readonly HarnessEventEnvelope[],
+  options: {
+    driver: IHarnessDriver;
+    workspaceRoot?: string;
+    supportsVision: boolean;
+  }
+): Promise<BaseMessage[]> {
+  const effective = resolveEffectiveEvents(events);
+  const out: BaseMessage[] = [];
+  for (const env of effective) {
+    if (env.event.type === "message.user") {
+      out.push(await buildFallbackHumanMessageWithAttachments(env.event, options));
     } else if (env.event.type === "message.completed") {
       out.push(new AIMessage({ id: env.event.messageId, content: env.event.content }));
     } else if (env.event.type === "background_task.completed" && !env.event.stoppedByUser) {
