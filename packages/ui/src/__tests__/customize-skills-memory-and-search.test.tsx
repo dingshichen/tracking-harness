@@ -839,10 +839,11 @@ describe("Customize Skills & Memory (#98)", () => {
       // 次级消息命中按钮应直接展示消息摘要，区分同一会话多条命中
       expect(resultCard.textContent).toContain("助手：Bot 回复命中 Probe401 处理方案");
 
-      // 切换「已归档」开关关闭时，应以 includeArchived: false 重查并隐藏已归档群聊
-      const archiveToggle = within(dialog).getByRole("button", { name: "已归档" });
+      // 切换「含已归档」开关关闭时，应以 includeArchived: false 重查并隐藏已归档群聊
+      const archiveToggle = within(dialog).getByRole("button", { name: "含已归档" });
       fireEvent.click(archiveToggle);
-      expect((await within(dialog).findByTestId("search-empty-state")).textContent).toBe("未找到");
+      expect((await within(dialog).findByTestId("search-empty-state")).textContent).toContain("未找到");
+      expect(within(dialog).getByRole("button", { name: "重置筛选" })).toBeTruthy();
       fireEvent.click(archiveToggle);
       await within(dialog).findByTestId(`search-result-${groupSession.id}`);
 
@@ -1406,7 +1407,13 @@ describe("Customize Skills & Memory (#98)", () => {
     expect(select.textContent).toBe("高");
     fireEvent.click(select);
     const menu = within(screen.getByRole("listbox", { name: "会话推理深度列表" }));
-    expect(menu.getAllByRole("option").map((option) => option.textContent)).toEqual(["低", "中", "高", "极高"]);
+    expect(menu.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "关闭（快速）",
+      "低",
+      "中",
+      "高",
+      "极高"
+    ]);
     expect(menu.getByRole("option", { selected: true }).textContent).toBe("高");
     expect(call).not.toHaveBeenCalledWith("session.updateMode", expect.anything());
 
@@ -1433,8 +1440,7 @@ describe("Customize Skills & Memory (#98)", () => {
     });
     expect(select.textContent).toBe("关闭");
     fireEvent.click(select);
-    expect(screen.queryByRole("option", { selected: true })).toBeNull();
-    expect(screen.queryByRole("option", { name: /关闭/ })).toBeNull();
+    expect(screen.getByRole("option", { selected: true }).textContent).toBe("关闭（快速）");
 
     await act(async () => {
       useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
@@ -1928,8 +1934,8 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
     // 2. 富能力连接器：点击快捷测试后自动展示 Resources & Prompts 与资源内容预览
     fireEvent.click(screen.getByRole("button", { name: "测试连接器 Rich MCP" }));
     await waitFor(() => {
-      expect(screen.getByTestId("mcp-resource-count-rich-srv").textContent).toContain("1 个资源");
-      expect(screen.getByTestId("mcp-prompt-count-rich-srv").textContent).toContain("2 个提示词");
+      expect(screen.getByTestId("mcp-tool-count-rich-srv").textContent).toContain("1 个资源");
+      expect(screen.getByTestId("mcp-tool-count-rich-srv").textContent).toContain("2 个提示词");
       expect(screen.getByTestId("mcp-capabilities-rich-srv").textContent).toContain("发布说明");
     });
 
@@ -2200,14 +2206,14 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
     render(<CustomizeModal />);
 
     expect(screen.getByText("还没有技能")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "新建技能" })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "新建技能" }).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole("button", { name: "导入技能" })).toBeTruthy();
     expect(document.body.textContent).not.toContain("请将包含");
     expect(document.body.textContent).not.toContain(".tracking-harness/skills/");
     expect(document.body.textContent).not.toContain(".agents/skills/");
     expect(document.body.textContent).not.toContain("~/.agents/skills/");
 
-    fireEvent.click(screen.getByRole("button", { name: "新建技能" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "新建技能" })[0]!);
     const editor = screen.getByLabelText("新建技能 SKILL.md 编辑器") as HTMLTextAreaElement;
     expect(editor.value).toContain("---");
     expect(editor.value).toContain("name:");

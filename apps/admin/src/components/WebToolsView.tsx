@@ -4,9 +4,11 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Globe,
   KeyRound,
   Link2,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
@@ -31,7 +33,7 @@ import {
   type WebToolsProviderType
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
+import { Button, DropdownButton, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import {
   formatWebToolCredentialSourceLabel,
   formatWebToolLogStatusLabel,
@@ -39,6 +41,7 @@ import {
   formatWebToolProviderTypeLabel
 } from "../utils/labels.js";
 import {
+  AdminModal,
   formatDateTime,
   formatPaginatedTitle,
   formatUsd,
@@ -130,17 +133,57 @@ export const WebToolsView: React.FC<{
   const [pEnabled, setPEnabled] = useState(true);
   const [pRemark, setPRemark] = useState("");
   const [submittingProvider, setSubmittingProvider] = useState(false);
+  const [providerFormError, setProviderFormError] = useState<string | null>(null);
+
+  const [defaultSearchCountInput, setDefaultSearchCountInput] = useState(
+    String(DEFAULT_ORG_WEB_TOOLS_SETTINGS.defaultSearchCount)
+  );
+  const [maxFetchContentCharsInput, setMaxFetchContentCharsInput] = useState(
+    String(DEFAULT_ORG_WEB_TOOLS_SETTINGS.maxFetchContentChars)
+  );
+  const [timeoutMsInput, setTimeoutMsInput] = useState(
+    String(DEFAULT_ORG_WEB_TOOLS_SETTINGS.timeoutMs)
+  );
+  const [numericErrors, setNumericErrors] = useState<{
+    defaultSearchCount?: string;
+    maxFetchContentChars?: string;
+    timeoutMs?: string;
+  }>({});
 
   const [checkResults, setCheckResults] = useState<Record<string, WebToolProviderCheckResult>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const usageReqSeqRef = useRef(0);
   const { isBusy, run } = useBusyGuard();
 
+  const validateIntRange = (
+    raw: string,
+    min: number,
+    max: number,
+    label: string
+  ): { value: number | null; error?: string } => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { value: null, error: `${label}不能为空（范围 ${min}–${max}）` };
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+      return { value: null, error: `${label}必须是整数（范围 ${min}–${max}）` };
+    }
+    if (parsed < min || parsed > max) {
+      return { value: null, error: `${label}必须在 ${min}–${max} 之间` };
+    }
+    return { value: parsed };
+  };
+
   const applyConfigToForm = (cfg: OrgWebToolsSettings) => {
     setConfig(cfg);
     setSavedConfig(cfg);
     setAllowDomainsInput(cfg.allowDomainPatterns.join(", "));
     setDenyDomainsInput(cfg.denyDomainPatterns.join(", "));
+    setDefaultSearchCountInput(String(cfg.defaultSearchCount));
+    setMaxFetchContentCharsInput(String(cfg.maxFetchContentChars));
+    setTimeoutMsInput(String(cfg.timeoutMs));
+    setNumericErrors({});
   };
 
   const applyUsageResult = (usage: {
@@ -196,19 +239,6 @@ export const WebToolsView: React.FC<{
     void loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  useEffect(() => {
-    if (!formOpen || !canWrite || submittingProvider) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Escape") {
-        e.preventDefault();
-        resetProviderForm();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [formOpen, canWrite, submittingProvider]);
 
   const loadUsage = async (
     nextRange: "today" | "7d" | "30d" = usageRange,
@@ -300,6 +330,7 @@ export const WebToolsView: React.FC<{
     setPApiKeyEnv("");
     setPEnabled(true);
     setPRemark("");
+    setProviderFormError(null);
   };
 
   const openCreateForm = () => {
@@ -314,6 +345,7 @@ export const WebToolsView: React.FC<{
     setPApiKeyEnv("DEEPSEEK_API_KEY");
     setPEnabled(true);
     setPRemark("");
+    setProviderFormError(null);
     setFormOpen(true);
   };
 
@@ -328,16 +360,42 @@ export const WebToolsView: React.FC<{
     setPApiKeyEnv(item.apiKeyEnv ?? "");
     setPEnabled(item.enabled);
     setPRemark(item.remark ?? "");
+    setProviderFormError(null);
     setFormOpen(true);
   };
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
+    const countCheck = validateIntRange(defaultSearchCountInput, 1, 50, "默认返回条数");
+    const maxCharsCheck = validateIntRange(
+      maxFetchContentCharsInput,
+      1000,
+      200000,
+      "单页最大返回字符数"
+    );
+    const timeoutCheck = validateIntRange(timeoutMsInput, 2000, 120000, "请求超时（毫秒）");
+    const nextNumErrors = {
+      ...(countCheck.error ? { defaultSearchCount: countCheck.error } : {}),
+      ...(maxCharsCheck.error ? { maxFetchContentChars: maxCharsCheck.error } : {}),
+      ...(timeoutCheck.error ? { timeoutMs: timeoutCheck.error } : {})
+    };
+    setNumericErrors(nextNumErrors);
+    if (countCheck.value === null || maxCharsCheck.value === null || timeoutCheck.value === null) {
+      setAdvancedOpen(true);
+      toast.error(countCheck.error || maxCharsCheck.error || timeoutCheck.error || "请检查高级参数");
+      return;
+    }
+
     setSavingConfig(true);
     setError(null);
     try {
-      const updated = await client.updateWebToolsConfig(draftConfig);
+      const updated = await client.updateWebToolsConfig({
+        ...draftConfig,
+        defaultSearchCount: countCheck.value,
+        maxFetchContentChars: maxCharsCheck.value,
+        timeoutMs: timeoutCheck.value
+      });
       applyConfigToForm(updated);
       toast.success("组织联网工具策略已保存并同步下发至工作区运行时");
     } catch (err) {
@@ -351,11 +409,38 @@ export const WebToolsView: React.FC<{
   const handleSubmitProvider = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
+    const trimmedName = pName.trim();
+    if (!trimmedName) {
+      setProviderFormError("请填写供应商展示名称。");
+      return;
+    }
+    const existingProvider = editingId ? providers.find((p) => p.id === editingId) : undefined;
+    if (pCredSource === "direct") {
+      const hasExistingDirectKey =
+        Boolean(existingProvider) &&
+        existingProvider?.credentialSource === "direct" &&
+        Boolean(existingProvider?.hasApiKey || existingProvider?.apiKeyMasked);
+      if (!pApiKey.trim() && !hasExistingDirectKey) {
+        setProviderFormError("独立托管密钥模式下必须填写 API Key。");
+        return;
+      }
+    } else if (pCredSource === "env") {
+      if (!pApiKeyEnv.trim()) {
+        setProviderFormError("环境变量模式下必须填写服务端环境变量名。");
+        return;
+      }
+    } else if (pCredSource === "linked_llm_provider") {
+      if (!pLinkedId.trim()) {
+        setProviderFormError("请选择要关联的组织模型供应商。");
+        return;
+      }
+    }
+    setProviderFormError(null);
     setSubmittingProvider(true);
     setError(null);
     try {
       const payload = {
-        name: pName.trim(),
+        name: trimmedName,
         type: pType,
         baseUrl: pBaseUrl.trim() || undefined,
         credentialSource: pCredSource,
@@ -850,18 +935,45 @@ export const WebToolsView: React.FC<{
                           type="number"
                           min={1}
                           max={50}
-                          value={config.defaultSearchCount}
+                          value={defaultSearchCountInput}
                           disabled={!canWrite}
+                          aria-invalid={Boolean(numericErrors.defaultSearchCount)}
                           onChange={(e) => {
-                            setConfig((p) => ({
-                              ...p,
-                              defaultSearchCount: Math.min(50, Math.max(1, Number(e.target.value) || 10))
+                            const raw = e.target.value;
+                            setDefaultSearchCountInput(raw);
+                            const check = validateIntRange(raw, 1, 50, "默认返回条数");
+                            setNumericErrors((prev) => ({
+                              ...prev,
+                              defaultSearchCount: check.error
                             }));
+                            if (check.value !== null) {
+                              setConfig((p) => ({ ...p, defaultSearchCount: check.value! }));
+                            }
+                          }}
+                          onBlur={() => {
+                            const check = validateIntRange(
+                              defaultSearchCountInput,
+                              1,
+                              50,
+                              "默认返回条数"
+                            );
+                            setNumericErrors((prev) => ({
+                              ...prev,
+                              defaultSearchCount: check.error
+                            }));
+                            if (check.value !== null) {
+                              setConfig((p) => ({ ...p, defaultSearchCount: check.value! }));
+                            }
                           }}
                           surface="composer"
                           controlSize="md"
                           fullWidth
                         />
+                        {numericErrors.defaultSearchCount && (
+                          <div role="alert" className="text-[11px] text-danger">
+                            {numericErrors.defaultSearchCount}
+                          </div>
+                        )}
                       </label>
 
                       <label className="space-y-1 text-xs">
@@ -887,21 +999,45 @@ export const WebToolsView: React.FC<{
                           min={1000}
                           max={200000}
                           step={1000}
-                          value={config.maxFetchContentChars}
+                          value={maxFetchContentCharsInput}
                           disabled={!canWrite}
+                          aria-invalid={Boolean(numericErrors.maxFetchContentChars)}
                           onChange={(e) => {
-                            setConfig((p) => ({
-                              ...p,
-                              maxFetchContentChars: Math.min(
-                                200000,
-                                Math.max(1000, Number(e.target.value) || 40000)
-                              )
+                            const raw = e.target.value;
+                            setMaxFetchContentCharsInput(raw);
+                            const check = validateIntRange(raw, 1000, 200000, "单页最大返回字符数");
+                            setNumericErrors((prev) => ({
+                              ...prev,
+                              maxFetchContentChars: check.error
                             }));
+                            if (check.value !== null) {
+                              setConfig((p) => ({ ...p, maxFetchContentChars: check.value! }));
+                            }
+                          }}
+                          onBlur={() => {
+                            const check = validateIntRange(
+                              maxFetchContentCharsInput,
+                              1000,
+                              200000,
+                              "单页最大返回字符数"
+                            );
+                            setNumericErrors((prev) => ({
+                              ...prev,
+                              maxFetchContentChars: check.error
+                            }));
+                            if (check.value !== null) {
+                              setConfig((p) => ({ ...p, maxFetchContentChars: check.value! }));
+                            }
                           }}
                           surface="composer"
                           controlSize="md"
                           fullWidth
                         />
+                        {numericErrors.maxFetchContentChars && (
+                          <div role="alert" className="text-[11px] text-danger">
+                            {numericErrors.maxFetchContentChars}
+                          </div>
+                        )}
                       </label>
 
                       <label className="space-y-1 text-xs">
@@ -911,18 +1047,45 @@ export const WebToolsView: React.FC<{
                           min={2000}
                           max={120000}
                           step={1000}
-                          value={config.timeoutMs}
+                          value={timeoutMsInput}
                           disabled={!canWrite}
+                          aria-invalid={Boolean(numericErrors.timeoutMs)}
                           onChange={(e) => {
-                            setConfig((p) => ({
-                              ...p,
-                              timeoutMs: Math.min(120000, Math.max(2000, Number(e.target.value) || 20000))
+                            const raw = e.target.value;
+                            setTimeoutMsInput(raw);
+                            const check = validateIntRange(raw, 2000, 120000, "请求超时（毫秒）");
+                            setNumericErrors((prev) => ({
+                              ...prev,
+                              timeoutMs: check.error
                             }));
+                            if (check.value !== null) {
+                              setConfig((p) => ({ ...p, timeoutMs: check.value! }));
+                            }
+                          }}
+                          onBlur={() => {
+                            const check = validateIntRange(
+                              timeoutMsInput,
+                              2000,
+                              120000,
+                              "请求超时（毫秒）"
+                            );
+                            setNumericErrors((prev) => ({
+                              ...prev,
+                              timeoutMs: check.error
+                            }));
+                            if (check.value !== null) {
+                              setConfig((p) => ({ ...p, timeoutMs: check.value! }));
+                            }
                           }}
                           surface="composer"
                           controlSize="md"
                           fullWidth
                         />
+                        {numericErrors.timeoutMs && (
+                          <div role="alert" className="text-[11px] text-danger">
+                            {numericErrors.timeoutMs}
+                          </div>
+                        )}
                       </label>
                     </div>
 
@@ -976,52 +1139,43 @@ export const WebToolsView: React.FC<{
         actions={
           canWrite ? (
             <Button
-              variant={formOpen ? "secondary" : "primary"}
+              variant="primary"
               size="md"
               disabled={submittingProvider}
-              onClick={formOpen ? resetProviderForm : openCreateForm}
-              aria-expanded={formOpen}
-              aria-controls="web-tool-provider-form"
+              onClick={openCreateForm}
               data-testid="add-web-tool-provider-btn"
               className="gap-1 px-3 py-1.5"
             >
-              {formOpen ? (
-                <>
-                  <X className="h-3.5 w-3.5" />
-                  <span>收起表单</span>
-                </>
-              ) : (
-                <>
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>新增联网供应商</span>
-                </>
-              )}
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增联网供应商</span>
             </Button>
           ) : undefined
         }
       >
-        {formOpen && canWrite && (
+        <AdminModal
+          open={formOpen && canWrite}
+          title={editingId ? "编辑联网供应商" : "添加联网供应商"}
+          onClose={() => {
+            if (!submittingProvider) resetProviderForm();
+          }}
+          maxWidthClass="max-w-2xl"
+          data-testid="web-tool-provider-modal"
+        >
           <form
             id="web-tool-provider-form"
             data-testid="web-tool-provider-form"
             onSubmit={(e) => void handleSubmitProvider(e)}
-            className="mb-4 space-y-3 rounded-xl p-3.5 bg-sidebar border border-subtle"
+            className="space-y-3"
           >
-            <div className="flex items-center justify-between">
-              <div className="text-xs font-semibold">
-                {editingId ? "编辑联网供应商" : "添加联网供应商"}
-              </div>
-              <Button
-                variant="ghost"
-                size="iconXs"
-                onClick={resetProviderForm}
-                aria-label="关闭表单"
-                title="关闭表单"
-                className="text-fg"
+            {providerFormError && (
+              <div
+                role="alert"
+                data-testid="web-tool-provider-form-error"
+                className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger"
               >
-                <X className="h-3.5 w-3.5" />
-              </Button>
-            </div>
+                {providerFormError}
+              </div>
+            )}
 
             <div className="grid gap-3 md:grid-cols-3">
               <label className="space-y-1 text-xs">
@@ -1237,14 +1391,12 @@ export const WebToolsView: React.FC<{
               </Button>
             </div>
           </form>
-        )}
+        </AdminModal>
 
             {providers.length === 0 ? (
-              !formOpen ? (
-                <div className="py-3 text-xs text-fg-muted">
-                  暂未配置联网供应商
-                </div>
-              ) : null
+              <div className="py-3 text-xs text-fg-muted">
+                暂未配置联网供应商
+              </div>
             ) : (
           <div className="space-y-2.5">
             {providers.map((item) => {
@@ -1318,55 +1470,75 @@ export const WebToolsView: React.FC<{
 
                   {canWrite && (
                     <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => void handleCheckProvider(item.id)}
-                        disabled={isBusy(`check:${item.id}`)}
-                        className="gap-1 whitespace-nowrap font-normal"
-                      >
-                        {isBusy(`check:${item.id}`) ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <Activity className="h-3 w-3" />
-                        )}
-                        <span>测速</span>
-                      </Button>
+                      {confirmDeleteId === item.id ? (
+                        <InlineConfirmAction
+                          confirming
+                          busy={isBusy(`delete:${item.id}`)}
+                          triggerAriaLabel={`删除 ${item.name}`}
+                          confirmLabel="确认删除"
+                          confirmAriaLabel={`确认删除 ${item.name}`}
+                          onRequestConfirm={() => setConfirmDeleteId(item.id)}
+                          onConfirm={() => void handleDeleteProvider(item.id)}
+                          onCancel={() => setConfirmDeleteId(null)}
+                        />
+                      ) : (
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            onClick={() => void handleCheckProvider(item.id)}
+                            disabled={isBusy(`check:${item.id}`)}
+                            className="gap-1 whitespace-nowrap font-normal"
+                          >
+                            {isBusy(`check:${item.id}`) ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Activity className="h-3 w-3" />
+                            )}
+                            <span>测速</span>
+                          </Button>
 
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => void handleToggleProvider(item)}
-                        disabled={isBusy(`toggle:${item.id}`)}
-                        className="whitespace-nowrap font-normal"
-                      >
-                        {item.enabled ? "停用" : "启用"}
-                      </Button>
-
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => openEditForm(item)}
-                        aria-label={`编辑 ${item.name}`}
-                        title={`编辑 ${item.name}`}
-                        className="gap-1 whitespace-nowrap font-normal"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        <span>编辑</span>
-                      </Button>
-
-                      <InlineConfirmAction
-                        confirming={confirmDeleteId === item.id}
-                        busy={isBusy(`delete:${item.id}`)}
-                        triggerAriaLabel={`删除 ${item.name}`}
-                        triggerIcon={<Trash2 className="h-3.5 w-3.5" />}
-                        triggerClassName="px-1.5"
-                        confirmLabel="确认删除"
-                        confirmAriaLabel={`确认删除 ${item.name}`}
-                        onRequestConfirm={() => setConfirmDeleteId(item.id)}
-                        onConfirm={() => void handleDeleteProvider(item.id)}
-                        onCancel={() => setConfirmDeleteId(null)}
-                      />
+                          <DropdownButton
+                            variant="secondary"
+                            size="xs"
+                            hideChevron
+                            placement="bottom-end"
+                            icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                            label=""
+                            aria-label={`更多操作 ${item.name}`}
+                            groups={[
+                              {
+                                items: [
+                                  {
+                                    id: "edit",
+                                    label: "编辑",
+                                    icon: <Pencil className="h-3.5 w-3.5" />,
+                                    onSelect: () => openEditForm(item)
+                                  },
+                                  {
+                                    id: "toggle",
+                                    label: item.enabled ? "停用" : "启用",
+                                    disabled: isBusy(`toggle:${item.id}`),
+                                    onSelect: () => void handleToggleProvider(item)
+                                  }
+                                ]
+                              },
+                              {
+                                items: [
+                                  {
+                                    id: "delete",
+                                    label: "删除",
+                                    icon: <Trash2 className="h-3.5 w-3.5" />,
+                                    tone: "danger",
+                                    disabled: isBusy(`delete:${item.id}`),
+                                    onSelect: () => setConfirmDeleteId(item.id)
+                                  }
+                                ]
+                              }
+                            ]}
+                          />
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1521,10 +1693,10 @@ export const WebToolsView: React.FC<{
             }}
             options={[
               { value: "", label: "全部状态" },
-              { value: "ok", label: "成功" },
-              { value: "not_found", label: "未找到" },
-              { value: "denied", label: "已拦截" },
-              { value: "error", label: "失败" }
+              { value: "ok", label: formatWebToolLogStatusLabel("ok") },
+              { value: "not_found", label: formatWebToolLogStatusLabel("not_found") },
+              { value: "denied", label: formatWebToolLogStatusLabel("denied") },
+              { value: "error", label: formatWebToolLogStatusLabel("error") }
             ]}
           />
           <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
@@ -1558,7 +1730,11 @@ export const WebToolsView: React.FC<{
                     <td className="py-2 pr-3">{log.userEmail ?? log.userId}</td>
                     <td className="py-2 pr-3">
                       <span className="inline-flex items-center gap-1">
-                        <Search className="h-3 w-3" />
+                        {log.toolName === "web_fetch" ? (
+                          <Globe className="h-3 w-3" aria-hidden="true" />
+                        ) : (
+                          <Search className="h-3 w-3" aria-hidden="true" />
+                        )}
                         <span>{formatWebToolNameLabel(log.toolName)}</span>
                       </span>
                     </td>

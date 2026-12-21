@@ -130,7 +130,7 @@ export const BackgroundTaskInspectorPane: React.FC = () => {
 
   useEffect(() => {
     if (!activeTaskId || !activeTask) return;
-    if (activeTask.loadingOutput) return;
+    if (activeTask.loadingOutput || activeTask.outputError) return;
 
     // 历史任务尚无流式输出时首次按需加载
     if (!activeHasLocalOutput && activeTask.logAvailable && activeTotalChars > 0) {
@@ -448,8 +448,22 @@ export const BackgroundTaskInspectorPane: React.FC = () => {
               className="slim-scroll h-full overflow-auto px-3 py-2.5"
             >
               {activeTask.outputError ? (
-                <div className="text-xs text-status-danger-fg">{activeTask.outputError}</div>
-              ) : displayedLogText ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-pane-error-banner px-3 py-2 text-xs text-status-danger-fg">
+                  <span>{activeTask.outputError}</span>
+                  <button
+                    type="button"
+                    data-testid="bg-pane-retry-output-btn"
+                    onClick={() => {
+                      lastFetchedTotalRef.current = activeTotalChars;
+                      void loadBackgroundTaskOutput(activeTask.taskId, { tailChars: 65_536 });
+                    }}
+                    className="shrink-0 rounded-md border border-subtle bg-elevated px-2 py-0.5 text-[11px] font-medium text-fg transition hover:bg-hover"
+                  >
+                    重试加载日志
+                  </button>
+                </div>
+              ) : null}
+              {displayedLogText ? (
                 activeTask.fullOutput === undefined && activeTask.streamChunks.length > 0 ? (
                   <pre
                     data-testid="bg-pane-output-content"

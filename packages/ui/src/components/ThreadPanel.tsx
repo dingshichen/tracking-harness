@@ -142,6 +142,8 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
   const activeThreadEvents = useHarnessStore((s) => s.activeThreadEvents);
   const activeThreadTickets = useHarnessStore((s) => s.activeThreadTickets);
   const activeThreadLoading = useHarnessStore((s) => s.activeThreadLoading);
+  const activeThreadError = useHarnessStore((s) => s.activeThreadError);
+  const openThread = useHarnessStore((s) => s.openThread);
   const activeSession = useHarnessStore(
     useShallow((s) => s.sessions.find((item) => item.id === s.activeSessionId))
   );
@@ -289,6 +291,23 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
             <span>加载话题…</span>
           </div>
+        ) : activeThreadError ? (
+          <div
+            data-testid="im-thread-error-state"
+            className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-subtle bg-elevated px-3 py-6 text-center text-xs text-fg-secondary"
+          >
+            <div className="text-danger">{activeThreadError}</div>
+            {activeThreadRootId && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => void openThread(activeThreadRootId)}
+              >
+                重试加载
+              </Button>
+            )}
+          </div>
         ) : (
           <>
             {rootMsg && (
@@ -415,8 +434,11 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
           surface="composer"
           rows={2}
           aria-label="回复当前话题"
+          placeholder={
+            activeThreadError ? "话题加载失败，请重试后再回复" : "在话题中回复…"
+          }
           data-testid="im-thread-reply-input"
-          disabled={sending || isSessionReadOnly}
+          disabled={sending || isSessionReadOnly || activeThreadLoading || Boolean(activeThreadError)}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -434,7 +456,13 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
             size="xs"
             aria-label="发送话题回复"
             data-testid="im-thread-reply-send-btn"
-            disabled={sending || isSessionReadOnly || !draft.trim()}
+            disabled={
+              sending ||
+              isSessionReadOnly ||
+              activeThreadLoading ||
+              Boolean(activeThreadError) ||
+              !draft.trim()
+            }
             onClick={() => void handleSend()}
           >
             {sending ? (

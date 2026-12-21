@@ -596,8 +596,8 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
         const projCard = dialog22.getByTestId("mcp-item-proj-docs-208");
         await projCard.waitFor({ state: "visible", timeout: 5_000 });
         await projCard.getByTestId("mcp-scope-project-proj-docs-208").waitFor({ state: "visible", timeout: 5_000 });
-        const toggleCheckbox = projCard.locator('input[aria-label="启用连接器 项目文档连接器"]');
-        if (await toggleCheckbox.isChecked()) {
+        const toggleSwitch = projCard.getByRole("switch", { name: "启用连接器 项目文档连接器" });
+        if ((await toggleSwitch.getAttribute("aria-checked")) === "true") {
           throw new Error("22 文件 enabled:true 不应覆盖用户已保存的 enabled:false");
         }
 

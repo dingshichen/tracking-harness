@@ -193,9 +193,6 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
 
   useEffect(() => {
     if (!takeoverVncDisconnected) {
-      if (canRenderVnc) {
-        vncAutoReconnectCountRef.current = 0;
-      }
       return;
     }
     if (
@@ -209,7 +206,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
     }
     const timer = window.setTimeout(() => {
       vncAutoReconnectCountRef.current += 1;
-      if (takeoverSurface === "desktop" && desktopVncUrl) {
+      if (takeoverSurface === "desktop") {
         void connectSandboxDesktopVnc();
       } else {
         void refreshTakeoverVncTicket();
@@ -224,9 +221,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
     canReconnectTakeoverVnc,
     takeoverVncConnecting,
     desktopVncConnecting,
-    canRenderVnc,
     takeoverSurface,
-    desktopVncUrl,
     connectSandboxDesktopVnc,
     refreshTakeoverVncTicket
   ]);
@@ -627,10 +622,14 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
               isManagedCloudVnc
                 ? {
                     vncUrl: effectiveVncUrl!,
-                    onConnected: markTakeoverVncConnected,
+                    onConnected: () => {
+                      vncAutoReconnectCountRef.current = 0;
+                      markTakeoverVncConnected();
+                    },
                     onDisconnected: () => invalidateTakeoverVncTicket(),
                     onRequestReconnect: () => {
-                      if (takeoverSurface === "desktop" && desktopVncUrl) {
+                      vncAutoReconnectCountRef.current = 0;
+                      if (takeoverSurface === "desktop") {
                         void connectSandboxDesktopVnc();
                       } else {
                         void refreshTakeoverVncTicket();
@@ -663,6 +662,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
                     disabled={takeoverVncConnecting || desktopVncConnecting}
                     loading={takeoverVncConnecting || desktopVncConnecting}
                     onClick={() => {
+                      vncAutoReconnectCountRef.current = 0;
                       if (takeoverSurface === "desktop") {
                         void connectSandboxDesktopVnc();
                       } else {

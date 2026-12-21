@@ -61,12 +61,20 @@ describe("packages/ui form state sync & feedback", () => {
     });
 
     render(<CustomizeModal />);
-    expect(screen.getByDisplayValue("Always answer in concise Chinese.")).toBeTruthy();
+    const textarea = screen.getByDisplayValue("Always answer in concise Chinese.");
+    expect(textarea).toBeTruthy();
+    const saveBtn = screen.getByText("保存指令") as HTMLButtonElement;
+    // 未修改时禁用保存按钮 (#635)
+    expect(saveBtn.disabled).toBe(true);
 
-    fireEvent.click(screen.getByText("保存指令"));
-    expect(await screen.findByText("已保存")).toBeTruthy();
+    fireEvent.change(textarea, { target: { value: "Always answer in concise Chinese v2." } });
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+    await waitFor(() => {
+      expect(useHarnessStore.getState().toastMessage?.text).toBe("已保存自定义系统指令");
+    });
     expect(call).toHaveBeenCalledWith("settings.update", {
-      systemInstructions: "Always answer in concise Chinese."
+      systemInstructions: "Always answer in concise Chinese v2."
     });
   });
 
@@ -157,7 +165,7 @@ describe("packages/ui form state sync & feedback", () => {
 
     fireEvent.click(screen.getByText("添加例行任务"));
     await waitFor(() => {
-      expect(screen.getByText("例行任务已添加。")).toBeTruthy();
+      expect(useHarnessStore.getState().toastMessage?.text).toBe("例行任务已添加。");
     });
     expect(upsertRoutine).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -197,10 +205,10 @@ describe("packages/ui form state sync & feedback", () => {
 
     try {
       render(<RoutinesModal />);
-      const getWebhookCheckbox = () =>
-        screen.getByLabelText("启用 Webhook 触发") as HTMLInputElement;
+      const getWebhookSwitch = () => screen.getByRole("switch", { name: "启用 Webhook 触发" });
+      const isWebhookOn = () => getWebhookSwitch().getAttribute("aria-checked") === "true";
 
-      expect(getWebhookCheckbox().checked).toBe(false);
+      expect(isWebhookOn()).toBe(false);
 
       fireEvent.change(screen.getByLabelText("例行任务名称"), {
         target: { value: "Daily Summary" }
@@ -223,30 +231,30 @@ describe("packages/ui form state sync & feedback", () => {
 
       // 首次提交后表单自动收起 (#555)，重新展开后勾选并通过关闭按钮关闭再打开，应重置为未勾选
       fireEvent.click(screen.getByTestId("routine-toggle-form-btn"));
-      fireEvent.click(getWebhookCheckbox());
-      expect(getWebhookCheckbox().checked).toBe(true);
+      fireEvent.click(getWebhookSwitch());
+      expect(isWebhookOn()).toBe(true);
       fireEvent.click(screen.getByLabelText("关闭弹窗"));
       expect(useHarnessStore.getState().routinesModalOpen).toBe(false);
 
       act(() => {
         useHarnessStore.getState().setModalOpen("routines", true);
       });
-      expect(getWebhookCheckbox().checked).toBe(false);
+      expect(isWebhookOn()).toBe(false);
 
       // 勾选后经 store 直接关闭（如 Esc / 遮罩 / triggerRoutine）再打开，同样应重置为未勾选
-      fireEvent.click(getWebhookCheckbox());
-      expect(getWebhookCheckbox().checked).toBe(true);
+      fireEvent.click(getWebhookSwitch());
+      expect(isWebhookOn()).toBe(true);
       act(() => {
         useHarnessStore.getState().setModalOpen("routines", false);
       });
       act(() => {
         useHarnessStore.getState().setModalOpen("routines", true);
       });
-      expect(getWebhookCheckbox().checked).toBe(false);
+      expect(isWebhookOn()).toBe(false);
 
-      // 显式勾选并提交后，payload 的 webhookEnabled 为 true；提交后自动收起，重新展开后复选框恢复默认关闭
-      fireEvent.click(getWebhookCheckbox());
-      expect(getWebhookCheckbox().checked).toBe(true);
+      // 显式勾选并提交后，payload 的 webhookEnabled 为 true；提交后自动收起，重新展开后开关恢复默认关闭
+      fireEvent.click(getWebhookSwitch());
+      expect(isWebhookOn()).toBe(true);
       fireEvent.change(screen.getByLabelText("例行任务名称"), {
         target: { value: "Webhook Release Watch" }
       });
@@ -267,7 +275,7 @@ describe("packages/ui form state sync & feedback", () => {
       );
       expect(screen.queryByTestId("routine-editor-form")).toBeNull();
       fireEvent.click(screen.getByTestId("routine-toggle-form-btn"));
-      expect(getWebhookCheckbox().checked).toBe(false);
+      expect(isWebhookOn()).toBe(false);
     } finally {
       useHarnessStore.setState({ upsertRoutine: realUpsertRoutine });
     }
@@ -427,7 +435,7 @@ describe("packages/ui form state sync & feedback", () => {
       });
 
       // 2) 暂停与恢复切换即时调用 upsertRoutine 并展示 paused 徽章与弱化态
-      fireEvent.click(row.getByRole("button", { name: "暂停例行任务 Release Gate" }));
+      fireEvent.click(row.getByRole("switch", { name: "暂停例行任务 Release Gate" }));
       await waitFor(() => {
         expect(upsertRoutine).toHaveBeenCalledWith(
           expect.objectContaining({ id: "rtn-edit-1", enabled: false })
@@ -459,7 +467,7 @@ describe("packages/ui form state sync & feedback", () => {
             webhookEnabled: true
           })
         );
-        expect(screen.getByText("例行任务已更新。")).toBeTruthy();
+        expect(useHarnessStore.getState().toastMessage?.text).toBe("例行任务已更新。");
       });
 
       // 4) 编辑模式 Cancel 重置并收起表单 (#555)；恢复启用并检验操作失败时以 role="alert" 提示
@@ -469,7 +477,7 @@ describe("packages/ui form state sync & feedback", () => {
       fireEvent.click(screen.getByRole("button", { name: "取消编辑例行任务" }));
       expect(screen.queryByTestId("routine-editor-form")).toBeNull();
 
-      fireEvent.click(updatedRow.getByRole("button", { name: "启用例行任务 Release Gate v2" }));
+      fireEvent.click(updatedRow.getByRole("switch", { name: "启用例行任务 Release Gate v2" }));
       await waitFor(() => {
         expect(updatedRow.queryByTestId("routine-paused-badge")).toBeNull();
       });

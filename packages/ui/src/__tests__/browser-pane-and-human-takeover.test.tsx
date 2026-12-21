@@ -1324,13 +1324,15 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
     expect(statusBadge.textContent).toContain("待接管");
     expect(statusBadge.textContent).not.toContain("未开放接管");
     expect(screen.queryByTestId("remote-control-observer-banner")).toBeNull();
-    expect(screen.getByTestId("composer-input").getAttribute("data-placeholder") ?? "").toBe("");
+    expect(screen.getByTestId("composer-input").getAttribute("data-placeholder") ?? "").toBe(
+      "请先在右侧完成人工接管操作后继续..."
+    );
 
     // 2. 仅收起接管面板不得提交 resumeTakeover，重新展开后仍可点击「交还继续」；#537 全屏仅右栏存在唯一「交还继续」
     await waitFor(() => {
       expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
     });
-    expect(screen.queryByTestId("composer-interrupt-guard")).toBeNull();
+    expect(screen.getByTestId("composer-interrupt-guard").textContent).toContain("等待人工接管");
     expect(screen.getAllByRole("button", { name: "交还继续" })).toHaveLength(1);
     expect(screen.queryByTestId("takeover-card-open-pane-btn")).toBeNull();
     fireEvent.click(screen.getByTestId("takeover-close-pane-btn"));

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, Loader2, MonitorPlay, RotateCw, X } from "lucide-react";
 import type { BotTicketAttention } from "@tracking-harness/protocol";
 import { Button } from "../primitives/index.js";
@@ -38,9 +39,12 @@ export const BotBrowserTakeoverModal: React.FC<BotBrowserTakeoverModalProps> = (
   useEffect(() => {
     dialogRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && submitting === null) {
+      if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        e.stopPropagation();
+        if (submitting === null) {
+          onClose();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -91,9 +95,10 @@ export const BotBrowserTakeoverModal: React.FC<BotBrowserTakeoverModalProps> = (
     }
   };
 
-  return (
+  const modalContent = (
     <div
       data-testid="bot-browser-takeover-modal"
+      data-modal-backdrop="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4"
       role="dialog"
       aria-modal="true"
@@ -122,8 +127,11 @@ export const BotBrowserTakeoverModal: React.FC<BotBrowserTakeoverModalProps> = (
           <button
             type="button"
             aria-label="关闭窗口"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-fg-muted hover:bg-hover hover:text-fg"
+            disabled={submitting !== null}
+            onClick={() => {
+              if (submitting === null) onClose();
+            }}
+            className="rounded-lg p-1.5 text-fg-muted hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -209,4 +217,6 @@ export const BotBrowserTakeoverModal: React.FC<BotBrowserTakeoverModalProps> = (
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(modalContent, document.body) : modalContent;
 };

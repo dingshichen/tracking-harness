@@ -749,6 +749,7 @@ export interface HarnessUiState {
   activeThreadEvents: HarnessEventEnvelope[];
   activeThreadTickets: BotTicketCard[];
   activeThreadLoading: boolean;
+  activeThreadError: string | null;
   selectedTicketDetail: BotTicketDetail | null;
   selectedTicketLoading: boolean;
   activeSessionBotProfile: (SessionBotProfile & { sessionId: string }) | null;
@@ -1088,6 +1089,7 @@ export interface HarnessUiState {
     files: SkillImportFileEntry[];
     overwrite?: boolean;
   }) => Promise<SkillSummary>;
+  deleteSkill: (id: string, scope?: AssetScope) => Promise<boolean>;
   toggleMemoryFile: (path: string, enabled: boolean) => Promise<MemoryFileSummary>;
   readMemoryFile: (path: string) => Promise<{
     path: string;
@@ -1099,6 +1101,7 @@ export interface HarnessUiState {
     updatedAt?: string;
   }>;
   writeMemoryFile: (path: string, content: string) => Promise<MemoryFileSummary>;
+  deleteMemoryFile: (path: string) => Promise<boolean>;
   toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
   testMcpServer: (input: { id?: string; server?: McpServerConfig }) => Promise<McpTestResult>;
   loadMcpCapabilities: (serverId?: string, refresh?: boolean) => Promise<void>;

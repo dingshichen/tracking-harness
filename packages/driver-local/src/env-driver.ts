@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import type {
+  AssetScope,
   CreateGitWorktreeOptions,
   EnvironmentInfo,
   FileEntryInfo,
@@ -27,12 +28,14 @@ import {
 } from "./git-worktree.js";
 import {
   collectMemoryFilesFromCandidates,
+  deleteMemoryFileFromCandidates,
   readMemoryFileFromCandidates,
   writeMemoryFileToCandidates,
   type MemoryFileCandidate
 } from "./memory-loader.js";
 import {
   collectSkillsFromDirectories,
+  deleteSkillFromScopedDirectories,
   listSkillEntriesFromDirectories,
   readSkillFileFromDirectories,
   resolveScopedSkillDirectories,
@@ -191,6 +194,10 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
     );
   }
 
+  async deleteSkill(workspaceRoot: string, id: string, scope?: AssetScope): Promise<boolean> {
+    return deleteSkillFromScopedDirectories(this.getWritableSkillDirs(workspaceRoot), id, scope);
+  }
+
   async listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]> {
     return collectMemoryFilesFromCandidates(this.getMemoryCandidates(workspaceRoot));
   }
@@ -209,6 +216,10 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
     content: string
   ): Promise<MemoryFileSummary> {
     return writeMemoryFileToCandidates(this.getMemoryCandidates(workspaceRoot), memoryPath, content);
+  }
+
+  async deleteMemoryFile(workspaceRoot: string, memoryPath: string): Promise<boolean> {
+    return deleteMemoryFileFromCandidates(this.getMemoryCandidates(workspaceRoot), memoryPath);
   }
 
   getDataDir(): string | undefined {

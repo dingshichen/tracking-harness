@@ -1511,7 +1511,7 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
           "Verified strict static DDL, RBAC isolation, and zero secret exposure. ".repeat(8);
         await memEditor.fill(expandedAgentsMd);
         await dialog.getByRole("button", { name: "保存记忆" }).click();
-        await dialog.getByText("已保存记忆文件（/memories/AGENTS.md）。", { exact: true }).waitFor({
+        await dPage.getByTestId("workbench-toast").getByText("已保存记忆文件（/memories/AGENTS.md）。", { exact: true }).waitFor({
           state: "visible",
           timeout: 8_000
         });

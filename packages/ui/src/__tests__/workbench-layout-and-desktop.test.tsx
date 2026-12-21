@@ -2382,20 +2382,9 @@ describe("RightInspector 移除会话用量与默认折叠上下文/MCP 连接�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<RightInspector platformBridge={bridge} />);
 
-    const summary = screen.getByTestId("environment-git-summary");
-    expect(summary.className).toContain("flex");
-    expect(summary.className).toContain("min-w-0");
-
-    const branchEl = screen.getByTestId("environment-git-branch");
-    expect(branchEl.textContent).toBe(`git:${longBranch}`);
-    expect(branchEl.getAttribute("title")).toBe(`git:${longBranch}`);
-    expect(branchEl.className).toContain("min-w-0");
-    expect(branchEl.className).toContain("truncate");
-
-    const dirtyEl = screen.getByTestId("environment-git-dirty-count");
-    expect(dirtyEl.textContent).toBe("(1 项变更)");
-    expect(dirtyEl.className).toContain("shrink-0");
-    expect(dirtyEl.className).toContain("whitespace-nowrap");
+    const wtCard = screen.getByTestId("environment-worktree-card");
+    expect(wtCard.textContent).toContain(longBranch);
+    expect(screen.queryByTestId("environment-git-summary")).toBeNull();
 
     const wtBranchEl = screen.getByTestId("environment-worktree-branch");
     expect(wtBranchEl.className).toContain("min-w-0");

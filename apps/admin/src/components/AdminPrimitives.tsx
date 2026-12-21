@@ -305,7 +305,9 @@ export function useBusyGuard() {
   };
 
   const isBusy = (key: string) => busyKeys.has(key);
-  return { isBusy, run };
+  const isKeyBusyLive = (key: string) => activeRef.current.has(key);
+  const hasAnyBusyLive = () => activeRef.current.size > 0;
+  return { isBusy, isKeyBusyLive, hasAnyBusyLive, run };
 }
 
 /**

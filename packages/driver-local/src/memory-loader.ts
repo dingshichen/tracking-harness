@@ -189,3 +189,43 @@ export async function writeMemoryFileToCandidates(
     updatedAt: nextStat.mtime.toISOString()
   };
 }
+
+/**
+ * 安全删除白名单内的记忆文件，校验路径边界并防止符号链接逃逸。
+ *
+ * @author ding.shichen
+ */
+export async function deleteMemoryFileFromCandidates(
+  candidates: readonly MemoryFileCandidate[],
+  memoryPath: string
+): Promise<boolean> {
+  const candidate = resolveMemoryCandidate(candidates, memoryPath);
+  if (!candidate) {
+    throw new Error(`Path traversal or unauthorized memory path denied: ${memoryPath}`);
+  }
+
+  const existingStat = await fs.lstat(candidate.absPath).catch(() => null);
+  if (!existingStat) return false;
+
+  const realRoot = await fs.realpath(candidate.allowedRoot).catch(() => null);
+  const realDir = await fs.realpath(path.dirname(candidate.absPath)).catch(() => null);
+  if (!realRoot || !realDir || !isPathSameOrInside(realRoot, realDir)) {
+    throw new Error(`Memory directory symlink escapes allowed root: ${memoryPath}`);
+  }
+
+  if (existingStat.isSymbolicLink()) {
+    throw new Error(`Refusing to delete symlinked memory file: ${memoryPath}`);
+  }
+
+  const realTarget = await fs.realpath(candidate.absPath).catch(() => null);
+  if (!realTarget || !isPathSameOrInside(realRoot, realTarget)) {
+    throw new Error(`Memory file escapes allowed root: ${memoryPath}`);
+  }
+  const targetStat = await fs.stat(realTarget).catch(() => null);
+  if (!targetStat?.isFile()) {
+    throw new Error(`Memory path is not a regular file: ${memoryPath}`);
+  }
+
+  await fs.unlink(realTarget);
+  return true;
+}

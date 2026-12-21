@@ -3,6 +3,7 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
+  ArrowUpRight,
   Bot,
   Check,
   Compass,
@@ -74,6 +75,7 @@ import { BotEmployeeDesk, resolveBotMoodMeta } from "./BotEmployeeDesk.js";
 
 const AUTO_REFRESH_INTERVAL_MS = 10_000;
 const EFFECTS_PAGE_SIZE = 20;
+const LLM_LOGS_PAGE_SIZE = 20;
 
 const PRESET_ICON_MAP = {
   spark: Sparkles,
@@ -419,11 +421,11 @@ export const BotTicketDetailPanel: React.FC<{
                       {canWrite && onRetryEffect && onDiscardEffect && (
                         <div className="flex shrink-0 items-center gap-1.5">
                           <Button
-                            variant="ghost"
+                            variant="secondary"
                             size="xs"
                             disabled={busy}
                             onClick={() => onRetryEffect(eff)}
-                            className="bg-elevated px-2 font-normal text-accent"
+                            className="font-normal"
                           >
                             重试
                           </Button>
@@ -535,6 +537,7 @@ export const BotDetailView: React.FC<{
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [traceOnlyErrors, setTraceOnlyErrors] = useState(false);
   const [effectsPage, setEffectsPage] = useState(1);
+  const [llmLogsPage, setLlmLogsPage] = useState(1);
 
   const [selectedTicketDetail, setSelectedTicketDetail] = useState<AdminBotTicketDetail | null>(null);
   const [ticketDetailLoading, setTicketDetailLoading] = useState(false);
@@ -595,6 +598,7 @@ export const BotDetailView: React.FC<{
     setPendingDeliverablePreviewId(null);
     setActivityFilter("all");
     setEffectsPage(1);
+    setLlmLogsPage(1);
     setActiveTab(initialTab);
     void loadDetail(false, false);
     if (typeof client.listModels === "function") {
@@ -613,7 +617,7 @@ export const BotDetailView: React.FC<{
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = window.setInterval(() => {
-      if (pendingConfirm || busy.isBusy(botId)) return;
+      if (pendingConfirm || busy.isKeyBusyLive(botId) || busy.hasAnyBusyLive()) return;
       void loadDetail(true, true);
     }, AUTO_REFRESH_INTERVAL_MS);
     return () => window.clearInterval(timer);
@@ -798,8 +802,6 @@ export const BotDetailView: React.FC<{
     (detail?.runtime.errorTicketCount ?? 0) +
     (detail?.runtime.failedEffectCount ?? 0) +
     droppedOutboxCount;
-  const hasHeaderAttention =
-    detail?.profile.status === "active" && detail.runtime.attentionTicketCount > 0;
 
   const filteredTraces = (detail?.sandboxDiagnostics.recentEvents ?? []).filter((ev) =>
     traceOnlyErrors ? ev.level === "error" || ev.level === "warn" : true
@@ -811,6 +813,14 @@ export const BotDetailView: React.FC<{
   const pagedEffects = effectsList.slice(
     (safeEffectsPage - 1) * EFFECTS_PAGE_SIZE,
     safeEffectsPage * EFFECTS_PAGE_SIZE
+  );
+
+  const llmLogsList = detail?.llmLogs ?? [];
+  const llmLogsTotalPages = Math.max(1, Math.ceil(llmLogsList.length / LLM_LOGS_PAGE_SIZE));
+  const safeLlmLogsPage = Math.min(llmLogsPage, llmLogsTotalPages);
+  const pagedLlmLogs = llmLogsList.slice(
+    (safeLlmLogsPage - 1) * LLM_LOGS_PAGE_SIZE,
+    safeLlmLogsPage * LLM_LOGS_PAGE_SIZE
   );
 
   const tabs: Array<{ id: BotDetailTabId; label: string; count?: number }> = [
@@ -857,19 +867,6 @@ export const BotDetailView: React.FC<{
           <span className="text-xs text-fg-muted">/</span>
           {detail && <BotBadgeIcon avatar={detail.profile.avatar} />}
           <h1 className="font-editorial truncate text-xl font-semibold">{botName}</h1>
-          {detail?.profile.status === "disabled" && (
-            <StatusBadge tone="neutral" label={formatAdminBotStatusLabel("disabled")} />
-          )}
-          {detail?.profile.status === "active" && detail.profile.healthIssue && (
-            <StatusBadge
-              tone="danger"
-              label={formatAdminBotHealthIssueLabel(detail.profile.healthIssue)}
-            />
-          )}
-          {hasHeaderAttention && <StatusBadge tone="warn" label="举手待确认" />}
-          {detail?.profile.status === "active" &&
-            !hasHeaderAttention &&
-            detail.runtime.isWorking && <StatusBadge tone="accent" label="工作中" />}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -966,17 +963,20 @@ export const BotDetailView: React.FC<{
                   )}
                 </div>
 
-                {/* 4 项业绩与运行指标卡（点击联动跳转对应分区） */}
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                {/* 4 项业绩与运行指标栏（无边框分段布局，动静清晰区分） */}
+                <div className="grid grid-cols-2 divide-y divide-subtle overflow-hidden rounded-xl bg-sidebar sm:grid-cols-4 sm:divide-x sm:divide-y-0">
                   <button
                     type="button"
                     onClick={() => {
                       setActivityFilter("completed");
                       setActiveTab("activity");
                     }}
-                    className="flex cursor-pointer flex-col rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                    className="group flex h-full cursor-pointer flex-col px-3.5 py-2.5 text-left transition hover:bg-hover"
                   >
-                    <div className="text-[11px] text-fg-muted">累计完成</div>
+                    <div className="flex items-center justify-between gap-1 text-[11px] text-fg-muted">
+                      <span>累计完成</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:text-fg" />
+                    </div>
                     <div className="font-code mt-1 text-xl font-semibold text-status-success-fg">
                       {completedCount}
                     </div>
@@ -985,9 +985,12 @@ export const BotDetailView: React.FC<{
                   <button
                     type="button"
                     onClick={() => setActiveTab("deliverables")}
-                    className="flex cursor-pointer flex-col rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                    className="group flex h-full cursor-pointer flex-col px-3.5 py-2.5 text-left transition hover:bg-hover"
                   >
-                    <div className="text-[11px] text-fg-muted">交付产物</div>
+                    <div className="flex items-center justify-between gap-1 text-[11px] text-fg-muted">
+                      <span>交付产物</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:text-fg" />
+                    </div>
                     <div className="font-code mt-1 text-xl font-semibold text-fg">
                       {finalDeliverableCount}
                     </div>
@@ -1004,9 +1007,12 @@ export const BotDetailView: React.FC<{
                       setActivityFilter("active");
                       setActiveTab("activity");
                     }}
-                    className="flex cursor-pointer flex-col rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
+                    className="group flex h-full cursor-pointer flex-col px-3.5 py-2.5 text-left transition hover:bg-hover"
                   >
-                    <div className="text-[11px] text-fg-muted">进行中任务</div>
+                    <div className="flex items-center justify-between gap-1 text-[11px] text-fg-muted">
+                      <span>进行中任务</span>
+                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:text-fg" />
+                    </div>
                     <div
                       className={`font-code mt-1 text-xl font-semibold ${
                         activeTaskCount > 0 ? "text-status-accent-fg" : "text-fg"
@@ -1021,28 +1027,34 @@ export const BotDetailView: React.FC<{
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (alertCount > 0) setActiveTab("ops");
-                    }}
-                    className="flex cursor-pointer flex-col rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-left transition hover:border-accent/50"
-                  >
-                    <div className="text-[11px] text-fg-muted">异常告警</div>
-                    <div
-                      className={`font-code mt-1 text-xl font-semibold ${
-                        alertCount > 0 ? "text-danger" : "text-fg"
-                      }`}
+                  {alertCount > 0 ? (
+                    <button
+                      type="button"
+                      data-testid="bot-detail-alert-metric"
+                      onClick={() => setActiveTab("ops")}
+                      className="group flex h-full cursor-pointer flex-col px-3.5 py-2.5 text-left transition hover:bg-hover"
                     >
-                      {alertCount}
-                    </div>
-                    {alertCount > 0 && (
+                      <div className="flex items-center justify-between gap-1 text-[11px] text-fg-muted">
+                        <span>异常告警</span>
+                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-danger transition group-hover:text-danger" />
+                      </div>
+                      <div className="font-code mt-1 text-xl font-semibold text-danger">
+                        {alertCount}
+                      </div>
                       <div className="mt-0.5 text-[10px] text-fg-muted">
                         异常任务 {detail.runtime.errorTicketCount} · 队列 {detail.runtime.failedEffectCount}
                         {droppedOutboxCount > 0 ? ` · 投递丢弃 ${droppedOutboxCount}` : ""}
                       </div>
-                    )}
-                  </button>
+                    </button>
+                  ) : (
+                    <div
+                      data-testid="bot-detail-alert-metric"
+                      className="flex h-full flex-col px-3.5 py-2.5 text-left"
+                    >
+                      <div className="text-[11px] text-fg-muted">异常告警</div>
+                      <div className="font-code mt-1 text-xl font-semibold text-fg">0</div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1460,12 +1472,12 @@ export const BotDetailView: React.FC<{
                                   <td className="py-2">
                                     <div className="flex items-center gap-1.5">
                                       <Button
-                                        variant="ghost"
+                                        variant="secondary"
                                         size="xs"
                                         disabled={effBusy || detail.profile.status === "disabled"}
                                         aria-label={`重试队列项 ${eff.key}`}
                                         onClick={() => void handleRetryEffect(eff)}
-                                        className="bg-sidebar px-2 font-normal text-accent"
+                                        className="font-normal"
                                       >
                                         重试
                                       </Button>
@@ -1797,8 +1809,17 @@ export const BotDetailView: React.FC<{
                   )}
                 </PanelCard>
 
-                <PanelCard title={`近期模型调用流水（${detail.llmLogs.length}）`}>
-                  {detail.llmLogs.length === 0 ? (
+                <PanelCard
+                  title="近期模型调用流水"
+                  actions={
+                    llmLogsList.length > 0 ? (
+                      <span className="text-[11px] text-fg-muted">
+                        最近 {llmLogsList.length} 条记录
+                      </span>
+                    ) : undefined
+                  }
+                >
+                  {llmLogsList.length === 0 ? (
                     <div className="py-3 text-xs text-fg-muted">暂无模型调用记录</div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1814,7 +1835,7 @@ export const BotDetailView: React.FC<{
                           </tr>
                         </thead>
                         <tbody>
-                          {detail.llmLogs.map((log) => (
+                          {pagedLlmLogs.map((log) => (
                             <tr key={log.requestId} className="border-b border-subtle">
                               <td className="py-2 pr-3 text-[11px] text-fg-secondary">
                                 {formatDateTime(log.createdAt)}
@@ -1856,12 +1877,12 @@ export const BotDetailView: React.FC<{
                         </tbody>
                       </table>
                       <TablePagination
-                        testId="bot-effects-pagination"
-                        page={safeEffectsPage}
-                        pageSize={EFFECTS_PAGE_SIZE}
-                        total={effectsList.length}
-                        itemCount={pagedEffects.length}
-                        onPageChange={setEffectsPage}
+                        testId="bot-llm-logs-pagination"
+                        page={safeLlmLogsPage}
+                        pageSize={LLM_LOGS_PAGE_SIZE}
+                        total={llmLogsList.length}
+                        itemCount={pagedLlmLogs.length}
+                        onPageChange={setLlmLogsPage}
                       />
                     </div>
                   )}

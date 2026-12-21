@@ -206,7 +206,7 @@ export const BotAttentionCards: React.FC = () => {
               </div>
 
               {previewSrc && (
-                <div className="mt-2.5 overflow-hidden rounded-xl border border-subtle bg-surface">
+                <div className="mt-2.5 overflow-hidden rounded-xl border border-subtle bg-sidebar">
                   <img
                     src={previewSrc}
                     alt="当前浏览器页面截图"
@@ -319,6 +319,7 @@ export const BotAttentionCards: React.FC = () => {
                 surface="composer"
                 type="text"
                 aria-label="输入回复内容"
+                placeholder="输入补充回复…"
                 data-testid={`bot-attention-input-${card.id}`}
                 disabled={isBusy}
                 value={draft}

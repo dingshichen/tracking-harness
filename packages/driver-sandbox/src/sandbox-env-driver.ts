@@ -5,6 +5,8 @@ import {
   collectMemoryFilesFromCandidates,
   collectSkillsFromDirectories,
   createGitWorktree as createLocalGitWorktree,
+  deleteMemoryFileFromCandidates,
+  deleteSkillFromScopedDirectories,
   detectGitContext,
   inspectGitWorktree as inspectLocalGitWorktree,
   listGitBranches as listLocalGitBranches,
@@ -22,6 +24,7 @@ import {
   type ScopedSkillDirectory
 } from "@tracking-harness/driver-local";
 import type {
+  AssetScope,
   CreateGitWorktreeOptions,
   EnvironmentInfo,
   FileEntryInfo,
@@ -158,6 +161,10 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
     );
   }
 
+  async deleteSkill(workspaceRoot: string, id: string, scope?: AssetScope): Promise<boolean> {
+    return deleteSkillFromScopedDirectories(this.getWritableSkillDirs(workspaceRoot), id, scope);
+  }
+
   async listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]> {
     return collectMemoryFilesFromCandidates(this.getMemoryCandidates(workspaceRoot));
   }
@@ -176,6 +183,10 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
     content: string
   ): Promise<MemoryFileSummary> {
     return writeMemoryFileToCandidates(this.getMemoryCandidates(workspaceRoot), memoryPath, content);
+  }
+
+  async deleteMemoryFile(workspaceRoot: string, memoryPath: string): Promise<boolean> {
+    return deleteMemoryFileFromCandidates(this.getMemoryCandidates(workspaceRoot), memoryPath);
   }
 
   getDataDir(): string | undefined {

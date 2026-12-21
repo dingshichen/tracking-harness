@@ -430,6 +430,10 @@ export class HarnessEngine {
     return this.skillsAndMemoryService.importSkill(input);
   }
 
+  deleteSkill(id: string, scope?: AssetScope): Promise<{ deleted: boolean }> {
+    return this.skillsAndMemoryService.deleteSkill(id, scope);
+  }
+
   listMemoryFiles(workspaceRoot?: string): Promise<MemoryFileSummary[]> {
     return this.skillsAndMemoryService.listMemoryFiles(workspaceRoot);
   }
@@ -452,6 +456,10 @@ export class HarnessEngine {
 
   toggleMemoryFile(memoryPath: string, enabled: boolean): Promise<MemoryFileSummary> {
     return this.skillsAndMemoryService.toggleMemoryFile(memoryPath, enabled);
+  }
+
+  deleteMemoryFile(memoryPath: string): Promise<{ deleted: boolean }> {
+    return this.skillsAndMemoryService.deleteMemoryFile(memoryPath);
   }
 
   fetchProviderModels(input: {

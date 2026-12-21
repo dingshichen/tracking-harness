@@ -902,6 +902,10 @@ async function executeRpcMethod(
       const p = params as Parameters<HarnessEngine["importSkill"]>[0];
       return engine.importSkill(p);
     }
+    case "skills.delete": {
+      const p = params as { id: string; scope?: "project" | "global" };
+      return engine.deleteSkill(p.id, p.scope);
+    }
     case "memories.list":
       return engine.listMemoryFiles();
     case "memories.read": {
@@ -915,6 +919,10 @@ async function executeRpcMethod(
     case "memories.toggle": {
       const p = params as { path: string; enabled: boolean };
       return engine.toggleMemoryFile(p.path, p.enabled);
+    }
+    case "memories.delete": {
+      const p = params as { path: string };
+      return engine.deleteMemoryFile(p.path);
     }
 
     case "routine.list":

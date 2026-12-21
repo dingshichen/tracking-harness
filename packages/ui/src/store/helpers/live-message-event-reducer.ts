@@ -719,11 +719,33 @@ export function reduceLiveMessageAndStatusEvent(
             nextSelectedTicketDetail?.ticketId === ev.ticket.ticketId &&
             shouldApplyIncomingTicketCard(nextSelectedTicketDetail, ev.ticket)
           ) {
-            nextSelectedTicketDetail = { ...nextSelectedTicketDetail, ...ev.ticket };
+            nextSelectedTicketDetail = {
+              ...nextSelectedTicketDetail,
+              ...ev.ticket,
+              attention: ev.ticket.ended ? undefined : ev.ticket.attention,
+              deliveryError:
+                ev.ticket.ended || ev.ticket.state !== "person/delivery"
+                  ? undefined
+                  : nextSelectedTicketDetail.deliveryError
+            };
           }
           break;
         case "bot.attention.requested":
+          nextSaSlice = reduceSuperagentEvent(nextSaSlice, env);
+          break;
         case "bot.attention.resolved":
+          nextSaSlice = reduceSuperagentEvent(nextSaSlice, env);
+          if (
+            nextSelectedTicketDetail &&
+            (nextSelectedTicketDetail.ticketId === ev.ticketId ||
+              nextSelectedTicketDetail.attention?.id === ev.attentionId)
+          ) {
+            nextSelectedTicketDetail = {
+              ...nextSelectedTicketDetail,
+              attention: undefined
+            };
+          }
+          break;
         case "bot.router.state":
           nextSaSlice = reduceSuperagentEvent(nextSaSlice, env);
           break;

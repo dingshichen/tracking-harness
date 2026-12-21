@@ -72,9 +72,11 @@ type WorkspaceAndAssetsSliceKeys =
   | "readSkillContent"
   | "writeSkill"
   | "importSkill"
+  | "deleteSkill"
   | "toggleMemoryFile"
   | "readMemoryFile"
   | "writeMemoryFile"
+  | "deleteMemoryFile"
   | "toggleMcpServer"
   | "testMcpServer"
   | "loadMcpCapabilities"
@@ -446,6 +448,45 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     return saved;
   },
 
+  deleteSkill: async (id: string, scope?: AssetScope) => {
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const res = await targetClient.call("skills.delete", {
+      id,
+      ...(scope ? { scope } : {})
+    });
+    if (res.deleted) {
+      set((s) => {
+        const currentSkills = isUnifiedDesktopMode(s)
+          ? targetMode === "cloud"
+            ? s.cloudSkills
+            : s.localSkills
+          : s.skills;
+        const currentSettings = isUnifiedDesktopMode(s)
+          ? targetMode === "cloud"
+            ? s.cloudSettings
+            : s.localSettings
+          : s.settings;
+        const nextSkills = currentSkills.filter((item) => item.id !== id);
+        const nextSettings = currentSettings
+          ? {
+              ...currentSettings,
+              disabledSkillIds: (currentSettings.disabledSkillIds ?? []).filter((x) => x !== id)
+            }
+          : currentSettings;
+        return buildScopedAssetsPatch(s, targetMode, {
+          skills: nextSkills,
+          ...(nextSettings ? { settings: nextSettings } : {})
+        });
+      });
+      if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+        await refreshBaselineContext(get, set);
+      }
+    }
+    return res.deleted;
+  },
+
   toggleMemoryFile: async (path: string, enabled: boolean) => {
     const state = get();
     const targetMode = resolveActiveConfigMode(state);
@@ -505,6 +546,44 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
       await refreshBaselineContext(get, set);
     }
     return saved;
+  },
+
+  deleteMemoryFile: async (path: string) => {
+    const state = get();
+    const targetMode = resolveActiveConfigMode(state);
+    const targetClient = resolveClientForMode(state, targetMode);
+    const res = await targetClient.call("memories.delete", { path });
+    if (res.deleted) {
+      set((s) => {
+        const currentMemories = isUnifiedDesktopMode(s)
+          ? targetMode === "cloud"
+            ? s.cloudMemories
+            : s.localMemories
+          : s.memories;
+        const currentSettings = isUnifiedDesktopMode(s)
+          ? targetMode === "cloud"
+            ? s.cloudSettings
+            : s.localSettings
+          : s.settings;
+        const nextMemories = currentMemories.filter((item) => item.path !== path);
+        const nextSettings = currentSettings
+          ? {
+              ...currentSettings,
+              disabledMemoryPaths: (currentSettings.disabledMemoryPaths ?? []).filter(
+                (x) => x !== path
+              )
+            }
+          : currentSettings;
+        return buildScopedAssetsPatch(s, targetMode, {
+          memories: nextMemories,
+          ...(nextSettings ? { settings: nextSettings } : {})
+        });
+      });
+      if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {
+        await refreshBaselineContext(get, set);
+      }
+    }
+    return res.deleted;
   },
 
   toggleMcpServer: async (id: string, enabled: boolean) => {
@@ -644,7 +723,9 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   },
 
   readMcpResource: async (serverId: string, uri: string) => {
-    return get().client.call("mcp.readResource", { serverId, uri });
+    const state = get();
+    const targetClient = resolveClientForMode(state, resolveActiveConfigMode(state));
+    return targetClient.call("mcp.readResource", { serverId, uri });
   },
 
   getMcpPrompt: async (input: {
@@ -652,7 +733,9 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     name: string;
     arguments?: Record<string, string>;
   }) => {
-    return get().client.call("mcp.getPrompt", input);
+    const state = get();
+    const targetClient = resolveClientForMode(state, resolveActiveConfigMode(state));
+    return targetClient.call("mcp.getPrompt", input);
   },
 
   applyMcpPrompt: async ({
@@ -668,7 +751,9 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     arguments?: Record<string, string>;
     mode?: "fill" | "send";
   }) => {
-    const res = await get().client.call("mcp.getPrompt", {
+    const state = get();
+    const targetClient = resolveClientForMode(state, resolveActiveConfigMode(state));
+    const res = await targetClient.call("mcp.getPrompt", {
       serverId,
       name,
       ...(promptArgs && Object.keys(promptArgs).length > 0 ? { arguments: promptArgs } : {})
@@ -781,25 +866,30 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   },
 
   savePreset: async (name: string) => {
-    const { client, presets } = get();
+    const state = get();
+    const { client, presets } = state;
     const trimmedName = name.trim() || "默认工作区";
     const existing = presets.find((p) => p.name.trim() === trimmedName);
-    const preset = buildPresetFromCurrentState(get(), {
+    const preset = buildPresetFromCurrentState(state, {
       id: existing?.id ?? `preset_${Date.now()}`,
       name: trimmedName,
       createdAt: existing?.createdAt ?? new Date().toISOString()
     });
     const saved = await client.call("preset.save", preset);
-    set((s) => ({
-      presets: [saved, ...s.presets.filter((p) => p.id !== saved.id)],
-      activePresetId: saved.id
-    }));
+    set((s) => {
+      const nextPresets = [saved, ...s.presets.filter((p) => p.id !== saved.id)];
+      return {
+        ...buildScopedAssetsPatch(s, resolveActiveConfigMode(s), { presets: nextPresets }),
+        activePresetId: saved.id
+      };
+    });
     get().showToast(`已保存环境预设「${saved.name}」`);
     return saved;
   },
 
   renamePreset: async (presetId: string, name: string) => {
-    const { client, presets } = get();
+    const state = get();
+    const { client, presets } = state;
     const target = presets.find((p) => p.id === presetId);
     if (!target) {
       throw new Error("未找到指定的环境预设。");
@@ -818,29 +908,34 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
       ...target,
       name: trimmed
     });
-    set((s) => ({
-      presets: s.presets.map((p) => (p.id === saved.id ? saved : p))
-    }));
+    set((s) => {
+      const nextPresets = s.presets.map((p) => (p.id === saved.id ? saved : p));
+      return buildScopedAssetsPatch(s, resolveActiveConfigMode(s), { presets: nextPresets });
+    });
     get().showToast(`已重命名环境预设「${saved.name}」`);
     return saved;
   },
 
   updatePresetFromCurrent: async (presetId: string) => {
-    const { client, presets } = get();
+    const state = get();
+    const { client, presets } = state;
     const target = presets.find((p) => p.id === presetId);
     if (!target) {
       throw new Error("未找到指定的环境预设。");
     }
-    const updated = buildPresetFromCurrentState(get(), {
+    const updated = buildPresetFromCurrentState(state, {
       id: target.id,
       name: target.name,
       createdAt: target.createdAt
     });
     const saved = await client.call("preset.save", updated);
-    set((s) => ({
-      presets: s.presets.map((p) => (p.id === saved.id ? saved : p)),
-      activePresetId: saved.id
-    }));
+    set((s) => {
+      const nextPresets = s.presets.map((p) => (p.id === saved.id ? saved : p));
+      return {
+        ...buildScopedAssetsPatch(s, resolveActiveConfigMode(s), { presets: nextPresets }),
+        activePresetId: saved.id
+      };
+    });
     get().showToast(`已更新环境预设「${saved.name}」`);
     return saved;
   },
@@ -893,10 +988,13 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     const target = presets.find((p) => p.id === presetId);
     try {
       await client.call("preset.delete", { id: presetId });
-      set((s) => ({
-        presets: s.presets.filter((p) => p.id !== presetId),
-        activePresetId: s.activePresetId === presetId ? null : s.activePresetId
-      }));
+      set((s) => {
+        const nextPresets = s.presets.filter((p) => p.id !== presetId);
+        return {
+          ...buildScopedAssetsPatch(s, resolveActiveConfigMode(s), { presets: nextPresets }),
+          activePresetId: s.activePresetId === presetId ? null : s.activePresetId
+        };
+      });
       get().showToast(target ? `已删除环境预设「${target.name}」` : "已删除环境预设");
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

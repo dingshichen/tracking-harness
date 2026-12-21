@@ -116,7 +116,7 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
       expect(within(directInspector).getByTitle("打开/关闭 Diff 审查")).toBeTruthy();
       expect(within(directInspector).getByTitle("打开/关闭内置浏览器 / noVNC")).toBeTruthy();
       expect(within(directInspector).getByTitle("打开/关闭文件浏览")).toBeTruthy();
-      expect(within(directInspector).getByTestId("inspector-toggle-trace-btn")).toBeTruthy();
+      expect(within(directInspector).getByTestId("inspector-more-panels-btn")).toBeTruthy();
       expect(screen.queryByTestId("im-right-panel")).toBeNull();
 
       // 切换到 bot_dm（即使预设了 openPanels）：右侧替换为对话右侧栏（详情 / 资料库），无工作台检查器与任何工作台面板，且桌面窗口控件唯一
@@ -190,7 +190,7 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
 
       const restoredInspector = screen.getByLabelText("右侧检查器");
       expect(within(restoredInspector).getByTitle("打开/关闭终端 (Ctrl+`)")).toBeTruthy();
-      expect(within(restoredInspector).getByTestId("inspector-toggle-trace-btn")).toBeTruthy();
+      expect(within(restoredInspector).getByTestId("inspector-more-panels-btn")).toBeTruthy();
       expect(screen.queryByTestId("im-right-panel")).toBeNull();
     } finally {
       Object.defineProperty(window, "innerWidth", {
@@ -1050,7 +1050,7 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
     // 3. 输入框设置 fullWidth，不渲染占位引导语
     const threadInput = within(threadPanel).getByTestId("im-thread-reply-input") as HTMLTextAreaElement;
     expect(threadInput.className).toContain("w-full");
-    expect(threadInput.getAttribute("placeholder")).toBeNull();
+    expect(threadInput.getAttribute("placeholder")).toBe("在话题中回复…");
 
     // 4. 点击任务状态胶囊：右侧栏切到「任务」并请求工单详情，话题抽屉保持打开
     fireEvent.click(within(threadPanel).getByTestId("thread-ticket-pill-tkt_330"));

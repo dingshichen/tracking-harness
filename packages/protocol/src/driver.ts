@@ -733,6 +733,8 @@ export interface IEnvMetadataDriver {
   readSkillFile?(workspaceRoot: string, relativePath: string): Promise<string | null>;
   /** 在指定作用域安全创建、更新或导入技能目录及 SKILL.md 文件 */
   writeSkillFile?(workspaceRoot: string, input: WriteSkillFileInput): Promise<SkillSummary>;
+  /** 在可写作用域目录内安全删除指定技能目录（拒绝路径穿越与符号链接逃逸） */
+  deleteSkill?(workspaceRoot: string, id: string, scope?: AssetScope): Promise<boolean>;
   /** 扫描并列出工作区内的记忆文件 */
   listMemoryFiles(workspaceRoot: string): Promise<MemoryFileSummary[]>;
   /** 安全读取指定虚拟记忆文件（如 `/memories/AGENTS.md`）的内容 */
@@ -743,6 +745,8 @@ export interface IEnvMetadataDriver {
     memoryPath: string,
     content: string
   ): Promise<MemoryFileSummary>;
+  /** 安全删除白名单内的虚拟记忆文件（拒绝路径穿越与符号链接逃逸） */
+  deleteMemoryFile?(workspaceRoot: string, memoryPath: string): Promise<boolean>;
   /** 获取工作区磁盘存储占用统计（可选能力） */
   getStorageStats?(workspaceRoot: string): Promise<WorkspaceStorageStats>;
   /** 读取并校验工作区根目录下的 `.tracking-harness/mcp.json` 项目级 MCP 配置（可选能力） */

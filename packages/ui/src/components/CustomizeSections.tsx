@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Eye, EyeOff, FileText, Loader2, Pencil, Plus, Save, Upload, X } from "lucide-react";
+import { Check, Eye, EyeOff, FileText, Loader2, Pencil, Plus, Save, Trash2, Upload, X } from "lucide-react";
 import {
   DEFAULT_BOT_AVATAR,
   type AssetScope,
@@ -122,17 +122,19 @@ const MEMORY_QUICK_TEMPLATES: Array<{
 export const CustomizeSkillsSection: React.FC<{
   modalOpen: boolean;
   highlightedAnchor?: string | null;
-}> = ({ modalOpen, highlightedAnchor = null }) => {
-  const { toggleSkill, readSkillContent, writeSkill, importSkill } = useHarnessStore();
+  onDirtyChange?: (dirty: boolean) => void;
+}> = ({ modalOpen, highlightedAnchor = null, onDirtyChange }) => {
+  const { toggleSkill, readSkillContent, writeSkill, importSkill, deleteSkill, showToast } =
+    useHarnessStore();
   const { skills } = useScopedConfigData();
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
+  const [confirmDeleteSkillId, setConfirmDeleteSkillId] = useState<string | null>(null);
   const [expandedSkillId, setExpandedSkillId] = useState<string | null>(null);
   const [previewCache, setPreviewCache] = useState<
     Record<string, { content: string; allowedTools?: string[] }>
   >({});
   const [previewLoadingId, setPreviewLoadingId] = useState<string | null>(null);
   const [skillError, setSkillError] = useState<string | null>(null);
-  const [skillSuccessMsg, setSkillSuccessMsg] = useState<string | null>(null);
 
   const [creatorPanel, setCreatorPanel] = useState<"none" | "create" | "import">("none");
   const [creatorScope, setCreatorScope] = useState<AssetScope>("project");
@@ -151,8 +153,20 @@ export const CustomizeSkillsSection: React.FC<{
 
   const [editingSkillId, setEditingSkillId] = useState<string | null>(null);
   const [editLoadingId, setEditLoadingId] = useState<string | null>(null);
+  const [editOriginalContent, setEditOriginalContent] = useState("");
   const [editDraftContent, setEditDraftContent] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
+
+  const isSkillEditDirty = Boolean(editingSkillId && editDraftContent !== editOriginalContent);
+  const isSkillCreateDirty = Boolean(
+    creatorPanel === "create" &&
+      (newSkillId.trim() || newSkillDisplayName.trim() || newSkillDescription.trim() || newContentEdited)
+  );
+  const isSkillsDirty = isSkillEditDirty || isSkillCreateDirty;
+
+  useEffect(() => {
+    onDirtyChange?.(isSkillsDirty);
+  }, [isSkillsDirty, onDirtyChange]);
 
   useEffect(() => {
     if (!modalOpen) {
@@ -160,7 +174,6 @@ export const CustomizeSkillsSection: React.FC<{
       setPreviewCache({});
       setPreviewLoadingId(null);
       setSkillError(null);
-      setSkillSuccessMsg(null);
       setCreatorPanel("none");
       setCreatorScope("project");
       setNewSkillId("");
@@ -192,7 +205,6 @@ export const CustomizeSkillsSection: React.FC<{
   const handleToggleSkill = async (skill: SkillSummary) => {
     if (busyIds[skill.id]) return;
     setSkillError(null);
-    setSkillSuccessMsg(null);
     setBusyIds((prev) => ({ ...prev, [skill.id]: true }));
     try {
       await toggleSkill(skill.id, skill.enabled === false);
@@ -241,7 +253,6 @@ export const CustomizeSkillsSection: React.FC<{
       return;
     }
     setSkillError(null);
-    setSkillSuccessMsg(null);
     setExpandedSkillId((cur) => (cur === skill.id ? null : cur));
     setEditingSkillId(skill.id);
     setEditLoadingId(skill.id);
@@ -251,6 +262,7 @@ export const CustomizeSkillsSection: React.FC<{
         ...prev,
         [skill.id]: { content: res.content, allowedTools: res.allowedTools }
       }));
+      setEditOriginalContent(res.content);
       setEditDraftContent(res.content);
     } catch (err) {
       setSkillError(
@@ -271,7 +283,6 @@ export const CustomizeSkillsSection: React.FC<{
       return;
     }
     setSkillError(null);
-    setSkillSuccessMsg(null);
     setSavingEdit(true);
     try {
       const saved = await writeSkill({
@@ -285,7 +296,8 @@ export const CustomizeSkillsSection: React.FC<{
         [skill.id]: { content: editDraftContent, allowedTools: saved.allowedTools }
       }));
       setEditingSkillId(null);
-      setSkillSuccessMsg(`已保存技能「${saved.name}」。`);
+      setEditOriginalContent("");
+      showToast(`已保存技能「${saved.name}」。`);
     } catch (err) {
       setSkillError(
         `保存技能「${skill.name}」失败：${err instanceof Error ? err.message : String(err)}`
@@ -307,7 +319,6 @@ export const CustomizeSkillsSection: React.FC<{
       return;
     }
     setSkillError(null);
-    setSkillSuccessMsg(null);
     setSubmittingCreate(true);
     const trimmedId = newSkillId.trim();
     try {
@@ -327,7 +338,7 @@ export const CustomizeSkillsSection: React.FC<{
       setNewSkillDescription("");
       setNewSkillContent(buildNewSkillTemplate("", "", ""));
       setNewContentEdited(false);
-      setSkillSuccessMsg(`已创建技能「${saved.name}」。`);
+      showToast(`已创建技能「${saved.name}」。`);
     } catch (err) {
       setSkillError(
         `创建技能失败：${err instanceof Error ? err.message : String(err)}`
@@ -340,7 +351,6 @@ export const CustomizeSkillsSection: React.FC<{
   const handleImportDirectorySelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setSkillError(null);
-    setSkillSuccessMsg(null);
 
     try {
       const rawFiles = Array.from(fileList);
@@ -415,7 +425,6 @@ export const CustomizeSkillsSection: React.FC<{
       return;
     }
     setSkillError(null);
-    setSkillSuccessMsg(null);
     setSubmittingImport(true);
     try {
       const saved = await importSkill({
@@ -435,7 +444,7 @@ export const CustomizeSkillsSection: React.FC<{
       setImportSkillId("");
       setImportFiles([]);
       setImportOverwrite(false);
-      setSkillSuccessMsg(`已导入技能「${saved.name}」。`);
+      showToast(`已导入技能「${saved.name}」。`);
     } catch (err) {
       setSkillError(
         `导入技能失败：${err instanceof Error ? err.message : String(err)}`
@@ -474,7 +483,6 @@ export const CustomizeSkillsSection: React.FC<{
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate font-medium">{sk.name}</span>
                       <ScopeBadge scope={sk.scope} />
-                      <StatusBadge enabled={isEnabled} />
                       <span className="font-code text-[10px] text-fg-muted">
                         {sk.tokensEstimate} Token
                       </span>
@@ -526,6 +534,61 @@ export const CustomizeSkillsSection: React.FC<{
                       <Pencil className="h-3 w-3" />
                       <span>编辑</span>
                     </button>
+                    {confirmDeleteSkillId === sk.id ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          aria-label={`确认删除 Skill ${sk.name}`}
+                          onClick={async () => {
+                            if (busyIds[sk.id]) return;
+                            setBusyIds((prev) => ({ ...prev, [sk.id]: true }));
+                            setSkillError(null);
+                            try {
+                              const deleted = await deleteSkill(sk.id, sk.scope);
+                              setConfirmDeleteSkillId(null);
+                              if (deleted) {
+                                if (editingSkillId === sk.id) {
+                                  setEditingSkillId(null);
+                                  setEditOriginalContent("");
+                                }
+                                if (expandedSkillId === sk.id) setExpandedSkillId(null);
+                                showToast(`已删除技能「${sk.name}」。`);
+                              } else {
+                                setSkillError(`未找到可删除的技能「${sk.name}」。`);
+                              }
+                            } catch (err) {
+                              setSkillError(
+                                `删除技能「${sk.name}」失败：${err instanceof Error ? err.message : String(err)}`
+                              );
+                            } finally {
+                              setBusyIds((prev) => ({ ...prev, [sk.id]: false }));
+                            }
+                          }}
+                          className="rounded-lg bg-danger px-2 py-1 text-[11px] font-medium text-on-solid disabled:opacity-50"
+                        >
+                          确认删除
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSkillId(null)}
+                          className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg-secondary hover:bg-hover"
+                        >
+                          取消
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        aria-label={`删除 Skill ${sk.name}`}
+                        title="删除"
+                        onClick={() => setConfirmDeleteSkillId(sk.id)}
+                        className="inline-flex items-center rounded-lg border border-subtle bg-elevated p-1 text-fg-muted hover:bg-hover hover:text-danger disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
                     <ToggleSwitch
                       enabled={isEnabled}
                       disabled={isBusy}
@@ -603,7 +666,7 @@ export const CustomizeSkillsSection: React.FC<{
                             </button>
                             <button
                               type="button"
-                              disabled={savingEdit}
+                              disabled={savingEdit || editDraftContent === editOriginalContent}
                               onClick={() => void handleSaveEditedSkill(sk)}
                               className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-on-solid disabled:opacity-60 bg-accent"
                             >
@@ -646,7 +709,6 @@ export const CustomizeSkillsSection: React.FC<{
             aria-label="新建技能"
             onClick={() => {
               setSkillError(null);
-              setSkillSuccessMsg(null);
               setCreatorScope("project");
               setCreatorPanel((cur) => (cur === "create" ? "none" : "create"));
             }}
@@ -660,7 +722,6 @@ export const CustomizeSkillsSection: React.FC<{
             aria-label="导入技能"
             onClick={() => {
               setSkillError(null);
-              setSkillSuccessMsg(null);
               setCreatorScope("project");
               setCreatorPanel((cur) => (cur === "import" ? "none" : "import"));
             }}
@@ -678,16 +739,6 @@ export const CustomizeSkillsSection: React.FC<{
           className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-diff-del-fg"
         >
           {skillError}
-        </div>
-      )}
-
-      {skillSuccessMsg && (
-        <div
-          role="status"
-          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] bg-status-success-bg border border-success/30 text-fg"
-        >
-          <Check className="h-3.5 w-3.5 shrink-0 text-success" />
-          <span>{skillSuccessMsg}</span>
         </div>
       )}
 
@@ -908,12 +959,12 @@ export const CustomizeSkillsSection: React.FC<{
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-fg-secondary">
-              <input
-                type="checkbox"
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-fg-secondary">
+              <Switch
+                aria-label="覆盖同名技能"
                 checked={importOverwrite}
                 disabled={submittingImport}
-                onChange={(e) => setImportOverwrite(e.target.checked)}
+                onCheckedChange={setImportOverwrite}
               />
               <span>覆盖同名技能</span>
             </label>
@@ -946,7 +997,17 @@ export const CustomizeSkillsSection: React.FC<{
 
       {skills.length === 0 ? (
         creatorPanel === "none" && (
-          <div className="text-fg-muted">还没有技能</div>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-subtle px-3 py-4 text-xs text-fg-muted">
+            <span>还没有技能</span>
+            <button
+              type="button"
+              onClick={() => setCreatorPanel("create")}
+              className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-fg hover:bg-hover"
+            >
+              <Plus className="h-3 w-3" />
+              <span>新建技能</span>
+            </button>
+          </div>
         )
       ) : (
         <div className="space-y-3">
@@ -965,10 +1026,13 @@ export const CustomizeSkillsSection: React.FC<{
 export const CustomizeMemorySection: React.FC<{
   modalOpen: boolean;
   highlightedAnchor?: string | null;
-}> = ({ modalOpen, highlightedAnchor = null }) => {
-  const { toggleMemoryFile, readMemoryFile, writeMemoryFile } = useHarnessStore();
+  onDirtyChange?: (dirty: boolean) => void;
+}> = ({ modalOpen, highlightedAnchor = null, onDirtyChange }) => {
+  const { toggleMemoryFile, readMemoryFile, writeMemoryFile, deleteMemoryFile, showToast } =
+    useHarnessStore();
   const { memories } = useScopedConfigData();
   const [busyPaths, setBusyPaths] = useState<Record<string, boolean>>({});
+  const [confirmDeletePath, setConfirmDeletePath] = useState<string | null>(null);
   const [activePath, setActivePath] = useState<string | null>(null);
   const [editorMode, setEditorMode] = useState<"view" | "edit">("view");
   const [loadedContent, setLoadedContent] = useState<string>("");
@@ -977,7 +1041,12 @@ export const CustomizeMemorySection: React.FC<{
   const [loadingRead, setLoadingRead] = useState(false);
   const [savingWrite, setSavingWrite] = useState(false);
   const [memoryError, setMemoryError] = useState<string | null>(null);
-  const [saveSuccessPath, setSaveSuccessPath] = useState<string | null>(null);
+
+  const isMemoryDirty = Boolean(activePath && editorMode === "edit" && draftContent !== loadedContent);
+
+  useEffect(() => {
+    onDirtyChange?.(isMemoryDirty);
+  }, [isMemoryDirty, onDirtyChange]);
 
   useEffect(() => {
     if (!modalOpen) {
@@ -989,7 +1058,7 @@ export const CustomizeMemorySection: React.FC<{
       setLoadingRead(false);
       setSavingWrite(false);
       setMemoryError(null);
-      setSaveSuccessPath(null);
+      setConfirmDeletePath(null);
     }
   }, [modalOpen]);
 
@@ -1002,7 +1071,6 @@ export const CustomizeMemorySection: React.FC<{
   const handleToggleMemory = async (mem: MemoryFileSummary) => {
     if (busyPaths[mem.path]) return;
     setMemoryError(null);
-    setSaveSuccessPath(null);
     setBusyPaths((prev) => ({ ...prev, [mem.path]: true }));
     try {
       await toggleMemoryFile(mem.path, mem.enabled === false);
@@ -1021,7 +1089,6 @@ export const CustomizeMemorySection: React.FC<{
       return;
     }
     setMemoryError(null);
-    setSaveSuccessPath(null);
     setActivePath(mem.path);
     setActiveTitle(mem.title);
     setEditorMode(mode);
@@ -1042,7 +1109,6 @@ export const CustomizeMemorySection: React.FC<{
 
   const openTemplateCreator = (tpl: (typeof MEMORY_QUICK_TEMPLATES)[number]) => {
     setMemoryError(null);
-    setSaveSuccessPath(null);
     setActivePath(tpl.path);
     setActiveTitle(tpl.title);
     setLoadedContent("");
@@ -1055,12 +1121,11 @@ export const CustomizeMemorySection: React.FC<{
     if (!activePath || savingWrite) return;
     setSavingWrite(true);
     setMemoryError(null);
-    setSaveSuccessPath(null);
     try {
       await writeMemoryFile(activePath, draftContent);
       setLoadedContent(draftContent);
       setEditorMode("view");
-      setSaveSuccessPath(activePath);
+      showToast(`已保存记忆文件（${activePath}）。`);
     } catch (err) {
       setMemoryError(
         `保存「${activeTitle || activePath}」失败：${
@@ -1089,7 +1154,6 @@ export const CustomizeMemorySection: React.FC<{
               onClick={() => {
                 setDraftContent(loadedContent);
                 setEditorMode("edit");
-                setSaveSuccessPath(null);
               }}
               className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium hover:bg-hover bg-elevated border border-subtle"
             >
@@ -1145,7 +1209,7 @@ export const CustomizeMemorySection: React.FC<{
               </button>
               <button
                 type="button"
-                disabled={savingWrite}
+                disabled={savingWrite || (memories.some((m) => m.path === targetPath) && draftContent === loadedContent)}
                 onClick={() => void handleSaveMemory()}
                 className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium text-on-solid disabled:opacity-60 bg-accent"
               >
@@ -1206,21 +1270,23 @@ export const CustomizeMemorySection: React.FC<{
         </div>
       )}
 
-      {saveSuccessPath && (
-        <div
-          role="status"
-          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] bg-status-success-bg border border-success/30 text-fg"
-        >
-          <Check className="h-3.5 w-3.5 shrink-0 text-success" />
-          <span>已保存记忆文件（{saveSuccessPath}）。</span>
-        </div>
-      )}
-
       {activeTemplateCreation && renderMemoryPanel(activeTemplateCreation.path, activeTemplateCreation.title)}
 
       {memories.length === 0 ? (
         !activeTemplateCreation && (
-          <div className="text-fg-muted">还没有记忆文件</div>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-subtle px-3 py-4 text-xs text-fg-muted">
+            <span>还没有记忆文件</span>
+            {missingTemplates[0] && (
+              <button
+                type="button"
+                onClick={() => openTemplateCreator(missingTemplates[0]!)}
+                className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-fg hover:bg-hover"
+              >
+                <Plus className="h-3 w-3" />
+                <span>创建 {missingTemplates[0].title}</span>
+              </button>
+            )}
+          </div>
         )
       ) : (
         <div className="space-y-1.5">
@@ -1240,7 +1306,6 @@ export const CustomizeMemorySection: React.FC<{
                       <FileText className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                       <span className="truncate font-medium">{m.title}</span>
                       <ScopeBadge scope={m.scope} />
-                      <StatusBadge enabled={isEnabled} />
                       <span
                         className="font-code text-[10px] text-fg-muted"
                       >
@@ -1277,6 +1342,57 @@ export const CustomizeMemorySection: React.FC<{
                       <Pencil className="h-3 w-3" />
                       <span>编辑</span>
                     </button>
+                    {confirmDeletePath === m.path ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          aria-label={`确认删除记忆文件 ${m.title}`}
+                          onClick={async () => {
+                            if (busyPaths[m.path]) return;
+                            setBusyPaths((prev) => ({ ...prev, [m.path]: true }));
+                            setMemoryError(null);
+                            try {
+                              const deleted = await deleteMemoryFile(m.path);
+                              setConfirmDeletePath(null);
+                              if (deleted) {
+                                if (activePath === m.path) setActivePath(null);
+                                showToast(`已删除记忆文件（${m.path}）。`);
+                              } else {
+                                setMemoryError(`未找到可删除的记忆文件（${m.path}）。`);
+                              }
+                            } catch (err) {
+                              setMemoryError(
+                                `删除记忆文件「${m.title}」失败：${err instanceof Error ? err.message : String(err)}`
+                              );
+                            } finally {
+                              setBusyPaths((prev) => ({ ...prev, [m.path]: false }));
+                            }
+                          }}
+                          className="rounded-lg bg-danger px-2 py-1 text-[11px] font-medium text-on-solid disabled:opacity-50"
+                        >
+                          确认删除
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeletePath(null)}
+                          className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg-secondary hover:bg-hover"
+                        >
+                          取消
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        aria-label={`删除记忆文件 ${m.title}`}
+                        title="删除"
+                        onClick={() => setConfirmDeletePath(m.path)}
+                        className="inline-flex items-center rounded-lg border border-subtle bg-elevated p-1 text-fg-muted hover:bg-hover hover:text-danger disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
                     <ToggleSwitch
                       enabled={isEnabled}
                       disabled={isBusy}
@@ -1756,6 +1872,9 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                                     lastTakeoverAt: null
                                   });
                                   setConfirmingClearProfile(false);
+                                } else {
+                                  setConfirmingClearProfile(false);
+                                  setFeedback({ ok: false, text: "清除浏览器登录态失败，请稍后重试。" });
                                 }
                               } finally {
                                 setClearingBrowserProfile(false);

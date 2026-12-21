@@ -351,39 +351,38 @@ describe("apps/admin web tools, runtime & overview", () => {
     const sevenDaysBtn = within(rangeSegmented).getByRole("button", { name: "近 7 天" });
     expect(sevenDaysBtn.style.backgroundColor).toBe("");
 
-    // 2. 新增与编辑表单表面令牌、关闭按钮 title、IME 保护与 Escape 收起
+    // 2. 新增与编辑表单迁移至 AdminModal，支持 IME 保护与 Escape 关闭 (#628)
     const addBtn = within(view).getByTestId("add-web-tool-provider-btn");
-    expect(addBtn.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(addBtn);
 
-    const providerForm = within(view).getByTestId("web-tool-provider-form");
-    expect(addBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(providerForm.classList).toContain("bg-sidebar");
-    expect(providerForm.style.backgroundColor).toBe("");
-    const closeBtn = within(providerForm).getByRole("button", { name: "关闭表单" });
-    expect(closeBtn.getAttribute("title")).toBe("关闭表单");
+    const providerModal = screen.getByTestId("web-tool-provider-modal");
+    const providerForm = within(providerModal).getByTestId("web-tool-provider-form");
+    expect(within(providerModal).getByText("添加联网供应商")).toBeTruthy();
 
-    // IME 组字期间按 Escape 不得关闭表单
+    // IME 组字期间按 Escape 不得关闭弹窗
     fireEvent.keyDown(window, { key: "Escape", isComposing: true });
-    expect(within(view).queryByTestId("web-tool-provider-form")).toBeTruthy();
+    expect(screen.queryByTestId("web-tool-provider-form")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
-      expect(within(view).queryByTestId("web-tool-provider-form")).toBeNull();
-      expect(addBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(screen.queryByTestId("web-tool-provider-form")).toBeNull();
     });
 
-    // 进入编辑态后按 Escape 收起并重置编辑上下文
-    const editBtn = within(view).getByRole("button", { name: "编辑 DeepSeek 官方联网搜索" });
-    expect(editBtn.getAttribute("title")).toBe("编辑 DeepSeek 官方联网搜索");
-    fireEvent.click(editBtn);
-    expect(within(view).getByText("编辑联网供应商")).toBeTruthy();
+    // 通过行内「更多」菜单进入编辑态后按 Escape 关闭并重置编辑上下文
+    const rowEl154 = within(view).getByTestId("web-tool-provider-row-wtp-ds-1");
+    fireEvent.click(within(rowEl154).getByRole("button", { name: "更多操作 DeepSeek 官方联网搜索" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "编辑" }));
+    expect(screen.getByText("编辑联网供应商")).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
-      expect(within(view).queryByTestId("web-tool-provider-form")).toBeNull();
+      expect(screen.queryByTestId("web-tool-provider-form")).toBeNull();
     });
     fireEvent.click(addBtn);
-    expect(within(view).getByText("添加联网供应商")).toBeTruthy();
+    expect(screen.getByText("添加联网供应商")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("web-tool-provider-form")).toBeNull();
+    });
 
     // 管理员态 3 个策略开关保持 cursor-pointer (#552 使用 Switch 原语)
     for (const testId of ["web-tools-enabled-toggle", "web-tools-search-toggle", "web-tools-fetch-toggle"]) {
@@ -605,16 +604,15 @@ describe("apps/admin web tools, runtime & overview", () => {
       expect(within(statusBar).queryByText("已同步")).toBeNull();
     });
 
-    // 2. 管理员空态中文化且不含 Search & Fetch；展开表单后右上角切换为「收起表单」
+    // 2. 管理员空态中文化且不含 Search & Fetch；点击新增弹出 AdminModal (#628)
     expect(within(view).queryByTestId("web-tool-providers-empty")).toBeNull();
 
     const toggleFormBtn = within(view).getByTestId("add-web-tool-provider-btn");
     expect(toggleFormBtn.textContent).toContain("新增联网供应商");
     fireEvent.click(toggleFormBtn);
 
-    const form = within(view).getByTestId("web-tool-provider-form");
-    expect(toggleFormBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(toggleFormBtn.textContent).toContain("收起表单");
+    const modal = screen.getByTestId("web-tool-provider-modal");
+    const form = within(modal).getByTestId("web-tool-provider-form");
     expect(form.textContent).not.toContain("Search & Fetch");
 
     // 3. 三种凭据来源均具可见 <label> 与 aria-label，独立密钥保持 password 且不含白皮书式加密长文
@@ -645,11 +643,13 @@ describe("apps/admin web tools, runtime & overview", () => {
     }
     expect(screen.queryByTestId("admin-toast-viewport")).toBeNull();
 
-    // 4. 编辑态下右上角切换为「收起表单」，防止误触覆盖；编辑/启停/删除均从右上角弹出通知
-    fireEvent.click(within(view).getByRole("button", { name: "编辑 DeepSeek 官方联网搜索" }));
-    const editForm = within(view).getByTestId("web-tool-provider-form");
-    expect(within(editForm).getByText("编辑联网供应商")).toBeTruthy();
-    expect(toggleFormBtn.textContent).toContain("收起表单");
+    // 4. 行内操作收敛至「测速 + 更多 ⋯」菜单；编辑/启停/删除均从右下角弹出通知 (#628)
+    const rowInitial = await within(view).findByTestId("web-tool-provider-row-wtp-161");
+    fireEvent.click(within(rowInitial).getByRole("button", { name: "更多操作 DeepSeek 官方联网搜索" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "编辑" }));
+    const editModal = screen.getByTestId("web-tool-provider-modal");
+    const editForm = within(editModal).getByTestId("web-tool-provider-form");
+    expect(within(editModal).getByText("编辑联网供应商")).toBeTruthy();
 
     const nameInput = within(editForm).getByLabelText("展示名称") as HTMLInputElement;
     fireEvent.change(nameInput, { target: { value: "DeepSeek 主线路" } });
@@ -663,14 +663,16 @@ describe("apps/admin web tools, runtime & overview", () => {
     });
 
     const row = await within(view).findByTestId("web-tool-provider-row-wtp-161");
-    fireEvent.click(within(row).getByRole("button", { name: "停用" }));
+    fireEvent.click(within(row).getByRole("button", { name: "更多操作 DeepSeek 主线路" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "停用" }));
     await waitFor(() => {
       expect(screen.getByTestId("admin-toast-viewport").textContent).toContain(
         "已停用联网供应商「DeepSeek 主线路」"
       );
     });
 
-    fireEvent.click(within(row).getByRole("button", { name: "删除 DeepSeek 主线路" }));
+    fireEvent.click(within(row).getByRole("button", { name: "更多操作 DeepSeek 主线路" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
     fireEvent.click(within(row).getByRole("button", { name: "确认删除 DeepSeek 主线路" }));
     await waitFor(() => {
       expect(deleteWebToolSpy).toHaveBeenCalledWith("wtp-161");

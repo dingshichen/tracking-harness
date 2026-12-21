@@ -688,3 +688,46 @@ export async function writeSkillToScopedDirectories(
       : {})
   };
 }
+
+/**
+ * 在可写技能作用域目录白名单内安全删除指定技能目录。
+ * 严格校验单段 skillId，拒绝符号链接目录及越界路径。
+ *
+ * @author ding.shichen
+ */
+export async function deleteSkillFromScopedDirectories(
+  dirs: readonly ScopedSkillDirectory[],
+  id: string,
+  scope?: AssetScope
+): Promise<boolean> {
+  const skillId = validateSkillId(id);
+  const candidates = scope ? dirs.filter((entry) => entry.scope === scope) : dirs;
+  let deletedAny = false;
+
+  for (const entry of candidates) {
+    const resolvedBase = path.resolve(entry.dir);
+    const realBase = await fs.realpath(resolvedBase).catch(() => null);
+    if (!realBase) continue;
+
+    const targetDir = path.join(resolvedBase, skillId);
+    const stat = await fs.lstat(targetDir).catch(() => null);
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) {
+      throw new Error(`拒绝删除符号链接技能目录：${skillId}`);
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`目标技能路径不是目录：${skillId}`);
+    }
+
+    const realTarget = await fs.realpath(targetDir).catch(() => null);
+    if (!realTarget || realTarget === realBase || !isPathSameOrInside(realBase, realTarget)) {
+      throw new Error(`技能目录越界，拒绝删除：${skillId}`);
+    }
+
+    await fs.rm(realTarget, { recursive: true, force: false });
+    deletedAny = true;
+    break;
+  }
+
+  return deletedAny;
+}

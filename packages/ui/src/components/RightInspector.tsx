@@ -28,6 +28,7 @@ import {
   type ContextAssetItem,
   type EnvironmentPreset
 } from "@tracking-harness/protocol";
+import { DropdownButton } from "../primitives/index.js";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import {
   isAwaitingInterruptStatus,
@@ -153,7 +154,9 @@ export const RightInspector: React.FC<{
     setRightInspectorOpen,
     openPanels,
     activeArtifactId,
+    activeArtifactFile,
     openArtifact,
+    openArtifactFile,
     togglePanel,
     openBrowserPanel,
     environment,
@@ -217,6 +220,11 @@ export const RightInspector: React.FC<{
   const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
   const [presetError, setPresetError] = useState<string | null>(null);
   const [presetSavedNotice, setPresetSavedNotice] = useState(false);
+  const [confirmSaveOverwriteName, setConfirmSaveOverwriteName] = useState<string | null>(null);
+  const [confirmPresetAction, setConfirmPresetAction] = useState<{
+    id: string;
+    kind: "overwrite" | "delete";
+  } | null>(null);
   const [copiedWorktreeField, setCopiedWorktreeField] = useState<"branch" | "path" | "merge" | null>(null);
   const presetInputRef = useRef<HTMLInputElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
@@ -365,10 +373,18 @@ export const RightInspector: React.FC<{
     });
   };
 
-  const handleConfirmSavePreset = async (e?: React.FormEvent) => {
+  const handleConfirmSavePreset = async (e?: React.FormEvent, allowOverwrite = false) => {
     e?.preventDefault();
     if (presetSaving) return;
     const targetName = presetNameDraft.trim() || defaultPresetName;
+    if (
+      !allowOverwrite &&
+      presets.some((p) => p.name.trim() === targetName)
+    ) {
+      setConfirmSaveOverwriteName(targetName);
+      return;
+    }
+    setConfirmSaveOverwriteName(null);
     setPresetSaving(true);
     setPresetError(null);
     try {
@@ -490,13 +506,147 @@ export const RightInspector: React.FC<{
     showSubagent: subagentActive,
     showBackground: backgroundActive,
     showFiles: filesActive
-  } = resolveRightPaneVisibility(openPanels, activeArtifactId);
+  } = resolveRightPaneVisibility(openPanels, activeArtifactId, { activeArtifactFile });
   const effectiveFilesActive = filesActive && (filesPaneVisible ?? true);
   const hasRunningSubagent = subagentRuns.some((run) => run.status === "running");
   const hasRunningBackgroundTask = backgroundTasks.some((task) => task.status === "running");
-
   const isTakeoverAwaiting =
     pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
+
+  const secondaryPanelCount =
+    (subagentRuns.length > 0 ? 1 : 0) + (backgroundTasks.length > 0 ? 1 : 0);
+  const secondaryPanelHasActive =
+    subagentActive || backgroundActive || traceActive || hasRunningSubagent || hasRunningBackgroundTask;
+
+  const panelQuickBar = (
+    <div className="flex items-center gap-0.5">
+      <button
+        type="button"
+        title="打开/关闭终端 (Ctrl+`)"
+        aria-label="打开/关闭终端"
+        aria-pressed={terminalActive}
+        onClick={() => togglePanel("terminal")}
+        className={`rounded-lg p-1.5 transition hover:bg-hover ${terminalActive ? "bg-active" : "bg-transparent"} ${terminalActive ? "text-fg" : "text-fg-secondary"}`}
+      >
+        <Terminal className="h-3.5 w-3.5" />
+      </button>
+      <button
+        type="button"
+        title="打开/关闭 Diff 审查"
+        aria-label="打开/关闭 Diff 审查"
+        aria-pressed={diffActive}
+        onClick={() => togglePanel("diff")}
+        className={`rounded-lg px-1.5 py-1 font-code text-xs font-medium transition hover:bg-hover ${diffActive ? "bg-active" : "bg-transparent"} ${diffActive ? "text-fg" : "text-fg-secondary"}`}
+      >
+        <span aria-hidden="true">±</span>
+      </button>
+      {!(executionMode === "cloud" && isBotOrGroupSession(activeSession)) && (
+        <button
+          type="button"
+          title="打开/关闭内置浏览器 / noVNC"
+          aria-label="打开/关闭内置浏览器"
+          aria-pressed={browserActive}
+          onClick={() => togglePanel("browser")}
+          className={`relative rounded-lg p-1.5 transition hover:bg-hover ${browserActive ? "bg-active" : "bg-transparent"} ${
+            isTakeoverAwaiting
+              ? "text-accent"
+              : browserActive
+                ? "text-fg"
+                : "text-fg-secondary"
+          }`}
+        >
+          <Globe className="h-3.5 w-3.5" />
+          {isTakeoverAwaiting && (
+            <span
+              aria-hidden="true"
+              className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
+            />
+          )}
+        </button>
+      )}
+      <button
+        type="button"
+        title="打开/关闭文件浏览"
+        aria-label="打开/关闭文件浏览"
+        aria-pressed={effectiveFilesActive}
+        onClick={() => {
+          if (filesActive && filesPaneVisible === false) {
+            if (activeArtifactId) {
+              openArtifact(null);
+            } else if (activeArtifactFile) {
+              openArtifactFile(null);
+            } else if (diffActive) {
+              togglePanel("diff");
+            } else if (browserActive) {
+              togglePanel("browser");
+            } else if (traceActive) {
+              togglePanel("trace");
+            } else if (subagentActive) {
+              togglePanel("subagent");
+            } else if (backgroundActive) {
+              togglePanel("background");
+            } else {
+              togglePanel("files");
+              showToast("当前窗口较窄，请适当拉宽窗口后查看文件树");
+            }
+            return;
+          }
+          togglePanel("files");
+        }}
+        className={`rounded-lg p-1.5 transition hover:bg-hover ${effectiveFilesActive ? "bg-active" : "bg-transparent"} ${effectiveFilesActive ? "text-fg" : "text-fg-secondary"}`}
+      >
+        <Folder className="h-3.5 w-3.5" />
+      </button>
+      <DropdownButton
+        variant="ghost"
+        size="xs"
+        hideChevron
+        placement="bottom-end"
+        active={secondaryPanelHasActive}
+        aria-label="更多面板"
+        data-testid="inspector-more-panels-btn"
+        icon={
+          <span className="relative inline-flex items-center">
+            <MoreHorizontal className="h-3.5 w-3.5" />
+            {(hasRunningSubagent || hasRunningBackgroundTask) && (
+              <span
+                aria-hidden="true"
+                className="absolute -right-1 -top-1 h-1.5 w-1.5 rounded-full bg-accent"
+              />
+            )}
+          </span>
+        }
+        label={secondaryPanelCount > 0 ? String(secondaryPanelCount) : ""}
+        groups={[
+          {
+            items: [
+              {
+                id: "subagent",
+                label: `子代理工作过程${subagentRuns.length > 0 ? `（${subagentRuns.length}）` : ""}`,
+                icon: <Bot className="h-3.5 w-3.5" />,
+                selected: subagentActive,
+                onSelect: () => togglePanel("subagent")
+              },
+              {
+                id: "background",
+                label: `后台任务${backgroundTasks.length > 0 ? `（${backgroundTasks.length}）` : ""}`,
+                icon: <Layers className="h-3.5 w-3.5" />,
+                selected: backgroundActive,
+                onSelect: () => togglePanel("background")
+              },
+              {
+                id: "trace",
+                label: "执行分析",
+                icon: <Activity className="h-3.5 w-3.5" />,
+                selected: traceActive,
+                onSelect: () => togglePanel("trace")
+              }
+            ]
+          }
+        ]}
+      />
+    </div>
+  );
 
   return (
     <aside
@@ -533,169 +683,45 @@ export const RightInspector: React.FC<{
       className="flex h-full w-[308px] shrink-0 flex-col select-none bg-sidebar border-l border-subtle"
     >
       {/* 1. Top Panel Quick-Toggles & OS Window Controls */}
-      <div
-        data-tauri-drag-region
-        className="flex h-11 shrink-0 items-center justify-between px-2.5"
-      >
-        <button
-          type="button"
-          title="收起右侧检查器"
-          onClick={toggleRightInspector}
-          className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
+      {platformBridge.isDesktop ? (
+        <div className="shrink-0 border-b border-subtle">
+          <div
+            data-tauri-drag-region
+            className="flex h-7 items-center justify-end gap-1 px-2"
+          >
+            <button
+              type="button"
+              title="收起右侧检查器"
+              aria-label="收起右侧检查器"
+              onClick={toggleRightInspector}
+              className="rounded-md p-1 transition hover:bg-hover text-fg-secondary"
+            >
+              <PanelRightClose className="h-3.5 w-3.5" />
+            </button>
+            <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
+            <DesktopWindowControls platformBridge={platformBridge} />
+          </div>
+          <div className="flex h-9 items-center justify-between px-2.5">
+            {panelQuickBar}
+          </div>
+        </div>
+      ) : (
+        <div
+          data-tauri-drag-region
+          className="flex h-11 shrink-0 items-center justify-between px-2.5"
         >
-          <PanelRightClose className="h-4 w-4" />
-        </button>
-
-        {/* 5 Auxiliary Panel Icons: Terminal, Diff, Browser, Files, More */}
-        <div className="flex items-center gap-0.5">
           <button
             type="button"
-            title="打开/关闭终端 (Ctrl+`)"
-            aria-pressed={terminalActive}
-            onClick={() => togglePanel("terminal")}
-            className={`rounded-lg p-1.5 transition hover:bg-hover ${terminalActive ? "bg-active" : "bg-transparent"} ${terminalActive ? "text-fg" : "text-fg-secondary"}`}
-          >
-            <Terminal className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="打开/关闭 Diff 审查"
-            aria-label="打开/关闭 Diff 审查"
-            aria-pressed={diffActive}
-            onClick={() => togglePanel("diff")}
-            className={`rounded-lg px-1.5 py-1 font-code text-xs font-medium transition hover:bg-hover ${diffActive ? "bg-active" : "bg-transparent"} ${diffActive ? "text-fg" : "text-fg-secondary"}`}
-          >
-            <span aria-hidden="true">±</span>
-          </button>
-          {!(executionMode === "cloud" && isBotOrGroupSession(activeSession)) && (
-            <button
-              type="button"
-              title="打开/关闭内置浏览器 / noVNC"
-              aria-pressed={browserActive}
-              onClick={() => togglePanel("browser")}
-              className={`relative rounded-lg p-1.5 transition hover:bg-hover ${browserActive ? "bg-active" : "bg-transparent"} ${
-                pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover"
-                  ? "text-accent"
-                  : browserActive
-                    ? "text-fg"
-                    : "text-fg-secondary"
-              }`}
-            >
-              <Globe className="h-3.5 w-3.5" />
-              {(pendingInterrupt?.kind === "takeover" ||
-                activeSessionStatus === "awaiting_takeover") && (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
-                />
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            title="打开/关闭文件浏览"
-            aria-pressed={effectiveFilesActive}
-            onClick={() => {
-              if (filesActive && filesPaneVisible === false) {
-                if (activeArtifactId) {
-                  openArtifact(null);
-                } else if (diffActive) {
-                  togglePanel("diff");
-                } else if (browserActive) {
-                  togglePanel("browser");
-                } else if (traceActive) {
-                  togglePanel("trace");
-                } else if (subagentActive) {
-                  togglePanel("subagent");
-                } else if (backgroundActive) {
-                  togglePanel("background");
-                }
-                return;
-              }
-              togglePanel("files");
-            }}
-            className={`rounded-lg p-1.5 transition hover:bg-hover ${effectiveFilesActive ? "bg-active" : "bg-transparent"} ${effectiveFilesActive ? "text-fg" : "text-fg-secondary"}`}
-          >
-            <Folder className="h-3.5 w-3.5" />
-          </button>
-          {(subagentRuns.length > 0 || subagentActive) && (
-            <button
-              type="button"
-              data-testid="inspector-toggle-subagent-btn"
-              title="打开/关闭子代理工作过程"
-              aria-label="打开/关闭子代理工作过程"
-              aria-pressed={subagentActive}
-              onClick={() => togglePanel("subagent")}
-              className={`relative rounded-lg p-1.5 transition hover:bg-hover ${subagentActive ? "bg-active" : "bg-transparent"} ${
-                hasRunningSubagent
-                  ? "text-accent"
-                  : subagentActive
-                    ? "text-fg"
-                    : "text-fg-secondary"
-              }`}
-            >
-              <Bot className="h-3.5 w-3.5" />
-              {hasRunningSubagent && (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
-                />
-              )}
-            </button>
-          )}
-          {(backgroundTasks.length > 0 || backgroundActive) && (
-            <button
-              type="button"
-              data-testid="inspector-toggle-background-btn"
-              title="打开/关闭后台任务"
-              aria-label="打开/关闭后台任务"
-              aria-pressed={backgroundActive}
-              onClick={() => togglePanel("background")}
-              className={`relative rounded-lg p-1.5 transition hover:bg-hover ${backgroundActive ? "bg-active" : "bg-transparent"} ${
-                hasRunningBackgroundTask
-                  ? "text-accent"
-                  : backgroundActive
-                    ? "text-fg"
-                    : "text-fg-secondary"
-              }`}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              {hasRunningBackgroundTask && (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-accent"
-                />
-              )}
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="inspector-toggle-trace-btn"
-            title="打开/关闭执行分析"
-            aria-label="打开/关闭执行分析"
-            aria-pressed={traceActive}
-            onClick={() => togglePanel("trace")}
-            className={`rounded-lg p-1.5 transition hover:bg-hover ${traceActive ? "bg-active" : "bg-transparent"} ${traceActive ? "text-fg" : "text-fg-secondary"}`}
-          >
-            <Activity className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            title="更多选项与设置"
-            onClick={() => setModalOpen("settings", true)}
+            title="收起右侧检查器"
+            aria-label="收起右侧检查器"
+            onClick={toggleRightInspector}
             className="rounded-lg p-1.5 transition hover:bg-hover text-fg-secondary"
           >
-            <MoreHorizontal className="h-3.5 w-3.5" />
+            <PanelRightClose className="h-4 w-4" />
           </button>
+          {panelQuickBar}
         </div>
-
-        {/* Native frameless window controls for Tauri */}
-        {platformBridge.isDesktop ? (
-          <DesktopWindowControls platformBridge={platformBridge} />
-        ) : (
-          <div className="w-4" />
-        )}
-      </div>
+      )}
 
       <div className="slim-scroll flex-1 space-y-5 overflow-y-auto px-4 py-3 text-xs">
         {/* 2. Environment Section */}
@@ -761,7 +787,7 @@ export const RightInspector: React.FC<{
               </button>
             )}
           </div>
-          {!isCloudSandbox && (
+          {!isCloudSandbox && !activeSession?.worktree && (
             <div
               data-testid="environment-workspace-label"
               className="mt-1.5 truncate text-fg-secondary"
@@ -770,7 +796,7 @@ export const RightInspector: React.FC<{
               {workspaceDisplayLabel}
             </div>
           )}
-          {environment?.gitBranch && (
+          {environment?.gitBranch && !activeSession?.worktree && (
             <div
               data-testid="environment-git-summary"
               className="mt-1 flex min-w-0 items-center gap-1.5 font-code text-[11px] text-fg-muted"
@@ -796,33 +822,25 @@ export const RightInspector: React.FC<{
           {!isCloudSandbox ? (
             <div
               data-testid="environment-execution-location"
-              className="mt-2 rounded-lg border border-subtle bg-elevated px-2.5 py-2 text-[11px]"
+              className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-fg-muted"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-fg-muted">
-                  <Monitor className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>执行位置</span>
+              <span className="flex min-w-0 items-center gap-1.5 truncate" title={controlDetailText}>
+                <Monitor className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{controlDetailText}</span>
+              </span>
+              {controlStatusText && (
+                <span
+                  data-testid="environment-control-holder"
+                  title={controlStatusTitle}
+                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                    controlRole === "taken_over"
+                      ? "bg-status-warn-bg text-status-warn-fg"
+                      : "bg-status-accent-bg text-status-accent-fg"
+                  }`}
+                >
+                  {controlStatusText}
                 </span>
-                {controlStatusText && (
-                  <span
-                    data-testid="environment-control-holder"
-                    title={controlStatusTitle}
-                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                      controlRole === "taken_over"
-                        ? "bg-status-warn-bg text-status-warn-fg"
-                        : "bg-status-accent-bg text-status-accent-fg"
-                    }`}
-                  >
-                    {controlStatusText}
-                  </span>
-                )}
-              </div>
-              <div
-                className="mt-1 truncate text-[10.5px] text-fg-secondary"
-                title={controlDetailText}
-              >
-                {controlDetailText}
-              </div>
+              )}
             </div>
           ) : (
             controlStatusText && (
@@ -1025,6 +1043,7 @@ export const RightInspector: React.FC<{
                 disabled={presetSaving}
                 onClick={() => {
                   setPresetEditorOpen(false);
+                  setConfirmSaveOverwriteName(null);
                   setPresetError(null);
                 }}
                 className="shrink-0 rounded p-1 transition hover:bg-hover disabled:opacity-50 text-fg-muted"
@@ -1032,6 +1051,33 @@ export const RightInspector: React.FC<{
                 <X className="h-3 w-3" />
               </button>
             </form>
+          )}
+          {presetEditorOpen && confirmSaveOverwriteName && (
+            <div
+              role="alert"
+              className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-status-warn-bg px-2.5 py-1.5 text-[11px] text-status-warn-fg"
+            >
+              <span className="min-w-0 truncate">
+                已存在同名预设「{confirmSaveOverwriteName}」，是否覆盖？
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  disabled={presetSaving}
+                  onClick={() => void handleConfirmSavePreset(undefined, true)}
+                  className="rounded bg-accent px-2 py-0.5 font-medium text-on-solid"
+                >
+                  覆盖
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmSaveOverwriteName(null)}
+                  className="rounded border border-subtle bg-elevated px-2 py-0.5 text-fg-secondary"
+                >
+                  取消
+                </button>
+              </div>
+            </div>
           )}
 
           {!isCloudSandbox && presetError && (
@@ -1090,8 +1136,7 @@ export const RightInspector: React.FC<{
                         : ""
                       : ` · ${preset.connectorIds.length} MCP`;
                     const titleText = `${preset.name} · ${formatPermissionModeLabel(preset.permissionMode)}${connectorSummary} · ${preset.workspaceRoots[0] || "默认"}`;
-                    const isTakeoverAwaiting =
-    pendingInterrupt?.kind === "takeover" || activeSessionStatus === "awaiting_takeover";
+                    const isConfirmingAction = confirmPresetAction?.id === preset.id;
 
   return (
                       <div
@@ -1190,36 +1235,72 @@ export const RightInspector: React.FC<{
                                 <span className="truncate">{rootTail}</span>
                               </div>
                             </button>
-                            <button
-                              type="button"
-                              aria-label={`更新预设 ${preset.name}`}
-                              title={`用当前环境覆盖预设 ${preset.name}`}
-                              disabled={busyPresetId !== null}
-                              onClick={() => void handleOverwritePreset(preset.id)}
-                              className="shrink-0 rounded p-1 transition hover:bg-hover disabled:opacity-50 text-fg-muted"
-                            >
-                              <RefreshCw className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`重命名预设 ${preset.name}`}
-                              title={`重命名预设 ${preset.name}`}
-                              disabled={busyPresetId !== null}
-                              onClick={() => openRenamePreset(preset)}
-                              className="shrink-0 rounded p-1 transition hover:bg-hover disabled:opacity-50 text-fg-muted"
-                            >
-                              <Pencil className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`删除预设 ${preset.name}`}
-                              title={`删除预设 ${preset.name}`}
-                              disabled={busyPresetId !== null}
-                              onClick={() => void handleDeletePreset(preset.id)}
-                              className="shrink-0 rounded p-1 transition hover:bg-hover disabled:opacity-50 text-fg-muted"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
+                            {isConfirmingAction ? (
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={busyPresetId !== null}
+                                  onClick={() => {
+                                    const kind = confirmPresetAction!.kind;
+                                    setConfirmPresetAction(null);
+                                    if (kind === "delete") {
+                                      void handleDeletePreset(preset.id);
+                                    } else {
+                                      void handleOverwritePreset(preset.id);
+                                    }
+                                  }}
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-medium text-on-solid ${
+                                    confirmPresetAction!.kind === "delete" ? "bg-danger" : "bg-accent"
+                                  }`}
+                                >
+                                  {confirmPresetAction!.kind === "delete" ? "确认删除" : "确认覆盖"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmPresetAction(null)}
+                                  className="rounded border border-subtle bg-elevated px-1.5 py-0.5 text-[10px] text-fg-secondary"
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  aria-label={`更新预设 ${preset.name}`}
+                                  title={`用当前环境覆盖预设 ${preset.name}`}
+                                  disabled={busyPresetId !== null}
+                                  onClick={() =>
+                                    setConfirmPresetAction({ id: preset.id, kind: "overwrite" })
+                                  }
+                                  className="shrink-0 rounded p-1 transition hover:bg-hover disabled:opacity-50 text-fg-muted"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`重命名预设 ${preset.name}`}
+                                  title={`重命名预设 ${preset.name}`}
+                                  disabled={busyPresetId !== null}
+                                  onClick={() => openRenamePreset(preset)}
+                                  className="shrink-0 rounded p-1 transition hover:bg-hover disabled:opacity-50 text-fg-muted"
+                                >
+                                  <Pencil className="h-3 w-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`删除预设 ${preset.name}`}
+                                  title={`删除预设 ${preset.name}`}
+                                  disabled={busyPresetId !== null}
+                                  onClick={() =>
+                                    setConfirmPresetAction({ id: preset.id, kind: "delete" })
+                                  }
+                                  className="shrink-0 rounded p-1 transition hover:bg-hover disabled:opacity-50 text-fg-muted"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </>
+                            )}
                           </>
                         )}
                       </div>

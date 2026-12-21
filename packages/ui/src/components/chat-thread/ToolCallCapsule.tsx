@@ -150,8 +150,8 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
       }
       return "网页抓取";
     }
-    return formatToolSingleLineAction(tcRecord, isRunning);
-  }, [toolName, args, tcRecord, isRunning]);
+    return formatToolSingleLineAction(tcRecord, isRunning || isAwaitingInput);
+  }, [toolName, args, tcRecord, isRunning, isAwaitingInput]);
 
   const readableDetailLines = useMemo(
     () => buildToolReadableDetailLines(tcRecord, isAwaitingInput, isRunning),

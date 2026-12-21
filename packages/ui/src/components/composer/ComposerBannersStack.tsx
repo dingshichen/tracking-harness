@@ -232,8 +232,7 @@ export const ComposerBannersStack: React.FC<ComposerBannersStackProps> = ({
       {/* Pending Interrupt Guidance Strip */}
       {isAwaitingInterrupt &&
         !isRunning &&
-        (!isRemoteReadOnly || awaitingKind === "takeover") &&
-        !(awaitingKind === "takeover" && showBrowser) && (
+        (!isRemoteReadOnly || awaitingKind === "takeover") && (
         <div
           role="status"
           data-testid="composer-interrupt-guard"
@@ -465,7 +464,7 @@ export const ComposerBannersStack: React.FC<ComposerBannersStackProps> = ({
             )}
             <button
               type="button"
-              onClick={() => setModalOpen("settings", true)}
+              onClick={() => openSettings("providers")}
               className="shrink-0 rounded-lg px-2.5 py-1 font-medium hover:bg-hover bg-elevated border border-subtle"
             >
               去设置开启读图
@@ -551,7 +550,7 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
   handleSlashExecute
 }) => (
   <>
-    {atCandidates.length > 0 && !paletteDismissed && (
+    {activeMenu === "at" && atCandidates.length > 0 && !paletteDismissed && (
       <div
         data-testid={isGroupChatSession ? "group-mention-menu" : "file-mention-menu"}
         className={
