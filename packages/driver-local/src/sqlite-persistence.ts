@@ -2,7 +2,11 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
-import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
+import type { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
+import {
+  CompactingSqliteSaver,
+  pruneThreadCheckpointsInDb
+} from "./sqlite-checkpointer.js";
 import {
   aggregateSessionSearchHits,
   buildFtsMatchExpression,
@@ -68,7 +72,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     }
     this.db = new Database(dbPath);
     this.db.pragma("journal_mode = WAL");
-    this.checkpointer = new SqliteSaver(this.db);
+    this.checkpointer = new CompactingSqliteSaver(this.db);
     this.initSchema();
     const existingEphemeralRows = this.db
       .prepare("SELECT id FROM sessions WHERE is_ephemeral = 1")
@@ -1645,6 +1649,13 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     }
 
     return aggregateSessionSearchHits(Array.from(candidateMap.values()), params);
+  }
+
+  async pruneSessionCheckpoints(
+    sessionId: string,
+    options?: { keepCheckpointIds?: readonly string[]; keepLatestCount?: number }
+  ): Promise<{ deletedCheckpoints: number; deletedWrites: number }> {
+    return pruneThreadCheckpointsInDb(this.db, sessionId, options);
   }
 
   async close(): Promise<void> {

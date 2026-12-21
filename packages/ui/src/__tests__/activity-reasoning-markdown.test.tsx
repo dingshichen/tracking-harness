@@ -457,4 +457,49 @@ describe("思考原文 Markdown 规范化与分段归约 (#489)", () => {
     });
     expect(within(screen.getByTestId("agent-activity-bar")).getByTestId("agent-reasoning-content")).toBeTruthy();
   });
+
+  it("buildMessagesFromEvents 回放数万条 reasoning.delta 保持线性耗时且正确保护未闭合代码块", () => {
+    const ts = "2026-12-21T10:00:00.000Z";
+    // 1. 围栏代码块内部的相邻 ** 不被误拆段，闭合后恢复正常拆段
+    expect(joinReasoningDelta("```md\n**围栏内**", "**不换段**")).toBe(
+      "```md\n**围栏内****不换段**"
+    );
+    expect(joinReasoningDelta("```md\n**围栏内**\n```\n**围栏外**", "**应换段**")).toBe(
+      "```md\n**围栏内**\n```\n**围栏外**\n\n**应换段**"
+    );
+
+    // 2. 50,000 条细碎 reasoning.delta 在毫秒级内完成回放（防止 O(N²) 回退）
+    const events: HarnessEventEnvelope[] = [
+      {
+        seq: 1,
+        sessionId: "sess-perf",
+        runId: "run-perf",
+        timestamp: ts,
+        event: { type: "message.user", messageId: "u-perf", content: "审查问卷", attachments: [] }
+      }
+    ];
+    for (let i = 0; i < 50_000; i += 1) {
+      events.push({
+        seq: i + 2,
+        sessionId: "sess-perf",
+        runId: "run-perf",
+        timestamp: ts,
+        event: {
+          type: "reasoning.delta",
+          messageId: "ast-perf",
+          delta: i % 50 === 0 ? "核对字段\n" : "abcd",
+          segmentIndex: 0
+        }
+      });
+    }
+    const t0 = performance.now();
+    const built = buildMessagesFromEvents(events, "idle");
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(2000);
+    const ast = built.messages.find((m) => m.role === "assistant");
+    expect(ast?.reasoning?.length).toBeGreaterThan(200_000);
+    const actSeg = ast?.segments?.find((s) => s.kind === "activity");
+    expect(actSeg?.kind === "activity" ? actSeg.reasoning.length : 0).toBe(ast?.reasoning?.length);
+  });
 });

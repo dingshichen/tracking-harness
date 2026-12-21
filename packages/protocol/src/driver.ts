@@ -653,6 +653,11 @@ export interface IPersistenceDriver {
   readonly traces?: ITraceRepository;
   /** 可选原生全文检索入口（SQLite FTS5 实现）；未提供时引擎回退至事件流检索 */
   searchSessions?(params: SessionSearchParams): Promise<SessionSearchResponse>;
+  /** 可选裁剪指定会话的废弃中间节点检查点，仅保留回合检查点与最新检查点以防数据库膨胀 */
+  pruneSessionCheckpoints?(
+    sessionId: string,
+    options?: { keepCheckpointIds?: readonly string[]; keepLatestCount?: number }
+  ): Promise<{ deletedCheckpoints: number; deletedWrites: number }>;
   /** 关闭持久化连接并释放资源 */
   close(): Promise<void>;
 }

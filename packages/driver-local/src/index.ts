@@ -12,6 +12,7 @@ export * from "./file-edit.js";
 export * from "./file-read-guard.js";
 export * from "./ripgrep.js";
 export * from "./shell-driver.js";
+export * from "./sqlite-checkpointer.js";
 export * from "./sqlite-persistence.js";
 export * from "./browser-driver.js";
 export * from "./env-driver.js";

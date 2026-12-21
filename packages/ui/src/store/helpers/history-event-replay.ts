@@ -48,10 +48,10 @@ import {
 import {
   reduceSuperagentEvent,
   canAdoptAssistantPlaceholder,
-  appendReasoningToSegments,
+  appendReasoningToSegmentsInPlace,
   joinReasoningDelta,
   appendToolToSegments,
-  appendTextToSegments,
+  appendTextToSegmentsInPlace,
   upsertTodoSegmentInMessages,
   finalizeSegmentsOnComplete,
   settleMessagesOnTerminate,
@@ -240,6 +240,8 @@ export function buildMessagesFromEvents(
   let latestControl: SessionControlState | null = null;
   let lastSeq = rawLastSeq;
 
+  const assistantIdxById = new Map<string, number>();
+
   const ensureAssistantMsg = (
     messageId: string,
     ts: string,
@@ -247,8 +249,18 @@ export function buildMessagesFromEvents(
     runId?: string,
     ticketId?: string
   ): UiChatMessage => {
-    let found = messages.find((m) => m.id === messageId);
-    if (found) {
+    const cachedIdx = assistantIdxById.get(messageId);
+    if (cachedIdx !== undefined) {
+      const cached = messages[cachedIdx];
+      if (cached && cached.id === messageId) {
+        if (runId && !cached.runId) cached.runId = runId;
+        return cached;
+      }
+    }
+    const foundIdx = messages.findIndex((m) => m.id === messageId);
+    if (foundIdx >= 0) {
+      const found = messages[foundIdx]!;
+      assistantIdxById.set(messageId, foundIdx);
       if (runId && !found.runId) found.runId = runId;
       return found;
     }
@@ -263,6 +275,7 @@ export function buildMessagesFromEvents(
           candidate.id = messageId;
           candidate.optimistic = false;
           if (runId && !candidate.runId) candidate.runId = runId;
+          assistantIdxById.set(messageId, i);
           return candidate;
         }
       }
@@ -272,9 +285,10 @@ export function buildMessagesFromEvents(
       last!.id = messageId;
       last!.optimistic = false;
       if (runId && !last!.runId) last!.runId = runId;
+      assistantIdxById.set(messageId, messages.length - 1);
       return last!;
     }
-    found = {
+    const created: UiChatMessage = {
       id: messageId,
       role: "assistant",
       text: "",
@@ -289,8 +303,9 @@ export function buildMessagesFromEvents(
       ...(ticketId ? { ticketId } : {}),
       ...(runId ? { runId } : {})
     };
-    messages.push(found);
-    return found;
+    messages.push(created);
+    assistantIdxById.set(messageId, messages.length - 1);
+    return created;
   };
 
   const ensureAssistantForProduced = (
@@ -392,7 +407,7 @@ export function buildMessagesFromEvents(
       case "reasoning.delta": {
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
         msg.reasoning = joinReasoningDelta(msg.reasoning ?? "", ev.delta);
-        msg.segments = appendReasoningToSegments(
+        msg.segments = appendReasoningToSegmentsInPlace(
           msg.segments,
           ev.delta,
           env.timestamp,
@@ -403,7 +418,7 @@ export function buildMessagesFromEvents(
       case "token.delta": {
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
         msg.text += ev.delta;
-        msg.segments = appendTextToSegments(
+        msg.segments = appendTextToSegmentsInPlace(
           msg.segments,
           ev.delta,
           env.timestamp,

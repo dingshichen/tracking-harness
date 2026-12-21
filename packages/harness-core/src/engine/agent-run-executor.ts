@@ -982,16 +982,88 @@ export class AgentRunExecutor {
         return currentSegmentIndex;
       };
 
+      const DELTA_COALESCE_INTERVAL_MS = 50;
+      const DELTA_COALESCE_MAX_CHARS = 512;
+      let pendingRootDelta: {
+        kind: "reasoning" | "text";
+        segmentIndex: number;
+        buffer: string;
+      } | null = null;
+      let pendingRootDeltaTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearPendingRootDeltaTimer = (): void => {
+        if (pendingRootDeltaTimer) {
+          clearTimeout(pendingRootDeltaTimer);
+          pendingRootDeltaTimer = null;
+        }
+      };
+
+      const flushRootDeltaBuffers = async (): Promise<void> => {
+        clearPendingRootDeltaTimer();
+        const current = pendingRootDelta;
+        if (!current || !current.buffer) {
+          pendingRootDelta = null;
+          return;
+        }
+        pendingRootDelta = null;
+        if (current.kind === "reasoning") {
+          await this.runtimeState.emitEvent(sessionId, runId, {
+            type: "reasoning.delta",
+            messageId: assistantMessageId,
+            delta: current.buffer,
+            segmentIndex: current.segmentIndex
+          });
+        } else {
+          await this.runtimeState.emitEvent(sessionId, runId, {
+            type: "token.delta",
+            messageId: assistantMessageId,
+            delta: current.buffer,
+            segmentIndex: current.segmentIndex
+          });
+        }
+      };
+
+      const scheduleRootDeltaFlush = (): void => {
+        if (pendingRootDeltaTimer) return;
+        pendingRootDeltaTimer = setTimeout(() => {
+          pendingRootDeltaTimer = null;
+          void flushRootDeltaBuffers();
+        }, DELTA_COALESCE_INTERVAL_MS);
+        pendingRootDeltaTimer.unref?.();
+      };
+
+      const enqueueRootDelta = async (
+        kind: "reasoning" | "text",
+        segmentIndex: number,
+        delta: string
+      ): Promise<void> => {
+        if (!delta) return;
+        // 思考分片遇到 `**` 开头时先刷出已有缓冲，完整保留前端加粗小节换行边界检测
+        if (
+          pendingRootDelta &&
+          (pendingRootDelta.kind !== kind ||
+            pendingRootDelta.segmentIndex !== segmentIndex ||
+            (kind === "reasoning" && delta.startsWith("**")))
+        ) {
+          await flushRootDeltaBuffers();
+        }
+        if (pendingRootDelta) {
+          pendingRootDelta.buffer += delta;
+        } else {
+          pendingRootDelta = { kind, segmentIndex, buffer: delta };
+        }
+        if (pendingRootDelta.buffer.length >= DELTA_COALESCE_MAX_CHARS) {
+          await flushRootDeltaBuffers();
+        } else {
+          scheduleRootDeltaFlush();
+        }
+      };
+
       const emitRootReasoningDelta = async (delta: string): Promise<void> => {
         if (!delta) return;
         const segIdx = resolveSegmentFor("activity");
         accumulatedReasoning += delta;
-        await this.runtimeState.emitEvent(sessionId, runId, {
-          type: "reasoning.delta",
-          messageId: assistantMessageId,
-          delta,
-          segmentIndex: segIdx
-        });
+        await enqueueRootDelta("reasoning", segIdx, delta);
       };
 
       const emitRootTextDelta = async (delta: string): Promise<void> => {
@@ -1005,12 +1077,7 @@ export class AgentRunExecutor {
           !delta.startsWith("\n");
         const effectiveDelta = needsParagraphBreak ? `\n\n${delta}` : delta;
         accumulatedText += effectiveDelta;
-        await this.runtimeState.emitEvent(sessionId, runId, {
-          type: "token.delta",
-          messageId: assistantMessageId,
-          delta: effectiveDelta,
-          segmentIndex: segIdx
-        });
+        await enqueueRootDelta("text", segIdx, effectiveDelta);
       };
 
       const flushRootThinkParser = async (): Promise<void> => {
@@ -1021,6 +1088,7 @@ export class AgentRunExecutor {
         if (flushed.textDelta) {
           await emitRootTextDelta(flushed.textDelta);
         }
+        await flushRootDeltaBuffers();
       };
 
       const emitSubagentDelta = async (
@@ -1067,6 +1135,9 @@ export class AgentRunExecutor {
         actions: ReturnType<ToolCallStreamAssembler["ingestStreamChunk"]>,
         parentToolCallId?: string
       ): Promise<void> => {
+        if (actions.length > 0 && !parentToolCallId) {
+          await flushRootDeltaBuffers();
+        }
         for (const action of actions) {
           if (action.kind === "started") {
             const segIdx = resolveSegmentFor("activity");
@@ -1104,6 +1175,9 @@ export class AgentRunExecutor {
         toolMsg: ToolMessage,
         parentToolCallId?: string
       ): Promise<void> => {
+        if (!parentToolCallId) {
+          await flushRootDeltaBuffers();
+        }
         const callId = toolMsg.tool_call_id ?? createId("tc");
         if (completedToolCallIds.has(callId)) return;
         completedToolCallIds.add(callId);
@@ -1496,6 +1570,7 @@ export class AgentRunExecutor {
             }
 
             if (isInterrupted(updatesObj)) {
+              await flushRootThinkParser();
               sawInterrupt = true;
               if (this.runtimeState.activeAbortControllers.get(sessionId) === controller) {
                 this.runtimeState.activeAbortControllers.delete(sessionId);
@@ -1517,6 +1592,8 @@ export class AgentRunExecutor {
         }
         await flushRootThinkParser();
       } finally {
+        clearPendingRootDeltaTimer();
+        await flushRootDeltaBuffers().catch(() => {});
         await cleanupMcp();
       }
 
@@ -1616,6 +1693,11 @@ export class AgentRunExecutor {
           await tracer.finish("completed", { fallbackUsage: turnUsage }).catch(() => {});
         }
         await this.runtimeState.flushEmits(sessionId);
+        if (checkpointId && this.driver.persistence.pruneSessionCheckpoints) {
+          await this.driver.persistence
+            .pruneSessionCheckpoints(sessionId, { keepCheckpointIds: [checkpointId] })
+            .catch(() => {});
+        }
         if (this.runtimeState.activeAbortControllers.get(sessionId) === controller) {
           this.runtimeState.activeAbortControllers.delete(sessionId);
         }

@@ -142,24 +142,47 @@ export async function detectGitContext(activeRoot: string): Promise<DetectedGitC
   }
 
   let gitBranch: string | undefined;
+  let gitDirtyCount: number | undefined;
+  let needFallbackBranch = false;
   try {
-    const symbolic = await execGit(["symbolic-ref", "--quiet", "--short", "HEAD"], resolved, 3000);
-    gitBranch = symbolic.trim() || undefined;
-  } catch {
-    try {
-      const abbrev = await execGit(["rev-parse", "--abbrev-ref", "HEAD"], resolved, 3000);
-      gitBranch = abbrev.trim() || undefined;
-    } catch {
-      gitBranch = undefined;
+    // 使用单次 `git status --porcelain=v1 -b` 同时获取分支名与变更计数，避免串行多次派生 git 子进程
+    const statusOut = await execGit(["status", "--porcelain=v1", "-b"], resolved, 3000);
+    const statusLines = statusOut.split(/\r?\n/).filter((l) => l.length > 0);
+    const header = statusLines[0];
+    if (header && header.startsWith("## ")) {
+      const branchSpec = header.slice(3).trim();
+      const unbornMatch = branchSpec.match(/^(?:No commits yet on|Initial commit on)\s+(.+)$/);
+      if (unbornMatch?.[1]) {
+        gitBranch = unbornMatch[1].trim() || undefined;
+      } else if (branchSpec.startsWith("HEAD (no branch)")) {
+        needFallbackBranch = true;
+      } else {
+        const trackingIdx = branchSpec.indexOf("...");
+        const rawBranch = (trackingIdx >= 0 ? branchSpec.slice(0, trackingIdx) : branchSpec).trim();
+        gitBranch = rawBranch || undefined;
+      }
+      gitDirtyCount = statusLines.slice(1).filter((l) => l.trim().length > 0).length;
+    } else {
+      needFallbackBranch = true;
+      gitDirtyCount = statusLines.filter((l) => l.trim().length > 0).length;
     }
+  } catch {
+    needFallbackBranch = true;
+    gitDirtyCount = undefined;
   }
 
-  let gitDirtyCount: number | undefined;
-  try {
-    const statusOut = await execGit(["status", "--porcelain"], resolved, 3000);
-    gitDirtyCount = statusOut.split(/\r?\n/).filter((l) => l.trim().length > 0).length;
-  } catch {
-    gitDirtyCount = undefined;
+  if (needFallbackBranch) {
+    try {
+      const symbolic = await execGit(["symbolic-ref", "--quiet", "--short", "HEAD"], resolved, 3000);
+      gitBranch = symbolic.trim() || undefined;
+    } catch {
+      try {
+        const abbrev = await execGit(["rev-parse", "--abbrev-ref", "HEAD"], resolved, 3000);
+        gitBranch = abbrev.trim() || undefined;
+      } catch {
+        gitBranch = undefined;
+      }
+    }
   }
 
   return {

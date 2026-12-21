@@ -165,23 +165,62 @@ function ensureReasoningParagraphBreak(left: string, right: string): string {
 }
 
 function isInsideUnclosedFence(text: string): boolean {
+  if (!text.includes("```") && !text.includes("~~~")) {
+    return false;
+  }
   let inFence = false;
   let fenceChar = "";
   let fenceLen = 0;
-  for (const line of text.split(/\r?\n/)) {
-    const openOrClose = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
-    if (!openOrClose) continue;
-    const marker = openOrClose[1]!;
-    const rest = openOrClose[2] ?? "";
-    if (!inFence) {
-      inFence = true;
-      fenceChar = marker[0]!;
-      fenceLen = marker.length;
-    } else if (marker[0] === fenceChar && marker.length >= fenceLen && !rest.trim()) {
-      inFence = false;
-      fenceChar = "";
-      fenceLen = 0;
+  let lineStart = 0;
+  const len = text.length;
+  while (lineStart <= len) {
+    let lineEnd = text.indexOf("\n", lineStart);
+    if (lineEnd < 0) lineEnd = len;
+    const effectiveEnd = lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd;
+    if (effectiveEnd - lineStart >= 3) {
+      let i = lineStart;
+      while (i < effectiveEnd) {
+        const ch = text.charCodeAt(i);
+        if (ch === 32 || ch === 9) {
+          i += 1;
+        } else {
+          break;
+        }
+      }
+      if (i + 2 < effectiveEnd) {
+        const markerChar = text[i];
+        if (markerChar === "`" || markerChar === "~") {
+          let j = i;
+          while (j < effectiveEnd && text[j] === markerChar) {
+            j += 1;
+          }
+          const runLen = j - i;
+          if (runLen >= 3) {
+            if (!inFence) {
+              inFence = true;
+              fenceChar = markerChar;
+              fenceLen = runLen;
+            } else if (markerChar === fenceChar && runLen >= fenceLen) {
+              let onlyWhitespace = true;
+              for (let k = j; k < effectiveEnd; k += 1) {
+                const c = text.charCodeAt(k);
+                if (c !== 32 && c !== 9) {
+                  onlyWhitespace = false;
+                  break;
+                }
+              }
+              if (onlyWhitespace) {
+                inFence = false;
+                fenceChar = "";
+                fenceLen = 0;
+              }
+            }
+          }
+        }
+      }
     }
+    if (lineEnd === len) break;
+    lineStart = lineEnd + 1;
   }
   return inFence;
 }
@@ -250,29 +289,110 @@ export function joinReasoningDelta(
     return existing + delta;
   }
 
-  if (isInsideUnclosedFence(existing)) {
+  // O(1) 快速路径：仅当新分片以 `**` 开头时才可能触发相邻加粗标题粘连边界，
+  // 避免在 10 万+ 条流式思考分片回放时每步扫描全文导致 O(N²) 卡死
+  if (!delta.startsWith("**")) {
     return existing + delta;
   }
 
+  const tail = existing.length > 4 ? existing.slice(-4) : existing;
+
   // 边界 1：上一段以闭合 `**` 结尾（排除 `/**` glob 与空星号）且新分片直接以开启 `**` 开头
-  if (/[^\s*/]\*\*$/.test(existing)) {
+  let needsBreak = false;
+  if (/[^\s*/]\*\*$/.test(tail)) {
     if (/^\*\*[^\s*/]/.test(delta)) {
-      return ensureReasoningParagraphBreak(existing, delta);
-    }
-    if (delta === "**") {
+      needsBreak = true;
+    } else if (delta === "**") {
       const lastLine = existing.slice(existing.lastIndexOf("\n") + 1);
       if (countLineDoubleStars(lastLine) % 2 === 0) {
-        return ensureReasoningParagraphBreak(existing, delta);
+        needsBreak = true;
       }
     }
   }
 
   // 边界 2：句末标点直接紧接独立加粗小节标题（整段仅为 `**标题**` 且在行尾或后接换行）
-  if (/[。！？.!?]$/.test(existing) && /^\*\*[^*\n]+\*\*(?:\r?\n|$)/.test(delta)) {
-    return ensureReasoningParagraphBreak(existing, delta);
+  if (!needsBreak && /[。！？.!?]$/.test(tail) && /^\*\*[^*\n]+\*\*(?:\r?\n|$)/.test(delta)) {
+    needsBreak = true;
   }
 
-  return existing + delta;
+  if (!needsBreak) {
+    return existing + delta;
+  }
+
+  if (isInsideUnclosedFence(existing)) {
+    return existing + delta;
+  }
+
+  return ensureReasoningParagraphBreak(existing, delta);
+}
+
+/**
+ * 历史事件批量回放专用的思考分段原地追加函数，避免每条 `reasoning.delta` 重复浅拷贝数组与对象。
+ * 仅可在尚未暴露给外部状态树的新建消息对象上调用。
+ *
+ * @author ding.shichen
+ */
+export function appendReasoningToSegmentsInPlace(
+  segments: UiTimelineSegment[] | undefined,
+  delta: string,
+  timestamp: string,
+  segmentIndex?: number
+): UiTimelineSegment[] {
+  const list = segments ?? [];
+  if (!delta) return list;
+  const last = list[list.length - 1];
+  if (last && last.kind === "activity") {
+    const shouldConsumeBreak = Boolean(
+      last.reasoningBreakPending && (/\S/.test(delta) || delta.includes("\n"))
+    );
+    last.reasoning = joinReasoningDelta(last.reasoning, delta, shouldConsumeBreak);
+    if (shouldConsumeBreak) {
+      last.reasoningBreakPending = false;
+    }
+    return list;
+  }
+  list.push({
+    id: `seg_act_${segmentIndex ?? list.length}`,
+    kind: "activity",
+    reasoning: delta,
+    toolCallIds: [],
+    startedAt: timestamp
+  });
+  return list;
+}
+
+/**
+ * 历史事件批量回放专用的正文分段原地追加函数，避免每条 `token.delta` 重复浅拷贝数组与对象。
+ * 仅可在尚未暴露给外部状态树的新建消息对象上调用。
+ *
+ * @author ding.shichen
+ */
+export function appendTextToSegmentsInPlace(
+  segments: UiTimelineSegment[] | undefined,
+  delta: string,
+  timestamp: string,
+  segmentIndex?: number
+): UiTimelineSegment[] {
+  const list = segments ?? [];
+  if (!delta) return list;
+  const last = list[list.length - 1];
+  if (last && last.kind === "text") {
+    last.text += delta;
+    return list;
+  }
+  if (last && last.kind === "activity" && !last.completedAt) {
+    last.completedAt = timestamp;
+  }
+  const cleanedInitial = list.length > 0 ? delta.replace(/^\n+/, "") : delta;
+  if (!cleanedInitial) {
+    return list;
+  }
+  list.push({
+    id: `seg_txt_${segmentIndex ?? list.length}`,
+    kind: "text",
+    text: cleanedInitial
+  });
+  return list;
 }
 
 export function appendReasoningToSegments(

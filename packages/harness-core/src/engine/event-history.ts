@@ -319,6 +319,94 @@ export function classifyToolCategory(toolName: string): ToolCategory {
   return "system";
 }
 
+/**
+ * 裁剪面向客户端 `session.get` 响应的 Diff 快照，剔除仅供服务端回滚使用的全量文件内容
+ * （`beforeContent` / `afterContent`），避免在 `detail.events` 与 `detail.diffs` 中双倍传输大文件。
+ *
+ * @author ding.shichen
+ */
+function stripDiffContentSnapshots(diff: FileDiffRecord): FileDiffRecord {
+  if (diff.beforeContent === undefined && diff.afterContent === undefined) {
+    return diff;
+  }
+  return {
+    diffId: diff.diffId,
+    filePath: diff.filePath,
+    additions: diff.additions,
+    deletions: diff.deletions,
+    patch: diff.patch,
+    ...(diff.existedBefore !== undefined ? { existedBefore: diff.existedBefore } : {}),
+    timestamp: diff.timestamp
+  };
+}
+
+/**
+ * 面向 `session.get` 响应做无损事件压紧：
+ * 1. 将严格相邻、同 `runId` / `messageId` / `segmentIndex` 的 `reasoning.delta` 或 `token.delta` 合并为单条事件，
+ *    保留末条事件的 `seq` 与 `timestamp`（保证 `afterSeq` 增量续接语义完全不变），
+ *    并在思考分片以 `**` 开头时断开合并以完整保留前端加粗小节换行边界；
+ * 2. 剔除 `diff.recorded` 中仅供服务端回滚使用的 `beforeContent` / `afterContent` 大字段。
+ *
+ * @author ding.shichen
+ */
+export function compactEventsForDetailResponse(
+  events: readonly HarnessEventEnvelope[]
+): HarnessEventEnvelope[] {
+  if (events.length === 0) return [];
+  const compacted: HarnessEventEnvelope[] = [];
+  for (const env of events) {
+    const ev = env.event;
+    if (ev.type === "diff.recorded") {
+      const slimDiff = stripDiffContentSnapshots(ev.diff);
+      compacted.push(
+        slimDiff === ev.diff ? env : { ...env, event: { ...ev, diff: slimDiff } }
+      );
+      continue;
+    }
+
+    const prev = compacted[compacted.length - 1];
+    if (
+      prev &&
+      ev.type === "reasoning.delta" &&
+      prev.event.type === "reasoning.delta" &&
+      prev.runId === env.runId &&
+      prev.event.messageId === ev.messageId &&
+      prev.event.segmentIndex === ev.segmentIndex &&
+      !ev.delta.startsWith("**")
+    ) {
+      compacted[compacted.length - 1] = {
+        ...env,
+        event: {
+          ...prev.event,
+          delta: prev.event.delta + ev.delta
+        }
+      };
+      continue;
+    }
+
+    if (
+      prev &&
+      ev.type === "token.delta" &&
+      prev.event.type === "token.delta" &&
+      prev.runId === env.runId &&
+      prev.event.messageId === ev.messageId &&
+      prev.event.segmentIndex === ev.segmentIndex
+    ) {
+      compacted[compacted.length - 1] = {
+        ...env,
+        event: {
+          ...prev.event,
+          delta: prev.event.delta + ev.delta
+        }
+      };
+      continue;
+    }
+
+    compacted.push(env);
+  }
+  return compacted;
+}
+
 /** 从会话摘要和事件日志组装详情：待办、差异、产物、检查点和用量都在这里还原。 */
 export function reconstructSessionDetail(
   session: SessionSummary,
@@ -338,7 +426,7 @@ export function reconstructSessionDetail(
         todos = env.event.items;
         break;
       case "diff.recorded":
-        diffs.push(env.event.diff);
+        diffs.push(stripDiffContentSnapshots(env.event.diff));
         break;
       case "artifact.emitted":
         artifacts.push(env.event.artifact);
@@ -362,7 +450,7 @@ export function reconstructSessionDetail(
 
   return {
     session,
-    events,
+    events: compactEventsForDetailResponse(events),
     todos,
     diffs,
     artifacts: filterFinalArtifacts(artifacts),
