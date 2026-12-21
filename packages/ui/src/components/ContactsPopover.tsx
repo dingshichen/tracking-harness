@@ -333,33 +333,41 @@ export const ContactsPopover: React.FC<ContactsPopoverProps> = ({
         onScroll={handleListScroll}
         className="slim-scroll max-h-72 min-h-8 overflow-y-auto px-2 pb-2"
       >
-        {items.map((member, index) => {
-          const isSelected = index === activeIndex;
-          return (
-            <button
-              key={member.userId}
-              type="button"
-              role="option"
-              aria-selected={isSelected}
-              data-contact-index={index}
-              data-testid={`contacts-member-item-${member.userId}`}
-              onMouseEnter={() => setActiveIndex(index)}
-              onClick={() => void triggerSelect(member)}
-              className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition ${
-                isSelected ? "bg-hover text-fg" : "text-fg hover:bg-hover"
-              }`}
-            >
-              <ParticipantAvatarView
-                type="user"
-                seed={member.userId}
-                avatar={member.avatar}
-                name={member.displayName}
-                size="md"
-              />
-              <span className="min-w-0 flex-1 truncate">{member.displayName}</span>
-            </button>
-          );
-        })}
+        {loading && items.length === 0 ? (
+          <div className="px-2.5 py-4 text-center text-xs text-fg-muted">加载中…</div>
+        ) : items.length === 0 ? (
+          <div className="px-2.5 py-4 text-center text-xs text-fg-muted">
+            {searchQuery.trim() ? "没有匹配的成员" : "暂无联系人"}
+          </div>
+        ) : (
+          items.map((member, index) => {
+            const isSelected = index === activeIndex;
+            return (
+              <button
+                key={member.userId}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                data-contact-index={index}
+                data-testid={`contacts-member-item-${member.userId}`}
+                onMouseEnter={() => setActiveIndex(index)}
+                onClick={() => void triggerSelect(member)}
+                className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition ${
+                  isSelected ? "bg-hover text-fg" : "text-fg hover:bg-hover"
+                }`}
+              >
+                <ParticipantAvatarView
+                  type="user"
+                  seed={member.userId}
+                  avatar={member.avatar}
+                  name={member.displayName}
+                  size="md"
+                />
+                <span className="min-w-0 flex-1 truncate">{member.displayName}</span>
+              </button>
+            );
+          })
+        )}
       </div>
     </div>,
     document.body

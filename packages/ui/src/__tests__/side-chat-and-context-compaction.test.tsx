@@ -1058,6 +1058,6 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     expect(screen.getByTestId("side-chat-title").textContent).toBe("侧边对话");
     expect(screen.queryByText(/只读继承主线程上下文/)).toBeNull();
     expect(screen.queryByText(/随时发起临时查证或追问/)).toBeNull();
-    expect(screen.getByTestId("side-chat-messages").children.length).toBe(0);
+    expect(screen.getByTestId("side-chat-empty-state")).toBeTruthy();
   });
 });

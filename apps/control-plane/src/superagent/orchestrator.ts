@@ -1853,6 +1853,14 @@ export class SuperagentOrchestrator {
       )
     ]);
 
+    const accessibleSessionIds = await this.assertUserCanAccessTicket(
+      orgId,
+      userId,
+      bot,
+      ticket,
+      subRows.rows.map((r) => r.thread_key)
+    );
+
     const card = this.toProtocolTicketCard(bot.id, bot.name, ticket);
 
     let requestedBy = ticket.mandate.actor.name?.trim() ?? "";
@@ -1879,6 +1887,9 @@ export class SuperagentOrchestrator {
         if (sep > 0) {
           const sid = rest.slice(0, sep);
           const rootId = rest.slice(sep + 1);
+          if (accessibleSessionIds && !accessibleSessionIds.has(sid)) {
+            continue;
+          }
           if (sid === card.sessionId && rootId) {
             threadRootId = rootId;
           }
@@ -1913,6 +1924,9 @@ export class SuperagentOrchestrator {
           label = "对话话题";
         }
       } else if (r.thread_key.startsWith("routine:")) {
+        if (accessibleSessionIds) {
+          continue;
+        }
         const routineId = r.thread_key.slice("routine:".length);
         const rtnRes = await this.db
           .query<{ name: string | null }>(
@@ -1960,6 +1974,9 @@ export class SuperagentOrchestrator {
     input: { botId: string; ticketId: string; reason?: string }
   ): Promise<BotTicketCard> {
     const bot = await this.assertBotViewableByUser(orgId, userId, input.botId);
+    const ticket = await this.getRepo(bot.id).tickets.get(input.ticketId);
+    if (!ticket) throw new HttpError(404, "TICKET_NOT_FOUND", "未找到对应的任务工单。");
+    await this.assertUserCanAccessTicket(orgId, userId, bot, ticket);
     const updated = await this.getEngine(bot.id).stopTicket(
       input.ticketId,
       input.reason?.trim() || "由用户手动停止"
@@ -1978,6 +1995,9 @@ export class SuperagentOrchestrator {
     if (isBotDisabled(bot)) {
       throw new HttpError(403, "BOT_DISABLED", "该 Bot 已被组织管理员停用，无法重试任务。");
     }
+    const ticket = await this.getRepo(bot.id).tickets.get(input.ticketId);
+    if (!ticket) throw new HttpError(404, "TICKET_NOT_FOUND", "未找到对应的任务工单。");
+    await this.assertUserCanAccessTicket(orgId, userId, bot, ticket);
     try {
       const updated = await this.getEngine(bot.id).retryTicket(input.ticketId);
       await this.broadcastTicketUpdate(bot.id, updated);
@@ -2059,6 +2079,7 @@ export class SuperagentOrchestrator {
     input: { botId: string; thread: string }
   ): Promise<{ unsubscribed: boolean }> {
     const bot = await this.assertBotViewableByUser(orgId, userId, input.botId);
+    await this.assertUserCanAccessThread(orgId, userId, bot, input.thread);
     const unsubscribed = await this.getEngine(bot.id).unsubscribe(input.thread);
     return { unsubscribed };
   }
@@ -2653,6 +2674,89 @@ export class SuperagentOrchestrator {
       triggers: rewrittenTriggers,
       stagedAttachments: Array.from(stagedByAttId.values())
     };
+  }
+
+  /**
+   * 校验调用者对目标工单所属会话的访问权限，防止同群成员跨会话读取/操控 Bot 拥有者的私聊或他群工单。
+   * 返回 `null` 表示 Bot 拥有者/全部可见；否则返回该用户有权访问的 `sessionId` 集合。
+   * @author ding.shichen
+   */
+  private async assertUserCanAccessTicket(
+    orgId: string,
+    userId: string,
+    bot: BotRow,
+    ticket: Ticket,
+    knownThreadKeys?: string[]
+  ): Promise<Set<string> | null> {
+    if (await this.botDirectory.canUserAccessBot(bot, userId)) {
+      return null;
+    }
+    const candidateSessionIds = new Set<string>();
+    for (const ch of ticket.channels) {
+      const sid = (ch.address as { sessionId?: unknown } | undefined)?.sessionId;
+      if (typeof sid === "string" && sid.trim()) {
+        candidateSessionIds.add(sid.trim());
+      }
+    }
+    const threadKeys =
+      knownThreadKeys ??
+      (
+        await this.db.query<{ thread_key: string }>(
+          `SELECT thread_key FROM sa_subscriptions WHERE bot_id = $1 AND ticket_id = $2`,
+          [bot.id, ticket.id]
+        )
+      ).rows.map((r) => r.thread_key);
+    for (const tk of threadKeys) {
+      if (!tk.startsWith("chat:")) continue;
+      const rest = tk.slice("chat:".length);
+      const sep = rest.indexOf(":");
+      const sid = (sep > 0 ? rest.slice(0, sep) : rest).trim();
+      if (sid) candidateSessionIds.add(sid);
+    }
+
+    if (candidateSessionIds.size === 0) {
+      throw new HttpError(403, "FORBIDDEN", "无权访问该任务工单。");
+    }
+
+    const accessible = new Set<string>();
+    for (const sid of candidateSessionIds) {
+      try {
+        await this.chatSessions.assertChatOrSpaceAccess(sid, { userId, orgId });
+        accessible.add(sid);
+      } catch {
+        // 继续检查其余关联会话
+      }
+    }
+    if (accessible.size === 0) {
+      throw new HttpError(403, "FORBIDDEN", "无权访问该任务工单。");
+    }
+    return accessible;
+  }
+
+  /**
+   * 校验调用者对目标话题键的退订权限：非 Bot 拥有者仅可退订自己所属聊天会话的话题。
+   * @author ding.shichen
+   */
+  private async assertUserCanAccessThread(
+    orgId: string,
+    userId: string,
+    bot: BotRow,
+    thread: string
+  ): Promise<void> {
+    if (await this.botDirectory.canUserAccessBot(bot, userId)) {
+      return;
+    }
+    const trimmed = thread.trim();
+    if (!trimmed.startsWith("chat:")) {
+      throw new HttpError(403, "FORBIDDEN", "无权操作该话题。");
+    }
+    const rest = trimmed.slice("chat:".length);
+    const sep = rest.indexOf(":");
+    const sessionId = (sep > 0 ? rest.slice(0, sep) : rest).trim();
+    if (!sessionId) {
+      throw new HttpError(400, "INVALID_THREAD", "无效的话题标识。");
+    }
+    await this.chatSessions.assertChatOrSpaceAccess(sessionId, { userId, orgId });
   }
 
   private async assertBotViewableByUser(

@@ -90,6 +90,7 @@ export const BotsView: React.FC<{
   initialViewMode?: BotsViewMode;
   initialRuntimeFilter?: BotRuntimeFilter;
   initialTicketStateGroup?: TicketStateGroup;
+  resetVersion?: number;
   selectedBotId?: string | null;
   onSelectedBotIdChange?: (botId: string | null, options?: { replace?: boolean }) => void;
 }> = ({
@@ -99,10 +100,12 @@ export const BotsView: React.FC<{
   initialViewMode = "bots",
   initialRuntimeFilter = "all",
   initialTicketStateGroup = "all",
+  resetVersion = 0,
   selectedBotId,
   onSelectedBotIdChange
 }) => {
   const [viewMode, setViewMode] = useState<BotsViewMode>(initialViewMode);
+  const lastResetVersionRef = useRef(resetVersion);
   const [layoutMode, setLayoutMode] = useState<BotsLayoutMode>("office");
   const [autoRefresh, setAutoRefresh] = useState(true);
 
@@ -376,6 +379,33 @@ export const BotsView: React.FC<{
     void loadBots(1, appliedQuery, nextOwnerId, statusFilter, runtimeFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOwner?.userId]);
+
+  useEffect(() => {
+    if (resetVersion === lastResetVersionRef.current) return;
+    lastResetVersionRef.current = resetVersion;
+    const nextOwnerId = initialOwner?.userId ?? "";
+    setViewMode(initialViewMode);
+    setRuntimeFilter(initialRuntimeFilter);
+    setTicketStateGroup(initialTicketStateGroup);
+    setOwnerFilter(nextOwnerId);
+    setStatusFilter("");
+    setQuery("");
+    setAppliedQuery("");
+    setTicketQuery("");
+    setAppliedTicketQuery("");
+    setTicketBotFilter("");
+    setPage(1);
+    setTicketsPage(1);
+    setPendingConfirm(null);
+    setSelectedDetail(null);
+    onSelectedBotIdChange?.(null);
+    if (initialViewMode === "tickets") {
+      void loadTickets(1, "", "", initialTicketStateGroup);
+    } else {
+      void loadBots(1, "", nextOwnerId, "", initialRuntimeFilter);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetVersion, initialViewMode, initialRuntimeFilter, initialTicketStateGroup, initialOwner?.userId]);
 
   useEffect(() => {
     if (viewMode === "tickets") {

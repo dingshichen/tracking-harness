@@ -173,9 +173,11 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           await adminPage.locator('[data-testid="users-pagination"]').waitFor({ state: "visible", timeout: 10_000 });
         }
         await assertAdminViewTelemetry("Users");
+        const firstMoreBtn = adminPage.locator('[data-testid^="admin-user-more-"]').first();
+        await firstMoreBtn.click();
         const usersDisableConfirm = await assertInlineConfirmFlow(
           "Users Disable",
-          adminPage.locator('button[aria-label^="禁用成员 "]'),
+          adminPage.locator('[data-testid^="admin-user-disable-"]'),
           '[data-testid^="user-disable-confirm-"]',
           /确认禁用/
         );
@@ -1217,7 +1219,7 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         throw new Error("auditor 角色在用户管理页不应看到“新建用户”写按钮");
       }
       if (
-        (await rbacPage.locator('button[aria-label^="禁用成员 "], [data-testid^="user-disable-confirm-"]').count()) !== 0
+        (await rbacPage.locator('[data-testid^="admin-user-more-"], [data-testid^="admin-user-disable-"], [data-testid^="user-disable-confirm-"]').count()) !== 0
       ) {
         throw new Error("auditor 角色在用户管理页不应看到成员禁用或二次确认控件 (#123)");
       }

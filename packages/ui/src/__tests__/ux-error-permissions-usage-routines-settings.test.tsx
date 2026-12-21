@@ -272,9 +272,13 @@ describe("packages/ui UX error card, permission chips, usage heatmap, routines m
     fireEvent.click(screen.getByTestId("auto-archive-enabled-toggle"));
     fireEvent.change(screen.getByTestId("auto-archive-days-input"), { target: { value: "21" } });
     fireEvent.click(screen.getByTestId("save-auto-archive-btn"));
+    // 展开态不重复显示摘要；保存后收起可见最新摘要 (#556, #639)
+    expect(screen.queryByTestId("settings-auto-archive-summary")).toBeNull();
+    fireEvent.click(archiveToggle);
     await waitFor(() => {
       expect(screen.getByTestId("settings-auto-archive-summary").textContent).toContain("已开启 · 21 天");
     });
+    fireEvent.click(archiveToggle);
 
     // 关闭弹窗并重开，自动归档保持已展开记忆态，执行追踪仍保持收起
     act(() => {

@@ -1209,15 +1209,14 @@ describe("cloud bot sidebar, sections, context menus & contacts UI", () => {
         expect(deleteSessionSpy).toHaveBeenCalledWith(userYu.id);
       });
 
-      // 6) 空通讯录不写说明文案
+      // 6) 空通讯录展示克制空态文案
       listOrgMembersPaginatedSpy.mockResolvedValueOnce({ items: [], total: 0 });
       fireEvent.click(contactsBtn);
       const emptyPopover = await screen.findByTestId("contacts-popover");
       await waitFor(() => {
         expect(listOrgMembersPaginatedSpy).toHaveBeenCalled();
       });
-      expect(within(emptyPopover).getByTestId("contacts-member-list").textContent?.trim()).toBe("");
-      expect(within(emptyPopover).queryByText(/暂无|还没有|查看组织成员/)).toBeNull();
+      expect(within(emptyPopover).getByTestId("contacts-member-list").textContent?.trim()).toBe("暂无联系人");
     } finally {
       useHarnessStore.setState({
         openOrCreateUserDm: origOpenOrCreateUserDm,

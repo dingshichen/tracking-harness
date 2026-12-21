@@ -534,6 +534,20 @@ export const SettingsMcpSection: React.FC<{
 
   const [mcpFormOpen, setMcpFormOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+
+  useEffect(() => {
+    if (!mcpFormOpen && !templatesOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (mcpFormOpen) setMcpFormOpen(false);
+        else setTemplatesOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [mcpFormOpen, templatesOpen]);
   const [editingMcpId, setEditingMcpId] = useState<string | null>(null);
   const [mcpTemplateId, setMcpTemplateId] = useState<string | undefined>(undefined);
   const [mcpName, setMcpName] = useState("");

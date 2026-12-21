@@ -14,6 +14,7 @@ struct DaemonManager {
     child: Option<Child>,
     log_path: Option<PathBuf>,
     last_error: Option<String>,
+    daemon_token: Option<String>,
 }
 
 struct DaemonState(Mutex<DaemonManager>);
@@ -59,7 +60,76 @@ struct DesktopUpdateDownloadResult {
 struct EnsureLocalDaemonResult {
     ok: bool,
     url: String,
+    token: Option<String>,
     error: Option<String>,
+}
+
+fn generate_daemon_token() -> String {
+    let mut bytes = [0u8; 32];
+    let mut filled = false;
+
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let status = unsafe {
+            BCryptGenRandom(
+                core::ptr::null_mut(),
+                bytes.as_mut_ptr(),
+                bytes.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            filled = true;
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            if f.read_exact(&mut bytes).is_ok() {
+                filled = true;
+            }
+        }
+    }
+
+    if !filled {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let pid = std::process::id() as u128;
+        let seed = now ^ (pid << 64) ^ ((&bytes as *const _ as usize) as u128);
+        let mut x = seed;
+        for chunk in bytes.chunks_mut(8) {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let b = (x as u64).to_le_bytes();
+            for (dst, src) in chunk.iter_mut().zip(b.iter()) {
+                *dst = *src;
+            }
+        }
+    }
+
+    let mut hex = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+#[tauri::command]
+fn get_daemon_token(state: tauri::State<'_, DaemonState>) -> Option<String> {
+    state.0.lock().ok().and_then(|g| g.daemon_token.clone())
 }
 
 struct PreventSleepState {
@@ -1267,6 +1337,11 @@ fn ensure_daemon_spawned(
         return Ok(());
     }
 
+    let launch_token = guard
+        .daemon_token
+        .clone()
+        .unwrap_or_else(generate_daemon_token);
+
     let Some(script) = resolve_daemon_script(Some(app)) else {
         let msg = "未找到本地守护进程入口（packages/harness-server/dist/bin/daemon.js），请先在仓库根目录执行 pnpm build。".to_string();
         guard.last_error = Some(msg.clone());
@@ -1317,6 +1392,7 @@ fn ensure_daemon_spawned(
 
         let mut cmd = Command::new(&node_bin);
         cmd.args(&args)
+            .env("HARNESS_INTERNAL_TOKEN", &launch_token)
             .stdin(Stdio::null())
             .stdout(stdout_cfg)
             .stderr(stderr_cfg);
@@ -1333,6 +1409,7 @@ fn ensure_daemon_spawned(
                 guard.child = Some(child);
                 guard.log_path = log_path;
                 guard.last_error = None;
+                guard.daemon_token = Some(launch_token);
                 return Ok(());
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1435,20 +1512,30 @@ async fn ensure_local_daemon(app: tauri::AppHandle) -> EnsureLocalDaemonResult {
     })
     .await;
 
+    let token = app
+        .state::<DaemonState>()
+        .0
+        .lock()
+        .ok()
+        .and_then(|g| g.daemon_token.clone());
+
     match res {
         Ok(Ok(())) => EnsureLocalDaemonResult {
             ok: true,
             url,
+            token,
             error: None,
         },
         Ok(Err(err)) => EnsureLocalDaemonResult {
             ok: false,
             url,
+            token,
             error: Some(err),
         },
         Err(join_err) => EnsureLocalDaemonResult {
             ok: false,
             url,
+            token,
             error: Some(format!("等待本地守护进程就绪失败：{join_err}")),
         },
     }
@@ -1463,6 +1550,7 @@ pub fn run() {
             child: None,
             log_path: None,
             last_error: None,
+            daemon_token: None,
         })))
         .manage(UpdaterState::default())
         .manage(SsoLoopbackState(Mutex::new(None)))
@@ -1481,6 +1569,7 @@ pub fn run() {
             download_app_update,
             install_app_update,
             get_daemon_url,
+            get_daemon_token,
             ensure_local_daemon,
             get_control_center_url,
             get_control_center_portal_url,

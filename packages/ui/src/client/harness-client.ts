@@ -11,6 +11,8 @@ import type {
 export interface HarnessClientAuthOptions {
   /** 返回当前 Bearer Access Token（仅在连接中控网关时附带）。 */
   getAccessToken?: () => string | null;
+  /** 返回当前本地守护进程内部令牌（仅在 Tauri 桌面端拉起的本地守护进程启用鉴权时附带）。 */
+  getLocalDaemonToken?: () => string | null | undefined;
   /** 返回当前工作区 ID（兼容旧接口；云端模式已改为按会话空间路由）。 */
   getWorkspaceId?: () => string | null;
   /** 返回当前会话 ID（在连接中控网关时附带 X-Session-Id）。 */
@@ -146,6 +148,10 @@ export class HarnessRpcClient {
     const token = this.authOptions.getAccessToken?.();
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    }
+    const localToken = this.authOptions.getLocalDaemonToken?.()?.trim();
+    if (localToken) {
+      headers["X-Harness-Internal-Token"] = localToken;
     }
     const workspaceId = this.authOptions.getWorkspaceId?.();
     if (workspaceId) {
@@ -542,6 +548,12 @@ export class HarnessRpcClient {
           }
           return;
         }
+      } else {
+        const localTicket = await this.requestLocalWsTicket();
+        if (disposed) return;
+        if (localTicket) {
+          wsUrl = `${wsUrl}?ticket=${encodeURIComponent(localTicket)}`;
+        }
       }
 
       if (disposed || this.subscribedSessionId !== sessionId) return;
@@ -647,6 +659,22 @@ export class HarnessRpcClient {
     return terminalId ? `${base}/${encodeURIComponent(terminalId)}` : base;
   }
 
+  private async requestLocalWsTicket(): Promise<string | null> {
+    const localToken = this.authOptions.getLocalDaemonToken?.()?.trim();
+    if (!localToken) return null;
+    try {
+      const res = await fetch(`${this.baseUrl}/internal/ws-ticket`, {
+        method: "POST",
+        headers: { "X-Harness-Internal-Token": localToken }
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { ticket?: string };
+      return typeof data.ticket === "string" && data.ticket.trim() ? data.ticket.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
   async resolveTerminalWsUrl(sessionId: string, terminalId?: string): Promise<string> {
     const base = this.getTerminalWsUrl(sessionId, terminalId);
     const workspaceId = this.authOptions.getWorkspaceId?.();
@@ -657,6 +685,11 @@ export class HarnessRpcClient {
       });
       if (ticket) {
         return `${base}?ticket=${encodeURIComponent(ticket)}`;
+      }
+    } else {
+      const localTicket = await this.requestLocalWsTicket();
+      if (localTicket) {
+        return `${base}?ticket=${encodeURIComponent(localTicket)}`;
       }
     }
     return base;

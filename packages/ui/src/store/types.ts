@@ -1161,8 +1161,8 @@ export interface HarnessUiState {
   savePreset: (name: string) => Promise<EnvironmentPreset | null>;
   renamePreset: (presetId: string, name: string) => Promise<EnvironmentPreset | null>;
   updatePresetFromCurrent: (presetId: string) => Promise<EnvironmentPreset | null>;
-  applyPreset: (presetId: string) => Promise<void>;
-  deletePreset: (presetId: string) => Promise<void>;
+  applyPreset: (presetId: string, options?: { silentToast?: boolean }) => Promise<void>;
+  deletePreset: (presetId: string, options?: { silentToast?: boolean }) => Promise<void>;
   saveArtifactToWorkspace: (artifact: ArtifactRecord, targetPath?: string) => Promise<string>;
   upsertRoutine: (routine: RoutineDefinition) => Promise<RoutineDefinition | void>;
   deleteRoutine: (id: string) => Promise<void>;

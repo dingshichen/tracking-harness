@@ -42,6 +42,7 @@ import {
 import {
   buildScopedAssetsPatch,
   isUnifiedDesktopMode,
+  resolveActiveConfigMode,
   resolveClientForMode
 } from "../helpers/unified-desktop.js";
 import {
@@ -1383,7 +1384,9 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
 
   loadTraceStorageStats: async () => {
     try {
-      const stats = await get().client.call("trace.stats", {});
+      const targetMode = resolveActiveConfigMode(get());
+      const client = resolveClientForMode(get(), targetMode);
+      const stats = await client.call("trace.stats", {});
       set({ traceStorageStats: stats });
     } catch {
       // 忽略不支持 trace.stats 的旧守护进程
@@ -1391,7 +1394,9 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
   },
 
   clearTracePayloads: async () => {
-    const res = await get().client.call("trace.clearPayloads", {});
+    const targetMode = resolveActiveConfigMode(get());
+    const client = resolveClientForMode(get(), targetMode);
+    const res = await client.call("trace.clearPayloads", {});
     set({ tracePayloadsBySpanId: {} });
     await get().loadTraceStorageStats();
     const activeRun = get().selectedTraceRunId;

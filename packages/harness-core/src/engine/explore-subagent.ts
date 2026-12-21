@@ -67,10 +67,12 @@ Rules:
 - Never dump large raw grep outputs or entire file bodies verbatim back to the main conversation.
 - If exploration fails or no relevant target can be found, return a brief Chinese reason starting with \`探索失败：\`.`;
 
-/** 只读守卫额外遵守的权限规则和组织禁用工具。 */
+/** 只读守卫额外遵守的权限规则、组织禁用工具和显式选中技能白名单。 */
 export interface ExploreReadOnlyGuardOptions {
   rules?: Partial<ToolPermissionRules> | null;
   orgDeniedTools?: readonly string[] | null;
+  skillAllowedTools?: readonly string[] | null;
+  activeSkillName?: string;
 }
 
 /** 组装 explore 子代理所需的文件系统后端、中断配置和附加中间件。 */
@@ -224,7 +226,8 @@ function isExploreToolPermitted(
     toolName,
     "auto",
     options.rules,
-    options.orgDeniedTools
+    options.orgDeniedTools,
+    options.skillAllowedTools
   );
   if (decision.decision === "deny") {
     return {
@@ -232,7 +235,9 @@ function isExploreToolPermitted(
       reason:
         decision.source === "organization"
           ? `探索失败：工具「${toolName}」已被组织安全策略禁用。`
-          : `探索失败：工具「${toolName}」已被工具权限黑名单禁用。`
+          : decision.source === "skill-allowed-tools"
+            ? `探索失败：当前技能「${options.activeSkillName ?? "已选技能"}」未授权调用工具「${toolName}」。`
+            : `探索失败：工具「${toolName}」已被工具权限黑名单禁用。`
     };
   }
   return { allowed: true };
@@ -466,7 +471,9 @@ export function createExploreSubagent(options: CreateExploreSubagentOptions): Su
       }),
       createExploreReadOnlyGuardMiddleware({
         rules: options.rules,
-        orgDeniedTools: options.orgDeniedTools
+        orgDeniedTools: options.orgDeniedTools,
+        skillAllowedTools: options.skillAllowedTools,
+        activeSkillName: options.activeSkillName
       }),
       ...(options.extraMiddleware ?? [])
     ]

@@ -115,7 +115,6 @@ export async function runUxBatchFirstScenarios(ctx) {
           throw new Error("35 请出成员不应弹出 Toast (#352)");
         }
 
-        await membersPane35.locator('[data-testid="group-members-more-btn"]').click();
         await membersPane35.locator('[data-testid="group-leave-btn"]').click();
         const leaveModal35 = page35.locator('[data-testid="group-member-confirm-dialog"]');
         await leaveModal35.waitFor({ state: "visible", timeout: 5_000 });
@@ -124,7 +123,6 @@ export async function runUxBatchFirstScenarios(ctx) {
         if ((await sidebar35.locator(`[data-session-id="${grp35.id}"]`).count()) !== 1) {
           throw new Error("35 取消退出群聊后群会话意外消失 (#352)");
         }
-        await membersPane35.locator('[data-testid="group-members-more-btn"]').click();
         await membersPane35.locator('[data-testid="group-leave-btn"]').click();
         await leaveModal35.waitFor({ state: "visible", timeout: 5_000 });
         await leaveModal35.locator('[data-testid="group-member-confirm-submit-btn"]').click();

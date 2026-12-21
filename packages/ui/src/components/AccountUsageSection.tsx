@@ -113,6 +113,25 @@ export const AccountUsageSection: React.FC<{
   const [orgError, setOrgError] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [showAllSessions, setShowAllSessions] = useState(false);
+  const [confirmSignOut, setConfirmSignOut] = useState(false);
+  const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
+  const [confirmRevokeOthers, setConfirmRevokeOthers] = useState(false);
+  const [revokingOthers, setRevokingOthers] = useState(false);
+
+  useEffect(() => {
+    if (!editingName && !editingAvatar) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (editingAvatar) setEditingAvatar(false);
+        else setEditingName(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [editingName, editingAvatar]);
 
   useEffect(() => {
     setNameDraft(currentUser?.displayName ?? "");
@@ -395,19 +414,42 @@ export const AccountUsageSection: React.FC<{
               <ExternalLink className="h-3 w-3" />
               <span>中控门户</span>
             </Button>
-            <Button
-              variant="danger"
-              size="xs"
-              data-testid="account-sign-out-btn"
-              onClick={() => {
-                setModalOpen("settings", false);
-                void logoutFromControlCenter();
-              }}
-              className="bg-elevated border border-danger/25 hover:bg-danger/10 px-2.5 py-1.5"
-            >
-              <LogOut className="h-3 w-3" />
-              <span>退出登录</span>
-            </Button>
+            {confirmSignOut ? (
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="dangerSolid"
+                  size="xs"
+                  data-testid="account-sign-out-confirm-btn"
+                  onClick={() => {
+                    setConfirmSignOut(false);
+                    setModalOpen("settings", false);
+                    void logoutFromControlCenter();
+                  }}
+                  className="px-2.5 py-1.5"
+                >
+                  确认退出
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={() => setConfirmSignOut(false)}
+                  className="px-2 py-1.5"
+                >
+                  取消
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="danger"
+                size="xs"
+                data-testid="account-sign-out-btn"
+                onClick={() => setConfirmSignOut(true)}
+                className="bg-elevated border border-danger/25 hover:bg-danger/10 px-2.5 py-1.5"
+              >
+                <LogOut className="h-3 w-3" />
+                <span>退出登录</span>
+              </Button>
+            )}
           </div>
         </div>
 
@@ -594,6 +636,15 @@ export const AccountUsageSection: React.FC<{
                 );
               })}
             </div>
+            {accountUsageDetailsLoading && (
+              <span
+                data-testid="usage-details-loading"
+                className="inline-flex items-center gap-1 text-[11px] text-fg-muted"
+              >
+                <Loader2 className="h-3 w-3 animate-spin" />
+                <span>刷新中…</span>
+              </span>
+            )}
           </div>
 
           {/* 网关模型明细 */}
@@ -606,7 +657,7 @@ export const AccountUsageSection: React.FC<{
                 </span>
               )}
             </div>
-            {gatewayModels.length > 0 && (
+            {gatewayModels.length > 0 ? (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead>
@@ -647,6 +698,8 @@ export const AccountUsageSection: React.FC<{
                   </tbody>
                 </table>
               </div>
+            ) : (
+              <div className="py-2 text-[11px] text-fg-muted">暂无网关模型调用记录</div>
             )}
           </div>
 
@@ -670,7 +723,7 @@ export const AccountUsageSection: React.FC<{
                   </span>
                 )}
               </div>
-              {localModels.length > 0 && (
+              {localModels.length > 0 ? (
                 <div className="overflow-x-auto">
                   <table className="w-full border-collapse text-left text-[11px]">
                     <thead>
@@ -711,6 +764,8 @@ export const AccountUsageSection: React.FC<{
                     </tbody>
                   </table>
                 </div>
+              ) : (
+                <div className="py-2 text-[11px] text-fg-muted">暂无本机模型调用记录</div>
               )}
             </div>
           )}
@@ -815,7 +870,9 @@ export const AccountUsageSection: React.FC<{
                   </tbody>
                 </table>
               </div>
-            ) : null}
+            ) : (
+              <div className="py-2 text-[11px] text-fg-muted">暂无请求记录</div>
+            )}
           </div>
         </section>
       </div>
@@ -832,11 +889,56 @@ export const AccountUsageSection: React.FC<{
             <Shield className="h-3.5 w-3.5 text-accent" />
             <h4 className="text-xs font-semibold">活跃设备会话</h4>
           </div>
-          {myAuthSessions.length > 0 && (
-            <span className="font-code text-[10px] text-fg-muted">
-              {myAuthSessions.length} 个活跃
-            </span>
-          )}
+          <div className="flex items-center gap-2">
+            {myAuthSessions.filter((s) => !(currentSessionId && s.id === currentSessionId)).length > 1 && (
+              confirmRevokeOthers ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="revoke-other-sessions-confirm-btn"
+                    disabled={revokingOthers}
+                    onClick={() => {
+                      const targets = myAuthSessions.filter(
+                        (s) => !(currentSessionId && s.id === currentSessionId)
+                      );
+                      setRevokingOthers(true);
+                      void (async () => {
+                        for (const s of targets) {
+                          await revokeAuthSession(s.id).catch(() => {});
+                        }
+                        setRevokingOthers(false);
+                        setConfirmRevokeOthers(false);
+                      })();
+                    }}
+                    className="rounded-lg bg-danger px-2 py-0.5 text-[10.5px] font-medium text-on-solid disabled:opacity-50"
+                  >
+                    {revokingOthers ? "下线中…" : "确认下线其他"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRevokeOthers(false)}
+                    className="rounded-lg border border-subtle bg-elevated px-2 py-0.5 text-[10.5px] text-fg-secondary hover:bg-hover"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="revoke-other-sessions-btn"
+                  onClick={() => setConfirmRevokeOthers(true)}
+                  className="rounded-lg border border-subtle bg-elevated px-2 py-0.5 text-[10.5px] font-medium text-fg-secondary transition hover:bg-hover hover:text-danger"
+                >
+                  下线其他设备
+                </button>
+              )
+            )}
+            {myAuthSessions.length > 0 && (
+              <span className="font-code text-[10px] text-fg-muted">
+                {myAuthSessions.length} 个活跃
+              </span>
+            )}
+          </div>
         </div>
 
         {sessionError && (
@@ -845,9 +947,11 @@ export const AccountUsageSection: React.FC<{
           </div>
         )}
 
-        {myAuthSessions.length > 0 && (
+        {myAuthSessions.length === 0 ? (
+          <div className="py-2 text-[11px] text-fg-muted">暂无活跃设备会话</div>
+        ) : (
           <div className="space-y-2">
-            {myAuthSessions.map((sess) => {
+            {myAuthSessions.slice(0, showAllSessions ? myAuthSessions.length : 10).map((sess) => {
               const isCurrent = Boolean(currentSessionId && sess.id === currentSessionId);
               const isBusy = revokingId === sess.id;
               return (
@@ -877,24 +981,58 @@ export const AccountUsageSection: React.FC<{
                     </div>
                   </div>
                   {!isCurrent && (
-                    <button
-                      type="button"
-                      aria-label={`吊销会话 ${sess.id}`}
-                      disabled={isBusy}
-                      onClick={() => void handleRevokeSession(sess.id)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-danger hover:bg-danger/10 disabled:opacity-50 border border-danger/25"
-                    >
-                      {isBusy ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3 w-3" />
-                      )}
-                      <span>吊销</span>
-                    </button>
+                    confirmRevokeId === sess.id ? (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label={`确认吊销会话 ${sess.id}`}
+                          disabled={isBusy}
+                          onClick={() => {
+                            setConfirmRevokeId(null);
+                            void handleRevokeSession(sess.id);
+                          }}
+                          className="rounded-lg bg-danger px-2 py-1 text-[11px] font-medium text-on-solid disabled:opacity-50"
+                        >
+                          确认吊销
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRevokeId(null)}
+                          className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg-secondary hover:bg-hover"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`吊销会话 ${sess.id}`}
+                        disabled={isBusy}
+                        onClick={() => setConfirmRevokeId(sess.id)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-danger hover:bg-danger/10 disabled:opacity-50 border border-danger/25"
+                      >
+                        {isBusy ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3 w-3" />
+                        )}
+                        <span>吊销</span>
+                      </button>
+                    )
                   )}
                 </div>
               );
             })}
+            {myAuthSessions.length > 10 && (
+              <button
+                type="button"
+                data-testid="toggle-all-auth-sessions-btn"
+                onClick={() => setShowAllSessions((v) => !v)}
+                className="w-full rounded-lg border border-subtle bg-elevated py-1.5 text-[11px] font-medium text-fg-secondary transition hover:bg-hover hover:text-fg"
+              >
+                {showAllSessions ? "收起" : `展开全部 (${myAuthSessions.length})`}
+              </button>
+            )}
           </div>
         )}
       </section>

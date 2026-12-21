@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { ArrowUpRight, ChevronLeft, ChevronRight, X } from "lucide-react";
 import { formatContextWindowTokens, formatUsdAmount } from "@tracking-harness/protocol";
 import { Badge, Button, Card } from "@tracking-harness/ui/primitives";
 
@@ -140,7 +140,9 @@ export const StatCard: React.FC<{
   hint?: string;
   tone?: "default" | "accent" | "success" | "warn" | "danger";
   className?: string;
-}> = ({ label, value, hint, tone = "default", className = "" }) => {
+  onClick?: () => void;
+  testId?: string;
+}> = ({ label, value, hint, tone = "default", className = "", onClick, testId }) => {
   const colorMap: Record<NonNullable<typeof tone>, string> = {
     default: "text-fg",
     accent: "text-status-accent-fg",
@@ -149,13 +151,44 @@ export const StatCard: React.FC<{
     danger: "text-danger"
   };
 
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        data-testid={testId}
+        onClick={onClick}
+        className={`group flex h-full w-full flex-col justify-between rounded-2xl border border-subtle bg-elevated p-4 text-left transition hover:border-border-strong hover:bg-hover/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 cursor-pointer ${className}`}
+      >
+        <div className="w-full">
+          <div className="flex items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
+            <span className="truncate">{label}</span>
+            <ArrowUpRight
+              aria-hidden="true"
+              className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
+            />
+          </div>
+          <div
+            className={`font-code mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${colorMap[tone]}`}
+          >
+            {value}
+          </div>
+        </div>
+        {hint ? (
+          <div className="mt-1 text-[11px] text-fg-muted">{hint}</div>
+        ) : (
+          <div className="mt-1 h-4" aria-hidden="true" />
+        )}
+      </button>
+    );
+  }
+
   return (
-    <Card variant="elevated" padding="md" className={className}>
+    <Card variant="elevated" padding="md" className={className} data-testid={testId}>
       <div className="text-xs font-medium text-fg-secondary">
         {label}
       </div>
       <div
-        className={`font-code mt-1.5 text-2xl font-semibold tracking-tight ${colorMap[tone]}`}
+        className={`font-code mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${colorMap[tone]}`}
       >
         {value}
       </div>
@@ -317,6 +350,8 @@ export function useBusyGuard() {
 export const InlineConfirmAction: React.FC<{
   confirming: boolean;
   busy?: boolean;
+  disabled?: boolean;
+  triggerVariant?: "danger" | "secondary";
   triggerLabel?: string;
   triggerAriaLabel: string;
   triggerIcon?: React.ReactNode;
@@ -325,12 +360,15 @@ export const InlineConfirmAction: React.FC<{
   confirmAriaLabel: string;
   confirmIcon?: React.ReactNode;
   testId?: string;
+  triggerTestId?: string;
   onRequestConfirm: () => void;
   onConfirm: () => void;
   onCancel: () => void;
 }> = ({
   confirming,
   busy = false,
+  disabled = false,
+  triggerVariant = "danger",
   triggerLabel,
   triggerAriaLabel,
   triggerIcon,
@@ -339,6 +377,7 @@ export const InlineConfirmAction: React.FC<{
   confirmAriaLabel,
   confirmIcon,
   testId,
+  triggerTestId,
   onRequestConfirm,
   onConfirm,
   onCancel
@@ -387,9 +426,10 @@ export const InlineConfirmAction: React.FC<{
 
   return (
     <Button
-      variant="danger"
+      variant={triggerVariant}
       size="xs"
-      disabled={busy}
+      disabled={busy || disabled}
+      data-testid={triggerTestId}
       aria-label={triggerAriaLabel}
       onClick={onRequestConfirm}
       className={
@@ -471,6 +511,9 @@ export const TablePagination: React.FC<{
 
   const totalPages = hasKnownTotal ? Math.max(1, Math.ceil(total / pageSize)) : null;
   if (totalPages !== null && totalPages <= 1 && page <= 1) {
+    return null;
+  }
+  if (!hasKnownTotal && page <= 1 && itemCount < pageSize) {
     return null;
   }
   const disablePrev = loading || page <= 1;

@@ -17,6 +17,7 @@ export interface PersistedAuthSession {
 export interface EnsureLocalDaemonResult {
   ok: boolean;
   url?: string;
+  token?: string | null;
   error?: string;
 }
 
@@ -73,6 +74,8 @@ export interface IPlatformBridge {
   readonly defaultControlCenterUrl?: string;
   readonly defaultControlCenterPortalUrl?: string;
   readonly localDaemonUrl?: string;
+  readonly localDaemonToken?: string;
+  readonly getLocalDaemonToken?: () => string | null | undefined;
   readonly requireControlCenterAuth?: boolean;
   readonly appVersion?: string;
   ensureLocalDaemon?: () => Promise<EnsureLocalDaemonResult>;

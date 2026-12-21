@@ -40,7 +40,7 @@ export const TraceSettingsSection: React.FC<{
     loadTraceStorageStats,
     clearTracePayloads
   } = useHarnessStore();
-  const { settings } = useScopedConfigData();
+  const { settings, effectiveMode } = useScopedConfigData();
 
   const [internalExpanded, setInternalExpanded] = useState(false);
   const isExpanded = !collapsible ? true : (expanded ?? internalExpanded);
@@ -54,6 +54,7 @@ export const TraceSettingsSection: React.FC<{
 
   const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
@@ -62,7 +63,7 @@ export const TraceSettingsSection: React.FC<{
       return;
     }
     void loadTraceStorageStats();
-  }, [settingsModalOpen, loadTraceStorageStats]);
+  }, [settingsModalOpen, effectiveMode, loadTraceStorageStats]);
 
   if (!settings) return null;
 
@@ -330,22 +331,47 @@ export const TraceSettingsSection: React.FC<{
             )}
           </div>
 
-          <div className="flex justify-end pt-1">
-            <Button
-              variant="secondary"
-              size="xs"
-              data-testid="clear-trace-payloads-btn"
-              disabled={clearing || payloadBytes === 0}
-              onClick={() => void handleClearPayloads()}
-              className="text-fg-secondary disabled:opacity-45"
-            >
-              {clearing ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
-              ) : (
-                <Trash2 className="h-3 w-3" />
-              )}
-              <span>清理详细记录</span>
-            </Button>
+          <div className="flex justify-end gap-1.5 pt-1">
+            {confirmClear ? (
+              <>
+                <Button
+                  variant="dangerSolid"
+                  size="xs"
+                  data-testid="clear-trace-payloads-confirm-btn"
+                  disabled={clearing}
+                  onClick={() => {
+                    setConfirmClear(false);
+                    void handleClearPayloads();
+                  }}
+                >
+                  确认清理
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={clearing}
+                  onClick={() => setConfirmClear(false)}
+                >
+                  取消
+                </Button>
+              </>
+            ) : (
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="clear-trace-payloads-btn"
+                disabled={clearing || payloadBytes === 0}
+                onClick={() => setConfirmClear(true)}
+                className="text-fg-secondary disabled:opacity-45"
+              >
+                {clearing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3 w-3" />
+                )}
+                <span>清理详细记录</span>
+              </Button>
+            )}
           </div>
         </Card>
       </div>

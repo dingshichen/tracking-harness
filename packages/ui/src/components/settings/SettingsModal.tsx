@@ -234,8 +234,8 @@ export const SettingsModal: React.FC = () => {
   }, [settingsModalOpen, activeMenu, pendingAnchorId]);
 
   const visibleMenus = useMemo(
-    () => getVisibleSettingsMenus({ isControlCenterMode, isCloudMode: isPureCloudMode }),
-    [isControlCenterMode, isPureCloudMode]
+    () => getVisibleSettingsMenus({ isControlCenterMode, isCloudMode }),
+    [isControlCenterMode, isCloudMode]
   );
 
   const searchResult = useMemo(

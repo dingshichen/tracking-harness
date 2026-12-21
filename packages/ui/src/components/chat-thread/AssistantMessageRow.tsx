@@ -11,7 +11,10 @@ import {
   CornerUpLeft,
   FileDiff,
   GitBranch,
-  MessageSquare
+  MessageSquare,
+  MessageSquarePlus,
+  RotateCcw,
+  Undo2
 } from "lucide-react";
 import {
   type BotAvatar,
@@ -236,6 +239,12 @@ export const AssistantMessageRow: React.FC = () => {
   }, [checkpoints, isTurnTail, message.id, storeMsg?.checkpointId, turnUserMsgId]);
 
   const msgIdx = messages.findIndex((m) => m.id === message.id);
+  const latestAssistantId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === "assistant") return messages[i]!.id;
+    }
+    return undefined;
+  }, [messages]);
   const hasSubsequentTurns =
     msgIdx >= 0 && messages.slice(msgIdx + 1).some((m) => m.role === "user");
   const isRunning = activeSessionStatus === "running" || Boolean(storeMsg?.isStreaming);
@@ -243,6 +252,7 @@ export const AssistantMessageRow: React.FC = () => {
   const isActionBusy = !activeSessionId || isRunning || anyStreaming;
   const isRegenerateBlocked = isActionBusy || isAwaitingInterruptStatus(activeSessionStatus);
   const isImSession = isBotOrGroupSession(activeSession);
+  const isLatestAssistant = !isImSession && latestAssistantId === message.id && !storeMsg?.isStreaming;
   const assistantCopyText = extractAuiMessageText(message) || storeMsg?.text || "";
   const showTurnActions =
     !isImSession &&
@@ -1113,7 +1123,11 @@ export const AssistantMessageRow: React.FC = () => {
             )}
             {showAssistantActions && (
               <div
-                className="flex min-w-0 flex-wrap items-center gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
+                className={`flex min-w-0 flex-wrap items-center gap-1 transition-opacity ${
+                  isLatestAssistant
+                    ? "opacity-75 hover:opacity-100 focus-within:opacity-100 pointer-events-auto"
+                    : "opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
+                }`}
                 data-testid="assistant-message-actions"
               >
                 <MessageCopyActionButton
@@ -1122,6 +1136,59 @@ export const AssistantMessageRow: React.FC = () => {
                   toastMessage="已复制回复内容"
                   onToast={showToast}
                 />
+                {!isImSession && (
+                  <button
+                    type="button"
+                    data-testid="msg-action-sidechat"
+                    aria-label="侧边追问"
+                    title="在侧边对话中继续追问 (Ctrl+;)"
+                    onClick={() => useHarnessStore.getState().setModalOpen("sideChat", true)}
+                    className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    <MessageSquarePlus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>侧边追问</span>
+                  </button>
+                )}
+                {!isImSession && Boolean(turnUserMsgId) && (
+                  <button
+                    type="button"
+                    data-testid="msg-action-regenerate"
+                    aria-label="重新生成"
+                    title={isRegenerateBlocked ? "当前回合运行中或等待确认，暂不可重新生成" : "重新生成回复"}
+                    disabled={isRegenerateBlocked}
+                    onClick={() => {
+                      if (!turnUserMsgId) return;
+                      actions?.openRegenerateConfirm({
+                        messageId: message.id,
+                        userMessageId: turnUserMsgId
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>重新生成</span>
+                  </button>
+                )}
+                {!isImSession && Boolean(turnUserMsgId || resolvedCheckpointId) && (
+                  <button
+                    type="button"
+                    data-testid="msg-action-rewind"
+                    aria-label={hasSubsequentTurns && resolvedCheckpointId ? "回退到此检查点" : "撤销本回合"}
+                    title={
+                      isActionBusy
+                        ? "当前回合运行中，暂不可回退"
+                        : hasSubsequentTurns && resolvedCheckpointId
+                          ? "回退到此检查点"
+                          : "撤销本回合"
+                    }
+                    disabled={isActionBusy}
+                    onClick={triggerRewind}
+                    className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40"
+                  >
+                    <Undo2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{hasSubsequentTurns && resolvedCheckpointId ? "回退" : "撤销"}</span>
+                  </button>
+                )}
                 {isImSession && !storeMsg?.optimistic && !storeMsg?.isNotice && (
                   <>
                     {!isReadOnlySession && (

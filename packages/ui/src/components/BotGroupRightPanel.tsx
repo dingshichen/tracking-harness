@@ -947,12 +947,12 @@ export const BotGroupRightPanel: React.FC<{
                         </div>
                       </div>
                       <Switch
-                        checked={allowConnections}
-                        disabled={updatingBotConnections}
+                        checked={githubConnected ? allowConnections : false}
+                        disabled={updatingBotConnections || !githubConnected}
                         aria-label="共享 GitHub 连接"
                         data-testid="im-detail-bot-allow-connections-toggle"
                         onCheckedChange={(checked) => {
-                          if (updatingBotConnections) return;
+                          if (updatingBotConnections || !githubConnected) return;
                           setUpdatingBotConnections(true);
                           void updateCloudBot({
                             botId: matchedBot.id,
@@ -976,6 +976,36 @@ export const BotGroupRightPanel: React.FC<{
                     </div>
                   );
                 })()}
+              {activeSession.kind === "bot_dm" && matchedBot && matchedBot.isOwner !== false && (
+                <div
+                  data-testid="im-detail-bot-owner-actions"
+                  className="flex items-center gap-2 border-t border-subtle pt-3"
+                >
+                  <button
+                    type="button"
+                    data-testid="im-detail-customize-bot-btn"
+                    onClick={() => useHarnessStore.getState().openCustomizeForBot(matchedBot.id)}
+                    className="flex-1 rounded-xl border border-subtle bg-elevated px-3 py-1.5 text-xs font-medium text-fg transition hover:bg-hover"
+                  >
+                    编辑 Bot
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="im-detail-delete-bot-btn"
+                    onClick={() => {
+                      if (typeof window !== "undefined" && !window.confirm(`确认删除 Bot「${matchedBot.name}」？`)) {
+                        return;
+                      }
+                      void useHarnessStore.getState().deleteCloudBot(matchedBot.id).catch((err) => {
+                        showToast(err instanceof Error ? err.message : "删除 Bot 失败");
+                      });
+                    }}
+                    className="rounded-xl border border-subtle bg-elevated px-3 py-1.5 text-xs font-medium text-danger transition hover:bg-danger/10"
+                  >
+                    删除
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1564,51 +1594,52 @@ export const BotGroupRightPanel: React.FC<{
                     </button>
                   )}
 
-                  {canLeaveGroup && (
-                    <div className="relative ml-auto shrink-0" data-im-member-menu-root>
+                  {canLeaveGroup && (() => {
+                    const isGroupOwner = Boolean(
+                      currentUser?.id && activeSession.ownerUserId && activeSession.ownerUserId === currentUser.id
+                    );
+                    if (isGroupOwner) {
+                      return (
+                        <button
+                          type="button"
+                          data-testid="group-leave-btn"
+                          onClick={() => {
+                            if (
+                              typeof window !== "undefined" &&
+                              !window.confirm(`确认解散群聊「${activeSession.title || "当前群聊"}」？`)
+                            ) {
+                              return;
+                            }
+                            void useHarnessStore.getState().deleteSession(activeSession.id);
+                          }}
+                          className="ml-auto shrink-0 rounded-xl border border-subtle bg-elevated px-3 py-1.5 text-xs font-medium text-danger transition hover:bg-danger/10"
+                        >
+                          解散群聊
+                        </button>
+                      );
+                    }
+                    return (
                       <button
                         type="button"
-                        data-testid="group-members-more-btn"
-                        aria-label="更多成员操作"
-                        aria-expanded={moreMenuOpen}
+                        data-testid="group-leave-btn"
                         onClick={() => {
-                          setMemberActionKey(null);
-                          setMoreMenuOpen((v) => !v);
+                          const uid = currentUser?.id;
+                          if (!uid) return;
+                          setMoreMenuOpen(false);
+                          setConfirmError(null);
+                          setConfirmTarget({
+                            kind: "leave",
+                            sessionId: activeSession.id,
+                            userId: uid,
+                            groupTitle: activeSession.title || "当前群聊"
+                          });
                         }}
-                        className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-subtle bg-elevated text-fg-secondary transition hover:bg-hover hover:text-fg"
+                        className="ml-auto shrink-0 rounded-xl border border-subtle bg-elevated px-3 py-1.5 text-xs font-medium text-danger transition hover:bg-danger/10"
                       >
-                        <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                        退出群聊
                       </button>
-                      {moreMenuOpen && (
-                        <div
-                          role="menu"
-                          aria-label="群成员管理菜单"
-                          className="absolute bottom-9 right-0 z-30 min-w-[112px] rounded-xl border border-strong bg-elevated p-1 shadow-popover"
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            data-testid="group-leave-btn"
-                            onClick={() => {
-                              const uid = currentUser?.id;
-                              if (!uid) return;
-                              setMoreMenuOpen(false);
-                              setConfirmError(null);
-                              setConfirmTarget({
-                                kind: "leave",
-                                sessionId: activeSession.id,
-                                userId: uid,
-                                groupTitle: activeSession.title || "当前群聊"
-                              });
-                            }}
-                            className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-danger hover:bg-hover"
-                          >
-                            退出群聊
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
             )}

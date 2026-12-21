@@ -163,6 +163,8 @@ describe("Admin smooth upgrade UI & client resilience", () => {
     expect(screen.getByTestId("admin-sandbox-rollout-btn")).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("admin-sandbox-rollout-btn"));
+    expect(await screen.findByTestId("admin-sandbox-rollout-confirm-modal")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("admin-sandbox-rollout-confirm-btn"));
     await waitFor(() => {
       expect(triggerSandboxRollout).toHaveBeenCalledTimes(1);
     });

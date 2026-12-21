@@ -1772,23 +1772,36 @@ export const CustomizeBotsSection: React.FC<{ modalOpen: boolean }> = ({ modalOp
                           <div className="text-xs font-medium text-fg">共享 GitHub 连接</div>
                           <div
                             data-testid="customize-bot-github-status"
-                            className="mt-0.5 truncate text-[11px] text-fg-secondary"
+                            className="mt-0.5 flex items-center gap-1.5 truncate text-[11px] text-fg-secondary"
                           >
-                            {githubConnected
-                              ? githubConn?.accountLabel
-                                ? `GitHub · ${githubConn.accountLabel}`
-                                : "GitHub · 已连接"
-                              : githubExpired
-                                ? "GitHub · 授权已失效"
-                                : "GitHub · 未连接"}
+                            <span className="truncate">
+                              {githubConnected
+                                ? githubConn?.accountLabel
+                                  ? `GitHub · ${githubConn.accountLabel}`
+                                  : "GitHub · 已连接"
+                                : githubExpired
+                                  ? "GitHub · 授权已失效"
+                                  : "GitHub · 未连接"}
+                            </span>
+                            {!githubConnected && (
+                              <button
+                                type="button"
+                                data-testid="customize-connect-github-btn"
+                                onClick={() => useHarnessStore.getState().openSettings("mcp")}
+                                className="shrink-0 text-[11px] font-medium text-accent hover:underline"
+                              >
+                                {githubExpired ? "重新连接" : "去连接"}
+                              </button>
+                            )}
                           </div>
                         </div>
                         <Switch
-                          checked={allowOwnerConnectionsDraft}
-                          disabled={savingBot || deletingBot}
+                          checked={githubConnected ? allowOwnerConnectionsDraft : false}
+                          disabled={savingBot || deletingBot || !githubConnected}
                           aria-label="共享 GitHub 连接"
                           data-testid="customize-bot-allow-connections-toggle"
                           onCheckedChange={(checked) => {
+                            if (!githubConnected) return;
                             setAllowOwnerConnectionsDraft(checked);
                             setFeedback(null);
                           }}

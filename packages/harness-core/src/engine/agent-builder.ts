@@ -774,7 +774,7 @@ export class SessionAgentBuilder {
                   )
                 );
                 const { shellDriver: bgShellDriver, disposeProxy: disposeBgGitProxy } =
-                  subagentType === "explore"
+                  subagentType === "explore" || subagentType === "code-reviewer"
                     ? { shellDriver: this.driver.shell, disposeProxy: undefined }
                     : await this.prepareShellDriverWithGitHubProxy(
                         allowedMcpServers,
@@ -794,7 +794,7 @@ export class SessionAgentBuilder {
                   subagentType === "explore"
                     ? EXPLORE_SUBAGENT_SYSTEM_PROMPT
                     : subagentType === "code-reviewer"
-                      ? "You are a code review subagent operating in an isolated background context. Inspect git diffs, modified files, and tests carefully for correctness, edge cases, and regressions. Return a concise, structured Chinese review report."
+                      ? "You are a read-only code review subagent operating in an isolated background context. Inspect git diffs, modified files, and tests carefully using ONLY `ls`, `read_file`, `glob`, and `grep` for correctness, edge cases, and regressions. Return a concise, structured Chinese review report."
                       : "You are a general-purpose subagent operating in an isolated non-interactive background context. Complete the delegated task autonomously using available tools and return a concise, verified summary of your findings or changes.";
 
                 const bgMiddlewares =
@@ -808,51 +808,81 @@ export class SessionAgentBuilder {
                         }),
                         createExploreReadOnlyGuardMiddleware({
                           rules: normalizedRules,
-                          orgDeniedTools
+                          orgDeniedTools,
+                          skillAllowedTools,
+                          activeSkillName: selectedSkill?.id
                         }),
                         ...(fallbackModels.length > 0
                           ? [modelFallbackMiddleware(...fallbackModels)]
                           : []),
                         createAnthropicCacheBreakpointMiddleware()
                       ]
-                    : [
-                        createToolPermissionMiddleware({
-                          getPermissionMode: getLivePermissionMode,
-                          rules: normalizedRules,
-                          orgDeniedTools,
-                          getSessionAllowedTools: getSessionAllowedSet,
-                          enableInteractiveApproval: false
-                        }),
-                        createEnhancedFilesystemMiddleware({
-                          backend: bgBackend,
-                          getPermissions: getDynamicFsPermissions,
-                          readTracker: new FileReadStateTracker(),
-                          onExecute: async (subExec) => {
-                            const res = await bgShellDriver.execute(subExec.command, {
-                              cwd: sessionFs.getRootPath(),
-                              timeoutMs: subExec.timeoutMs,
-                              signal
-                            });
-                            return { mode: "sync", result: res };
-                          }
-                        }),
-                        createWebToolsMiddleware({
-                          webTools: managedCtx?.managed ? managedCtx.webTools : undefined,
-                          llmToken: managedCtx?.managed ? managedCtx.llmToken : undefined,
-                          resolveLlmToken: managedCtx?.managed
-                            ? this.settingsService.getManagedTokenResolver()
-                            : undefined,
-                          sessionId: session.id,
-                          callSource,
-                          fetchImpl: createResilientGatewayFetch(
-                            this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch
-                          )
-                        }),
-                        ...(fallbackModels.length > 0
-                          ? [modelFallbackMiddleware(...fallbackModels)]
-                          : []),
-                        createAnthropicCacheBreakpointMiddleware()
-                      ];
+                    : subagentType === "code-reviewer"
+                      ? [
+                          createToolPermissionMiddleware({
+                            getPermissionMode: getLivePermissionMode,
+                            rules: normalizedRules,
+                            orgDeniedTools,
+                            skillAllowedTools,
+                            activeSkillName: selectedSkill?.id,
+                            getSessionAllowedTools: getSessionAllowedSet,
+                            classifierModel,
+                            classifierTimeoutMs: this.autoClassifierTimeoutMs,
+                            enableInteractiveApproval: false
+                          }),
+                          createEnhancedFilesystemMiddleware({
+                            backend: bgBackend,
+                            permissions: [],
+                            tools: [...EXPLORE_ALLOWED_TOOL_NAMES],
+                            readTracker: new FileReadStateTracker()
+                          }),
+                          ...(fallbackModels.length > 0
+                            ? [modelFallbackMiddleware(...fallbackModels)]
+                            : []),
+                          createAnthropicCacheBreakpointMiddleware()
+                        ]
+                      : [
+                          createToolPermissionMiddleware({
+                            getPermissionMode: getLivePermissionMode,
+                            rules: normalizedRules,
+                            orgDeniedTools,
+                            skillAllowedTools,
+                            activeSkillName: selectedSkill?.id,
+                            getSessionAllowedTools: getSessionAllowedSet,
+                            classifierModel,
+                            classifierTimeoutMs: this.autoClassifierTimeoutMs,
+                            enableInteractiveApproval: false
+                          }),
+                          createEnhancedFilesystemMiddleware({
+                            backend: bgBackend,
+                            getPermissions: getDynamicFsPermissions,
+                            readTracker: new FileReadStateTracker(),
+                            onExecute: async (subExec) => {
+                              const res = await bgShellDriver.execute(subExec.command, {
+                                cwd: sessionFs.getRootPath(),
+                                timeoutMs: subExec.timeoutMs,
+                                signal
+                              });
+                              return { mode: "sync", result: res };
+                            }
+                          }),
+                          createWebToolsMiddleware({
+                            webTools: managedCtx?.managed ? managedCtx.webTools : undefined,
+                            llmToken: managedCtx?.managed ? managedCtx.llmToken : undefined,
+                            resolveLlmToken: managedCtx?.managed
+                              ? this.settingsService.getManagedTokenResolver()
+                              : undefined,
+                            sessionId: session.id,
+                            callSource,
+                            fetchImpl: createResilientGatewayFetch(
+                              this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch
+                            )
+                          }),
+                          ...(fallbackModels.length > 0
+                            ? [modelFallbackMiddleware(...fallbackModels)]
+                            : []),
+                          createAnthropicCacheBreakpointMiddleware()
+                        ];
 
                 const bgAgent = createDeepAgent({
                   name: `tracking-harness-bg-${subagentType}`,
@@ -1094,11 +1124,39 @@ export class SessionAgentBuilder {
       createAnthropicCacheBreakpointMiddleware() as never
     ];
 
+    const createSessionSubagentPermissionMiddleware = () =>
+      createToolPermissionMiddleware({
+        getPermissionMode: getLivePermissionMode,
+        rules: normalizedRules,
+        orgDeniedTools,
+        skillAllowedTools,
+        activeSkillName: selectedSkill?.id,
+        getSessionAllowedTools: getSessionAllowedSet,
+        getAllowedPermissionModes: getAllowedModes,
+        approvalCache: getSessionApprovalCache(),
+        classifierModel,
+        classifierTimeoutMs: this.autoClassifierTimeoutMs,
+        onToolArgsEdited: options?.onToolArgsEdited,
+        onApprovalGranted: async ({ toolName, rememberForSession, switchPermissionMode }) => {
+          if (rememberForSession) {
+            getSessionAllowedSet().add(toolName);
+          }
+          if (switchPermissionMode) {
+            await applyLiveModeSwitch(
+              switchPermissionMode,
+              `审批通过并切换为「${getPermissionModeLabelCompat(switchPermissionMode)}」`
+            );
+          }
+        }
+      });
+
     const subagents: SubAgent[] = [
       createExploreSubagent({
         backend: compositeBackend,
         rules: normalizedRules,
         orgDeniedTools,
+        skillAllowedTools,
+        activeSkillName: selectedSkill?.id,
         interruptOn,
         extraMiddleware: subagentExtraMiddleware
       }),
@@ -1114,10 +1172,40 @@ export class SessionAgentBuilder {
           ]
         : []),
       {
+        name: "general-purpose",
+        description:
+          "General-purpose subagent for complex, multi-step tasks requiring full workspace access.",
+        systemPrompt:
+          "You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes.",
+        tools: mcpToolset.tools as SubAgent["tools"],
+        permissions: [],
+        middleware: [
+          createEnhancedFilesystemMiddleware({
+            backend: compositeBackend,
+            getPermissions: getDynamicFsPermissions,
+            readTracker: new FileReadStateTracker()
+          }) as never,
+          createSessionSubagentPermissionMiddleware() as never,
+          ...subagentExtraMiddleware
+        ]
+      },
+      {
         name: "code-reviewer",
-        description: "Reviews code changes, diffs, and test results in an isolated context.",
-        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions.",
-        middleware: subagentExtraMiddleware
+        description: "Read-only subagent that reviews code changes, diffs, and test results in an isolated context.",
+        systemPrompt:
+          "Inspect git diffs and modified files carefully for correctness and regressions. You are strictly read-only and may ONLY use `ls`, `read_file`, `glob`, and `grep`.",
+        tools: [],
+        permissions: [],
+        middleware: [
+          createEnhancedFilesystemMiddleware({
+            backend: compositeBackend,
+            permissions: [],
+            tools: [...EXPLORE_ALLOWED_TOOL_NAMES],
+            readTracker: new FileReadStateTracker()
+          }) as never,
+          createSessionSubagentPermissionMiddleware() as never,
+          ...subagentExtraMiddleware
+        ]
       }
     ];
 
@@ -1496,6 +1584,13 @@ export class SessionAgentBuilder {
     ];
 
     const workerSubagentCacheMiddleware = [createAnthropicCacheBreakpointMiddleware() as never];
+    const createWorkerSubagentPermissionMiddleware = () =>
+      createToolPermissionMiddleware({
+        permissionMode: "bypass_permissions",
+        rules: normalizedRules,
+        orgDeniedTools,
+        enableInteractiveApproval: false
+      });
     const subagents: SubAgent[] = [
       createExploreSubagent({
         backend: compositeBackend,
@@ -1504,10 +1599,40 @@ export class SessionAgentBuilder {
         extraMiddleware: workerSubagentCacheMiddleware
       }),
       {
+        name: "general-purpose",
+        description:
+          "General-purpose subagent for complex, multi-step tasks requiring full workspace access.",
+        systemPrompt:
+          "You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes.",
+        tools: [...mcpToolset.tools, ...input.extraTools] as SubAgent["tools"],
+        permissions: [],
+        middleware: [
+          createWorkerSubagentPermissionMiddleware() as never,
+          createEnhancedFilesystemMiddleware({
+            backend: compositeBackend,
+            permissions: [],
+            readTracker: new FileReadStateTracker()
+          }) as never,
+          ...workerSubagentCacheMiddleware
+        ]
+      },
+      {
         name: "code-reviewer",
-        description: "Reviews code changes, diffs, and test results in an isolated context.",
-        systemPrompt: "Inspect git diffs and modified files carefully for correctness and regressions.",
-        middleware: workerSubagentCacheMiddleware
+        description: "Read-only subagent that reviews code changes, diffs, and test results in an isolated context.",
+        systemPrompt:
+          "Inspect git diffs and modified files carefully for correctness and regressions. You are strictly read-only and may ONLY use `ls`, `read_file`, `glob`, and `grep`.",
+        tools: [],
+        permissions: [],
+        middleware: [
+          createEnhancedFilesystemMiddleware({
+            backend: compositeBackend,
+            permissions: [],
+            tools: [...EXPLORE_ALLOWED_TOOL_NAMES],
+            readTracker: new FileReadStateTracker()
+          }) as never,
+          createWorkerSubagentPermissionMiddleware() as never,
+          ...workerSubagentCacheMiddleware
+        ]
       }
     ];
 

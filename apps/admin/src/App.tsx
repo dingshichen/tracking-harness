@@ -211,6 +211,10 @@ const AdminPortalRoot: React.FC<{
     email: string;
   } | null>(null);
   const [botsInitialTarget, setBotsInitialTarget] = useState<OverviewNavigateBotsTarget | null>(null);
+  const [usersInitialStatus, setUsersInitialStatus] = useState<"" | "active" | "disabled">("");
+  const [workspacesInitialStatus, setWorkspacesInitialStatus] = useState<"all" | "running" | "stopped" | "starting" | "error">("all");
+  const [quotasInitialTarget, setQuotasInitialTarget] = useState<{ range?: "today" | "7d" | "30d"; query?: string } | null>(null);
+  const [navResetVersion, setNavResetVersion] = useState(0);
   const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
     loadPersistedAdminTheme()
   );
@@ -683,7 +687,14 @@ const AdminPortalRoot: React.FC<{
           if (item.id === "bots") {
             setBotOwnerFilter(null);
             setBotsInitialTarget(null);
+          } else if (item.id === "users") {
+            setUsersInitialStatus("");
+          } else if (item.id === "workspaces") {
+            setWorkspacesInitialStatus("all");
+          } else if (item.id === "quotas") {
+            setQuotasInitialTarget(null);
           }
+          setNavResetVersion((v) => v + 1);
           navigateToTab(item.id, { botId: null });
         }}
         className="justify-start gap-2.5 px-3"
@@ -862,7 +873,23 @@ const AdminPortalRoot: React.FC<{
               onNavigateBots={(target) => {
                 setBotOwnerFilter(null);
                 setBotsInitialTarget(target ?? null);
+                setNavResetVersion((v) => v + 1);
                 navigateToTab("bots", { botId: null });
+              }}
+              onNavigateUsers={(target) => {
+                setUsersInitialStatus(target?.statusFilter ?? "");
+                setNavResetVersion((v) => v + 1);
+                navigateToTab("users", { botId: null });
+              }}
+              onNavigateWorkspaces={(target) => {
+                setWorkspacesInitialStatus(target?.statusFilter ?? "all");
+                setNavResetVersion((v) => v + 1);
+                navigateToTab("workspaces", { botId: null });
+              }}
+              onNavigateQuotas={(target) => {
+                setQuotasInitialTarget(target ?? null);
+                setNavResetVersion((v) => v + 1);
+                navigateToTab("quotas", { botId: null });
               }}
             />
           )}
@@ -872,6 +899,8 @@ const AdminPortalRoot: React.FC<{
               canWrite={canWrite}
               currentUserId={user?.id}
               isPlatformAdmin={user?.platformRole === "platform_admin"}
+              initialStatusFilter={usersInitialStatus}
+              resetVersion={navResetVersion}
               onInspectUserBots={(member) => {
                 setBotsInitialTarget(null);
                 setBotOwnerFilter({
@@ -879,6 +908,7 @@ const AdminPortalRoot: React.FC<{
                   displayName: member.displayName,
                   email: member.email
                 });
+                setNavResetVersion((v) => v + 1);
                 navigateToTab("bots", { botId: null });
               }}
             />
@@ -891,6 +921,7 @@ const AdminPortalRoot: React.FC<{
               initialViewMode={botsInitialTarget?.viewMode}
               initialRuntimeFilter={botsInitialTarget?.runtimeFilter}
               initialTicketStateGroup={botsInitialTarget?.ticketStateGroup}
+              resetVersion={navResetVersion}
               selectedBotId={selectedBotId}
               onSelectedBotIdChange={(nextBotId, opts) => {
                 setSelectedBotId(nextBotId);
@@ -904,6 +935,8 @@ const AdminPortalRoot: React.FC<{
             <WorkspacesView
               client={client}
               canWrite={canWrite}
+              initialStatusFilter={workspacesInitialStatus}
+              resetVersion={navResetVersion}
               onInspectRuntime={(wsId) => {
                 setInspectWorkspaceId(wsId);
                 navigateToTab("runtime");
@@ -922,6 +955,9 @@ const AdminPortalRoot: React.FC<{
               canWrite={canWrite}
               orgId={activeOrg?.id ?? ""}
               orgName={activeOrg?.name}
+              initialRange={quotasInitialTarget?.range}
+              initialLogsQuery={quotasInitialTarget?.query}
+              resetVersion={navResetVersion}
             />
           )}
           {canWrite && currentTab === "policy" && (

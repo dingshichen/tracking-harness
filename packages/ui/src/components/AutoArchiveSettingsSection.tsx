@@ -8,7 +8,7 @@ import {
 } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { useScopedConfigData } from "./ConfigScopeSwitch.js";
-import { Button, Card, Input } from "../primitives/index.js";
+import { Button, Card, Input, Switch } from "../primitives/index.js";
 
 /**
  * Settings 弹窗内的「自动归档策略」分区：
@@ -184,12 +184,14 @@ export const AutoArchiveSettingsSection: React.FC<{
                 <Archive className="h-3.5 w-3.5 text-accent" />
                 <span>自动归档策略</span>
               </h3>
-              <span
-                data-testid="settings-auto-archive-summary"
-                className="text-[11px] font-normal text-fg-muted"
-              >
-                {statusSummary}
-              </span>
+              {!isExpanded && (
+                <span
+                  data-testid="settings-auto-archive-summary"
+                  className="text-[11px] font-normal text-fg-muted"
+                >
+                  {statusSummary}
+                </span>
+              )}
             </div>
             {isExpanded ? (
               <ChevronDown className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
@@ -261,38 +263,36 @@ export const AutoArchiveSettingsSection: React.FC<{
           )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Card variant="sidebar" padding="sm" className="space-y-2">
-          <label className="flex cursor-pointer items-center gap-2.5">
-            <input
-              type="checkbox"
-              data-testid="auto-archive-enabled-toggle"
-              checked={enabledDraft}
-              onChange={(e) => {
-                setEnabledDraft(e.target.checked);
-                if (feedback) setFeedback(null);
-              }}
-              className="h-3.5 w-3.5 shrink-0 accent-accent"
-            />
+        <Card variant="sidebar" padding="sm" className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2.5">
             <span className="min-w-0 text-xs font-medium text-fg">
               超过指定天数无活动自动归档
             </span>
-          </label>
-
-          <label className="flex cursor-pointer items-center gap-2 pt-1">
-            <input
-              type="checkbox"
-              data-testid="auto-archive-skip-pinned-checkbox"
-              checked={skipPinnedDraft}
-              onChange={(e) => {
-                setSkipPinnedDraft(e.target.checked);
+            <Switch
+              checked={enabledDraft}
+              data-testid="auto-archive-enabled-toggle"
+              aria-label="超过指定天数无活动自动归档"
+              onCheckedChange={(checked) => {
+                setEnabledDraft(checked);
                 if (feedback) setFeedback(null);
               }}
-              className="h-3.5 w-3.5 shrink-0 accent-accent"
             />
+          </div>
+
+          <div className="flex items-center justify-between gap-2.5 pt-1">
             <span className="text-[11px] text-fg-secondary">
               跳过已置顶对话
             </span>
-          </label>
+            <Switch
+              checked={skipPinnedDraft}
+              data-testid="auto-archive-skip-pinned-checkbox"
+              aria-label="跳过已置顶对话"
+              onCheckedChange={(checked) => {
+                setSkipPinnedDraft(checked);
+                if (feedback) setFeedback(null);
+              }}
+            />
+          </div>
         </Card>
 
         <Card variant="sidebar" padding="sm">

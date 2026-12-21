@@ -427,7 +427,8 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       expect(within(membersPane).queryByText("群主")).toBeNull();
       expect(within(membersPane).queryByText("运行中")).toBeNull();
       expect(within(membersPane).queryByTestId("group-remove-member-bot-bot_1")).toBeNull();
-      expect(within(membersPane).queryByTestId("group-leave-btn")).toBeNull();
+      // 单项退出群聊按钮直接渲染在底栏，不再藏入孤立的更多菜单 (#638)
+      expect(within(membersPane).getByTestId("group-leave-btn")).toBeTruthy();
 
       // 点击成员行更多操作再请出 Bot：先弹出克制的二次确认，取消则不做变更，确认后才移除且不弹 Toast (#352)
       fireEvent.click(within(membersPane).getByTestId("group-member-actions-btn-bot-bot_1"));
@@ -460,8 +461,7 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       });
       expect(showToastSpy).not.toHaveBeenCalled();
 
-      // 从底部更多菜单按需点击「退出群聊」：先弹出二次确认，取消保留群聊，确认后移除且不弹 Toast (#352)
-      fireEvent.click(within(membersPane).getByTestId("group-members-more-btn"));
+      // 从底部直接点击「退出群聊」：先弹出二次确认，取消保留群聊，确认后移除且不弹 Toast (#352 / #638)
       fireEvent.click(within(membersPane).getByTestId("group-leave-btn"));
       const leaveDialog = await screen.findByTestId("group-member-confirm-dialog");
       expect(leaveDialog.textContent).toContain("联调协同群");
@@ -469,7 +469,6 @@ describe("cloud bot CRUD, avatars, sharing & group membership UI", () => {
       expect(screen.queryByTestId("group-member-confirm-dialog")).toBeNull();
       expect(useHarnessStore.getState().sessions.some((s) => s.id === grpSession.id)).toBe(true);
 
-      fireEvent.click(within(membersPane).getByTestId("group-members-more-btn"));
       fireEvent.click(within(membersPane).getByTestId("group-leave-btn"));
       const leaveDialogConfirm = await screen.findByTestId("group-member-confirm-dialog");
       fireEvent.click(within(leaveDialogConfirm).getByTestId("group-member-confirm-submit-btn"));

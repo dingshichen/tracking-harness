@@ -351,7 +351,7 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     fireEvent.change(searchInput, { target: { value: "Documentation lookup" } });
     const connector = screen.getByTestId("settings-search-hit-dyn-mcp-context7-mcp");
     expect(connector.textContent).toContain("Context7 Docs");
-    expect(connector.textContent).not.toContain("Documentation lookup");
+    expect(connector.textContent).toContain("Documentation lookup");
     fireEvent.keyDown(searchInput, { key: "Enter" });
     expect(screen.getByTestId("settings-mcp-section")).toBeTruthy();
   });

@@ -110,12 +110,13 @@ describe("apps/admin regressions (#616, #624, #626)", () => {
       </AdminToastProvider>
     );
 
-    // 1. 当前登录账号行：角色选择与禁用按钮均为 disabled，且点击不会展开二次确认或发起更新
+    // 1. 当前登录账号行：角色选择禁用，更多菜单中的禁用项为 disabled，且点击不会展开二次确认或发起更新
     const selfRow = await screen.findByTestId("admin-user-row-usr-self");
     expect(selfRow.textContent).toContain("当前账号");
     const selfRoleSelect = within(selfRow).getByLabelText("self-admin@acme.dev 组织角色") as HTMLButtonElement;
-    const selfDisableBtn = within(selfRow).getByRole("button", { name: "禁用成员 当前管理员" }) as HTMLButtonElement;
     expect(selfRoleSelect.disabled).toBe(true);
+    fireEvent.click(within(selfRow).getByTestId("admin-user-more-usr-self"));
+    const selfDisableBtn = screen.getByTestId("admin-user-disable-usr-self") as HTMLButtonElement;
     expect(selfDisableBtn.disabled).toBe(true);
     fireEvent.click(selfDisableBtn);
     expect(screen.queryByTestId("user-disable-confirm-usr-self")).toBeNull();
@@ -123,8 +124,10 @@ describe("apps/admin regressions (#616, #624, #626)", () => {
 
     // 2. 其他普通成员行仍可正常操作
     const normalRow = screen.getByTestId("admin-user-row-usr-normal");
-    const normalDisableBtn = within(normalRow).getByRole("button", { name: "禁用成员 普通成员" }) as HTMLButtonElement;
+    fireEvent.click(within(normalRow).getByTestId("admin-user-more-usr-normal"));
+    const normalDisableBtn = screen.getByTestId("admin-user-disable-usr-normal") as HTMLButtonElement;
     expect(normalDisableBtn.disabled).toBe(false);
+    fireEvent.keyDown(document, { key: "Escape" });
 
     // 3. 非 platform_admin 查看 platform_admin 会话：隐藏「强踢吊销」按钮并展示保护提示
     const padminRow = screen.getByTestId("admin-user-row-usr-padmin");

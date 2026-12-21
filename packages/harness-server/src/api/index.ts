@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import type { FastifyInstance } from "fastify";
@@ -20,19 +21,18 @@ const DESKTOP_SHELL_ORIGINS = new Set([
   "http://tauri.localhost",
   "app://localhost"
 ]);
+const WS_TICKET_TTL_MS = 30_000;
 
 /**
- * 校验请求 Origin 是否为允许访问本地守护进程的可信来源，防止第三方网页跨域探测或操作。
+ * 校验请求 Origin 是否为允许访问本地守护进程的可信来源，防止第三方网页跨域探测或 CSWSH 攻击。
  * @author ding.shichen
  */
 export function isAllowedHarnessOrigin(origin?: string): boolean {
   if (!origin) return true;
   const normalized = origin.trim().replace(/\/+$/, "");
-  if (!normalized) return true;
+  if (!normalized) return false;
+  if (normalized.toLowerCase() === "null") return false;
   if (LOCAL_ORIGIN_RE.test(normalized) || DESKTOP_SHELL_ORIGINS.has(normalized.toLowerCase())) {
-    return true;
-  }
-  if (normalized.toLowerCase().startsWith("file://")) {
     return true;
   }
   const extra = process.env.HARNESS_ALLOWED_ORIGINS?.split(",") ?? [];
@@ -43,6 +43,19 @@ export async function registerHarnessApi(
   app: FastifyInstance,
   ctx: HarnessApiContext
 ): Promise<void> {
+  const wsTickets = new Map<string, number>();
+  const consumeWsTicket = (rawTicket: unknown): boolean => {
+    if (typeof rawTicket !== "string" || !rawTicket.trim()) return false;
+    const now = Date.now();
+    for (const [k, exp] of wsTickets) {
+      if (exp <= now) wsTickets.delete(k);
+    }
+    const exp = wsTickets.get(rawTicket);
+    if (!exp || exp <= now) return false;
+    wsTickets.delete(rawTicket);
+    return true;
+  };
+
   await app.register(cors, {
     origin: (origin, cb) => cb(null, isAllowedHarnessOrigin(origin))
   });
@@ -57,6 +70,18 @@ export async function registerHarnessApi(
     }
   });
   await app.register(websocket);
+
+  // 全局 Origin 校验（覆盖 /ws 与 /ws/terminal/* 升级握手，防御跨站 WebSocket 劫持 CSWSH）
+  app.addHook("onRequest", async (request, reply) => {
+    const urlPath = request.url.split("?")[0] ?? "";
+    if (urlPath === "/health" || urlPath === "/health/live" || urlPath === "/health/ready") return;
+    if (typeof request.headers.origin === "string" && !isAllowedHarnessOrigin(request.headers.origin)) {
+      return reply.status(403).send({
+        error: "FORBIDDEN_ORIGIN",
+        message: "不允许的跨站来源请求。"
+      });
+    }
+  });
 
   app.setErrorHandler((err, request, reply) => {
     if (
@@ -82,12 +107,35 @@ export async function registerHarnessApi(
 
   if (ctx.expectedInternalToken) {
     app.addHook("onRequest", async (request, reply) => {
-      const urlPath = request.url.split("?")[0];
+      const urlPath = request.url.split("?")[0] ?? "";
       if (urlPath === "/health" || urlPath === "/health/live" || urlPath === "/health/ready") return;
       const provided = request.headers["x-harness-internal-token"];
-      if (!verifyInternalToken(provided, ctx.expectedInternalToken)) {
-        return reply.status(401).send({ error: "Unauthorized: invalid internal token" });
+      if (verifyInternalToken(provided, ctx.expectedInternalToken)) {
+        return;
       }
+      // 允许浏览器原生 WebSocket 与 SSE 通过一次性短时 ticket 完成鉴权
+      const isTicketAllowedRoute =
+        urlPath === "/ws" ||
+        urlPath.startsWith("/ws/terminal/") ||
+        urlPath.startsWith("/events/");
+      if (isTicketAllowedRoute) {
+        const query = (request.query ?? {}) as Record<string, unknown>;
+        if (consumeWsTicket(query.ticket)) {
+          return;
+        }
+      }
+      return reply.status(401).send({ error: "Unauthorized: invalid internal token" });
+    });
+
+    app.post("/internal/ws-ticket", async (_request, reply) => {
+      const now = Date.now();
+      for (const [k, exp] of wsTickets) {
+        if (exp <= now) wsTickets.delete(k);
+      }
+      const ticket = crypto.randomBytes(24).toString("hex");
+      const expiresAt = now + WS_TICKET_TTL_MS;
+      wsTickets.set(ticket, expiresAt);
+      return reply.send({ ticket, expiresAt });
     });
   }
 

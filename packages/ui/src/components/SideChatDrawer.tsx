@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, MessageSquareDashed, PanelRightClose, Trash2 } from "lucide-react";
+import { ArrowUp, Copy, CornerUpLeft, MessageSquareDashed, PanelRightClose, Trash2 } from "lucide-react";
 import { getEnabledModels } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button } from "../primitives/index.js";
@@ -37,7 +37,7 @@ export const SideChatDrawer: React.FC<{
   const [prompt, setPrompt] = useState("");
   const ctxMenu = useOptionalContextMenu();
   const listRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const shouldAutoScrollRef = useRef(true);
   const prevScrollTopRef = useRef(0);
   const prevMessageCountRef = useRef(0);
@@ -255,7 +255,15 @@ export const SideChatDrawer: React.FC<{
         }}
         className="slim-scroll flex-1 space-y-2.5 overflow-y-auto p-3.5 text-xs"
       >
-        {sideChatMessages.length === 0 ? null : (
+        {sideChatMessages.length === 0 ? (
+          <div
+            data-testid="side-chat-empty-state"
+            className="flex h-full flex-col items-center justify-center px-4 text-center text-xs text-fg-muted"
+          >
+            <MessageSquareDashed className="mb-2 h-5 w-5 opacity-60" aria-hidden="true" />
+            <span>临时追问或查证，不会污染主对话</span>
+          </div>
+        ) : (
           sideChatMessages.map((m) => (
             <div
               key={m.id}
@@ -282,12 +290,41 @@ export const SideChatDrawer: React.FC<{
                   }
                 ]);
               }}
-              className={`rounded-xl px-3 py-2 leading-relaxed ${
-                m.role === "user" ? "ml-6 bg-composer" : "mr-4 bg-sidebar font-editorial text-sidechat-prose"
-              }`}
+              className={
+                m.role === "user"
+                  ? "ml-6 rounded-xl border border-subtle bg-composer px-3 py-2 leading-relaxed"
+                  : "group/side-msg py-1 font-editorial text-sidechat-prose leading-relaxed"
+              }
             >
               {m.role === "assistant" && m.text ? (
-                <MarkdownContent content={m.text} compact />
+                <>
+                  <MarkdownContent content={m.text} compact />
+                  <div className="mt-1.5 flex items-center gap-1 font-sans text-[11px] text-fg-muted">
+                    <button
+                      type="button"
+                      data-testid="side-msg-copy-btn"
+                      aria-label="复制此条内容"
+                      onClick={() => void copyTextToClipboard(m.text, showToast)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-hover hover:text-fg"
+                    >
+                      <Copy className="h-3 w-3" aria-hidden="true" />
+                      <span>复制</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="side-msg-quote-btn"
+                      aria-label="引用到主输入框"
+                      onClick={() => {
+                        insertIntoComposer(`> ${m.text.replace(/\n/g, "\n> ")}\n\n`, "append");
+                        showToast("已引用到主输入框");
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-hover hover:text-fg"
+                    >
+                      <CornerUpLeft className="h-3 w-3" aria-hidden="true" />
+                      <span>引用到主输入框</span>
+                    </button>
+                  </div>
+                </>
               ) : (
                 <LinkifiedText text={m.text || (sideChatLoading ? "思考中..." : "")} />
               )}
@@ -322,11 +359,11 @@ export const SideChatDrawer: React.FC<{
           if (isComposingRef.current || Date.now() <= blockedSubmitUntilRef.current) return;
           submitSidePrompt();
         }}
-        className="flex items-center gap-2 p-2.5 border-t border-subtle"
+        className="flex items-end gap-2 p-2.5 border-t border-subtle"
       >
-        <input
+        <textarea
           ref={inputRef}
-          type="text"
+          rows={1}
           aria-label="输入侧边追问"
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
@@ -337,7 +374,7 @@ export const SideChatDrawer: React.FC<{
             isComposingRef.current = false;
           }}
           onKeyDown={(e) => {
-            if (e.key === "Enter") {
+            if (e.key === "Enter" && !e.shiftKey) {
               const composing =
                 e.nativeEvent.isComposing || isComposingRef.current || e.keyCode === 229;
               if (composing) {
@@ -357,7 +394,7 @@ export const SideChatDrawer: React.FC<{
             );
           }}
           placeholder="输入侧边追问..."
-          className="min-w-0 flex-1 rounded-xl px-3 py-1.5 text-xs outline-none placeholder:text-fg-muted bg-composer text-fg"
+          className="slim-scroll max-h-32 min-w-0 flex-1 resize-none rounded-xl border border-subtle bg-composer px-3 py-1.5 text-xs leading-relaxed text-fg outline-none placeholder:text-fg-muted focus:border-accent"
         />
         <Button
           type="submit"
