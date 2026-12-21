@@ -132,11 +132,14 @@ export const RuntimeView: React.FC<{
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
+  const inspectReqSeqRef = useRef(0);
+  const spacesReqSeqRef = useRef(0);
+  const replayReqSeqRef = useRef(0);
+  const selectedSessionIdRef = useRef(selectedSessionId);
+  selectedSessionIdRef.current = selectedSessionId;
 
-  const inspectSpace = async (sessionId: string) => {
-    if (!sessionId) return;
-    setLoading(true);
-    setError(null);
+  const resetSpaceTransientState = () => {
+    setDetail(null);
     setSessionDetail(null);
     setReplayCategory("all");
     setExpandedEventSeqs({});
@@ -144,35 +147,66 @@ export const RuntimeView: React.FC<{
     setCopiedSecret(false);
     setConfirmDeleteSessionId(null);
     setConfirmWakeSpace(false);
+    setBusySessionId(null);
+    setRotatingRoutineId(null);
+  };
+
+  const inspectSpace = async (sessionId: string) => {
+    const seq = ++inspectReqSeqRef.current;
+    replayReqSeqRef.current += 1;
+    resetSpaceTransientState();
+    setError(null);
+    if (!sessionId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     try {
       const res = await client.getSessionSpaceRuntimeDetail(sessionId);
+      if (seq !== inspectReqSeqRef.current) return;
       setDetail(res);
     } catch (err) {
+      if (seq !== inspectReqSeqRef.current) return;
+      setDetail(null);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === inspectReqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
   const loadSpaces = async () => {
+    const seq = ++spacesReqSeqRef.current;
     try {
       const list = await client.listSessionSpaces();
+      if (seq !== spacesReqSeqRef.current) return;
       setSpaces(list);
       const preferredRunning = list.find((s) => s.spaceStatus === "running");
       const target =
         initialWorkspaceId && list.some((s) => s.sessionId === initialWorkspaceId)
           ? initialWorkspaceId
           : preferredRunning?.sessionId ?? list[0]?.sessionId ?? "";
+      selectedSessionIdRef.current = target;
       setSelectedSessionId(target);
       if (target) {
         await inspectSpace(target);
       } else {
-        setDetail(null);
+        inspectReqSeqRef.current += 1;
+        replayReqSeqRef.current += 1;
+        resetSpaceTransientState();
+        setLoading(false);
       }
     } catch (err) {
+      if (seq !== spacesReqSeqRef.current) return;
+      inspectReqSeqRef.current += 1;
+      replayReqSeqRef.current += 1;
+      resetSpaceTransientState();
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSpacesLoaded(true);
+      if (seq === spacesReqSeqRef.current) {
+        setSpacesLoaded(true);
+      }
     }
   };
 
@@ -190,38 +224,68 @@ export const RuntimeView: React.FC<{
   }, []);
 
   const handleSessionAction = async (
+    targetSpaceSessionId: string,
     sessionId: string,
     action: "abort" | "archive" | "delete"
   ) => {
-    if (!canWrite || !selectedSessionId) return;
+    if (!canWrite || !targetSpaceSessionId || targetSpaceSessionId !== selectedSessionIdRef.current) {
+      return;
+    }
+    const spaceSeq = inspectReqSeqRef.current;
     setBusySessionId(sessionId);
     setError(null);
     const actionLabel = action === "abort" ? "中止" : action === "archive" ? "归档" : "删除";
     try {
-      await client.cloudSessionAction(selectedSessionId, action);
+      await client.cloudSessionAction(targetSpaceSessionId, action);
+      if (
+        spaceSeq !== inspectReqSeqRef.current ||
+        targetSpaceSessionId !== selectedSessionIdRef.current
+      ) {
+        toast.success(`已${actionLabel}云端会话`);
+        return;
+      }
       setConfirmDeleteSessionId(null);
       if (action === "delete") {
         await loadSpaces();
       } else {
-        await inspectSpace(selectedSessionId);
+        await inspectSpace(targetSpaceSessionId);
       }
       toast.success(`已${actionLabel}云端会话`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(msg);
     } finally {
-      setBusySessionId(null);
+      if (spaceSeq === inspectReqSeqRef.current) {
+        setBusySessionId(null);
+      }
     }
   };
 
-  const handleInspectSession = async (sessionId: string) => {
-    if (!sessionId) return;
+  const handleInspectSession = async (targetSpaceSessionId: string, sessionId: string) => {
+    if (!sessionId || !targetSpaceSessionId || targetSpaceSessionId !== selectedSessionIdRef.current) {
+      return;
+    }
+    const spaceSeq = inspectReqSeqRef.current;
+    const replaySeq = ++replayReqSeqRef.current;
     try {
       const res = await client.inspectCloudSessionDetail(sessionId);
+      if (
+        spaceSeq !== inspectReqSeqRef.current ||
+        replaySeq !== replayReqSeqRef.current ||
+        targetSpaceSessionId !== selectedSessionIdRef.current
+      ) {
+        return;
+      }
       setReplayCategory("all");
       setExpandedEventSeqs({});
       setSessionDetail(res);
     } catch (err) {
+      if (
+        spaceSeq !== inspectReqSeqRef.current ||
+        replaySeq !== replayReqSeqRef.current
+      ) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(msg);
     }
@@ -276,13 +340,29 @@ export const RuntimeView: React.FC<{
   }, [sessionDetail, replayCategory]);
 
   const handleWakeSpace = async (sessionId: string) => {
-    if (!canWrite || typeof client.wakeSessionSpace !== "function" || wakingSpace) return;
+    if (
+      !canWrite ||
+      typeof client.wakeSessionSpace !== "function" ||
+      wakingSpace ||
+      !sessionId ||
+      sessionId !== selectedSessionIdRef.current
+    ) {
+      return;
+    }
+    const spaceSeq = inspectReqSeqRef.current;
     setWakingSpace(true);
     setError(null);
     try {
       await client.wakeSessionSpace(sessionId);
+      if (spaceSeq !== inspectReqSeqRef.current || sessionId !== selectedSessionIdRef.current) {
+        toast.success("已唤醒云端会话空间");
+        return;
+      }
       setConfirmWakeSpace(false);
       const list = await client.listSessionSpaces();
+      if (spaceSeq !== inspectReqSeqRef.current || sessionId !== selectedSessionIdRef.current) {
+        return;
+      }
       setSpaces(list);
       await inspectSpace(sessionId);
       toast.success("已唤醒云端会话空间");
@@ -294,13 +374,14 @@ export const RuntimeView: React.FC<{
     }
   };
 
+  const activeDetail = detail && detail.space.sessionId === selectedSessionId ? detail : null;
   const isLocalMode =
-    detail?.health?.mode === "local" || detail?.space?.sandboxImage === "local-process";
-  const effectiveHealthStatus = detail?.health?.status ?? detail?.space?.spaceStatus;
+    activeDetail?.health?.mode === "local" || activeDetail?.space?.sandboxImage === "local-process";
+  const effectiveHealthStatus = activeDetail?.health?.status ?? activeDetail?.space?.spaceStatus;
   const isSpaceOffline = Boolean(
-    detail && !detail.health?.ok && detail.space.spaceStatus !== "running"
+    activeDetail && !activeDetail.health?.ok && activeDetail.space.spaceStatus !== "running"
   );
-  const healthBadgeTone: "success" | "neutral" | "warn" | "danger" = detail?.health?.ok
+  const healthBadgeTone: "success" | "neutral" | "warn" | "danger" = activeDetail?.health?.ok
     ? "success"
     : effectiveHealthStatus === "stopped"
       ? "neutral"
@@ -308,7 +389,7 @@ export const RuntimeView: React.FC<{
         ? "warn"
         : "danger";
   const dbPathLabel =
-    detail?.storageStats?.dbPath || (isLocalMode ? ".tracking-harness/harness.db" : "/data/harness.db");
+    activeDetail?.storageStats?.dbPath || (isLocalMode ? ".tracking-harness/harness.db" : "/data/harness.db");
 
   return (
     <div className="space-y-4" data-testid="admin-runtime-view">
@@ -328,6 +409,7 @@ export const RuntimeView: React.FC<{
             searchEmptyText="未找到匹配的会话空间"
             value={selectedSessionId}
             onValueChange={(val) => {
+              selectedSessionIdRef.current = val;
               setSelectedSessionId(val);
               void inspectSpace(val);
             }}
@@ -414,7 +496,7 @@ export const RuntimeView: React.FC<{
         </PanelCard>
       )}
 
-      {detail && (
+      {activeDetail && (
         <>
           <PanelCard
             title={isLocalMode ? "本地运行存储" : "沙箱持久卷"}
@@ -430,7 +512,7 @@ export const RuntimeView: React.FC<{
                       size="xs"
                       disabled={wakingSpace}
                       loading={wakingSpace}
-                      onClick={() => void handleWakeSpace(detail.space.sessionId)}
+                      onClick={() => void handleWakeSpace(activeDetail.space.sessionId)}
                       className="whitespace-nowrap"
                     >
                       确认唤醒
@@ -468,31 +550,31 @@ export const RuntimeView: React.FC<{
                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                   <StatusBadge
                     tone={healthBadgeTone}
-                    label={formatHealthStatusLabel(detail.health?.ok, effectiveHealthStatus)}
+                    label={formatHealthStatusLabel(activeDetail.health?.ok, effectiveHealthStatus)}
                   />
-                  {detail.health?.mode && (
-                    <StatusBadge tone="neutral" label={formatRuntimeModeLabel(detail.health.mode)} />
+                  {activeDetail.health?.mode && (
+                    <StatusBadge tone="neutral" label={formatRuntimeModeLabel(activeDetail.health.mode)} />
                   )}
                 </div>
               </div>
               <div>
                 <div className="text-fg-muted">数据库大小</div>
                 <div className="font-code mt-1 font-semibold" data-testid="runtime-db-bytes">
-                  {detail.storageStats ? formatBytes(detail.storageStats.dbBytes) : "—"}
+                  {activeDetail.storageStats ? formatBytes(activeDetail.storageStats.dbBytes) : "—"}
                 </div>
               </div>
               <div>
                 <div className="text-fg-muted">空间 / 数据卷占用</div>
                 <div className="font-code mt-1 font-semibold" data-testid="runtime-workspace-data-bytes">
-                  {detail.storageStats
-                    ? `${formatBytes(detail.storageStats.workspaceBytes)} / ${formatBytes(detail.storageStats.dataBytes)}`
+                  {activeDetail.storageStats
+                    ? `${formatBytes(activeDetail.storageStats.workspaceBytes)} / ${formatBytes(activeDetail.storageStats.dataBytes)}`
                     : "—"}
                 </div>
               </div>
               <div>
                 <div className="text-fg-muted">会话数 / 文件数</div>
                 <div className="font-code mt-1 font-semibold" data-testid="runtime-counts">
-                  {`${detail.sessions.length} / ${detail.storageStats?.fileCount ?? 0}`}
+                  {`${activeDetail.sessions.length} / ${activeDetail.storageStats?.fileCount ?? 0}`}
                 </div>
               </div>
               <div>
@@ -510,14 +592,14 @@ export const RuntimeView: React.FC<{
             </div>
           </PanelCard>
 
-          <PanelCard title={`会话列表 (${detail.sessions.length})`}>
-            {detail.sessions.length === 0 ? (
+          <PanelCard title={`会话列表 (${activeDetail.sessions.length})`}>
+            {activeDetail.sessions.length === 0 ? (
               <div className="py-4 text-xs text-fg-muted">
                 该会话空间暂无记录
               </div>
             ) : (
               <div className="space-y-2">
-                {detail.sessions.map((s) => (
+                {activeDetail.sessions.map((s) => (
                   <div
                     key={s.id}
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
@@ -541,7 +623,7 @@ export const RuntimeView: React.FC<{
                       <Button
                         variant="secondary"
                         size="xs"
-                        onClick={() => void handleInspectSession(s.id)}
+                        onClick={() => void handleInspectSession(activeDetail.space.sessionId, s.id)}
                         className="whitespace-nowrap font-normal"
                       >
                         查看消息 ({s.lastSeq})
@@ -553,7 +635,9 @@ export const RuntimeView: React.FC<{
                               variant="secondary"
                               size="xs"
                               disabled={busySessionId === s.id}
-                              onClick={() => void handleSessionAction(s.id, "abort")}
+                              onClick={() =>
+                                void handleSessionAction(activeDetail.space.sessionId, s.id, "abort")
+                              }
                               className="gap-1 whitespace-nowrap font-normal text-status-warn-fg"
                             >
                               <StopCircle className="h-3 w-3" />
@@ -565,7 +649,9 @@ export const RuntimeView: React.FC<{
                               variant="secondary"
                               size="xs"
                               disabled={busySessionId === s.id}
-                              onClick={() => void handleSessionAction(s.id, "archive")}
+                              onClick={() =>
+                                void handleSessionAction(activeDetail.space.sessionId, s.id, "archive")
+                              }
                               className="gap-1 whitespace-nowrap font-normal"
                             >
                               <Archive className="h-3 w-3" />
@@ -583,7 +669,9 @@ export const RuntimeView: React.FC<{
                             confirmIcon={<Trash2 className="h-3 w-3" />}
                             testId={`delete-confirm-${s.id}`}
                             onRequestConfirm={() => setConfirmDeleteSessionId(s.id)}
-                            onConfirm={() => void handleSessionAction(s.id, "delete")}
+                            onConfirm={() =>
+                              void handleSessionAction(activeDetail.space.sessionId, s.id, "delete")
+                            }
                             onCancel={() => setConfirmDeleteSessionId(null)}
                           />
                         </>
@@ -595,14 +683,14 @@ export const RuntimeView: React.FC<{
             )}
           </PanelCard>
 
-          <PanelCard title={`自动化例行任务 (${detail.routines.length})`}>
-            {detail.routines.length === 0 ? (
+          <PanelCard title={`自动化例行任务 (${activeDetail.routines.length})`}>
+            {activeDetail.routines.length === 0 ? (
               <div className="py-4 text-xs text-fg-muted">
                 该会话空间暂无例行任务
               </div>
             ) : (
               <div className="space-y-2">
-                {detail.routines.map((r) => (
+                {activeDetail.routines.map((r) => (
                   <div
                     key={r.id}
                     data-testid={`admin-routine-item-${r.id}`}

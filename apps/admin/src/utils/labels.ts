@@ -710,6 +710,7 @@ export const AUDIT_ACTION_CATEGORIES: AuditActionCategoryOption[] = [
       "session.",
       "cloud_session.",
       "vnc.",
+      "browser.",
       "share.",
       "cloud_connection."
     ]
@@ -804,6 +805,11 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "session.takeover.resolve": "结束会话接管",
   "cloud_session.deeplink.denied": "拒绝会话深链访问",
   "vnc.takeover.connect": "连接浏览器接管画面",
+  "browser.profile.clear": "清理浏览器 Profile",
+  "browser.takeover.open": "开启浏览器人工接管",
+  "browser.takeover.close": "结束浏览器人工接管",
+  "browser.slot.force_release": "强制释放浏览器槽位",
+  "browser.pool.reap": "回收空闲浏览器实例",
   "runtime.session_space.inspect": "巡检会话空间运行数据",
   "runtime.workspace.inspect": "巡检工作区运行数据",
   "runtime.session.inspect": "查看会话消息回放",
@@ -834,6 +840,7 @@ export function formatAuditActionLabel(action: string): string {
   if (action.startsWith("session_space.") || action.startsWith("workspace.") || action.startsWith("sandbox.")) {
     return "会话空间运维操作";
   }
+  if (action.startsWith("browser.")) return "浏览器池操作";
   if (action.startsWith("quota.")) return "配额规则操作";
   if (action.startsWith("web_tool.")) return "联网工具操作";
   if (action.startsWith("runtime.")) return "运行数据巡检操作";
@@ -877,6 +884,14 @@ export function formatAuditTargetTypeLabel(targetType: string): string {
       return "工作区";
     case "sandbox":
       return "沙箱";
+    case "browser_pool":
+      return "浏览器池";
+    case "browser_slot":
+      return "浏览器槽位";
+    case "browser_lease":
+      return "浏览器租约";
+    case "browser_profile":
+      return "浏览器 Profile";
     case "routine":
       return "例行任务";
     case "web_tool_provider":
