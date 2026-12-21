@@ -235,8 +235,9 @@ describe("apps/admin issues #604 #605 #607 #612 #615", () => {
       getMyCatalog: vi.fn(async () => ({
         models: [],
         policy: {
-          defaultPermissionMode: "auto",
-          allowedPermissionModes: ["manual", "auto", "plan"],
+          defaultPermissionMode: "auto" as const,
+          allowedPermissionModes: ["manual", "auto", "plan"] as ("manual" | "auto" | "plan")[],
+          systemInstructionsPrefix: "",
           deniedTools: []
         }
       }))
