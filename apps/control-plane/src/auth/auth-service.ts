@@ -132,6 +132,9 @@ interface OrgRow extends Record<string, unknown> {
   bot_router_model_id?: string | null;
   bot_router_reasoning_effort?: ReasoningEffort | null;
   bot_max_workers?: number | null;
+  auto_permission_classifier_model_id?: string | null;
+  default_image_model_id?: string | null;
+  default_video_model_id?: string | null;
   max_browser_slots?: number | null;
   browser_lease_idle_timeout_sec?: number | null;
   browser_takeover_timeout_sec?: number | null;
@@ -246,6 +249,9 @@ export function mapOrgRow(row: OrgRow): OrganizationSummary {
     botRouterModelId: row.bot_router_model_id ?? null,
     botRouterReasoningEffort: row.bot_router_reasoning_effort ?? null,
     botMaxWorkers: Math.min(16, Math.max(1, Number(row.bot_max_workers ?? 3))),
+    autoPermissionClassifierModelId: row.auto_permission_classifier_model_id ?? null,
+    defaultImageModelId: row.default_image_model_id ?? null,
+    defaultVideoModelId: row.default_video_model_id ?? null,
     maxBrowserSlots: Math.min(100, Math.max(0, Number(row.max_browser_slots ?? 5))),
     browserLeaseIdleTimeoutSec: Math.min(
       3600,

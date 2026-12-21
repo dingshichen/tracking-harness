@@ -898,7 +898,7 @@ export class ProviderModelService {
     userId: string,
     filter?: ModelModalityFilter
   ): Promise<EffectiveCatalogResponse> {
-    const [policy, orgModelsRes] = await Promise.all([
+    const [policy, orgModelsRes, orgDefaultsRes] = await Promise.all([
       this.orgUserService.getOrgPolicy(orgId),
       this.db.query<ModelRow>(
         `SELECT m.*, p.type AS provider_type, p.name AS provider_name
@@ -920,6 +920,18 @@ export class ProviderModelService {
            )
          ORDER BY m.created_at ASC`,
         [orgId, userId]
+      ),
+      this.db.query<{
+        auto_permission_classifier_model_id: string | null;
+        default_image_model_id: string | null;
+        default_video_model_id: string | null;
+      }>(
+        `SELECT auto_permission_classifier_model_id,
+                default_image_model_id,
+                default_video_model_id
+         FROM cc_organizations
+         WHERE id = $1`,
+        [orgId]
       )
     ]);
 
@@ -969,10 +981,65 @@ export class ProviderModelService {
     const allModels = orgModelsRes.rows.map(toEffectiveItem);
     const models = filter ? filterModelsByModalities(allModels, filter) : allModels;
 
+    const defaultsRow = orgDefaultsRes.rows[0];
+    const mediaProviders = new Set<LlmProviderId>([
+      "google-genai",
+      "openai",
+      "openai-responses"
+    ]);
+    const visibleById = new Map<string, EffectiveModelCatalogItem>(
+      allModels.map((item) => [item.id, item])
+    );
+    const systemModelsById = new Map<string, EffectiveModelCatalogItem>();
+
+    const resolveOrgRoleModel = async (
+      configuredId: string | null | undefined,
+      validate?: (item: EffectiveModelCatalogItem) => boolean
+    ): Promise<string | null> => {
+      const trimmed = configuredId?.trim();
+      if (!trimmed) return null;
+      let item = visibleById.get(trimmed) ?? systemModelsById.get(trimmed) ?? null;
+      const alreadyVisible = visibleById.has(trimmed);
+      if (!item) {
+        item = await this.getEffectiveModelById(orgId, trimmed);
+      }
+      if (!item || !item.enabled) return null;
+      if (validate && !validate(item)) return null;
+      if (!alreadyVisible) {
+        systemModelsById.set(item.id, item);
+      }
+      return item.id;
+    };
+
+    const [
+      autoPermissionClassifierModelId,
+      defaultImageModelId,
+      defaultVideoModelId
+    ] = await Promise.all([
+      resolveOrgRoleModel(defaultsRow?.auto_permission_classifier_model_id),
+      resolveOrgRoleModel(
+        defaultsRow?.default_image_model_id,
+        (item) =>
+          mediaProviders.has(item.providerType) &&
+          resolveModelOutputModalities(item).includes("image")
+      ),
+      resolveOrgRoleModel(
+        defaultsRow?.default_video_model_id,
+        (item) =>
+          mediaProviders.has(item.providerType) &&
+          resolveModelOutputModalities(item).includes("video")
+      )
+    ]);
+    const systemModels = Array.from(systemModelsById.values());
+
     return {
       models,
       policy: policy as OrgPolicyConfig,
-      defaultModelId: models[0]?.id
+      defaultModelId: models[0]?.id,
+      autoPermissionClassifierModelId,
+      defaultImageModelId,
+      defaultVideoModelId,
+      ...(systemModels.length > 0 ? { systemModels } : {})
     };
   }
 
@@ -1221,16 +1288,30 @@ export class ProviderModelService {
         [modelId, userId]
       );
       if (!grantRes.rows[0]) {
-        const orgBotModelRes = await this.db.query<{
+        const orgSystemModelRes = await this.db.query<{
           bot_model_id: string | null;
           bot_router_model_id: string | null;
-        }>("SELECT bot_model_id, bot_router_model_id FROM cc_organizations WHERE id = $1", [
-          orgId
-        ]);
-        const allowedBotModel =
-          orgBotModelRes.rows[0]?.bot_model_id === modelId ||
-          orgBotModelRes.rows[0]?.bot_router_model_id === modelId;
-        if (!allowedBotModel) {
+          auto_permission_classifier_model_id: string | null;
+          default_image_model_id: string | null;
+          default_video_model_id: string | null;
+        }>(
+          `SELECT bot_model_id,
+                  bot_router_model_id,
+                  auto_permission_classifier_model_id,
+                  default_image_model_id,
+                  default_video_model_id
+           FROM cc_organizations
+           WHERE id = $1`,
+          [orgId]
+        );
+        const orgRow = orgSystemModelRes.rows[0];
+        const allowedOrgSystemModel =
+          orgRow?.bot_model_id === modelId ||
+          orgRow?.bot_router_model_id === modelId ||
+          orgRow?.auto_permission_classifier_model_id === modelId ||
+          orgRow?.default_image_model_id === modelId ||
+          orgRow?.default_video_model_id === modelId;
+        if (!allowedOrgSystemModel) {
           throw new HttpError(
             403,
             "MODEL_ACCESS_DENIED",

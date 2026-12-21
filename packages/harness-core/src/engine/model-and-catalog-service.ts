@@ -215,14 +215,28 @@ export class ModelAndCatalogService {
     strictOverride = false,
     overrideCtx?: ManagedRuntimeContext | null
   ): ResolvedModelExecutionTarget {
+    const activeCtx =
+      overrideCtx !== undefined ? overrideCtx : this.settingsService.getManagedContext();
     const enabled = getEnabledModels(settings);
-    if (enabled.length === 0) {
+    const systemModels = this.settingsService.getManagedSystemModels(activeCtx).filter((m) => m.enabled);
+    const matchedSystemModel = overrideId
+      ? systemModels.find((m) => m.id === overrideId)
+      : undefined;
+
+    if (enabled.length === 0 && !matchedSystemModel) {
       throw new Error("未配置已启用的模型，请先在设置中添加供应商并启用模型。");
     }
-    if (strictOverride && overrideId && !enabled.some((m) => m.id === overrideId)) {
+    if (
+      strictOverride &&
+      overrideId &&
+      !enabled.some((m) => m.id === overrideId) &&
+      !matchedSystemModel
+    ) {
       throw new Error(`所选模型未启用或不可用：${overrideId}`);
     }
-    const resolved = resolveEffectiveModelConfig(settings, overrideId || undefined);
+    const resolved =
+      (overrideId && !enabled.some((m) => m.id === overrideId) ? matchedSystemModel : undefined) ??
+      resolveEffectiveModelConfig(settings, overrideId || undefined);
     if (!resolved) {
       throw new Error("未配置已启用的模型，请先在设置中添加供应商并启用模型。");
     }
@@ -234,8 +248,6 @@ export class ModelAndCatalogService {
       };
     }
 
-    const activeCtx =
-      overrideCtx !== undefined ? overrideCtx : this.settingsService.getManagedContext();
     if (activeCtx?.managed) {
       if (this.settingsService.isManagedOrgModel(resolved.id, activeCtx)) {
         const gatewayBase = activeCtx.llmGatewayBaseUrl?.replace(/\/+$/, "");

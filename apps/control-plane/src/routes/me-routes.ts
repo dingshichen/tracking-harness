@@ -303,6 +303,18 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       tokenExpiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
       models: catalog.models,
       defaultModelId: catalog.defaultModelId,
+      ...(catalog.autoPermissionClassifierModelId !== undefined
+        ? { autoPermissionClassifierModelId: catalog.autoPermissionClassifierModelId }
+        : {}),
+      ...(catalog.defaultImageModelId !== undefined
+        ? { defaultImageModelId: catalog.defaultImageModelId }
+        : {}),
+      ...(catalog.defaultVideoModelId !== undefined
+        ? { defaultVideoModelId: catalog.defaultVideoModelId }
+        : {}),
+      ...(catalog.systemModels && catalog.systemModels.length > 0
+        ? { systemModels: catalog.systemModels }
+        : {}),
       policy: catalog.policy,
       mcpCatalog,
       webTools,

@@ -204,7 +204,7 @@ export function buildGeminiThinkingConfig(input: {
 export function buildGeminiEndpointUrl(input: {
   baseUrl?: string;
   model: string;
-  action: "generateContent" | "streamGenerateContent" | "predict";
+  action: "generateContent" | "streamGenerateContent" | "predict" | "predictLongRunning";
   apiVersion?: string;
   sse?: boolean;
 }): string {

@@ -122,19 +122,111 @@ function applyOfficialOpenAIPromptCacheKey(
   }
 }
 
+function isNonChatMediaPath(
+  protocol: Exclude<LlmProviderId, "mock">,
+  wildcardPath: string
+): boolean {
+  const clean = wildcardPath.replace(/^\/+/, "");
+  if (protocol === "google-genai") {
+    return (
+      /:predict\b/i.test(clean) ||
+      /:predictLongRunning\b/i.test(clean) ||
+      /(^|\/)operations\//i.test(clean) ||
+      /(^|\/)files\//i.test(clean)
+    );
+  }
+  if (protocol === "openai" || protocol === "openai-responses") {
+    return /(^|\/)images\//i.test(clean) || /(^|\/)videos(\/|$)/i.test(clean);
+  }
+  return false;
+}
+
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+async function fetchUpstreamWithSafeRedirects(
+  fetchImpl: typeof fetch,
+  targetUrl: string,
+  init: { method: string; headers: Headers; body?: string | Uint8Array }
+): Promise<Response> {
+  const isReadMethod = init.method === "GET" || init.method === "HEAD";
+  if (!isReadMethod) {
+    return fetchImpl(targetUrl, {
+      method: init.method,
+      headers: init.headers,
+      body: init.body
+    });
+  }
+
+  let currentUrl = targetUrl;
+  let currentHeaders = init.headers;
+  const maxRedirects = 3;
+
+  for (let hop = 0; hop <= maxRedirects; hop += 1) {
+    const res = await fetchImpl(currentUrl, {
+      method: init.method,
+      headers: currentHeaders,
+      redirect: "manual"
+    });
+    if (!REDIRECT_STATUSES.has(res.status) || hop === maxRedirects) {
+      return res;
+    }
+    const location = res.headers.get("location")?.trim();
+    if (!location) {
+      return res;
+    }
+    let nextUrl: URL;
+    let prevUrl: URL;
+    try {
+      prevUrl = new URL(currentUrl);
+      nextUrl = new URL(location, prevUrl);
+    } catch {
+      return res;
+    }
+    if (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:") {
+      return res;
+    }
+    await res.body?.cancel?.().catch(() => {});
+    const nextHeaders = new Headers(currentHeaders);
+    // 跨源重定向严格剥离上游凭据头，防止 API Key 泄漏给签名存储域或第三方域名
+    if (nextUrl.origin !== prevUrl.origin) {
+      nextHeaders.delete("authorization");
+      nextHeaders.delete("x-api-key");
+      nextHeaders.delete("x-goog-api-key");
+    }
+    currentUrl = nextUrl.toString();
+    currentHeaders = nextHeaders;
+  }
+
+  return fetchImpl(currentUrl, {
+    method: init.method,
+    headers: currentHeaders,
+    redirect: "manual"
+  });
+}
+
 function prepareOutboundBody(
   protocol: Exclude<LlmProviderId, "mock">,
   wildcardPath: string,
   rawBody: unknown,
   effectiveMaxOutputTokens?: number | null,
-  cacheOptions?: { sessionId?: string | null; upstreamBaseUrl?: string | null }
+  cacheOptions?: { sessionId?: string | null; upstreamBaseUrl?: string | null; contentType?: string }
 ): { body?: string | Uint8Array; isStreamingRequest: boolean } {
   if (rawBody === undefined || rawBody === null) {
     return { isStreamingRequest: false };
   }
-  const skipOutputCap =
-    protocol === "google-genai" && /:predict\b/i.test(wildcardPath);
+  const isNonChatMedia = isNonChatMediaPath(protocol, wildcardPath);
+  const contentTypeLower = (cacheOptions?.contentType ?? "").toLowerCase();
+  const isBinaryOrMultipart =
+    Buffer.isBuffer(rawBody) &&
+    (contentTypeLower.includes("multipart/form-data") ||
+      contentTypeLower.includes("application/octet-stream"));
+  if (isBinaryOrMultipart) {
+    return { body: rawBody, isStreamingRequest: false };
+  }
+
+  const skipOutputCap = isNonChatMedia;
   const shouldInjectCacheKey =
+    !isNonChatMedia &&
     (protocol === "openai" || protocol === "openai-responses") &&
     Boolean(cacheOptions?.sessionId) &&
     isOfficialOpenAIEndpoint(cacheOptions?.upstreamBaseUrl);
@@ -150,7 +242,9 @@ function prepareOutboundBody(
         const parsed = JSON.parse(typeof rawBody === "string" ? rawBody : rawBody.toString("utf8"));
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const obj = { ...(parsed as Record<string, unknown>) };
-          applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
+          if (shouldInjectCacheKey) {
+            applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
+          }
           if (
             !skipOutputCap &&
             effectiveMaxOutputTokens !== null &&
@@ -195,7 +289,9 @@ function prepareOutboundBody(
         obj.input = normalizedInput;
       }
     }
-    applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
+    if (shouldInjectCacheKey) {
+      applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
+    }
     if (
       !skipOutputCap &&
       effectiveMaxOutputTokens !== null &&
@@ -276,7 +372,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
     const method = req.method.toUpperCase();
     const hasBody = method !== "GET" && method !== "HEAD";
     const budgetEstimate = hasBody
-      ? estimateLlmRequestBudget(protocol, req.body, resolved.model.maxOutputTokens)
+      ? estimateLlmRequestBudget(protocol, req.body, resolved.model.maxOutputTokens, wildcard)
       : { estimatedInputTokens: 1, requestedMaxOutputTokens: null, desiredOutputTokens: 1 };
 
     // 中控网关仅代理组织托管模型，放行前于事务内原子校验并预留硬配额，防止并发与单次大请求突破硬上限
@@ -370,10 +466,13 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         outboundHeaders.set("authorization", `Bearer ${apiKey}`);
       }
 
+      const inboundContentType =
+        typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : undefined;
       const { body } = hasBody
         ? prepareOutboundBody(protocol, wildcard, req.body, reservation.effectiveMaxOutputTokens, {
             sessionId,
-            upstreamBaseUrl: resolved.provider.baseUrl
+            upstreamBaseUrl: resolved.provider.baseUrl,
+            contentType: inboundContentType
           })
         : { body: undefined };
       if (hasBody && body && !outboundHeaders.has("content-type")) {
@@ -383,7 +482,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       const startedAt = Date.now();
       let upstream: Response;
       try {
-        upstream = await fetchImpl(targetUrl, {
+        upstream = await fetchUpstreamWithSafeRedirects(fetchImpl, targetUrl, {
           method,
           headers: outboundHeaders,
           body
@@ -736,8 +835,25 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
     }
   };
 
-  app.all("/llm/:protocol/:modelId/*", handler);
-  app.all("/llm/:protocol/:modelId", handler);
+  void app.register(async (scope) => {
+    // 仅在 /llm/* 路由作用域透传 multipart/form-data 与二进制请求体（用于 OpenAI /images/edits 与 /videos 参考图上传）
+    scope.addContentTypeParser(
+      "multipart/form-data",
+      { parseAs: "buffer", bodyLimit: 32 * 1024 * 1024 },
+      (_req, payload, done) => {
+        done(null, payload);
+      }
+    );
+    scope.addContentTypeParser(
+      "application/octet-stream",
+      { parseAs: "buffer", bodyLimit: 32 * 1024 * 1024 },
+      (_req, payload, done) => {
+        done(null, payload);
+      }
+    );
+    scope.all("/llm/:protocol/:modelId/*", handler);
+    scope.all("/llm/:protocol/:modelId", handler);
+  });
 }
 
 function logGatewayTrace(fields: {

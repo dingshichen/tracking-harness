@@ -174,3 +174,51 @@ export interface ImagenPredictResponse {
   predictions?: ImagenPredictionItem[];
   error?: GeminiApiErrorBody;
 }
+
+export interface VeoPredictInstance {
+  prompt: string;
+  image?: {
+    bytesBase64Encoded: string;
+    mimeType: string;
+  };
+}
+
+export interface VeoPredictParameters {
+  aspectRatio?: string;
+  resolution?: string;
+  durationSeconds?: number;
+  sampleCount?: number;
+  personGeneration?: string;
+}
+
+export interface VeoPredictLongRunningRequest {
+  instances: VeoPredictInstance[];
+  parameters?: VeoPredictParameters;
+}
+
+export interface VeoGeneratedVideoSample {
+  video?: {
+    uri?: string;
+    mimeType?: string;
+    bytesBase64Encoded?: string;
+  };
+}
+
+export interface VeoOperationResponse {
+  name?: string;
+  done?: boolean;
+  error?: GeminiApiErrorBody;
+  response?: {
+    generateVideoResponse?: {
+      generatedSamples?: VeoGeneratedVideoSample[];
+      raiMediaFilteredCount?: number;
+      raiMediaFilteredReasons?: string[];
+    };
+    generatedVideos?: VeoGeneratedVideoSample[];
+    predictions?: Array<{
+      bytesBase64Encoded?: string;
+      mimeType?: string;
+      uri?: string;
+    }>;
+  };
+}
