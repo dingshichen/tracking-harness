@@ -20,6 +20,7 @@ import { ContextRingGauge } from "./ContextRingGauge.js";
 export interface ComposerStatusBarProps {
   isCloudImSession: boolean;
   isCloudMode: boolean;
+  isSessionReadOnly?: boolean;
   canSwitchCloud?: boolean;
   canCrossSwitch?: boolean;
   onSelectCloud?: () => Promise<void>;
@@ -66,6 +67,7 @@ export interface ComposerStatusBarProps {
 export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
   isCloudImSession,
   isCloudMode,
+  isSessionReadOnly = false,
   canSwitchCloud = false,
   canCrossSwitch = false,
   onSelectCloud,
@@ -199,6 +201,7 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
           aria-label="当前模型"
           value={activeModel?.id ?? ""}
           placeholder="选择模型"
+          disabled={isSessionReadOnly}
           className="px-0 py-0 text-[11px] font-normal hover:bg-transparent"
           groups={modelGroups.map((group) => ({
             label: modelGroups.length > 1 ? group.label : undefined,
@@ -222,11 +225,12 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
           data-testid="session-reasoning-select"
           value={sessionEffort ?? ""}
           placeholder={sessionEffort ? formatReasoningEffortLabel(sessionEffort) : "推理强度"}
-          disabled={effortOptions.length === 0}
+          disabled={isSessionReadOnly || effortOptions.length === 0}
           className="text-[11px] font-normal"
           options={effortOptions.map((effort) => ({
             value: effort,
-            label: formatReasoningEffortLabel(effort)
+            label: effort === "off" ? "关闭（快速）" : formatReasoningEffortLabel(effort),
+            triggerLabel: effort === "off" ? "关闭" : formatReasoningEffortLabel(effort)
           }))}
           onValueChange={(val) => {
             const override = val === activeModel.reasoningEffort ? null : (val as ReasoningEffort);
@@ -239,11 +243,13 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
 
       <PermissionModeMenu
         open={statusMenu === "permission"}
-        onOpenChange={(next) =>
-          setStatusMenu((cur) => (next ? "permission" : cur === "permission" ? null : cur))
-        }
+        onOpenChange={(next) => {
+          if (isSessionReadOnly) return;
+          setStatusMenu((cur) => (next ? "permission" : cur === "permission" ? null : cur));
+        }}
         value={sessionPermissionMode}
         allowedModes={allowedPermissionModes}
+        disabled={isSessionReadOnly}
         onValueChange={(mode) => void setPermissionMode(mode)}
       />
 

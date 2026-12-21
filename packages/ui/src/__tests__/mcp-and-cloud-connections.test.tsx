@@ -208,7 +208,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
 
     render(<SettingsModal />);
     fireEvent.click(screen.getByTestId("settings-nav-mcp"));
-    fireEvent.click(screen.getByRole("button", { name: "添加连接器" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "添加连接器" })[0]!);
 
     // 空名称拦截，同时确认空环境变量列表不展示自动脱敏讲解 (#501)
     expect(screen.getByText("暂未配置环境变量")).toBeTruthy();
@@ -285,7 +285,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     fireEvent.click(screen.getByTitle("设置"));
     const dialog = await screen.findByRole("dialog", { name: "设置" });
     fireEvent.click(within(dialog).getByTestId("settings-nav-mcp"));
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "添加连接器" })[0]!);
     const stdioEnvEditor = within(dialog).getByTestId("mcp-env-editor");
     expect(stdioEnvEditor.textContent).toContain("环境变量");
     expect(stdioEnvEditor.textContent).not.toContain("环境变量（env）");
@@ -318,7 +318,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
 
     // 2. 再添加一个 streamable_http MCP Server，然后编辑为 sse
-    fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "添加连接器" })[0]!);
     fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Remote Docs" }
     });
@@ -335,7 +335,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       expect(getServerSettings().mcpServers).toHaveLength(2);
     });
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "编辑连接器 Remote Docs" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "更多操作 Remote Docs" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "编辑" }));
     fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Remote Docs SSE" }
     });
@@ -402,11 +403,15 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       })
     );
     const reopened = await screen.findByRole("dialog", { name: "设置" });
-    fireEvent.click(within(reopened).getByRole("button", { name: "删除连接器 Context7" }));
+    fireEvent.click(within(reopened).getByRole("button", { name: "更多操作 Context7" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    fireEvent.click(within(reopened).getByRole("button", { name: "确认删除" }));
     await waitFor(() => {
       expect(getServerSettings().mcpServers).toHaveLength(1);
     });
-    fireEvent.click(within(reopened).getByRole("button", { name: "删除连接器 Remote Docs SSE" }));
+    fireEvent.click(within(reopened).getByRole("button", { name: "更多操作 Remote Docs SSE" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    fireEvent.click(within(reopened).getByRole("button", { name: "确认删除" }));
     await waitFor(() => {
       expect(getServerSettings().mcpServers).toHaveLength(0);
     });
@@ -481,7 +486,7 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       fireEvent.click(within(dialog).getByTestId("settings-nav-mcp"));
 
       // 1. 新增 Remote Docs，此时 settings.update 先落库触发卡片渲染，而后续 session.get 仍挂起
-      fireEvent.click(within(dialog).getByRole("button", { name: "添加连接器" }));
+      fireEvent.click(within(dialog).getAllByRole("button", { name: "添加连接器" })[0]!);
       fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
         target: { value: "Remote Docs" }
       });
@@ -497,7 +502,8 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
       });
 
       // 2. 在上一次保存的 refreshBaselineContext 尚未完成时立即点开 Edit 并修改字段
-      fireEvent.click(within(dialog).getByRole("button", { name: "编辑连接器 Remote Docs" }));
+      fireEvent.click(within(dialog).getByRole("button", { name: "更多操作 Remote Docs" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "编辑" }));
       fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
         target: { value: "Remote Docs SSE" }
       });
@@ -628,23 +634,24 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     // 无本机覆盖的项目项不显示删除按钮
     expect(within(dialog).queryByRole("button", { name: "删除连接器 Project Docs" })).toBeNull();
 
-    // 2. 编辑并保存本机覆盖后，出现「本机覆盖」徽标与「重置本机覆盖」按钮
-    fireEvent.click(within(dialog).getByRole("button", { name: "编辑连接器 Project Docs" }));
+    // 2. 通过「更多操作」菜单编辑并保存本机覆盖后，出现合并的「项目 · 本机覆盖」徽标 (#633)
+    fireEvent.click(within(dialog).getByRole("button", { name: "更多操作 Project Docs" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "编辑" }));
     fireEvent.change(within(dialog).getByLabelText("MCP 连接器名称"), {
       target: { value: "Project Docs Local" }
     });
     fireEvent.click(within(dialog).getByRole("button", { name: "更新连接器" }));
 
     await waitFor(() => {
-      expect(within(dialog).getByTestId("mcp-local-override-proj-mcp-208").textContent).toBe(
+      expect(within(dialog).getByTestId("mcp-scope-project-proj-mcp-208").textContent).toContain(
         "本机覆盖"
       );
     });
 
-    const resetBtn = within(dialog).getByRole("button", {
-      name: "重置项目连接器 Project Docs Local 的本机覆盖"
-    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "更多操作 Project Docs Local" }));
+    const resetBtn = await screen.findByRole("menuitem", { name: "重置本机覆盖" });
     fireEvent.click(resetBtn);
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认重置" }));
     await waitFor(() => {
       expect(rpcSpy).toHaveBeenCalledWith(
         "settings.update",
@@ -819,7 +826,8 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
       expect(screen.getByTestId("mcp-item-org-github-mcp")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "编辑连接器 Org GitHub MCP" }));
+    fireEvent.click(screen.getByRole("button", { name: "更多操作 Org GitHub MCP" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "编辑" }));
     const maskedValInput = screen.getByLabelText("环境变量值 1") as HTMLInputElement;
     expect(maskedValInput.value).toBe("ghp_••••abcd");
     expect((screen.getByLabelText("环境变量值 2") as HTMLInputElement).value).toBe("debug");
@@ -953,6 +961,7 @@ describe("packages/ui MCP 模板目录、env/headers 掩码编辑、连通测试
     });
 
     fireEvent.click(screen.getByRole("button", { name: "删除插件 Docs Suite" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
     await waitFor(() => {
       expect(screen.queryByTestId("plugin-item-docs-suite")).toBeNull();
     });

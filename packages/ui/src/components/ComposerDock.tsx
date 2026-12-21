@@ -304,11 +304,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     ? activeSession.reasoningEffort
     : pendingSessionReasoningEffort;
   const sessionEffort = sessionEffortOverride ?? activeModel?.reasoningEffort;
-  const effortOptions = (
-    activeModel?.supportedReasoningEfforts?.length
-      ? activeModel.supportedReasoningEfforts
-      : ReasoningEffortSchema.options
-  ).filter((effort) => effort !== "off");
+  const effortOptions = activeModel?.supportedReasoningEfforts?.length
+    ? activeModel.supportedReasoningEfforts
+    : ReasoningEffortSchema.options;
   const sessionPermissionMode = normalizePermissionMode(
     activeSession?.permissionMode ??
       pendingSessionPermissionMode ??
@@ -369,7 +367,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const composerPlaceholder = isSessionReadOnly
     ? ""
     : isAwaitingInterrupt && awaitingKind === "takeover"
-      ? ""
+      ? "请先在右侧完成人工接管操作后继续..."
       : controlRole === "taken_over"
         ? "已在其他设备被接管，请先重新接管此会话..."
         : controlRole === "observer"
@@ -550,9 +548,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     }
   }, [setPermissionMode, showToast]);
 
-  // 工作台 Shift+Tab 快捷循环切换组织允许的执行模式
+  // 工作台 Shift+Tab 快捷循环切换组织允许的执行模式（仅在输入组合器内或无焦点在可交互控件上时触发）
   useEffect(() => {
-    if (isCloudImSession) return;
+    if (isCloudImSession || isSessionReadOnly) return;
     const handleShiftTabModeCycle = (e: KeyboardEvent) => {
       if (
         e.key !== "Tab" ||
@@ -564,14 +562,17 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       ) {
         return;
       }
-      if (document.querySelector('[role="dialog"]')) {
+      if (document.querySelector('[role="dialog"], [data-modal-backdrop="true"]')) {
         return;
       }
       const activeEl = document.activeElement as HTMLElement | null;
       const inComposerArea = Boolean(activeEl?.closest?.('[data-composer-root="true"]'));
-      const tag = activeEl?.tagName?.toLowerCase();
-      if (!inComposerArea && (tag === "input" || tag === "textarea" || tag === "select")) {
-        return;
+      if (!inComposerArea) {
+        const isPageRoot =
+          !activeEl || activeEl === document.body || activeEl === document.documentElement;
+        if (!isPageRoot) {
+          return;
+        }
       }
       const available = PERMISSION_MODES.filter((mode) => !permissionLocked(mode));
       if (available.length <= 1) return;
@@ -582,7 +583,13 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     };
     window.addEventListener("keydown", handleShiftTabModeCycle);
     return () => window.removeEventListener("keydown", handleShiftTabModeCycle);
-  }, [changePermissionMode, isCloudImSession, permissionLocked, sessionPermissionMode]);
+  }, [changePermissionMode, isCloudImSession, isSessionReadOnly, permissionLocked, sessionPermissionMode]);
+
+  useEffect(() => {
+    if (isSessionReadOnly && plusMenuOpen) {
+      closePlusMenu();
+    }
+  }, [closePlusMenu, isSessionReadOnly, plusMenuOpen]);
 
   useEffect(() => {
     if (folderPromptOpen) {
@@ -1075,7 +1082,11 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             <button
               type="button"
               aria-label="添加上下文"
+              aria-expanded={plusMenuOpen}
+              aria-haspopup="menu"
+              disabled={isSessionReadOnly}
               onClick={() => {
+                if (isSessionReadOnly) return;
                 if (plusMenuOpen) {
                   closePlusMenu();
                 } else {
@@ -1084,7 +1095,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                   setSubMenuFocused(false);
                 }
               }}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition hover:bg-hover bg-elevated border border-subtle text-fg"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-elevated bg-elevated border border-subtle text-fg"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -1220,6 +1231,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       <ComposerStatusBar
         isCloudImSession={isCloudImSession}
         isCloudMode={isCloudMode}
+        isSessionReadOnly={isSessionReadOnly}
         canSwitchCloud={isUnifiedDesktop}
         canCrossSwitch={canCrossSwitch}
         onSelectCloud={() => switchDraftExecutionMode("cloud")}

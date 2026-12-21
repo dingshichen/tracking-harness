@@ -1653,7 +1653,7 @@ export async function runImProfileAndNotificationsScenarios(ctx) {
         await searchInput44.fill("UserDmHistProbe401");
         const dmCard44 = dialog44.locator(`[data-testid="search-result-${userDmSessionId44}"]`);
         await dmCard44.locator("mark", { hasText: "UserDmHistProbe401" }).first().waitFor({ state: "visible", timeout: 8_000 });
-        const archiveBtn44 = dialog44.getByRole("button", { name: "已归档", exact: true });
+        const archiveBtn44 = dialog44.getByRole("button", { name: "含已归档", exact: true });
         await archiveBtn44.click();
         await dialog44.locator('[data-testid="search-empty-state"]').waitFor({ state: "visible", timeout: 5_000 });
         await archiveBtn44.click();

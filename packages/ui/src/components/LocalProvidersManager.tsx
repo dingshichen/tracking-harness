@@ -760,7 +760,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                         const effortOptions: ReasoningEffort[] =
                           m.supportedReasoningEfforts && m.supportedReasoningEfforts.length > 0
                             ? m.supportedReasoningEfforts
-                            : ["low", "medium", "high", "xhigh", "max"];
+                            : ["off", "low", "medium", "high", "xhigh", "max"];
                         return (
                           <div
                             key={m.id}
@@ -818,7 +818,8 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                                   className="py-0.5"
                                   options={effortOptions.map((eff) => ({
                                     value: eff,
-                                    label: formatReasoningEffortLabel(eff)
+                                    label: eff === "off" ? "关闭（快速）" : formatReasoningEffortLabel(eff),
+                                    triggerLabel: eff === "off" ? "关闭" : formatReasoningEffortLabel(eff)
                                   }))}
                                 />
                               )}

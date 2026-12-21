@@ -134,6 +134,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   activeThreadEvents: [] as HarnessEventEnvelope[],
   activeThreadTickets: [] as BotTicketCard[],
   activeThreadLoading: false,
+  activeThreadError: null,
   selectedTicketDetail: null as BotTicketDetail | null,
   selectedTicketLoading: false,
   activeSessionControl: null as SessionControlState | null,

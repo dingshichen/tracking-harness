@@ -11,6 +11,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  MoreHorizontal,
   Pencil,
   Plug,
   Plus,
@@ -39,7 +40,8 @@ import {
   type OrgMcpCatalogItem,
   type PluginConfig
 } from "@tracking-harness/protocol";
-import { Button, Input, Select } from "../primitives/index.js";
+import { Button, DropdownButton, Input, Select, Switch } from "../primitives/index.js";
+import { formatMcpCategoryLabel, redactUrlForDisplay } from "../utils/labels.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { useScopedConfigData } from "./ConfigScopeSwitch.js";
 import { McpCapabilitiesPanel } from "./McpCapabilitiesPanel.js";
@@ -565,7 +567,10 @@ export const SettingsMcpSection: React.FC<{
   const [expandedCapsById, setExpandedCapsById] = useState<Record<string, boolean>>({});
   const [oauthBusyById, setOauthBusyById] = useState<Record<string, boolean>>({});
   const [pendingOAuthStateById, setPendingOAuthStateById] = useState<Record<string, string>>({});
+  const [pendingOAuthSecretById, setPendingOAuthSecretById] = useState<Record<string, string>>({});
   const [manualOAuthCodeById, setManualOAuthCodeById] = useState<Record<string, string>>({});
+  const [confirmDeleteMcpId, setConfirmDeleteMcpId] = useState<string | null>(null);
+  const [confirmRevokeOAuthId, setConfirmRevokeOAuthId] = useState<string | null>(null);
   const [cloudBusyById, setCloudBusyById] = useState<Record<string, boolean>>({});
   const [cloudErrorById, setCloudErrorById] = useState<Record<string, string | null>>({});
 
@@ -1097,6 +1102,10 @@ export const SettingsMcpSection: React.FC<{
         }));
       }
       if (mcpFormEpochRef.current === submitEpoch) {
+        const trimmedSecret = mcpOAuthEnabled ? mcpOAuthClientSecret.trim() : "";
+        if (trimmedSecret) {
+          setPendingOAuthSecretById((prev) => ({ ...prev, [nextServer.id]: trimmedSecret }));
+        }
         resetMcpForm();
       }
       setMcpFeedback({
@@ -1174,6 +1183,13 @@ export const SettingsMcpSection: React.FC<{
     setMcpFeedback(null);
     try {
       if (editingMcpId === srv.id) resetMcpForm();
+      setConfirmDeleteMcpId(null);
+      setPendingOAuthSecretById((prev) => {
+        if (!prev[srv.id]) return prev;
+        const next = { ...prev };
+        delete next[srv.id];
+        return next;
+      });
       await deleteMcpServer(srv.id);
       setMcpFeedback({
         ok: true,
@@ -1211,7 +1227,10 @@ export const SettingsMcpSection: React.FC<{
     );
     try {
       const redirectUri = `${controlCenterUrl.replace(/\/+$/, "")}/api/mcp-oauth/callback`;
-      const secret = editingMcpId === srv.id ? mcpOAuthClientSecret.trim() || undefined : undefined;
+      const secret =
+        (editingMcpId === srv.id ? mcpOAuthClientSecret.trim() : "") ||
+        pendingOAuthSecretById[srv.id]?.trim() ||
+        undefined;
       if (useDesktopLoopback && platformBridge) {
         const loopback = await platformBridge.startSsoLoopback!();
         let res: Awaited<ReturnType<typeof startMcpOAuthFlow>>;
@@ -1235,6 +1254,12 @@ export const SettingsMcpSection: React.FC<{
         }
         if (secret) {
           setMcpOAuthClientSecret("");
+          setPendingOAuthSecretById((prev) => {
+            if (!prev[srv.id]) return prev;
+            const next = { ...prev };
+            delete next[srv.id];
+            return next;
+          });
         }
         setPendingOAuthStateById((prev) => ({ ...prev, [srv.id]: res.state }));
         await platformBridge.openExternalUrl!(res.authorizeUrl);
@@ -1290,6 +1315,12 @@ export const SettingsMcpSection: React.FC<{
       });
       if (secret) {
         setMcpOAuthClientSecret("");
+        setPendingOAuthSecretById((prev) => {
+          if (!prev[srv.id]) return prev;
+          const next = { ...prev };
+          delete next[srv.id];
+          return next;
+        });
       }
       setPendingOAuthStateById((prev) => ({ ...prev, [srv.id]: res.state }));
       let popupBlocked = false;
@@ -1600,7 +1631,7 @@ export const SettingsMcpSection: React.FC<{
                       <span
                         className="rounded px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-muted"
                       >
-                        {tpl.category}
+                        {formatMcpCategoryLabel(tpl.category)}
                       </span>
                     </div>
                     <div className="text-[11px] text-fg-secondary">
@@ -1907,13 +1938,12 @@ export const SettingsMcpSection: React.FC<{
               data-testid="mcp-oauth-config-section"
               className="space-y-2 rounded-lg p-2.5 bg-elevated border border-subtle"
             >
-              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium">
-                <input
-                  type="checkbox"
+              <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium">
+                <Switch
                   data-testid="mcp-oauth-enabled-toggle"
                   aria-label="启用 OAuth 2.0 认证"
                   checked={mcpOAuthEnabled}
-                  onChange={(e) => setMcpOAuthEnabled(e.target.checked)}
+                  onCheckedChange={setMcpOAuthEnabled}
                 />
                 <KeyRound className="h-3.5 w-3.5" />
                 <span>启用远程 MCP OAuth 2.0（PKCE）托管认证</span>
@@ -1996,12 +2026,11 @@ export const SettingsMcpSection: React.FC<{
             </div>
           )}
 
-          <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
-            <input
-              type="checkbox"
+          <label className="flex cursor-pointer items-center gap-2 text-[11px]">
+            <Switch
               aria-label="启用 MCP 连接器"
               checked={mcpEnabled}
-              onChange={(e) => setMcpEnabled(e.target.checked)}
+              onCheckedChange={setMcpEnabled}
             />
             <span>启用此连接器</span>
           </label>
@@ -2157,11 +2186,37 @@ export const SettingsMcpSection: React.FC<{
       {mcpFeedback && (
         <div
           role="status"
-          className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+          className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] ${
             mcpFeedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-diff-del-fg"
           }`}
         >
-          {mcpFeedback.text}
+          <span className="min-w-0 flex-1 break-words">{mcpFeedback.text}</span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={() => setMcpFeedback(null)}
+            className="shrink-0 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {mcpServers.length === 0 && !mcpFormOpen && (
+        <div
+          data-testid="mcp-empty-state"
+          className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-subtle px-4 py-6 text-center text-xs text-fg-muted"
+        >
+          <span>尚未配置 MCP 连接器</span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="xs"
+            onClick={openAddMcpForm}
+          >
+            <Plus className="h-3 w-3" aria-hidden="true" />
+            <span>添加连接器</span>
+          </Button>
         </div>
       )}
 
@@ -2171,7 +2226,7 @@ export const SettingsMcpSection: React.FC<{
             const detailLine =
               srv.transport === "stdio"
                 ? [srv.command, formatMcpArgs(srv.args)].filter(Boolean).join(" ")
-                : (srv.url ?? "");
+                : redactUrlForDisplay(srv.url ?? "");
             const envCount = Object.keys(srv.env ?? {}).length;
             const headerCount = Object.keys(srv.headers ?? {}).length;
             const isTesting = Boolean(testingById[srv.id]);
@@ -2180,21 +2235,36 @@ export const SettingsMcpSection: React.FC<{
             const promptCount = cachedCaps ? cachedCaps.prompts.length : (srv.promptCount ?? 0);
             const isCapsExpanded = Boolean(expandedCapsById[srv.id]);
             const isCloudOneClick = srv.templateId === CLOUD_ONE_CLICK_GITHUB_TEMPLATE_ID;
+            const metaParts: string[] = [MCP_TRANSPORT_META[srv.transport].shortLabel];
+            if (srv.toolCount > 0 || srv.lastTestStatus === "ok") {
+              metaParts.push(`${srv.toolCount} 个工具`);
+            }
+            if (resourceCount > 0) metaParts.push(`${resourceCount} 个资源`);
+            if (promptCount > 0) metaParts.push(`${promptCount} 个提示词`);
+            if (envCount > 0) metaParts.push(`${envCount} 个环境变量`);
+            if (headerCount > 0) metaParts.push(`${headerCount} 个请求头`);
+            const oauthConn =
+              srv.transport !== "stdio" && srv.oauth?.enabled
+                ? mcpOAuthConnections.find((c) => c.mcpServerId === srv.id)
+                : undefined;
+            const hasPendingSecret = Boolean(pendingOAuthSecretById[srv.id]);
+            const isConfirmingDelete = confirmDeleteMcpId === srv.id;
 
             return (
               <div
                 key={srv.id}
                 data-testid={`mcp-item-${srv.id}`}
-                className="space-y-2 rounded-xl px-3 py-2.5 bg-sidebar border border-subtle"
+                className={`space-y-2 rounded-xl px-3 py-2.5 bg-sidebar border border-subtle ${
+                  srv.enabled ? "" : "opacity-75"
+                }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      type="checkbox"
+                    <Switch
                       aria-label={`启用连接器 ${srv.name}`}
                       checked={srv.enabled}
-                      onChange={(e) => void handleToggleMcpServer(srv, e.target.checked)}
+                      onCheckedChange={(checked) => void handleToggleMcpServer(srv, checked)}
                     />
                     <span className="truncate font-semibold">{srv.name}</span>
                     {isCloudOneClick && (
@@ -2210,51 +2280,7 @@ export const SettingsMcpSection: React.FC<{
                         data-testid={`mcp-scope-project-${srv.id}`}
                         className="rounded px-1.5 py-0.5 text-[10px] font-medium border border-strong bg-elevated text-fg"
                       >
-                        项目
-                      </span>
-                    )}
-                    {srv.scope === "project" && srv.hasLocalOverride && (
-                      <span
-                        data-testid={`mcp-local-override-${srv.id}`}
-                        className="rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
-                      >
-                        本机覆盖
-                      </span>
-                    )}
-                    <span
-                      className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
-                    >
-                      {MCP_TRANSPORT_META[srv.transport].shortLabel}
-                    </span>
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                        srv.enabled ? "bg-accent-soft text-accent" : "bg-elevated text-fg-muted"
-                      }`}
-                    >
-                      {srv.enabled ? "已启用" : "已停用"}
-                    </span>
-                    {(srv.toolCount > 0 || srv.lastTestStatus === "ok") && (
-                      <span
-                        data-testid={`mcp-tool-count-${srv.id}`}
-                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
-                      >
-                        {srv.toolCount} 个工具
-                      </span>
-                    )}
-                    {resourceCount > 0 && (
-                      <span
-                        data-testid={`mcp-resource-count-${srv.id}`}
-                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
-                      >
-                        {resourceCount} 个资源
-                      </span>
-                    )}
-                    {promptCount > 0 && (
-                      <span
-                        data-testid={`mcp-prompt-count-${srv.id}`}
-                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
-                      >
-                        {promptCount} 个提示词
+                        {srv.hasLocalOverride ? "项目 · 本机覆盖" : "项目"}
                       </span>
                     )}
                     {srv.lastTestStatus === "error" && (
@@ -2265,41 +2291,26 @@ export const SettingsMcpSection: React.FC<{
                         连接失败
                       </span>
                     )}
-                    {envCount > 0 && (
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-11 text-[11px] text-fg-muted">
+                    <span className="font-code" data-testid={`mcp-tool-count-${srv.id}`}>
+                      {metaParts.join(" · ")}
+                    </span>
+                    {srv.transport !== "stdio" && srv.oauth?.enabled && (
                       <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-muted"
+                        data-testid={`mcp-oauth-status-${srv.id}`}
+                        className={
+                          oauthConn?.status === "connected" ? "text-success" : "text-fg-secondary"
+                        }
                       >
-                        {envCount} 个环境变量
+                        · OAuth {formatMcpOAuthStatusLabel(oauthConn?.status)}
+                        {oauthConn?.tokenMasked ? `（${oauthConn.tokenMasked}）` : ""}
                       </span>
                     )}
-                    {headerCount > 0 && (
-                      <span
-                        className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-muted"
-                      >
-                        {headerCount} 个请求头
-                      </span>
-                    )}
-                    {srv.transport !== "stdio" && srv.oauth?.enabled && (() => {
-                      const oauthConn = mcpOAuthConnections.find((c) => c.mcpServerId === srv.id);
-                      const statusLabel = formatMcpOAuthStatusLabel(oauthConn?.status);
-                      return (
-                        <span
-                          data-testid={`mcp-oauth-status-${srv.id}`}
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                            oauthConn?.status === "connected"
-                              ? "bg-status-success-bg text-success"
-                              : "bg-elevated text-fg-secondary"
-                          }`}
-                        >
-                          OAuth {statusLabel}
-                          {oauthConn?.tokenMasked ? ` · ${oauthConn.tokenMasked}` : ""}
-                        </span>
-                      );
-                    })()}
                   </div>
                   {srv.description && (
                     <div
-                      className="mt-1 truncate pl-6 text-[11px] text-fg-secondary"
+                      className="mt-0.5 truncate pl-11 text-[11px] text-fg-secondary"
                     >
                       {srv.description}
                     </div>
@@ -2307,7 +2318,7 @@ export const SettingsMcpSection: React.FC<{
                   {detailLine && (
                     <div
                       title={detailLine}
-                      className="font-code mt-0.5 truncate pl-6 text-[11px] text-fg-muted"
+                      className="font-code mt-0.5 truncate pl-11 text-[11px] text-fg-muted"
                     >
                       {detailLine}
                     </div>
@@ -2316,7 +2327,7 @@ export const SettingsMcpSection: React.FC<{
                     <div
                       data-testid={`mcp-last-error-${srv.id}`}
                       title={srv.lastTestError}
-                      className="mt-1 truncate pl-6 text-[11px] text-status-danger-fg"
+                      className="mt-1 truncate pl-11 text-[11px] text-status-danger-fg"
                     >
                       {srv.lastTestError}
                     </div>
@@ -2325,11 +2336,16 @@ export const SettingsMcpSection: React.FC<{
                     authStatus === "authenticated" &&
                     srv.transport !== "stdio" &&
                     srv.oauth?.enabled && (() => {
-                      const oauthConn = mcpOAuthConnections.find((c) => c.mcpServerId === srv.id);
                       const oauthBusy = Boolean(oauthBusyById[srv.id]);
                       const pendingState = pendingOAuthStateById[srv.id];
+                      const isConfirmingRevoke = confirmRevokeOAuthId === srv.id;
                       return (
-                        <div className="mt-1.5 space-y-1.5 pl-6">
+                        <div className="mt-1.5 space-y-1.5 pl-11">
+                          {hasPendingSecret && (
+                            <div className="text-[11px] text-status-accent-fg">
+                              已暂存 Client Secret，点击「授权连接」时将安全提交托管。
+                            </div>
+                          )}
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
@@ -2355,16 +2371,39 @@ export const SettingsMcpSection: React.FC<{
                                 </button>
                               )}
                             {oauthConn && oauthConn.status !== "revoked" && (
-                              <button
-                                type="button"
-                                data-testid={`mcp-oauth-revoke-${srv.id}`}
-                                disabled={oauthBusy}
-                                onClick={() => void handleRevokeMcpOAuth(srv)}
-                                className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] bg-elevated text-fg-muted"
-                              >
-                                <Unlink className="h-3 w-3" />
-                                <span>撤销授权</span>
-                              </button>
+                              isConfirmingRevoke ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={oauthBusy}
+                                    onClick={() => {
+                                      setConfirmRevokeOAuthId(null);
+                                      void handleRevokeMcpOAuth(srv);
+                                    }}
+                                    className="rounded bg-danger px-2 py-0.5 text-[11px] font-medium text-on-solid"
+                                  >
+                                    确认撤销
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRevokeOAuthId(null)}
+                                    className="rounded border border-subtle bg-elevated px-2 py-0.5 text-[11px] text-fg-secondary"
+                                  >
+                                    取消
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  data-testid={`mcp-oauth-revoke-${srv.id}`}
+                                  disabled={oauthBusy}
+                                  onClick={() => setConfirmRevokeOAuthId(srv.id)}
+                                  className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] bg-elevated text-fg-muted"
+                                >
+                                  <Unlink className="h-3 w-3" />
+                                  <span>撤销授权</span>
+                                </button>
+                              )
                             )}
                           </div>
                           {pendingState && (
@@ -2398,78 +2437,117 @@ export const SettingsMcpSection: React.FC<{
                     })()}
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1">
-                  {srv.enabled && (
-                    <button
-                      type="button"
-                      data-testid={`mcp-capabilities-toggle-${srv.id}`}
-                      title="资源与提示词"
-                      aria-expanded={isCapsExpanded}
-                      aria-label={`查看连接器 ${srv.name} 的资源与提示词`}
-                      onClick={() => handleToggleServerCapabilities(srv)}
-                      className="rounded-lg p-1.5 hover:bg-hover text-fg-secondary"
-                    >
-                      {isCapsExpanded ? (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    title="测试连接并刷新能力"
-                    aria-label={`测试连接器 ${srv.name}`}
-                    disabled={isTesting}
-                    onClick={() => void handleTestSavedServer(srv)}
-                    className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-50"
-                  >
-                    {isTesting ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  {!isCloudOneClick && (
+                <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+                  {isConfirmingDelete ? (
                     <>
-                      <button
+                      <Button
                         type="button"
-                        title="编辑连接器"
-                        aria-label={`编辑连接器 ${srv.name}`}
-                        onClick={() => openEditMcpForm(srv)}
-                        className="rounded-lg p-1.5 hover:bg-hover"
+                        variant="danger"
+                        size="xs"
+                        onClick={() => void handleDeleteMcpServer(srv)}
                       >
-                        <Pencil className="h-3.5 w-3.5" />
-                      </button>
-                      {srv.scope === "project" ? (
-                        srv.hasLocalOverride ? (
-                          <button
-                            type="button"
-                            title="清除本机覆盖"
-                            aria-label={`重置项目连接器 ${srv.name} 的本机覆盖`}
-                            onClick={() => void handleDeleteMcpServer(srv)}
-                            className="rounded-lg p-1.5 hover:bg-hover"
-                          >
-                            <RotateCcw className="h-3.5 w-3.5" />
-                          </button>
-                        ) : null
-                      ) : (
+                        {srv.scope === "project" ? "确认重置" : "确认删除"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => setConfirmDeleteMcpId(null)}
+                      >
+                        取消
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      {srv.enabled && (
                         <button
                           type="button"
-                          title="删除连接器"
-                          aria-label={`删除连接器 ${srv.name}`}
-                          onClick={() => void handleDeleteMcpServer(srv)}
-                          className="rounded-lg p-1.5 hover:bg-hover"
+                          data-testid={`mcp-capabilities-toggle-${srv.id}`}
+                          title="资源与提示词"
+                          aria-expanded={isCapsExpanded}
+                          aria-label={`查看连接器 ${srv.name} 的资源与提示词`}
+                          onClick={() => handleToggleServerCapabilities(srv)}
+                          className="rounded-lg p-1.5 hover:bg-hover text-fg-secondary"
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          {isCapsExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
                         </button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        aria-label={`测试连接器 ${srv.name}`}
+                        disabled={isTesting}
+                        onClick={() => void handleTestSavedServer(srv)}
+                      >
+                        {isTesting ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <span>测试</span>
+                        )}
+                      </Button>
+                      {!isCloudOneClick && (
+                        <DropdownButton
+                          variant="secondary"
+                          size="xs"
+                          hideChevron
+                          placement="bottom-end"
+                          icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                          label=""
+                          aria-label={`更多操作 ${srv.name}`}
+                          groups={[
+                            {
+                              items: [
+                                {
+                                  id: "edit",
+                                  label: "编辑",
+                                  icon: <Pencil className="h-3.5 w-3.5" />,
+                                  onSelect: () => openEditMcpForm(srv)
+                                }
+                              ]
+                            },
+                            ...(srv.scope === "project"
+                              ? srv.hasLocalOverride
+                                ? [
+                                    {
+                                      items: [
+                                        {
+                                          id: "reset",
+                                          label: "重置本机覆盖",
+                                          icon: <RotateCcw className="h-3.5 w-3.5" />,
+                                          tone: "danger" as const,
+                                          onSelect: () => setConfirmDeleteMcpId(srv.id)
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                : []
+                              : [
+                                  {
+                                    items: [
+                                      {
+                                        id: "delete",
+                                        label: "删除",
+                                        icon: <Trash2 className="h-3.5 w-3.5" />,
+                                        tone: "danger" as const,
+                                        onSelect: () => setConfirmDeleteMcpId(srv.id)
+                                      }
+                                    ]
+                                  }
+                                ])
+                          ]}
+                        />
                       )}
                     </>
                   )}
                 </div>
                 </div>
                 {srv.enabled && isCapsExpanded && (
-                  <div className="pl-6">
+                  <div className="pl-11">
                     <McpCapabilitiesPanel server={srv} />
                   </div>
                 )}
@@ -2513,6 +2591,7 @@ export const SettingsPluginsSection: React.FC<{
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [confirmDeletePluginId, setConfirmDeletePluginId] = useState<string | null>(null);
 
   const sectionRef = useRef<HTMLElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
@@ -2771,13 +2850,12 @@ export const SettingsPluginsSection: React.FC<{
                     const checked = selectedSkills.includes(sk.id);
                     return (
                       <label key={sk.id} className="flex cursor-pointer items-center gap-2 text-[11px]">
-                        <input
-                          type="checkbox"
+                        <Switch
                           aria-label={`包含 Skill ${sk.name}`}
                           checked={checked}
-                          onChange={(e) =>
+                          onCheckedChange={(next) =>
                             setSelectedSkills((prev) =>
-                              e.target.checked
+                              next
                                 ? [...prev, sk.id]
                                 : prev.filter((id) => id !== sk.id)
                             )
@@ -2814,13 +2892,12 @@ export const SettingsPluginsSection: React.FC<{
                       const checked = selectedMcps.includes(srv.id);
                       return (
                         <label key={srv.id} className="flex cursor-pointer items-center gap-2 text-[11px]">
-                          <input
-                            type="checkbox"
+                          <Switch
                             aria-label={`${isCloudMode ? "包含连接" : "包含连接器"} ${srv.name}`}
                             checked={checked}
-                            onChange={(e) =>
+                            onCheckedChange={(next) =>
                               setSelectedMcps((prev) =>
-                                e.target.checked
+                                next
                                   ? [...prev, srv.id]
                                   : prev.filter((id) => id !== srv.id)
                               )
@@ -2841,12 +2918,11 @@ export const SettingsPluginsSection: React.FC<{
             )}
           </div>
 
-          <label className="flex cursor-pointer items-center gap-1.5 text-[11px]">
-            <input
-              type="checkbox"
+          <label className="flex cursor-pointer items-center gap-2 text-[11px]">
+            <Switch
               aria-label="启用插件"
               checked={enabled}
-              onChange={(e) => setEnabled(e.target.checked)}
+              onCheckedChange={setEnabled}
             />
             <span>
               {isCloudMode
@@ -2899,33 +2975,38 @@ export const SettingsPluginsSection: React.FC<{
         </div>
       )}
 
-      {plugins.length === 0 ? null : (
+      {plugins.length === 0 ? (
+        !formOpen ? (
+          <div
+            data-testid="plugins-empty-state"
+            className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-subtle px-4 py-6 text-center text-xs text-fg-muted"
+          >
+            <span>尚未创建插件</span>
+            <Button type="button" variant="secondary" size="xs" onClick={openAddForm}>
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              <span>新建插件</span>
+            </Button>
+          </div>
+        ) : null
+      ) : (
         <div className="space-y-2">
           {plugins.map((pl) => (
             <div
               key={pl.id}
               data-testid={`plugin-item-${pl.id}`}
-              className="flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-sidebar border border-subtle"
+              className={`flex items-center justify-between gap-2 rounded-xl px-3 py-2.5 bg-sidebar border border-subtle ${
+                pl.enabled ? "" : "opacity-75"
+              }`}
             >
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="checkbox"
+                  <Switch
                     aria-label={`启用插件 ${pl.name}`}
                     checked={pl.enabled}
-                    onChange={(e) => void handleToggle(pl, e.target.checked)}
+                    onCheckedChange={(next) => void handleToggle(pl, next)}
                   />
                   <span className="truncate font-semibold">{pl.name}</span>
-                  <span
-                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                      pl.enabled ? "bg-accent-soft text-accent" : "bg-elevated text-fg-muted"
-                    }`}
-                  >
-                    {pl.enabled ? "已启用" : "已停用"}
-                  </span>
-                  <span
-                    className="font-code rounded px-1.5 py-0.5 text-[10px] bg-elevated text-fg-secondary"
-                  >
+                  <span className="font-code text-[11px] text-fg-muted">
                     {(() => {
                       const visibleMcpCount = allowedMcpIdSet
                         ? pl.mcpServerIds.filter((id) => allowedMcpIdSet.has(id)).length
@@ -2938,32 +3019,58 @@ export const SettingsPluginsSection: React.FC<{
                 </div>
                 {pl.description && (
                   <div
-                    className="mt-1 truncate pl-6 text-[11px] text-fg-secondary"
+                    className="mt-0.5 truncate pl-11 text-[11px] text-fg-secondary"
                   >
                     {pl.description}
                   </div>
                 )}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  title="编辑插件"
-                  aria-label={`编辑插件 ${pl.name}`}
-                  onClick={() => openEditForm(pl)}
-                  className="rounded-lg p-1.5 hover:bg-hover"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  title="删除插件"
-                  aria-label={`删除插件 ${pl.name}`}
-                  onClick={() => void handleDelete(pl)}
-                  className="rounded-lg p-1.5 hover:bg-hover"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+              <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
+                {confirmDeletePluginId === pl.id ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="danger"
+                      size="xs"
+                      onClick={() => {
+                        setConfirmDeletePluginId(null);
+                        void handleDelete(pl);
+                      }}
+                    >
+                      确认删除
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      onClick={() => setConfirmDeletePluginId(null)}
+                    >
+                      取消
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      title="编辑插件"
+                      aria-label={`编辑插件 ${pl.name}`}
+                      onClick={() => openEditForm(pl)}
+                      className="rounded-lg p-1.5 hover:bg-hover"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="删除插件"
+                      aria-label={`删除插件 ${pl.name}`}
+                      onClick={() => setConfirmDeletePluginId(pl.id)}
+                      className="rounded-lg p-1.5 hover:bg-hover"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           ))}

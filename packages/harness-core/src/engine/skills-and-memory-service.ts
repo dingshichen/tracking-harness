@@ -308,4 +308,55 @@ export class SkillsAndMemoryService {
       enabled
     };
   }
+
+  /**
+   * 安全删除指定技能并清理设置中的禁用残留，随后失效 Agent 缓存并同步上下文快照。
+   *
+   * @author ding.shichen
+   */
+  async deleteSkill(id: string, scope?: AssetScope): Promise<{ deleted: boolean }> {
+    if (!this.driver.env.deleteSkill) {
+      throw new Error("Deleting skills is not supported by the active driver.");
+    }
+    const deleted = await this.driver.env.deleteSkill(this.driver.fs.getRootPath(), id, scope);
+    if (deleted) {
+      const settings = await this.settingsService.getRawSettings();
+      const prevDisabled = settings.disabledSkillIds ?? [];
+      if (prevDisabled.includes(id)) {
+        await this.settingsService.updateSettings({
+          disabledSkillIds: prevDisabled.filter((item) => item !== id)
+        });
+      }
+      this.runtimeState.activeAgents.clear();
+      await this.onRefreshContextSnapshots?.(await this.settingsService.getRawSettings());
+    }
+    return { deleted };
+  }
+
+  /**
+   * 安全删除指定白名单记忆文件并清理设置中的禁用残留，随后失效 Agent 缓存并同步上下文快照。
+   *
+   * @author ding.shichen
+   */
+  async deleteMemoryFile(memoryPath: string): Promise<{ deleted: boolean }> {
+    if (!this.driver.env.deleteMemoryFile) {
+      throw new Error("Deleting memory files is not supported by the active driver.");
+    }
+    const deleted = await this.driver.env.deleteMemoryFile(
+      this.driver.fs.getRootPath(),
+      memoryPath
+    );
+    if (deleted) {
+      const settings = await this.settingsService.getRawSettings();
+      const prevDisabled = settings.disabledMemoryPaths ?? [];
+      if (prevDisabled.includes(memoryPath)) {
+        await this.settingsService.updateSettings({
+          disabledMemoryPaths: prevDisabled.filter((item) => item !== memoryPath)
+        });
+      }
+      this.runtimeState.activeAgents.clear();
+      await this.onRefreshContextSnapshots?.(await this.settingsService.getRawSettings());
+    }
+    return { deleted };
+  }
 }

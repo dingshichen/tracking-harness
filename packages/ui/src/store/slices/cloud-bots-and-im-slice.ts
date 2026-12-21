@@ -50,6 +50,7 @@ type CloudBotsAndImSliceKeys =
   | "activeThreadEvents"
   | "activeThreadTickets"
   | "activeThreadLoading"
+  | "activeThreadError"
   | "selectedTicketDetail"
   | "selectedTicketLoading"
   | "activeSessionBotProfile"
@@ -85,6 +86,9 @@ type CloudBotsAndImSliceKeys =
   | "retryBotTicket"
   | "unsubscribeBotThread";
 
+let threadLoadSeq = 0;
+let ticketDetailLoadSeq = 0;
+
 export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKeys> = (set, get) => ({
   bots: [],
 
@@ -105,6 +109,7 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
   activeThreadTickets: [],
 
   activeThreadLoading: false,
+  activeThreadError: null,
 
   selectedTicketDetail: null,
 
@@ -653,21 +658,26 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
     const targetSessionId = attention.sessionId || activeSessionId;
     const trimmed = replyText.trim();
     if (!targetSessionId || !trimmed) return false;
-    await client.call("session.send", {
-      sessionId: targetSessionId,
-      content: trimmed,
-      attachments: [],
-      ...(attention.threadRootId ? { replyToMessageId: attention.threadRootId } : {})
-    });
-    set((s) => {
-      const nextDismissed = { ...s.dismissedAttentionIds };
-      delete nextDismissed[attention.id];
-      return {
-        pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.id !== attention.id),
-        dismissedAttentionIds: nextDismissed
-      };
-    });
-    return true;
+    try {
+      await client.call("session.send", {
+        sessionId: targetSessionId,
+        content: trimmed,
+        attachments: [],
+        ...(attention.threadRootId ? { replyToMessageId: attention.threadRootId } : {})
+      });
+      set((s) => {
+        const nextDismissed = { ...s.dismissedAttentionIds };
+        delete nextDismissed[attention.id];
+        return {
+          pendingBotAttentions: s.pendingBotAttentions.filter((a) => a.id !== attention.id),
+          dismissedAttentionIds: nextDismissed
+        };
+      });
+      return true;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : "回复待确认问题失败");
+      return false;
+    }
   },
 
   requestBrowserLeaseVncTicket: async (leaseId) => {
@@ -762,53 +772,79 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
   openThread: async (rootMessageId) => {
     const { activeSessionId, client } = get();
     if (!activeSessionId || !rootMessageId) return;
+    const seq = ++threadLoadSeq;
     set({
       activeThreadRootId: rootMessageId,
-      activeThreadLoading: true
+      activeThreadRootEvent: null,
+      activeThreadEvents: [],
+      activeThreadTickets: [],
+      activeThreadLoading: true,
+      activeThreadError: null
     });
     try {
       const detail = await client.call("session.thread.get", {
         sessionId: activeSessionId,
         rootMessageId
       });
-      if (get().activeSessionId !== activeSessionId || get().activeThreadRootId !== rootMessageId) {
+      if (
+        seq !== threadLoadSeq ||
+        get().activeSessionId !== activeSessionId ||
+        get().activeThreadRootId !== rootMessageId
+      ) {
         return;
       }
       set({
         activeThreadRootEvent: detail.rootEvent,
         activeThreadEvents: detail.events,
         activeThreadTickets: detail.tickets,
-        activeThreadLoading: false
+        activeThreadLoading: false,
+        activeThreadError: null
       });
     } catch (err) {
-      set({ activeThreadLoading: false });
-      get().showToast(err instanceof Error ? err.message : "加载话题失败");
+      if (
+        seq !== threadLoadSeq ||
+        get().activeSessionId !== activeSessionId ||
+        get().activeThreadRootId !== rootMessageId
+      ) {
+        return;
+      }
+      const message = err instanceof Error ? err.message : "加载话题失败";
+      set({ activeThreadLoading: false, activeThreadError: message });
+      get().showToast(message);
     }
   },
 
   closeThread: () => {
+    threadLoadSeq += 1;
     set({
       activeThreadRootId: null,
       activeThreadRootEvent: null,
       activeThreadEvents: [],
       activeThreadTickets: [],
-      activeThreadLoading: false
+      activeThreadLoading: false,
+      activeThreadError: null
     });
   },
 
   sendThreadReply: async (rootMessageId, content) => {
     const state = get();
     if (resolveActiveSession(state)?.readOnly) return false;
+    if (state.activeThreadLoading || state.activeThreadError) return false;
     const { activeSessionId, client } = state;
     const trimmed = content.trim();
     if (!activeSessionId || !rootMessageId || !trimmed) return false;
-    await client.call("session.send", {
-      sessionId: activeSessionId,
-      content: trimmed,
-      attachments: [],
-      replyToMessageId: rootMessageId
-    });
-    return true;
+    try {
+      await client.call("session.send", {
+        sessionId: activeSessionId,
+        content: trimmed,
+        attachments: [],
+        replyToMessageId: rootMessageId
+      });
+      return true;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : "发送话题回复失败");
+      return false;
+    }
   },
 
   refreshSessionTickets: async () => {
@@ -825,10 +861,14 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
   },
 
   openTicketDetail: async (botId, ticketId) => {
-    const { client } = get();
+    const { client, activeSessionId } = get();
+    const seq = ++ticketDetailLoadSeq;
     set({ selectedTicketLoading: true });
     try {
       const detail = await client.call("bot.ticket.get", { botId, ticketId });
+      if (seq !== ticketDetailLoadSeq || get().activeSessionId !== activeSessionId) {
+        return;
+      }
       set((s) => {
         const knownCard = s.sessionTickets.find((t) => t.ticketId === detail.ticketId);
         const mergedDetail =
@@ -838,12 +878,16 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
         return { selectedTicketDetail: mergedDetail, selectedTicketLoading: false };
       });
     } catch (err) {
+      if (seq !== ticketDetailLoadSeq || get().activeSessionId !== activeSessionId) {
+        return;
+      }
       set({ selectedTicketLoading: false });
       get().showToast(err instanceof Error ? err.message : "获取任务详情失败");
     }
   },
 
   closeTicketDetail: () => {
+    ticketDetailLoadSeq += 1;
     set({ selectedTicketDetail: null, selectedTicketLoading: false });
   },
 
@@ -890,6 +934,14 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
     const { client } = get();
     try {
       await client.call("bot.thread.unsubscribe", { botId, thread });
+      set((s) => ({
+        selectedTicketDetail: s.selectedTicketDetail
+          ? {
+              ...s.selectedTicketDetail,
+              threads: s.selectedTicketDetail.threads.filter((item) => item.thread !== thread)
+            }
+          : null
+      }));
       get().showToast("已取消关注该话题");
       void get().refreshSessionTickets();
     } catch (err) {

@@ -232,7 +232,7 @@ describe("cloud bot attention cards, notices, selective stop & thread drawer UI"
     const attInput = screen.getByTestId("bot-attention-input-att_1") as HTMLInputElement;
     const approveBtn = screen.getByTestId("bot-attention-approve-att_1");
     expect(attInput.className).toContain("w-full");
-    expect(attInput.getAttribute("placeholder")).toBeNull();
+    expect(attInput.getAttribute("placeholder")).toBe("输入补充回复…");
     expect(attInput.parentElement).not.toBe(approveBtn.parentElement?.parentElement);
 
     // 点击暂时收起按钮：仅本地收起，绝不调用 session.send

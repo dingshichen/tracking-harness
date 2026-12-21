@@ -11,6 +11,7 @@ import {
   useHarnessStore,
   type ForwardArtifactSource
 } from "../store/useHarnessStore.js";
+import { ARTIFACT_KIND_LABEL } from "../utils/artifact-preview.js";
 import {
   buildImagePreviewDataUrl,
   formatPreviewFileSize,
@@ -18,16 +19,6 @@ import {
 } from "../utils/file-preview.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
-
-const ARTIFACT_KIND_LABEL: Record<ArtifactRecord["kind"], string> = {
-  markdown: "文档",
-  html: "网页",
-  react: "组件",
-  svg: "图形",
-  chart: "图表",
-  code: "代码",
-  json: "JSON"
-};
 
 /**
  * 推导文件或附件的简体中文类型标签，避免在卡片二级标题暴露裸英文枚举。

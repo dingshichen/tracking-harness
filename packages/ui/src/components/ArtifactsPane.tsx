@@ -23,6 +23,10 @@ import {
 } from "@tracking-harness/protocol";
 import { Button, DropdownButton, Select } from "../primitives/index.js";
 import {
+  ARTIFACT_KIND_LABEL,
+  enhanceArtifactSrcDoc
+} from "../utils/artifact-preview.js";
+import {
   resolveActiveSession,
   useHarnessStore,
   type ForwardArtifactSource
@@ -126,6 +130,11 @@ export const ArtifactsPane: React.FC = () => {
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    setForwardOpen(false);
+    setTab("preview");
+  }, [activeArtifactId]);
 
   useEffect(() => {
     setForwardOpen(false);
@@ -469,12 +478,12 @@ export const ArtifactsPane: React.FC = () => {
           ) : filePreview?.kind === "spreadsheet" && filePreview.spreadsheet ? (
             <SpreadsheetPreview
               data={filePreview.spreadsheet}
-              onCopySheet={(tsv, sheetName) => {
-                void copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`);
-              }}
-              onCopyCell={(value, cellRef) => {
-                void copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`);
-              }}
+              onCopySheet={(tsv, sheetName) =>
+                copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`)
+              }
+              onCopyCell={(value, cellRef) =>
+                copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`)
+              }
               className="min-h-[260px] flex-1"
             />
           ) : filePreview?.kind === "text" ? (
@@ -483,7 +492,11 @@ export const ArtifactsPane: React.FC = () => {
                 <iframe
                   title={displayName}
                   sandbox="allow-scripts"
-                  srcDoc={filePreview.textContent ?? ""}
+                  srcDoc={enhanceArtifactSrcDoc(
+                    filePreview.textContent ?? "",
+                    displayName.toLowerCase().endsWith(".svg") ? "svg" : "html",
+                    theme
+                  )}
                   className="h-full min-h-[320px] w-full flex-1 rounded-lg border border-subtle bg-canvas"
                   style={{ colorScheme: theme }}
                 />
@@ -561,11 +574,18 @@ export const ArtifactsPane: React.FC = () => {
     const sameKindCount = versions.filter(
       (item) => item.version === v.version && item.kind === v.kind
     ).length;
-    return sameKindCount > 1 ? `v${v.version} (${v.kind} #${seenIdx})` : `v${v.version} (${v.kind})`;
+    const kindLabel = ARTIFACT_KIND_LABEL[v.kind] ?? v.kind;
+    return sameKindCount > 1
+      ? `v${v.version} (${kindLabel} #${seenIdx})`
+      : `v${v.version} (${kindLabel})`;
   };
 
   const handleCopy = async () => {
-    await navigator.clipboard?.writeText(active.content);
+    const ok = await copyTextToClipboard(active.content, showToast, "已复制产物内容");
+    if (!ok) {
+      showToast("复制失败，请检查剪贴板权限");
+      return;
+    }
     setCopied(true);
     if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
     copiedTimerRef.current = window.setTimeout(() => setCopied(false), 1500);
@@ -883,12 +903,21 @@ export const ArtifactsPane: React.FC = () => {
           <iframe
             title={active.title}
             sandbox="allow-scripts"
-            srcDoc={active.content}
+            srcDoc={enhanceArtifactSrcDoc(active.content, active.kind, theme)}
             className="h-full w-full rounded-lg border-0 bg-canvas"
             style={{ colorScheme: theme }}
           />
-        ) : active.kind === "code" || active.kind === "json" ? (
-          <CodeBlock code={active.content} language={active.language || active.kind} />
+        ) : active.kind === "code" ||
+          active.kind === "json" ||
+          active.kind === "react" ||
+          active.kind === "chart" ? (
+          <CodeBlock
+            code={active.content}
+            language={
+              active.language ||
+              (active.kind === "react" ? "tsx" : active.kind === "chart" ? "json" : active.kind)
+            }
+          />
         ) : (
           <article
             className="font-editorial min-w-0 break-words leading-7 text-fg text-artifact-prose"

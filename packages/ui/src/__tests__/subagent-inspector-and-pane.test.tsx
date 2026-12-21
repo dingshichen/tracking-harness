@@ -182,7 +182,7 @@ describe("Subagent inspector section, detail pane & event reduction", () => {
     // 右侧边栏自动展示「子代理」栏目并统计运行数
     const section = screen.getByTestId("inspector-subagents-section");
     expect(screen.getByTestId("inspector-subagents-count").textContent).toBe("2 运行中");
-    expect(screen.getByTestId("inspector-toggle-subagent-btn")).toBeTruthy();
+    expect(screen.getByTestId("inspector-more-panels-btn")).toBeTruthy();
 
     const exploreItem = within(section).getByTestId("inspector-subagent-item-tc_task_explore");
     const reviewItem = within(section).getByTestId("inspector-subagent-item-tc_task_review");

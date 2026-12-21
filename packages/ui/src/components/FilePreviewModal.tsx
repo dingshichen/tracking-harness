@@ -187,11 +187,12 @@ export const FilePreviewModal: React.FC = () => {
           <span>复制内容</span>
         </Button>
       )}
-      {preview?.kind === "spreadsheet" && (
+      {!loading && !errorMsg && Boolean(filePreviewTarget?.path) && (
         <Button
           variant="secondary"
           size="xs"
           aria-label="下载文件"
+          data-testid="file-preview-download-btn"
           onClick={() =>
             void downloadWorkspaceOrChatFile(client, {
               path: displayPath,
@@ -301,12 +302,12 @@ export const FilePreviewModal: React.FC = () => {
   ) : preview?.kind === "spreadsheet" && preview.spreadsheet ? (
     <SpreadsheetPreview
       data={preview.spreadsheet}
-      onCopySheet={(tsv, sheetName) => {
-        void copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`);
-      }}
-      onCopyCell={(value, cellRef) => {
-        void copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`);
-      }}
+      onCopySheet={(tsv, sheetName) =>
+        copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`)
+      }
+      onCopyCell={(value, cellRef) =>
+        copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`)
+      }
       className={isExpanded ? "min-h-[280px] flex-1" : "max-h-[65vh] min-h-[280px]"}
     />
   ) : preview?.kind === "text" ? (

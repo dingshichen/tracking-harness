@@ -836,6 +836,15 @@ export const RpcMethodSchemas = {
     }),
     result: SkillSummarySchema
   },
+  "skills.delete": {
+    params: z.object({
+      id: z.string().trim().min(1),
+      scope: AssetScopeSchema.optional()
+    }),
+    result: z.object({
+      deleted: z.boolean()
+    })
+  },
   "memories.list": {
     params: z.object({}).optional(),
     result: z.array(MemoryFileSummarySchema)
@@ -867,6 +876,14 @@ export const RpcMethodSchemas = {
       enabled: z.boolean()
     }),
     result: MemoryFileSummarySchema
+  },
+  "memories.delete": {
+    params: z.object({
+      path: z.string().min(1)
+    }),
+    result: z.object({
+      deleted: z.boolean()
+    })
   },
   "routine.list": {
     params: z.object({}).optional(),

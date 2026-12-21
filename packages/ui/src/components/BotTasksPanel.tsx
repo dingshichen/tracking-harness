@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Loader2,
@@ -83,7 +83,9 @@ const TicketDetailView: React.FC<{
         {detail.scope && <div className="leading-relaxed text-fg-secondary">{detail.scope}</div>}
         {detail.attention && (
           <div className="rounded-lg bg-status-warn-bg px-2.5 py-2 text-status-warn-fg">
-            <div className="font-medium">待你回答</div>
+            <div className="font-medium">
+              {detail.attention.kind === "browser_takeover" ? "等待浏览器人工接管" : "待你回答"}
+            </div>
             <div className="mt-0.5">{detail.attention.question}</div>
           </div>
         )}
@@ -248,6 +250,66 @@ export const BotTasksPanel: React.FC = () => {
   const openThread = useHarnessStore((s) => s.openThread);
 
   const [refreshing, setRefreshing] = useState(false);
+  const [busyTicketIds, setBusyTicketIds] = useState<Record<string, boolean>>({});
+  const lastRefreshedSignatureRef = useRef<string | null>(null);
+
+  const selectedTicketId = selectedTicketDetail?.ticketId ?? null;
+  const selectedTicketBotId = selectedTicketDetail?.botId ?? null;
+  const selectedTicketState = selectedTicketDetail?.state ?? null;
+  const selectedTicketEnded = selectedTicketDetail?.ended ?? false;
+  const selectedTicketUpdatedAt = selectedTicketDetail?.updatedAt ?? null;
+  const selectedHasAttention = Boolean(selectedTicketDetail?.attention);
+
+  useEffect(() => {
+    if (!selectedTicketId || !selectedTicketBotId) {
+      lastRefreshedSignatureRef.current = null;
+      return;
+    }
+    const sig = `${selectedTicketId}:${selectedTicketState}:${selectedTicketEnded}:${selectedHasAttention}`;
+    if (lastRefreshedSignatureRef.current === null) {
+      lastRefreshedSignatureRef.current = sig;
+      return;
+    }
+    if (lastRefreshedSignatureRef.current === sig) return;
+    lastRefreshedSignatureRef.current = sig;
+    // 工单发生状态流转/终结/待回答解除时静默重拉最新 assignments 与详情
+    const client = useHarnessStore.getState().client;
+    void client
+      .call("bot.ticket.get", { botId: selectedTicketBotId, ticketId: selectedTicketId })
+      .then((fresh) => {
+        useHarnessStore.setState((s) =>
+          s.selectedTicketDetail?.ticketId === fresh.ticketId
+            ? { selectedTicketDetail: fresh }
+            : {}
+        );
+      })
+      .catch(() => {});
+  }, [
+    selectedTicketId,
+    selectedTicketBotId,
+    selectedTicketState,
+    selectedTicketEnded,
+    selectedTicketUpdatedAt,
+    selectedHasAttention
+  ]);
+
+  const handleQuickAction = async (ticket: BotTicketCard, action: "retry" | "stop") => {
+    if (busyTicketIds[ticket.ticketId]) return;
+    setBusyTicketIds((prev) => ({ ...prev, [ticket.ticketId]: true }));
+    try {
+      if (action === "retry") {
+        await retryBotTicket(ticket.botId, ticket.ticketId);
+      } else {
+        await stopBotTicket(ticket.botId, ticket.ticketId);
+      }
+    } finally {
+      setBusyTicketIds((prev) => {
+        const next = { ...prev };
+        delete next[ticket.ticketId];
+        return next;
+      });
+    }
+  };
 
   const grouped = useMemo(() => {
     const buckets: Record<TicketGroupKey, BotTicketCard[]> = {
@@ -314,7 +376,14 @@ export const BotTasksPanel: React.FC = () => {
         </button>
       </div>
 
-      {sessionTickets.length > 0 &&
+      {sessionTickets.length === 0 ? (
+        <div
+          data-testid="bot-tasks-empty-state"
+          className="rounded-xl border border-dashed border-subtle px-3 py-6 text-center text-xs text-fg-muted"
+        >
+          当前会话暂无任务工单
+        </div>
+      ) : (
         GROUP_ORDER.map((groupKey) => {
           const items = grouped[groupKey];
           if (items.length === 0) return null;
@@ -327,6 +396,11 @@ export const BotTasksPanel: React.FC = () => {
                 {items.map((ticket) => {
                   const info = getTicketStateDisplay(ticket.state);
                   const live = isTicketLive(ticket);
+                  const cardBusy = Boolean(busyTicketIds[ticket.ticketId]);
+                  const previewText =
+                    ticket.state === "person/delivery" && ticket.preview
+                      ? formatDeliveryFailureMessage(ticket.preview)
+                      : ticket.preview;
                   return (
                     <div
                       key={ticket.ticketId}
@@ -352,9 +426,9 @@ export const BotTasksPanel: React.FC = () => {
                           <p className="mt-1 line-clamp-2 text-[11px] text-status-warn-fg">
                             {ticket.attention.question}
                           </p>
-                        ) : ticket.preview ? (
+                        ) : previewText ? (
                           <p className="mt-1 line-clamp-2 text-[11px] text-fg-secondary">
-                            {ticket.preview}
+                            {previewText}
                           </p>
                         ) : null}
                       </button>
@@ -377,9 +451,10 @@ export const BotTasksPanel: React.FC = () => {
                           {ticket.canRetry && (
                             <button
                               type="button"
+                              disabled={cardBusy}
                               data-testid={`bot-ticket-quick-retry-${ticket.ticketId}`}
-                              onClick={() => void retryBotTicket(ticket.botId, ticket.ticketId)}
-                              className="rounded px-1.5 py-0.5 text-accent hover:bg-accent-soft"
+                              onClick={() => void handleQuickAction(ticket, "retry")}
+                              className="rounded px-1.5 py-0.5 text-accent hover:bg-accent-soft disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               重试
                             </button>
@@ -387,9 +462,10 @@ export const BotTasksPanel: React.FC = () => {
                           {live && (
                             <button
                               type="button"
+                              disabled={cardBusy}
                               data-testid={`bot-ticket-quick-stop-${ticket.ticketId}`}
-                              onClick={() => void stopBotTicket(ticket.botId, ticket.ticketId)}
-                              className="rounded px-1.5 py-0.5 text-fg-secondary hover:bg-hover hover:text-fg"
+                              onClick={() => void handleQuickAction(ticket, "stop")}
+                              className="rounded px-1.5 py-0.5 text-fg-secondary hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               停止
                             </button>
@@ -402,7 +478,8 @@ export const BotTasksPanel: React.FC = () => {
               </div>
             </div>
           );
-        })}
+        })
+      )}
     </div>
   );
 };

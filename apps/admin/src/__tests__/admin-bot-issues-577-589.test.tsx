@@ -456,10 +456,10 @@ describe("apps/admin navigation URL sync & Bot monitoring/detail regressions (#5
     const droppedTableRow = screen.getByTestId("admin-bot-row-bot-drop-only");
     expect(droppedTableRow.textContent).toContain("投递丢弃 2");
 
-    // 详情页头：与横幅姿态一致，展示「举手待确认」而不只显示「工作中」
+    // 详情页头：消除面包屑重复徽章，仅在 Hero 区展示唯一的权威状态「举手待确认」而不显示「工作中」 (#627)
     fireEvent.click(within(tableRow).getByRole("button", { name: "详情" }));
     const detailView = await screen.findByTestId("admin-bot-detail-view");
-    expect(within(detailView).getAllByText("举手待确认").length).toBeGreaterThanOrEqual(2);
+    expect(within(detailView).getAllByText("举手待确认").length).toBeGreaterThanOrEqual(1);
     expect(within(detailView).queryByText("工作中")).toBeNull();
   });
 

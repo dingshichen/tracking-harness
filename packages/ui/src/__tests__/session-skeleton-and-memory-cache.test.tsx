@@ -1689,7 +1689,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
         mode: "create"
       });
       expect(screen.getByTestId("skill-item-ui-global-skill")).toBeTruthy();
-      expect(screen.getByRole("status").textContent).toContain("已创建技能「ui-global-skill」");
+      expect(useHarnessStore.getState().toastMessage?.text).toContain("已创建技能「ui-global-skill」");
     });
 
     // 2. 编辑已有技能并保存，随后在预览中确认内容已更新
@@ -1706,7 +1706,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
         content: "---\nname: existing-helper\ndescription: Updated helper desc\n---\n\n# Existing V2 Updated",
         mode: "edit"
       });
-      expect(screen.getByRole("status").textContent).toContain("已保存技能「existing-helper」");
+      expect(useHarnessStore.getState().toastMessage?.text).toContain("已保存技能「existing-helper」");
     });
 
     // 3. 本地目录导入：缺 SKILL.md 时中文提示拦截，含 SKILL.md 时成功导入
@@ -1748,7 +1748,7 @@ describe("#227 本机/云端切换会话列表与当前对话内存缓存与后�
         overwrite: false
       });
       expect(screen.getByTestId("skill-item-imported-ui-skill")).toBeTruthy();
-      expect(screen.getByRole("status").textContent).toContain("已导入技能「imported-ui-skill」");
+      expect(useHarnessStore.getState().toastMessage?.text).toContain("已导入技能「imported-ui-skill」");
     });
   });
 });

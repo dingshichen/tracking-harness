@@ -230,7 +230,7 @@ describe("RightInspector background tasks monitor & detail pane", () => {
       "2 运行中"
     );
     expect(screen.getByTestId("inspector-background-tasks-stop-all")).toBeTruthy();
-    expect(screen.getByTestId("inspector-toggle-background-btn")).toBeTruthy();
+    expect(screen.getByTestId("inspector-more-panels-btn")).toBeTruthy();
 
     // 3) 点击 bgt_1 打开右侧分屏详情并查看流式输出
     fireEvent.click(screen.getByTestId("inspector-bg-task-open-bgt_1"));
@@ -446,6 +446,6 @@ describe("RightInspector background tasks monitor & detail pane", () => {
     });
     rerender(<WorkbenchLayout platformBridge={mockBridge} />);
     expect(screen.queryByTestId("header-background-tasks-btn")).toBeNull();
-    expect(screen.getByTestId("inspector-toggle-background-btn")).toBeTruthy();
+    expect(screen.getByTestId("inspector-more-panels-btn")).toBeTruthy();
   });
 });

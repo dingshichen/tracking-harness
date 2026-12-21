@@ -1734,6 +1734,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             activeThreadEvents: [],
             activeThreadTickets: [],
             activeThreadLoading: false,
+            activeThreadError: null,
             selectedTicketDetail: null,
             selectedTicketLoading: false,
             activeSessionBotProfile: null,

@@ -40,6 +40,7 @@ import {
   type SessionLocateTarget
 } from "../store/useHarnessStore.js";
 import { ConfigScopeSwitch, useScopedConfigData } from "./ConfigScopeSwitch.js";
+import { Switch } from "../primitives/index.js";
 import {
   buildEditableContextMenuItems,
   isTextEditableElement,
@@ -495,6 +496,7 @@ export const SearchModal: React.FC = () => {
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
+  const resultsContainerRef = useRef<HTMLDivElement | null>(null);
   const [searchedQuery, setSearchedQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const reqSeqRef = useRef(0);
@@ -503,6 +505,17 @@ export const SearchModal: React.FC = () => {
 
   const trimmedQuery = query.trim();
   const PAGE_SIZE = 20;
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [scope, includeArchived, sourceFilter, trimmedQuery]);
+
+  useEffect(() => {
+    const container = resultsContainerRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>(`[data-search-index="${activeIndex}"]`);
+    activeEl?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex]);
 
   const effectiveSourceFilter: SearchSourceFilter = isUnifiedDesktop ? sourceFilter : "all";
 
@@ -787,33 +800,41 @@ export const SearchModal: React.FC = () => {
       )}
 
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div role="group" aria-label="搜索范围" className="flex flex-wrap items-center gap-1">
-          {SEARCH_SCOPE_OPTIONS.map((opt) => {
-            const active = scope === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                aria-pressed={active}
-                data-search-scope={opt.id}
-                onClick={() => setScope(opt.id)}
-                className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition border ${active ? "bg-accent-soft" : "bg-sidebar"} ${active ? "text-accent" : "text-fg-secondary"} ${active ? "border-accent" : "border-subtle"}`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
-        </div>
+        {trimmedQuery ? (
+          <div role="group" aria-label="搜索范围" className="flex flex-wrap items-center gap-1">
+            {SEARCH_SCOPE_OPTIONS.map((opt) => {
+              const active = scope === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  data-search-scope={opt.id}
+                  onClick={() => setScope(opt.id)}
+                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition border ${active ? "bg-accent-soft" : "bg-sidebar"} ${active ? "text-accent" : "text-fg-secondary"} ${active ? "border-accent" : "border-subtle"}`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <span className="text-[11px] text-fg-muted">最近对话</span>
+        )}
 
         <button
           type="button"
           aria-pressed={includeArchived}
           title="搜索时包含已归档对话"
           onClick={() => setIncludeArchived((v) => !v)}
-          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] transition border border-subtle ${includeArchived ? "bg-hover" : "bg-transparent"} ${includeArchived ? "text-fg" : "text-fg-muted"}`}
+          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition border ${
+            includeArchived
+              ? "border-accent bg-accent-soft text-accent"
+              : "border-subtle bg-transparent text-fg-muted"
+          }`}
         >
           <Archive className="h-3 w-3" aria-hidden="true" />
-          <span>已归档</span>
+          <span>含已归档</span>
         </button>
       </div>
 
@@ -887,14 +908,29 @@ export const SearchModal: React.FC = () => {
           </div>
         )
       ) : (
-        <div className="space-y-2" data-testid="search-results-list">
+        <div ref={resultsContainerRef} className="space-y-2" data-testid="search-results-list">
           {!loading && !error && searchedQuery === trimmedQuery && results.length === 0 && (
             <div
               data-testid="search-empty-state"
               role="status"
-              className="rounded-xl px-3 py-6 text-center text-xs bg-sidebar border border-subtle text-fg-muted"
+              className="flex flex-col items-center gap-2 rounded-xl px-3 py-6 text-center text-xs bg-sidebar border border-subtle text-fg-muted"
             >
-              未找到
+              <span>未找到</span>
+              {(scope !== "all" || !includeArchived || sourceFilter !== "all" || trimmedQuery) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("");
+                    setScope("all");
+                    setIncludeArchived(true);
+                    setSourceFilter("all");
+                    setActiveIndex(0);
+                  }}
+                  className="rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-fg hover:bg-hover"
+                >
+                  重置筛选
+                </button>
+              )}
             </div>
           )}
 
@@ -911,6 +947,7 @@ export const SearchModal: React.FC = () => {
             return (
               <div
                 key={item.sessionId}
+                data-search-index={idx}
                 data-testid={`search-result-${item.sessionId}`}
                 className={`rounded-xl transition border ${isSelected ? "bg-hover" : "bg-composer"} ${isSelected ? "border-accent" : "border-subtle"}`}
               >
@@ -1044,17 +1081,25 @@ export const CustomizeModal: React.FC = () => {
     customizeModalOpen,
     setModalOpen,
     updateSettings,
-    refreshCustomizeAssets
+    refreshCustomizeAssets,
+    showToast
   } = useHarnessStore();
   const { settings, effectiveMode } = useScopedConfigData();
   const savedInstructions = settings?.systemInstructions ?? "";
   const [instructions, setInstructions] = useState(savedInstructions);
   const [saving, setSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [skillsDirty, setSkillsDirty] = useState(false);
+  const [memoryDirty, setMemoryDirty] = useState(false);
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+
+  const isInstructionsDirty = instructions !== savedInstructions;
+  const hasUnsavedChanges = isInstructionsDirty || skillsDirty || memoryDirty;
 
   // 组件常驻挂载，需在打开弹窗、切换配置环境或服务端指令变化时回显最新已保存内容并刷新技能与记忆列表
   useEffect(() => {
     setInstructions(savedInstructions);
+    setConfirmDiscardOpen(false);
     if (customizeModalOpen) {
       void refreshCustomizeAssets();
     }
@@ -1062,12 +1107,21 @@ export const CustomizeModal: React.FC = () => {
 
   if (!customizeModalOpen) return null;
 
+  const requestClose = () => {
+    if (hasUnsavedChanges) {
+      setConfirmDiscardOpen(true);
+      return;
+    }
+    setModalOpen("customize", false);
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setSaveFeedback(null);
     try {
       await updateSettings({ systemInstructions: instructions });
-      setSaveFeedback({ ok: true, text: "已保存" });
+      setSaveFeedback(null);
+      showToast("已保存自定义系统指令");
     } catch (err) {
       setSaveFeedback({ ok: false, text: `保存失败：${err instanceof Error ? err.message : String(err)}` });
     } finally {
@@ -1079,9 +1133,37 @@ export const CustomizeModal: React.FC = () => {
     <ModalBackdrop
       title="自定义指令、Skills 与记忆"
       headerActions={<ConfigScopeSwitch />}
-      onClose={() => setModalOpen("customize", false)}
+      onClose={requestClose}
     >
       <div className="space-y-4">
+        {confirmDiscardOpen && (
+          <div
+            role="alert"
+            data-testid="customize-discard-confirm"
+            className="flex items-center justify-between gap-2 rounded-xl border border-strong bg-status-warn-bg px-3 py-2 text-xs text-status-warn-fg"
+          >
+            <span>有未保存的更改，确定放弃并关闭吗？</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardOpen(false)}
+                className="rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-[11px] text-fg"
+              >
+                继续编辑
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDiscardOpen(false);
+                  setModalOpen("customize", false);
+                }}
+                className="rounded-lg bg-danger px-2.5 py-1 text-[11px] font-medium text-on-solid"
+              >
+                放弃更改
+              </button>
+            </div>
+          </div>
+        )}
         <div>
           <label className="mb-1.5 block font-semibold">自定义系统指令</label>
           <textarea
@@ -1105,7 +1187,7 @@ export const CustomizeModal: React.FC = () => {
             )}
             <button
               type="button"
-              disabled={saving}
+              disabled={saving || !isInstructionsDirty}
               onClick={() => void handleSave()}
               className="rounded-xl px-3 py-1.5 font-medium text-on-solid disabled:opacity-60 bg-accent"
             >
@@ -1114,9 +1196,9 @@ export const CustomizeModal: React.FC = () => {
           </div>
         </div>
 
-        <CustomizeSkillsSection modalOpen={customizeModalOpen} />
+        <CustomizeSkillsSection modalOpen={customizeModalOpen} onDirtyChange={setSkillsDirty} />
 
-        <CustomizeMemorySection modalOpen={customizeModalOpen} />
+        <CustomizeMemorySection modalOpen={customizeModalOpen} onDirtyChange={setMemoryDirty} />
 
         <CustomizeBotsSection modalOpen={customizeModalOpen} />
       </div>
@@ -1144,7 +1226,8 @@ export const RoutinesModal: React.FC = () => {
     cloudClient,
     upsertRoutine,
     deleteRoutine,
-    triggerRoutine
+    triggerRoutine,
+    showToast
   } = useHarnessStore();
   const { isUnifiedDesktop, effectiveMode, routines } = useScopedConfigData();
   const activeRoutineClient = isUnifiedDesktop
@@ -1165,6 +1248,7 @@ export const RoutinesModal: React.FC = () => {
     kind: "run" | "toggle" | "delete";
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [issuedSecret, setIssuedSecret] = useState<{
     routineId: string;
     routineName: string;
@@ -1305,7 +1389,8 @@ export const RoutinesModal: React.FC = () => {
       }
       resetFormState();
       setUserFormOpen(false);
-      setFeedback({ ok: true, text: isEditing ? "例行任务已更新。" : "例行任务已添加。" });
+      setFeedback(null);
+      showToast(isEditing ? "例行任务已更新。" : "例行任务已添加。");
     } catch (err) {
       setFeedback({
         ok: false,
@@ -1358,6 +1443,7 @@ export const RoutinesModal: React.FC = () => {
     setActionError(null);
     try {
       await deleteRoutine(routine.id);
+      setConfirmDeleteId(null);
       if (editingRoutine?.id === routine.id) {
         resetFormState();
       }
@@ -1365,6 +1451,7 @@ export const RoutinesModal: React.FC = () => {
         setIssuedSecret(null);
         setCopiedSecret(false);
       }
+      showToast(`已删除例行任务「${routine.name}」。`);
     } catch (err) {
       setActionError(
         `删除「${routine.name}」失败：${err instanceof Error ? err.message : String(err)}`
@@ -1433,6 +1520,10 @@ export const RoutinesModal: React.FC = () => {
               setUserFormOpen(null);
               setFeedback(null);
               setActionError(null);
+              setIssuedSecret(null);
+              setCopiedSecret(false);
+              setCopiedId(null);
+              setConfirmDeleteId(null);
             }}
           />
           <button
@@ -1472,11 +1563,6 @@ export const RoutinesModal: React.FC = () => {
         >
           <div className="flex items-center justify-between gap-2">
             <div className="font-semibold">{editingRoutine ? "编辑例行任务" : "创建例行任务"}</div>
-            {editingRoutine && (
-              <span className="font-code text-[11px] text-fg-muted">
-                ID：{editingRoutine.id}
-              </span>
-            )}
           </div>
           <div className="space-y-1.5">
             <div className="grid grid-cols-2 items-start gap-2">
@@ -1549,6 +1635,42 @@ export const RoutinesModal: React.FC = () => {
                 {cronError}
               </p>
             )}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {[
+                { label: "每天 09:00", value: "0 9 * * *" },
+                { label: "工作日 09:00", value: "0 9 * * 1-5" },
+                { label: "每小时", value: "0 * * * *" },
+                { label: "仅手动", value: "" }
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={savingForm}
+                  onClick={() => {
+                    setCron(preset.value);
+                    setCronError(validateRoutineCronField(preset.value));
+                  }}
+                  className={`rounded-full border px-2 py-0.5 transition ${
+                    cron.trim() === preset.value
+                      ? "border-accent bg-accent-soft text-accent"
+                      : "border-subtle bg-elevated text-fg-secondary hover:bg-hover"
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+              {!cronError && cron.trim() && (
+                <span className="text-fg-muted">
+                  {cron.trim() === "0 9 * * *"
+                    ? "每天 09:00 执行"
+                    : cron.trim() === "0 9 * * 1-5"
+                      ? "周一至周五 09:00 执行"
+                      : cron.trim() === "0 * * * *"
+                        ? "每小时整点执行"
+                        : `按 Cron「${cron.trim()}」调度`}
+                </span>
+              )}
+            </div>
           </div>
           <div className="space-y-1">
             <label
@@ -1572,12 +1694,16 @@ export const RoutinesModal: React.FC = () => {
             />
           </div>
           <div className="flex items-center justify-between gap-2">
-            <label className="flex cursor-pointer items-center gap-1.5">
-              <input
-                type="checkbox"
+            <label
+              htmlFor="routine-webhook-enabled"
+              className="flex cursor-pointer items-center gap-2"
+            >
+              <Switch
+                id="routine-webhook-enabled"
+                aria-label="启用 Webhook 触发"
                 checked={webhookEnabled}
                 disabled={savingForm}
-                onChange={(e) => setWebhookEnabled(e.target.checked)}
+                onCheckedChange={setWebhookEnabled}
               />
               <span>启用 Webhook 触发</span>
             </label>
@@ -1710,6 +1836,22 @@ export const RoutinesModal: React.FC = () => {
         )}
 
         <div className="space-y-2">
+          {routines.length === 0 && !formOpen && (
+            <div
+              data-testid="routines-empty-state"
+              className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-subtle px-4 py-6 text-center text-xs text-fg-muted"
+            >
+              <span>暂无例行任务</span>
+              <button
+                type="button"
+                onClick={handleToggleCreateForm}
+                className="inline-flex items-center gap-1 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-on-solid hover:opacity-90"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建例行任务</span>
+              </button>
+            </div>
+          )}
           {routines.map((r) => {
             const promptSummary = r.prompt.replace(/\s+/g, " ").trim();
             const isRowBusy = busyAction?.id === r.id;
@@ -1782,61 +1924,71 @@ export const RoutinesModal: React.FC = () => {
                             : "空闲"}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={isRowBusy || savingForm}
-                      aria-busy={isToggling || undefined}
-                      aria-label={r.enabled ? `暂停例行任务 ${r.name}` : `启用例行任务 ${r.name}`}
-                      title={r.enabled ? "暂停例行任务" : "启用例行任务"}
-                      onClick={() => void handleToggleEnabled(r)}
-                      className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 bg-elevated ${r.enabled ? "text-fg-secondary" : "text-accent"}`}
-                    >
-                      {isToggling ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : r.enabled ? (
-                        <Pause className="h-3 w-3" />
-                      ) : (
-                        <Play className="h-3 w-3" />
-                      )}
-                      <span>{r.enabled ? "暂停" : "启用"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isRowBusy || savingForm}
-                      aria-label={`编辑例行任务 ${r.name}`}
-                      title="编辑例行任务"
-                      onClick={() => handleStartEdit(r)}
-                      className="rounded-lg p-1.5 transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 text-fg-secondary"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isRowBusy || savingForm}
-                      aria-busy={isRunning || undefined}
-                      aria-label={`运行例行任务 ${r.name}`}
-                      title="立即运行"
-                      onClick={() => void handleTrigger(r)}
-                      className="rounded-lg p-1.5 text-on-solid transition disabled:cursor-not-allowed disabled:opacity-50 bg-accent"
-                    >
-                      {isRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isRowBusy || savingForm}
-                      aria-busy={isDeleting || undefined}
-                      aria-label={`删除例行任务 ${r.name}`}
-                      title="删除"
-                      onClick={() => void handleDelete(r)}
-                      className="rounded-lg p-1.5 transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {isDeleting ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                    </button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {confirmDeleteId === r.id ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isRowBusy || savingForm}
+                          aria-label={`确认删除例行任务 ${r.name}`}
+                          onClick={() => void handleDelete(r)}
+                          className="rounded-lg bg-danger px-2 py-1 text-[11px] font-medium text-on-solid disabled:opacity-50"
+                        >
+                          {isDeleting ? "删除中..." : "确认删除"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg-secondary hover:bg-hover"
+                        >
+                          取消
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <Switch
+                          checked={r.enabled}
+                          disabled={isRowBusy || savingForm}
+                          aria-busy={isToggling || undefined}
+                          aria-label={r.enabled ? `暂停例行任务 ${r.name}` : `启用例行任务 ${r.name}`}
+                          title={r.enabled ? "暂停例行任务" : "启用例行任务"}
+                          onCheckedChange={() => void handleToggleEnabled(r)}
+                        />
+                        <button
+                          type="button"
+                          disabled={isRowBusy || savingForm}
+                          aria-label={`编辑例行任务 ${r.name}`}
+                          title="编辑例行任务"
+                          onClick={() => handleStartEdit(r)}
+                          className="rounded-lg p-1.5 transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 text-fg-secondary"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRowBusy || savingForm}
+                          aria-busy={isRunning || undefined}
+                          aria-label={`运行例行任务 ${r.name}`}
+                          title="立即运行"
+                          onClick={() => void handleTrigger(r)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-accent px-2 py-1 text-[11px] font-medium text-on-solid transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {isRunning ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                          <span>运行</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRowBusy || savingForm}
+                          aria-busy={isDeleting || undefined}
+                          aria-label={`删除例行任务 ${r.name}`}
+                          title="删除"
+                          onClick={() => setConfirmDeleteId(r.id)}
+                          className="rounded-lg p-1.5 transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50 text-fg-muted hover:text-danger"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
 

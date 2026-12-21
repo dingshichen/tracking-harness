@@ -1228,12 +1228,14 @@ describe("packages/ui RightInspector Environment presets (#70)", () => {
       expect(within(rightInspector).getByTestId("env-preset-error").textContent).toContain("Directory not found");
     });
 
-    // 7. 删除两个预设并验证关闭列表
+    // 7. 删除两个预设（带行内二次确认 #634）并验证关闭列表
     fireEvent.click(within(rightInspector).getByRole("button", { name: "删除预设 Beta Audit" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "确认删除" }));
     await waitFor(() => {
       expect(within(rightInspector).queryByRole("button", { name: "应用预设 Beta Audit" })).toBeNull();
     });
     fireEvent.click(within(rightInspector).getByRole("button", { name: "删除预设 Alpha Review" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "确认删除" }));
     await waitFor(() => {
       expect(within(rightInspector).queryByTestId("environment-presets-list")).toBeNull();
     });
@@ -1800,6 +1802,7 @@ describe("Issue #104: Desktop apiKeyEnv 表单、环境预设补强与 Artifact 
       await useHarnessStore.getState().toggleMcpServer("github", true);
     });
     fireEvent.click(within(rightInspector).getByRole("button", { name: "更新预设 Alpha Renamed" }));
+    fireEvent.click(within(rightInspector).getByRole("button", { name: "确认覆盖" }));
     await waitFor(() => {
       const updated = serverPresets.find((p) => p.id === "preset-alpha-1");
       expect(updated?.workspaceRoots).toEqual(["/repo/gamma"]);

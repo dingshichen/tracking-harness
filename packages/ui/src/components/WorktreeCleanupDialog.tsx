@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AlertTriangle, Check, Copy, GitBranch, Loader2, Terminal } from "lucide-react";
 import type { SessionSummary, SessionWorktreeStatus } from "@tracking-harness/protocol";
-import { Button } from "../primitives/index.js";
+import { Button, Switch } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -304,12 +304,12 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
         <div className="space-y-2 pt-1">
           {mode !== "cleanup" && (
             <label className="flex cursor-pointer items-center gap-2 text-xs">
-              <input
-                type="checkbox"
+              <Switch
                 data-testid="worktree-cleanup-checkbox"
+                aria-label="同时安全清理该会话绑定的独立 Git Worktree"
                 checked={cleanupChecked}
                 disabled={submitting}
-                onChange={(e) => setCleanupChecked(e.target.checked)}
+                onCheckedChange={setCleanupChecked}
               />
               <span className="text-fg">
                 同时安全清理该会话绑定的独立 Git Worktree
@@ -319,12 +319,12 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
 
           {shouldCleanup && (
             <label className="flex cursor-pointer items-center gap-2 text-xs">
-              <input
-                type="checkbox"
+              <Switch
                 data-testid="worktree-delete-branch-checkbox"
+                aria-label={`同时删除本地分支 ${displayBranch}`}
                 checked={deleteBranchChecked}
                 disabled={submitting}
-                onChange={(e) => setDeleteBranchChecked(e.target.checked)}
+                onCheckedChange={setDeleteBranchChecked}
               />
               <span className="text-fg-secondary">
                 同时删除本地分支 <code className="font-code">{displayBranch}</code>
@@ -336,12 +336,17 @@ export const WorktreeCleanupDialog: React.FC<WorktreeCleanupDialogProps> = ({
             <label
               className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs bg-diff-del-bg text-diff-del-fg"
             >
-              <input
-                type="checkbox"
+              <Switch
+                tone="warn"
                 data-testid="worktree-force-cleanup-checkbox"
+                aria-label={
+                  dirtyNeedsForce
+                    ? "已知悉风险，强制清理并丢弃未提交变更"
+                    : "已知悉风险，强制删除尚未合并的本地分支"
+                }
                 checked={forceChecked}
                 disabled={submitting}
-                onChange={(e) => setForceChecked(e.target.checked)}
+                onCheckedChange={setForceChecked}
               />
               <span className="font-medium">
                 {dirtyNeedsForce

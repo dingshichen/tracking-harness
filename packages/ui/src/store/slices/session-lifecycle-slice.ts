@@ -972,6 +972,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
               activeThreadEvents: [],
               activeThreadTickets: [],
               activeThreadLoading: false,
+              activeThreadError: null,
               selectedTicketDetail: null,
               selectedTicketLoading: false
             }),

@@ -389,3 +389,84 @@ export function formatBytesCompact(bytes?: number | null): string {
   const mb = kb / 1024;
   return `${mb.toFixed(mb >= 100 ? 0 : 1)} MB`;
 }
+
+/**
+ * 将 MCP 模板分类枚举映射为简体中文。
+ * @author ding.shichen
+ */
+export function formatMcpCategoryLabel(category: string): string {
+  switch (category) {
+    case "developer":
+      return "开发协作";
+    case "docs":
+      return "文档检索";
+    case "filesystem":
+      return "文件系统";
+    case "browser":
+      return "浏览器";
+    case "web":
+      return "网页抓取";
+    case "data":
+      return "数据检索";
+    case "custom":
+      return "自定义";
+    default:
+      return category || "其他";
+  }
+}
+
+const SENSITIVE_URL_QUERY_KEYS = new Set([
+  "token",
+  "access_token",
+  "refresh_token",
+  "api_key",
+  "apikey",
+  "key",
+  "secret",
+  "client_secret",
+  "password",
+  "passwd",
+  "auth",
+  "authorization",
+  "sig",
+  "signature",
+  "code"
+]);
+
+/**
+ * 对展示用 URL 执行脱敏，遮蔽 `user:pass@` 与常见敏感 query 参数值。
+ * @author ding.shichen
+ */
+export function redactUrlForDisplay(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) {
+      parsed.username = parsed.username ? "[REDACTED]" : "";
+      parsed.password = parsed.password ? "[REDACTED]" : "";
+    }
+    let changed = false;
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      const lower = key.toLowerCase();
+      if (
+        SENSITIVE_URL_QUERY_KEYS.has(lower) ||
+        lower.endsWith("_token") ||
+        lower.endsWith("_key") ||
+        lower.endsWith("_secret")
+      ) {
+        parsed.searchParams.set(key, "[REDACTED]");
+        changed = true;
+      }
+    }
+    const out = parsed.toString();
+    return changed ? out.replaceAll("%5BREDACTED%5D", "[REDACTED]") : out;
+  } catch {
+    return trimmed
+      .replace(/(\/\/)[^/@\s]+@/g, "$1[REDACTED]@")
+      .replace(
+        /([?&](?:token|access_token|refresh_token|api_key|apikey|key|secret|client_secret|password|auth|sig|signature)=)[^&\s#]+/gi,
+        "$1[REDACTED]"
+      );
+  }
+}

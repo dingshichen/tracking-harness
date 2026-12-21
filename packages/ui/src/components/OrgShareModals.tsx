@@ -20,6 +20,7 @@ import type {
 } from "@tracking-harness/protocol";
 import { Button, Input, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { enhanceArtifactSrcDoc } from "../utils/artifact-preview.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { ModalBackdrop } from "./Modals.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
@@ -61,14 +62,27 @@ function renderArtifactPreviewBody(artifact: ArtifactRecord, theme: "light" | "d
       <iframe
         title={artifact.title}
         sandbox="allow-scripts"
-        srcDoc={artifact.content}
+        srcDoc={enhanceArtifactSrcDoc(artifact.content, artifact.kind, theme)}
         className="h-80 w-full rounded-lg border-0 bg-canvas"
         style={{ colorScheme: theme }}
       />
     );
   }
-  if (artifact.kind === "code" || artifact.kind === "json") {
-    return <CodeBlock code={artifact.content} language={artifact.language || artifact.kind} />;
+  if (
+    artifact.kind === "code" ||
+    artifact.kind === "json" ||
+    artifact.kind === "react" ||
+    artifact.kind === "chart"
+  ) {
+    return (
+      <CodeBlock
+        code={artifact.content}
+        language={
+          artifact.language ||
+          (artifact.kind === "react" ? "tsx" : artifact.kind === "chart" ? "json" : artifact.kind)
+        }
+      />
+    );
   }
   return (
     <article

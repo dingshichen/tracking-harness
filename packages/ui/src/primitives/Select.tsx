@@ -19,6 +19,7 @@ import {
 export interface SelectOption {
   value: string;
   label: React.ReactNode;
+  triggerLabel?: React.ReactNode;
   textLabel?: string;
   searchKeywords?: string;
   disabled?: boolean;
@@ -445,7 +446,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     const triggerDisplay = renderTriggerLabel
       ? renderTriggerLabel(selectedOption)
       : selectedOption
-        ? selectedOption.label
+        ? selectedOption.triggerLabel ?? selectedOption.label
         : placeholder ?? "";
 
     const isPlaceholderVisible = !renderTriggerLabel && !selectedOption && Boolean(placeholder);

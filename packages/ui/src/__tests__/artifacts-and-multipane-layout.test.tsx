@@ -144,8 +144,9 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
     fireEvent.click(screen.getByRole("button", { name: "代码" }));
     expect(previewBody.textContent).toContain("- Version: first draft content");
 
-    // 切回 v2 的 Code 视图也同步更新
+    // 切回 v2 的 Code 视图也同步更新（切换产物自动重置为 preview 页签 #632）
     selectCustomSelectOption(versionSelect, "art-v2-75");
+    fireEvent.click(screen.getByRole("button", { name: "代码" }));
     expect(previewBody.textContent).toContain("- Version: updated v2 content");
   });
 
@@ -175,7 +176,7 @@ describe("packages/ui Artifact 跨回合版本递增与切换回溯 (#75)", () =
     render(<ArtifactsPane />);
     const versionSelect = screen.getByLabelText("产物版本") as HTMLButtonElement;
     const labels = readCustomSelectOptions(versionSelect).map((o) => o.text);
-    expect(labels).toEqual(["v1 (markdown)", "v1 (html)"]);
+    expect(labels).toEqual(["v1 (文档)", "v1 (网页)"]);
   });
 });
 
@@ -971,6 +972,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       });
 
       fireEvent.click(screen.getByTestId("mcp-oauth-revoke-mcp-notion"));
+      fireEvent.click(screen.getByRole("button", { name: "确认撤销" }));
       await waitFor(() => {
         expect(mockCc.revokeMcpOAuthConnection).toHaveBeenCalledWith("mcp-notion");
         expect(screen.getByTestId("mcp-oauth-status-mcp-notion").textContent).toContain("已撤销");

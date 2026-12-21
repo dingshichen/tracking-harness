@@ -52,7 +52,7 @@ function buildTruncationHint(
   const parts: string[] = [];
   if (sheet.truncatedRows || sheet.truncatedCols) {
     const shownRows = sheet.rows.length;
-    const shownCols = sheet.rows[0]?.length ?? 0;
+    const shownCols = sheet.rows.reduce((max, row) => Math.max(max, row.length), 0);
     const dimParts: string[] = [];
     if (sheet.truncatedRows) {
       dimParts.push(`前 ${shownRows} / ${sheet.totalRows} 行`);
@@ -73,10 +73,10 @@ export interface SpreadsheetPreviewProps {
   data: SpreadsheetPreviewData;
   /** 文件树底部内联等小空间场景启用紧凑排布。 */
   compact?: boolean;
-  /** 外部可选的整表复制回调；提供时顶部显示「复制表格」按钮。 */
-  onCopySheet?: (tsv: string, sheetName: string) => void | Promise<void>;
-  /** 外部可选的单元格复制回调。 */
-  onCopyCell?: (value: string, cellRef: string) => void | Promise<void>;
+  /** 外部可选的整表复制回调；返回 false 时不显示「已复制」状态。 */
+  onCopySheet?: (tsv: string, sheetName: string) => boolean | void | Promise<boolean | void>;
+  /** 外部可选的单元格复制回调；返回 false 时不显示「已复制」状态。 */
+  onCopyCell?: (value: string, cellRef: string) => boolean | void | Promise<boolean | void>;
   className?: string;
 }
 
@@ -157,22 +157,34 @@ export const SpreadsheetPreview: React.FC<SpreadsheetPreviewProps> = ({
   const handleCopySheetClick = async () => {
     if (!onCopySheet) return;
     const tsv = formatSpreadsheetSheetAsTsv(activeSheet);
-    await onCopySheet(tsv, activeSheet.name);
-    setCopiedSheet(true);
-    if (sheetCopyTimerRef.current !== null) window.clearTimeout(sheetCopyTimerRef.current);
-    sheetCopyTimerRef.current = window.setTimeout(() => setCopiedSheet(false), 1500);
+    try {
+      const result = await onCopySheet(tsv, activeSheet.name);
+      if (result === false) return;
+      setCopiedSheet(true);
+      if (sheetCopyTimerRef.current !== null) window.clearTimeout(sheetCopyTimerRef.current);
+      sheetCopyTimerRef.current = window.setTimeout(() => setCopiedSheet(false), 1500);
+    } catch {
+      // 复制失败时不误置「已复制」
+    }
   };
 
   const handleCopySelectedCell = async () => {
     if (!selectedCell || !selectedCellRef) return;
-    if (onCopyCell) {
-      await onCopyCell(selectedCell.value, selectedCellRef);
-    } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(selectedCell.value);
+    try {
+      if (onCopyCell) {
+        const result = await onCopyCell(selectedCell.value, selectedCellRef);
+        if (result === false) return;
+      } else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(selectedCell.value);
+      } else {
+        return;
+      }
+      setCopiedCell(true);
+      if (cellCopyTimerRef.current !== null) window.clearTimeout(cellCopyTimerRef.current);
+      cellCopyTimerRef.current = window.setTimeout(() => setCopiedCell(false), 1500);
+    } catch {
+      // 复制失败时不误置「已复制」
     }
-    setCopiedCell(true);
-    if (cellCopyTimerRef.current !== null) window.clearTimeout(cellCopyTimerRef.current);
-    cellCopyTimerRef.current = window.setTimeout(() => setCopiedCell(false), 1500);
   };
 
   return (
@@ -325,6 +337,9 @@ export const SpreadsheetPreview: React.FC<SpreadsheetPreviewProps> = ({
                     return (
                       <td
                         key={key}
+                        role={compact ? undefined : "gridcell"}
+                        aria-selected={compact ? undefined : isSelected}
+                        tabIndex={compact ? undefined : 0}
                         rowSpan={span && span.rowSpan > 1 ? span.rowSpan : undefined}
                         colSpan={span && span.colSpan > 1 ? span.colSpan : undefined}
                         title={value || undefined}
@@ -333,10 +348,22 @@ export const SpreadsheetPreview: React.FC<SpreadsheetPreviewProps> = ({
                             ? undefined
                             : () => setSelectedCell({ row: rIdx, col: cIdx, value })
                         }
-                        className={`border-b border-r border-subtle align-top last:border-r-0 ${
+                        onKeyDown={
+                          compact
+                            ? undefined
+                            : (e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  setSelectedCell({ row: rIdx, col: cIdx, value });
+                                } else if (e.key === "Escape") {
+                                  setSelectedCell(null);
+                                }
+                              }
+                        }
+                        className={`border-b border-r border-subtle align-top outline-none last:border-r-0 ${
                           compact
                             ? "max-w-[180px] truncate px-2 py-1"
-                            : "max-w-[320px] cursor-pointer whitespace-pre-wrap break-words px-2.5 py-1.5"
+                            : "max-w-[320px] cursor-pointer whitespace-pre-wrap break-words px-2.5 py-1.5 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
                         } ${numeric ? "text-right tabular-nums" : "text-left"} ${
                           isSelected
                             ? "bg-accent-soft text-fg ring-1 ring-inset ring-accent"

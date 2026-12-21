@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { enhanceArtifactSrcDoc } from "../utils/artifact-preview.js";
 import {
   AlertCircle,
   ArrowLeft,
@@ -188,7 +189,9 @@ export const BotGroupRightPanel: React.FC<{
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileImgFailed, setFileImgFailed] = useState(false);
   const [fileViewMode, setFileViewMode] = useState<"preview" | "code">("preview");
-  const [fileReloadNonce, setFileReloadNonce] = useState(0);
+  const [fileReloadState, setFileReloadState] = useState<{ key: string; nonce: number } | null>(
+    null
+  );
   const [forwardPopoverState, setForwardPopoverState] = useState<{
     key: string;
     source: ForwardArtifactSource;
@@ -247,7 +250,10 @@ export const BotGroupRightPanel: React.FC<{
       return;
     }
     let cancelled = false;
-    const initial = imLibraryPreviewFile.initialData ?? null;
+    const isRetry = Boolean(
+      fileReloadState && fileReloadState.key === imLibraryPreviewFile.path && fileReloadState.nonce > 0
+    );
+    const initial = isRetry ? null : (imLibraryPreviewFile.initialData ?? null);
     setFileImgFailed(false);
     setFileViewMode("preview");
     setFileError(null);
@@ -269,7 +275,7 @@ export const BotGroupRightPanel: React.FC<{
       path: imLibraryPreviewFile.path,
       sessionId: effectiveSessionId,
       maxLines: 1000,
-      bypassCache: fileReloadNonce > 0
+      bypassCache: isRetry
     })
       .then((res) => {
         if (cancelled) return;
@@ -303,7 +309,7 @@ export const BotGroupRightPanel: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [activeSession?.id, activeTab, client, fileReloadNonce, imLibraryPreviewFile]);
+  }, [activeSession?.id, activeTab, client, fileReloadState, imLibraryPreviewFile]);
 
   useEffect(() => {
     if (
@@ -1099,14 +1105,28 @@ export const BotGroupRightPanel: React.FC<{
                     <iframe
                       title={previewArtifact.title}
                       sandbox="allow-scripts"
-                      srcDoc={previewArtifact.content}
+                      srcDoc={enhanceArtifactSrcDoc(
+                        previewArtifact.content,
+                        previewArtifact.kind,
+                        theme
+                      )}
                       className="min-h-[360px] w-full flex-1 rounded-lg border border-subtle bg-canvas"
                       style={{ colorScheme: theme }}
                     />
-                  ) : previewArtifact.kind === "code" || previewArtifact.kind === "json" ? (
+                  ) : previewArtifact.kind === "code" ||
+                    previewArtifact.kind === "json" ||
+                    previewArtifact.kind === "react" ||
+                    previewArtifact.kind === "chart" ? (
                     <CodeBlock
                       code={previewArtifact.content}
-                      language={previewArtifact.language || previewArtifact.kind}
+                      language={
+                        previewArtifact.language ||
+                        (previewArtifact.kind === "react"
+                          ? "tsx"
+                          : previewArtifact.kind === "chart"
+                            ? "json"
+                            : previewArtifact.kind)
+                      }
                     />
                   ) : (
                     <article className="font-editorial min-w-0 break-words leading-6 text-fg text-artifact-prose">
@@ -1245,7 +1265,12 @@ export const BotGroupRightPanel: React.FC<{
                       <span className="break-words text-xs text-fg-secondary">{fileError}</span>
                       <button
                         type="button"
-                        onClick={() => setFileReloadNonce((n) => n + 1)}
+                        onClick={() =>
+                          setFileReloadState((prev) => ({
+                            key: previewFileTarget.path,
+                            nonce: prev && prev.key === previewFileTarget.path ? prev.nonce + 1 : 1
+                          }))
+                        }
                         className="inline-flex items-center gap-1 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-xs text-fg hover:bg-hover"
                       >
                         <RotateCcw className="h-3 w-3" aria-hidden="true" />
@@ -1277,12 +1302,12 @@ export const BotGroupRightPanel: React.FC<{
                   ) : filePreview?.kind === "spreadsheet" && filePreview.spreadsheet ? (
                     <SpreadsheetPreview
                       data={filePreview.spreadsheet}
-                      onCopySheet={(tsv, sheetName) => {
-                        void copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`);
-                      }}
-                      onCopyCell={(value, cellRef) => {
-                        void copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`);
-                      }}
+                      onCopySheet={(tsv, sheetName) =>
+                        copyTextToClipboard(tsv, showToast, `已复制工作表「${sheetName}」`)
+                      }
+                      onCopyCell={(value, cellRef) =>
+                        copyTextToClipboard(value, showToast, `已复制单元格 ${cellRef}`)
+                      }
                       className={isExpanded ? "min-h-[280px] flex-1" : "min-h-[260px] flex-1"}
                     />
                   ) : filePreview?.kind === "text" ? (
@@ -1290,7 +1315,11 @@ export const BotGroupRightPanel: React.FC<{
                       <iframe
                         title={previewFileDisplayName}
                         sandbox="allow-scripts"
-                        srcDoc={filePreview.textContent ?? ""}
+                        srcDoc={enhanceArtifactSrcDoc(
+                          filePreview.textContent ?? "",
+                          previewFileDisplayName.toLowerCase().endsWith(".svg") ? "svg" : "html",
+                          theme
+                        )}
                         className="min-h-[360px] w-full flex-1 rounded-lg border border-subtle bg-canvas"
                         style={{ colorScheme: theme }}
                       />
