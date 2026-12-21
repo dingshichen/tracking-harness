@@ -376,7 +376,7 @@ describe("driver-sandbox", () => {
     await fs.mkdir(wsMain, { recursive: true });
     await fs.mkdir(wsWt, { recursive: true });
 
-    const fsDriver = new SandboxVolumeFsDriver(wsMain);
+    const fsDriver = new SandboxVolumeFsDriver(wsMain, base);
     const rawBytes = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
       0x00, 0xff, 0xfe, 0x80, 0x50, 0x4b, 0x03, 0x04

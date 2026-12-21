@@ -424,56 +424,189 @@ export const WebToolUsageStatsSchema = z.object({
  */
 export type WebToolUsageStats = z.infer<typeof WebToolUsageStatsSchema>;
 
-function isPrivateOrLoopbackIpv4(ip: string): boolean {
-  const parts = ip.split(".");
-  if (parts.length !== 4) return false;
-  const nums = parts.map((p) => Number(p));
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const [a, b] = nums as [number, number, number, number];
+/**
+ * 归一化主机名：去除空白、方括号、转小写并剥离 FQDN 末尾点号（防止 `localhost.` / `blocked.com.` 绕过）。
+ * @author ding.shichen
+ */
+export function normalizeWebHostname(rawHostname: string): string {
+  return rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+}
+
+function isRestrictedIpv4Octets(a: number, b: number, c: number, d: number): boolean {
+  if (
+    !Number.isInteger(a) ||
+    !Number.isInteger(b) ||
+    !Number.isInteger(c) ||
+    !Number.isInteger(d) ||
+    a < 0 ||
+    a > 255 ||
+    b < 0 ||
+    b > 255 ||
+    c < 0 ||
+    c > 255 ||
+    d < 0 ||
+    d > 255
+  ) {
+    return true;
+  }
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
+  if (a === 198 && b === 51 && c === 100) return true;
+  if (a === 203 && b === 0 && c === 113) return true;
+  if (a >= 224) return true;
   return false;
 }
 
-function isRestrictedHostname(rawHostname: string): boolean {
-  const host = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+function parseDottedIpv4(ip: string): [number, number, number, number] | null {
+  const parts = ip.split(".");
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!];
+}
+
+function parseIpv6Hextets(rawIp: string): number[] | null {
+  const withoutZone = rawIp.split("%")[0] ?? rawIp;
+  const lower = withoutZone.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!lower.includes(":")) return null;
+
+  let working = lower;
+  const lastColon = working.lastIndexOf(":");
+  const tail = lastColon >= 0 ? working.slice(lastColon + 1) : "";
+  if (tail.includes(".")) {
+    const v4 = parseDottedIpv4(tail);
+    if (!v4) return null;
+    const hi = ((v4[0] << 8) | v4[1]).toString(16);
+    const lo = ((v4[2] << 8) | v4[3]).toString(16);
+    working = `${working.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+
+  const halves = working.split("::");
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  if (left.some((p) => !/^[0-9a-f]{1,4}$/.test(p))) return null;
+  if (right.some((p) => !/^[0-9a-f]{1,4}$/.test(p))) return null;
+
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (halves.length === 2 && missing < 0) return null;
+
+  const full = [...left, ...Array<string>(Math.max(0, missing)).fill("0"), ...right];
+  if (full.length !== 8) return null;
+  return full.map((part) => Number.parseInt(part, 16));
+}
+
+/**
+ * 判断 IPv4/IPv6 地址是否属于内网、回环、元数据、CGNAT、文档或保留段
+ * （覆盖 IPv4-compatible `::/96`、IPv4-mapped `::ffff:`、IPv4-translated、NAT64 `64:ff9b::`、6to4 `2002::` 与 Teredo）。
+ * @author ding.shichen
+ */
+export function isRestrictedIpAddress(rawIp: string): boolean {
+  const cleaned = normalizeWebHostname(rawIp.split("%")[0] ?? rawIp);
+  if (!cleaned) return true;
+
+  const v4 = parseDottedIpv4(cleaned);
+  if (v4) {
+    return isRestrictedIpv4Octets(v4[0], v4[1], v4[2], v4[3]);
+  }
+
+  if (cleaned.includes(":")) {
+    const h = parseIpv6Hextets(cleaned);
+    if (!h) return true;
+    if (h.every((x) => x === 0)) return true; // ::
+    if (h.slice(0, 7).every((x) => x === 0) && h[7] === 1) return true; // ::1
+    if (h.slice(0, 6).every((x) => x === 0)) return true; // ::/96 (IPv4-compatible IPv6，如 ::7f00:1)
+    if (h[0] === 0x0064 && h[1] === 0xff9b && h[2] === 0x0001) return true; // RFC 8215 local NAT64
+    if (h[0] === 0x2001 && h[1] === 0x0000) return true; // Teredo
+
+    const isV4Mapped = h.slice(0, 5).every((x) => x === 0) && h[5] === 0xffff;
+    const isV4Translated = h.slice(0, 4).every((x) => x === 0) && h[4] === 0xffff && h[5] === 0;
+    const isNat64 = h[0] === 0x0064 && h[1] === 0xff9b && h.slice(2, 6).every((x) => x === 0);
+    if (isV4Mapped || isV4Translated || isNat64) {
+      return isRestrictedIpv4Octets(
+        (h[6]! >> 8) & 0xff,
+        h[6]! & 0xff,
+        (h[7]! >> 8) & 0xff,
+        h[7]! & 0xff
+      );
+    }
+    if (h[0] === 0x2002) {
+      // 6to4: 2002:AABB:CCDD:: -> IPv4 AA.BB.CC.DD
+      return isRestrictedIpv4Octets(
+        (h[1]! >> 8) & 0xff,
+        h[1]! & 0xff,
+        (h[2]! >> 8) & 0xff,
+        h[2]! & 0xff
+      );
+    }
+    if ((h[0]! & 0xfe00) === 0xfc00) return true; // fc00::/7 ULA (含 fd00:ec2::254)
+    if ((h[0]! & 0xffc0) === 0xfe80 || (h[0]! & 0xffc0) === 0xfec0) return true; // link/site local
+    if ((h[0]! & 0xff00) === 0xff00) return true; // multicast
+    if (h[0] === 0x2001 && h[1] === 0x0db8) return true; // documentation
+    return false;
+  }
+
+  return false;
+}
+
+/**
+ * 判断主机名是否属于本机、内网、容器内部服务名或受限 IP 地址（统一剥离 FQDN 尾点号 `.`）。
+ * @author ding.shichen
+ */
+export function isRestrictedHostname(rawHostname: string): boolean {
+  const host = normalizeWebHostname(rawHostname);
   if (!host) return true;
   if (
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host.endsWith(".local") ||
-    host.endsWith(".internal")
+    host.endsWith(".internal") ||
+    host === "control-plane" ||
+    host === "th-postgres" ||
+    host === "th-edge" ||
+    host.startsWith("th-sandbox-") ||
+    host.startsWith("th-browser-") ||
+    host.startsWith("th-control-plane-")
   ) {
     return true;
   }
-  if (isPrivateOrLoopbackIpv4(host)) {
+  if (isRestrictedIpAddress(host)) {
     return true;
-  }
-  if (host === "::1" || host === "::" || host === "0:0:0:0:0:0:0:1") {
-    return true;
-  }
-  // IPv6 本地链路与唯一本地地址 (fe80::/10, fc00::/7)
-  if (/^(fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}):/i.test(host) || /^f[cd][0-9a-f]*::/i.test(host)) {
-    return true;
-  }
-  // IPv4 映射的 IPv6 地址（如 ::ffff:127.0.0.1 或 ::ffff:7f00:1）
-  const v4MappedMatch = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i);
-  if (v4MappedMatch && isPrivateOrLoopbackIpv4(v4MappedMatch[1]!)) {
-    return true;
-  }
-  const v4HexMappedMatch = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (v4HexMappedMatch) {
-    const hi = parseInt(v4HexMappedMatch[1]!, 16);
-    const lo = parseInt(v4HexMappedMatch[2]!, 16);
-    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
-    if (isPrivateOrLoopbackIpv4(ipv4)) {
-      return true;
-    }
   }
   return false;
+}
+
+/**
+ * 校验浏览器导航目标 URL 协议合法性，严禁导航至 file://、chrome://、javascript:、data: 等危险本地协议。
+ * 供协议层、核心工具层（browser_navigate）与本地/沙箱浏览器驱动共同强制执行。
+ * @author ding.shichen
+ */
+export function assertSafeBrowserNavigationUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error("URL 不能为空。");
+  }
+  if (trimmed === "about:blank") return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(`无效的 URL：${trimmed}`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`不允许访问协议 ${parsed.protocol}，仅支持 http/https 网页地址。`);
+  }
+  return parsed.toString();
 }
 
 /**
@@ -502,7 +635,7 @@ export function validatePublicWebUrl(
   if (parsed.username || parsed.password) {
     return { valid: false, reason: "URL 不允许包含用户名或密码凭据。" };
   }
-  const hostname = parsed.hostname.toLowerCase();
+  const hostname = normalizeWebHostname(parsed.hostname);
   if (!hostname) {
     return { valid: false, reason: "目标 URL 缺少有效主机名。" };
   }
@@ -513,12 +646,12 @@ export function validatePublicWebUrl(
 }
 
 /**
- * 判断主机名是否匹配单条域名规则（支持精确匹配与 `*.example.com` 通配符）。
+ * 判断主机名是否匹配单条域名规则（支持精确匹配与 `*.example.com` 通配符，自动剥离尾点号 `.`）。
  * @author ding.shichen
  */
 export function matchDomainPattern(hostname: string, pattern: string): boolean {
-  const cleanHost = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
-  const cleanPattern = pattern.trim().toLowerCase();
+  const cleanHost = normalizeWebHostname(hostname);
+  const cleanPattern = normalizeWebHostname(pattern);
   if (!cleanHost || !cleanPattern) return false;
   if (cleanPattern === "*") return true;
   if (cleanPattern.startsWith("*.")) {
@@ -538,7 +671,7 @@ export function evaluateWebDomainPolicy(
   allowPatterns?: readonly string[] | null,
   denyPatterns?: readonly string[] | null
 ): { allowed: boolean; reason?: string } {
-  const cleanHost = hostname.trim().toLowerCase();
+  const cleanHost = normalizeWebHostname(hostname);
   const denies = (denyPatterns ?? []).map((p) => p.trim()).filter(Boolean);
   for (const pattern of denies) {
     if (matchDomainPattern(cleanHost, pattern)) {

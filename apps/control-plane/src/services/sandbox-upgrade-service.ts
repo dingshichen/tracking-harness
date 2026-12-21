@@ -563,92 +563,122 @@ export class SandboxUpgradeService {
     });
   }
 
-  private async listOrgBotSpaceIds(orgId?: string): Promise<Set<string> | null> {
+  private async listOrgAuxiliarySpaceIds(orgId?: string): Promise<{
+    botSpaceIds: Set<string>;
+    routineSpaceIds: Set<string>;
+  } | null> {
     if (!orgId) return null;
-    const res = await this.db
-      .query<{ runtime_space_id: string | null }>(
-        `SELECT runtime_space_id FROM cc_bots WHERE org_id = $1 AND runtime_space_id IS NOT NULL`,
-        [orgId]
-      )
-      .catch(() => ({ rows: [] }));
-    const set = new Set<string>();
-    for (const row of res.rows) {
-      if (row.runtime_space_id) set.add(row.runtime_space_id);
+    const [botRes, routineRes] = await Promise.all([
+      this.db
+        .query<{ runtime_space_id: string | null }>(
+          `SELECT runtime_space_id FROM cc_bots WHERE org_id = $1 AND runtime_space_id IS NOT NULL`,
+          [orgId]
+        )
+        .catch(() => ({ rows: [] })),
+      this.db
+        .query<{ workspace_id: string | null; session_id: string | null }>(
+          `SELECT workspace_id, session_id FROM cc_routines WHERE org_id = $1`,
+          [orgId]
+        )
+        .catch(() => ({ rows: [] }))
+    ]);
+    const botSpaceIds = new Set<string>();
+    for (const row of botRes.rows) {
+      if (row.runtime_space_id) botSpaceIds.add(row.runtime_space_id);
     }
-    return set;
+    const routineSpaceIds = new Set<string>();
+    for (const row of routineRes.rows) {
+      if (row.workspace_id && row.workspace_id.startsWith("rtn_")) {
+        routineSpaceIds.add(row.workspace_id);
+      }
+      if (row.session_id && row.session_id.startsWith("rtn_")) {
+        routineSpaceIds.add(row.session_id);
+      }
+    }
+    return { botSpaceIds, routineSpaceIds };
   }
 
   private matchesAuxiliaryOrg(
     workspaceId: string,
     orgId: string | undefined,
-    orgBotSpaceIds: Set<string> | null
+    orgAuxSpaceIds: { botSpaceIds: Set<string>; routineSpaceIds: Set<string> } | null
   ): boolean {
     if (!workspaceId.startsWith("bot_") && !workspaceId.startsWith("rtn_")) return false;
     if (!orgId) return true;
     if (workspaceId.startsWith("rtn_")) {
-      return workspaceId.startsWith(`rtn_${orgId}_`);
+      return (
+        workspaceId.startsWith(`rtn_${orgId}_`) ||
+        Boolean(orgAuxSpaceIds?.routineSpaceIds.has(workspaceId))
+      );
     }
-    return orgBotSpaceIds ? orgBotSpaceIds.has(workspaceId) : false;
+    return orgAuxSpaceIds ? orgAuxSpaceIds.botSpaceIds.has(workspaceId) : false;
   }
 
   /**
    * 对运行中但空闲的轻量 Bot 沙箱与例行任务沙箱执行零打断镜像滚动升级（忙碌则跳过等待自然空闲）。
-   * 传入 `orgId` 时仅处理该组织所属的 Bot 与例行任务空间，防止跨组织越权操作。
+   * 传入 `orgId` 时仅处理该组织所属的 Bot 与例行任务空间，防止跨组织越权操作；
+   * 探活、原子排空与重建全程在 `runWithSpaceLock` 临界区内执行，重建/停机失败时主动回滚 `draining` 状态。
    * @author ding.shichen
    */
   private async rolloutAuxiliarySpaces(
     target: TargetSandboxImageInfo,
     orgId?: string
   ): Promise<number> {
-    const [sandboxes, orgBotSpaceIds] = await Promise.all([
+    const [sandboxes, orgAuxSpaceIds] = await Promise.all([
       this.sandboxManager.listSandboxes(),
-      this.listOrgBotSpaceIds(orgId)
+      this.listOrgAuxiliarySpaceIds(orgId)
     ]);
     const auxSandboxes = sandboxes.filter(
       (s) =>
-        this.matchesAuxiliaryOrg(s.workspaceId, orgId, orgBotSpaceIds) &&
+        this.matchesAuxiliaryOrg(s.workspaceId, orgId, orgAuxSpaceIds) &&
         this.isImageOutdated(s.imageId, null, target.imageId)
     );
     let remainingOutdated = 0;
 
     for (const sbx of auxSandboxes) {
-      if (sbx.status !== "running") {
-        if (this.sandboxManager.removeSandbox) {
-          await this.sandboxManager.removeSandbox(sbx.workspaceId, false).catch(() => {});
-        }
-        continue;
-      }
-      const resolvedSbx =
-        !sbx.internalToken && this.sandboxManager.getSandbox
-          ? ((await this.sandboxManager.getSandbox(sbx.workspaceId).catch(() => null)) ?? sbx)
-          : sbx;
-      const status = await this.probeSandboxStatus(resolvedSbx);
-      if (status?.busy) {
-        remainingOutdated += 1;
-        continue;
-      }
-      const drainRes = await this.requestAtomicDrainIfIdle(resolvedSbx);
-      if (drainRes.supported && !drainRes.drained) {
-        remainingOutdated += 1;
-        continue;
-      }
-      await this.runWithSpaceLock(resolvedSbx.workspaceId, async () => {
-        if (resolvedSbx.workspaceId.startsWith("bot_")) {
-          // Bot 轻量沙箱只需安全停机并移除旧容器壳（保留卷），下次唤醒即自动使用最新镜像
-          await this.sandboxManager.stopSandbox(resolvedSbx.workspaceId).catch(() => {});
+      await this.runWithSpaceLock(sbx.workspaceId, async () => {
+        const latestSbx =
+          this.sandboxManager.getSandbox
+            ? ((await this.sandboxManager.getSandbox(sbx.workspaceId).catch(() => null)) ?? sbx)
+            : sbx;
+
+        if (latestSbx.status !== "running") {
           if (this.sandboxManager.removeSandbox) {
-            await this.sandboxManager.removeSandbox(resolvedSbx.workspaceId, false).catch(() => {});
+            await this.sandboxManager.removeSandbox(latestSbx.workspaceId, false).catch(() => {});
           }
-        } else if (this.sandboxManager.recreateSandbox) {
-          await this.sandboxManager
-            .recreateSandbox(resolvedSbx.userId, resolvedSbx.workspaceId, {
+          return;
+        }
+
+        const status = await this.probeSandboxStatus(latestSbx);
+        if (status?.busy) {
+          remainingOutdated += 1;
+          return;
+        }
+
+        const drainRes = await this.requestAtomicDrainIfIdle(latestSbx);
+        if (drainRes.supported && !drainRes.drained) {
+          remainingOutdated += 1;
+          return;
+        }
+
+        try {
+          if (latestSbx.workspaceId.startsWith("bot_")) {
+            // Bot 轻量沙箱只需安全停机并移除旧容器壳（保留卷），下次唤醒即自动使用最新镜像
+            await this.sandboxManager.stopSandbox(latestSbx.workspaceId);
+            if (this.sandboxManager.removeSandbox) {
+              await this.sandboxManager.removeSandbox(latestSbx.workspaceId, false);
+            }
+          } else if (this.sandboxManager.recreateSandbox) {
+            await this.sandboxManager.recreateSandbox(latestSbx.userId, latestSbx.workspaceId, {
               image: target.image,
-              internalToken: resolvedSbx.internalToken,
+              internalToken: latestSbx.internalToken,
               stopTimeoutSec: this.stopTimeoutSec
-            })
-            .catch(() => {
-              remainingOutdated += 1;
             });
+          }
+        } catch {
+          // 停机/移除/重建任一步骤失败时，必须回滚 draining 状态，防止容器永久滞留 503 SANDBOX_DRAINING (@author ding.shichen)
+          await this.cancelDrainBestEffort(latestSbx, latestSbx.internalToken);
+          remainingOutdated += 1;
         }
       });
     }
@@ -760,10 +790,10 @@ export class SandboxUpgradeService {
          FROM cc_cloud_sessions
          WHERE space_id IS NOT NULL AND space_status <> 'purged'`;
 
-    const [rowsRes, liveList, orgBotSpaceIds] = await Promise.all([
+    const [rowsRes, liveList, orgAuxSpaceIds] = await Promise.all([
       this.db.query<UpgradeSpaceRow>(querySql, orgId ? [orgId] : undefined),
       this.sandboxManager.listSandboxes().catch(() => []),
-      this.listOrgBotSpaceIds(orgId)
+      this.listOrgAuxiliarySpaceIds(orgId)
     ]);
     const liveBySpace = new Map(liveList.map((s) => [s.workspaceId, s]));
 
@@ -793,7 +823,7 @@ export class SandboxUpgradeService {
 
     const botSpacesOutdatedCount = liveList.filter(
       (s) =>
-        this.matchesAuxiliaryOrg(s.workspaceId, orgId, orgBotSpaceIds) &&
+        this.matchesAuxiliaryOrg(s.workspaceId, orgId, orgAuxSpaceIds) &&
         this.isImageOutdated(s.imageId, null, targetImageId)
     ).length;
 

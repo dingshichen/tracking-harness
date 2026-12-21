@@ -1,9 +1,12 @@
-import type {
-  BrowserActionResult,
-  BrowserBlockerInfo,
-  BrowserTakeoverChannelInfo,
-  IBrowserDriver
+import {
+  assertSafeBrowserNavigationUrl,
+  type BrowserActionResult,
+  type BrowserBlockerInfo,
+  type BrowserTakeoverChannelInfo,
+  type IBrowserDriver
 } from "@tracking-harness/protocol";
+
+export { assertSafeBrowserNavigationUrl };
 
 export interface RemoteBrowserLeaseScope {
   scopeKind: "bot" | "session_space" | "user_workspace";
@@ -32,28 +35,6 @@ interface AcquiredLeaseResponse {
   vncUrl?: string;
   channel?: "vnc" | "cdp_screencast";
   expiresAt?: string;
-}
-
-/**
- * 校验浏览器导航目标 URL 协议合法性，严禁导航至 file://、chrome://、javascript: 等危险本地协议。
- * @author ding.shichen
- */
-export function assertSafeBrowserNavigationUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new Error("URL 不能为空。");
-  }
-  if (trimmed === "about:blank") return trimmed;
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error(`无效的 URL：${trimmed}`);
-  }
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    throw new Error(`不允许访问协议 ${parsed.protocol}，仅支持 http/https 网页地址。`);
-  }
-  return parsed.toString();
 }
 
 /**

@@ -2,7 +2,11 @@ import { tool } from "@langchain/core/tools";
 import { interrupt, isGraphBubbleUp, isGraphInterrupt } from "@langchain/langgraph";
 import { createMiddleware } from "langchain";
 import { z } from "zod";
-import type { BrowserActionResult, IBrowserDriver } from "@tracking-harness/protocol";
+import {
+  assertSafeBrowserNavigationUrl,
+  type BrowserActionResult,
+  type IBrowserDriver
+} from "@tracking-harness/protocol";
 
 /** 浏览器或桌面遇到验证码、登录或人工操作时，交给用户接管的信息。 */
 export interface TakeoverInterruptPayload {
@@ -191,12 +195,13 @@ export function createBrowserTakeoverMiddleware(
         if (!browserDriver) {
           return "Browser driver is not enabled in this runtime.";
         }
+        const safeUrl = assertSafeBrowserNavigationUrl(url);
         await settleLingeringTakeoverBeforeAction(browserDriver, options);
-        const res = await handlePossibleBlocker(
-          browserDriver,
-          await browserDriver.navigate(url),
-          options
-        );
+        const navRes = await browserDriver.navigate(safeUrl);
+        if (navRes.url) {
+          assertSafeBrowserNavigationUrl(navRes.url);
+        }
+        const res = await handlePossibleBlocker(browserDriver, navRes, options);
         return JSON.stringify({ url: res.url, title: res.title, summary: res.textSummary });
       }),
     {

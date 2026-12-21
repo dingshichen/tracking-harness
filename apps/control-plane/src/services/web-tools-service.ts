@@ -1,10 +1,14 @@
+import dns from "node:dns/promises";
+import net from "node:net";
 import {
   DEFAULT_ORG_WEB_TOOLS_SETTINGS,
   OrgWebToolsSettingsPatchSchema,
   OrgWebToolsSettingsSchema,
   WEB_TOOLS_PROVIDER_CATALOG,
   evaluateWebDomainPolicy,
+  isRestrictedIpAddress,
   matchToolPermissionPattern,
+  normalizeWebHostname,
   validatePublicWebUrl,
   type ManagedWebToolsRuntimeConfig,
   type OrgWebToolsSettings,
@@ -208,6 +212,79 @@ export function createDefaultWebToolsRegistry(): WebToolsAdapterRegistry {
   return new WebToolsAdapterRegistry([new DeepSeekWebToolsAdapter()]);
 }
 
+export type DnsLookupFn = (hostname: string) => Promise<Array<{ address: string; family: number }>>;
+
+function readWebToolsSsrfAllowlist(extra?: readonly string[]): Set<string> {
+  const envAllow = (process.env.WEB_TOOLS_SSRF_ALLOWLIST_HOSTS ?? "")
+    .split(",")
+    .map((h) => normalizeWebHostname(h))
+    .filter(Boolean);
+  return new Set([
+    ...envAllow,
+    ...(extra ?? []).map((h) => normalizeWebHostname(h)).filter(Boolean)
+  ]);
+}
+
+/**
+ * 校验出站公网 URL 并在非白名单时执行异步 DNS 解析，阻断解析至私网、回环、元数据及非常规 IPv6 映射地址。
+ * @author ding.shichen
+ */
+export async function validatePublicWebUrlWithDns(
+  rawUrl: string,
+  options?: {
+    allowlistHosts?: readonly string[];
+    dnsLookup?: DnsLookupFn;
+  }
+): Promise<{ valid: true; url: URL; hostname: string } | { valid: false; reason: string }> {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return { valid: false, reason: "目标 URL 不能为空。" };
+  }
+  const allowSet = readWebToolsSsrfAllowlist(options?.allowlistHosts);
+  let preParsed: URL | null = null;
+  try {
+    preParsed = new URL(trimmed);
+  } catch {
+    return { valid: false, reason: "目标 URL 格式无效。" };
+  }
+  const preHost = normalizeWebHostname(preParsed.hostname);
+  if (
+    allowSet.has(preHost) &&
+    (preParsed.protocol === "http:" || preParsed.protocol === "https:") &&
+    !preParsed.username &&
+    !preParsed.password
+  ) {
+    return { valid: true, url: preParsed, hostname: preHost };
+  }
+
+  const syncCheck = validatePublicWebUrl(trimmed);
+  if (!syncCheck.valid) {
+    return syncCheck;
+  }
+
+  if (net.isIP(syncCheck.hostname) !== 0) {
+    if (isRestrictedIpAddress(syncCheck.hostname)) {
+      return { valid: false, reason: `禁止访问本地或内网地址：${syncCheck.hostname}` };
+    }
+    return syncCheck;
+  }
+
+  const lookup: DnsLookupFn =
+    options?.dnsLookup ?? ((h) => dns.lookup(h, { all: true, verbatim: true }));
+  const records = await lookup(syncCheck.hostname).catch(() => null);
+  if (records && records.length > 0) {
+    for (const rec of records) {
+      if (isRestrictedIpAddress(rec.address)) {
+        return {
+          valid: false,
+          reason: `域名 "${syncCheck.hostname}" 解析到受保护的内网或元数据地址（${rec.address}），已阻断访问。`
+        };
+      }
+    }
+  }
+  return syncCheck;
+}
+
 /**
  * 组织级联网搜索与网页抓取治理服务：
  * 1) 管理多供应商配置（支持独立加密 API Key、服务端环境变量与关联复用组织模型供应商密钥）；
@@ -227,9 +304,24 @@ export class WebToolsService {
       envLookup?: (key: string) => string | undefined;
       fetchImpl?: typeof fetch;
       registry?: WebToolsAdapterRegistry;
+      dnsLookup?: DnsLookupFn;
+      ssrfAllowlistHosts?: readonly string[];
     } = {}
   ) {
     this.registry = options.registry ?? createDefaultWebToolsRegistry();
+  }
+
+  private async assertSafeProviderBaseUrl(rawBaseUrl: string | null | undefined): Promise<string | null> {
+    const clean = rawBaseUrl?.trim() || "";
+    if (!clean) return null;
+    const check = await validatePublicWebUrlWithDns(clean, {
+      allowlistHosts: this.options.ssrfAllowlistHosts,
+      dnsLookup: this.options.dnsLookup
+    });
+    if (!check.valid) {
+      throw new HttpError(400, "INVALID_PROVIDER_BASE_URL", `供应商自定义地址不安全：${check.reason}`);
+    }
+    return clean;
   }
 
   private resolveEnv(key: string): string | undefined {
@@ -417,7 +509,7 @@ export class WebToolsService {
     }
 
     const id = newId("wtp");
-    const baseUrl = input.baseUrl?.trim() || null;
+    const baseUrl = await this.assertSafeProviderBaseUrl(input.baseUrl);
     const remark = input.remark?.trim() || null;
     const extraConfig = input.extraConfig ?? {};
 
@@ -489,7 +581,9 @@ export class WebToolsService {
     this.assertAdapterImplemented(nextType);
     const nextSource = patch.credentialSource ?? existing.credential_source;
     const nextBaseUrl =
-      patch.baseUrl !== undefined ? patch.baseUrl.trim() || null : existing.base_url;
+      patch.baseUrl !== undefined
+        ? await this.assertSafeProviderBaseUrl(patch.baseUrl)
+        : existing.base_url;
 
     let apiKeyEncrypted = existing.api_key_encrypted;
     let apiKeyMasked = existing.api_key_masked;
@@ -689,6 +783,7 @@ export class WebToolsService {
 
     const adapter = this.assertAdapterImplemented(row.type);
     const creds = await this.resolveProviderCredentials(row);
+    await this.assertSafeProviderBaseUrl(creds.baseUrl);
     const result = await adapter.checkHealth({
       baseUrl: creds.baseUrl,
       apiKey: creds.apiKey,
@@ -1019,14 +1114,36 @@ export class WebToolsService {
       lastProvider = candidate;
       const adapter = this.registry.get(candidate.type);
       if (!adapter?.search) continue;
-      const creds = await this.resolveProviderCredentials(candidate);
       try {
+        const creds = await this.resolveProviderCredentials(candidate);
+        await this.assertSafeProviderBaseUrl(creds.baseUrl);
+        if (!creds.apiKey?.trim()) {
+          throw new WebToolsUpstreamError(
+            502,
+            "MISSING_PROVIDER_CREDENTIALS",
+            `联网供应商 "${candidate.name}" 未配置可用的 API Key。`,
+            true
+          );
+        }
         const res = await adapter.search(effectiveReq, {
           baseUrl: creds.baseUrl,
           apiKey: creds.apiKey,
           extraConfig: parseJsonObject(candidate.extra_config_json),
           timeoutMs: config.timeoutMs,
           fetchImpl: this.fetchImpl
+        });
+        // 按组织域名黑白名单与公网安全地址策略过滤搜索命中结果（防止 needContent: true 绕过黑名单拉取正文）(@author ding.shichen)
+        const filteredResults = res.results.filter((item) => {
+          const itemUrl = typeof item.url === "string" ? item.url.trim() : "";
+          if (!itemUrl) return true;
+          const urlCheck = validatePublicWebUrl(itemUrl);
+          if (!urlCheck.valid) return false;
+          const domainCheck = evaluateWebDomainPolicy(
+            urlCheck.hostname,
+            config.allowDomainPatterns,
+            config.denyDomainPatterns
+          );
+          return domainCheck.allowed;
         });
         const latencyMs = Math.max(1, Date.now() - startedAt);
         await this.recordUsageLog({
@@ -1037,7 +1154,7 @@ export class WebToolsService {
           providerId: candidate.id,
           providerType: candidate.type,
           queryOrDomain: queryPreview,
-          resultCount: res.results.length,
+          resultCount: filteredResults.length,
           latencyMs,
           httpStatus: 200,
           status: "ok",
@@ -1049,19 +1166,21 @@ export class WebToolsService {
           providerType: candidate.type,
           providerName: candidate.name,
           query: effectiveReq.query,
-          results: res.results,
+          results: filteredResults,
           latencyMs
         };
       } catch (err) {
         const mapped =
           err instanceof WebToolsUpstreamError
             ? err
-            : new WebToolsUpstreamError(
-                502,
-                "UPSTREAM_ERROR",
-                err instanceof Error ? err.message : String(err),
-                true
-              );
+            : err instanceof HttpError
+              ? new WebToolsUpstreamError(err.statusCode, err.code, err.message, true)
+              : new WebToolsUpstreamError(
+                  502,
+                  "UPSTREAM_ERROR",
+                  err instanceof Error ? err.message : String(err),
+                  true
+                );
         lastErr = mapped;
         if (!mapped.retryable) {
           break;
@@ -1125,7 +1244,10 @@ export class WebToolsService {
       throw new HttpError(403, "WEB_FETCH_DISABLED", "组织未开启网页抓取能力。");
     }
 
-    const urlCheck = validatePublicWebUrl(input.url);
+    const urlCheck = await validatePublicWebUrlWithDns(input.url, {
+      allowlistHosts: this.options.ssrfAllowlistHosts,
+      dnsLookup: this.options.dnsLookup
+    });
     if (!urlCheck.valid) {
       await this.recordUsageLog({
         requestId,
@@ -1187,8 +1309,17 @@ export class WebToolsService {
       lastProvider = candidate;
       const adapter = this.registry.get(candidate.type);
       if (!adapter?.fetch) continue;
-      const creds = await this.resolveProviderCredentials(candidate);
       try {
+        const creds = await this.resolveProviderCredentials(candidate);
+        await this.assertSafeProviderBaseUrl(creds.baseUrl);
+        if (!creds.apiKey?.trim()) {
+          throw new WebToolsUpstreamError(
+            502,
+            "MISSING_PROVIDER_CREDENTIALS",
+            `联网供应商 "${candidate.name}" 未配置可用的 API Key。`,
+            true
+          );
+        }
         const res = await adapter.fetch(input, {
           baseUrl: creds.baseUrl,
           apiKey: creds.apiKey,
@@ -1237,12 +1368,14 @@ export class WebToolsService {
         const mapped =
           err instanceof WebToolsUpstreamError
             ? err
-            : new WebToolsUpstreamError(
-                502,
-                "UPSTREAM_ERROR",
-                err instanceof Error ? err.message : String(err),
-                true
-              );
+            : err instanceof HttpError
+              ? new WebToolsUpstreamError(err.statusCode, err.code, err.message, true)
+              : new WebToolsUpstreamError(
+                  502,
+                  "UPSTREAM_ERROR",
+                  err instanceof Error ? err.message : String(err),
+                  true
+                );
         lastErr = mapped;
         if (!mapped.retryable) {
           break;

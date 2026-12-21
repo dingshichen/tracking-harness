@@ -416,60 +416,85 @@ const SNAPSHOT_TRIGGER_EVENT_TYPES = new Set([
   "background_task.completed"
 ]);
 
-const CLOUD_BLOCKED_WS_MCP_METHODS = new Set([
-  "mcp.upsert",
-  "mcp.add",
-  "mcp.update",
-  "mcp.delete",
-  "mcp.toggle",
-  "mcp.test",
-  "mcp.listCapabilities",
-  "mcp.readResource",
-  "mcp.getPrompt"
-]);
+const CLOUD_WS_RPC_DISABLED_REASON =
+  "云端 WebSocket 通道仅允许事件订阅，所有 RPC 请求请通过 HTTP /rpc 端点执行。";
 
 /**
- * 校验客户端经由 WebSocket `/ws` 发往云端沙箱的 JSON-RPC 帧是否触及自定义连接或受限 MCP 操作。
- * 命中时网关直接拦截拒绝，防止绕过 HTTP `/rpc` 校验直达沙箱实例。
+ * 云端 WebSocket `/ws` 严格白名单帧校验：
+ * 仅允许 `subscribe` / `unsubscribe` 事件订阅帧（且订阅目标必须与当前票据绑定的 sessionId 一致），
+ * 严禁经由 `/ws` 透传任意 JSON-RPC 方法调用至沙箱实例，防止绕过 HTTP `/rpc` 策略、配额与审计护栏。
  * @author ding.shichen
  */
-function checkBlockedCloudWsRpcFrame(raw: string): { id: unknown; message: string } | null {
+function validateCloudWsClientFrame(
+  raw: string,
+  boundSessionId: string
+): { allowed: true } | { allowed: false; responsePayload: string } {
   let msg: unknown;
   try {
     msg = JSON.parse(raw);
   } catch {
-    return null;
+    return {
+      allowed: false,
+      responsePayload: JSON.stringify({ type: "error", message: "无效的 WebSocket JSON 帧。" })
+    };
   }
   if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
-    return null;
+    return {
+      allowed: false,
+      responsePayload: JSON.stringify({ type: "error", message: "无效的 WebSocket 消息格式。" })
+    };
   }
-  const obj = msg as { id?: unknown; method?: unknown; params?: unknown };
-  const method = typeof obj.method === "string" ? obj.method : "";
-  if (!method) return null;
-  const rpcId = obj.id ?? null;
-
-  if (CLOUD_BLOCKED_WS_MCP_METHODS.has(method)) {
-    return { id: rpcId, message: CLOUD_CUSTOM_MCP_DISABLED_REASON };
-  }
-  if (method === "settings.update" && obj.params && typeof obj.params === "object") {
-    const paramsObj = obj.params as { mcpServers?: unknown; plugins?: unknown };
-    if (paramsObj.mcpServers !== undefined) {
-      return { id: rpcId, message: CLOUD_CUSTOM_MCP_DISABLED_REASON };
-    }
-    if (Array.isArray(paramsObj.plugins)) {
-      const hasMcpTarget = paramsObj.plugins.some(
+  const obj = msg as { id?: unknown; method?: unknown; type?: unknown; sessionId?: unknown };
+  if (typeof obj.method === "string" && obj.method.trim()) {
+    const method = obj.method.trim();
+    const paramsObj =
+      obj && typeof (obj as { params?: unknown }).params === "object"
+        ? ((obj as { params?: { mcpServers?: unknown; plugins?: unknown } }).params ?? null)
+        : null;
+    const hasPluginMcpTarget =
+      Array.isArray(paramsObj?.plugins) &&
+      paramsObj.plugins.some(
         (pl) =>
           pl &&
           typeof pl === "object" &&
           Array.isArray((pl as { mcpServerIds?: unknown }).mcpServerIds) &&
           (pl as { mcpServerIds: unknown[] }).mcpServerIds.length > 0
       );
-      if (hasMcpTarget) {
-        return { id: rpcId, message: CLOUD_CUSTOM_MCP_DISABLED_REASON };
-      }
-    }
+    const isCustomMcpMethod =
+      method.startsWith("mcp.") ||
+      (method === "settings.update" && (paramsObj?.mcpServers !== undefined || hasPluginMcpTarget));
+    return {
+      allowed: false,
+      responsePayload: JSON.stringify({
+        jsonrpc: "2.0",
+        id: obj.id ?? null,
+        error: {
+          code: -32602,
+          message: isCustomMcpMethod ? CLOUD_CUSTOM_MCP_DISABLED_REASON : CLOUD_WS_RPC_DISABLED_REASON
+        }
+      })
+    };
   }
-  return null;
+  if (obj.type === "subscribe" || obj.type === "unsubscribe") {
+    if (
+      typeof obj.sessionId === "string" &&
+      obj.sessionId.trim() &&
+      obj.sessionId.trim() !== boundSessionId
+    ) {
+      return {
+        allowed: false,
+        responsePayload: JSON.stringify({
+          type: "error",
+          message: "WebSocket 订阅会话与当前连接票据不匹配。"
+        })
+      };
+    }
+    return { allowed: true };
+  }
+  return {
+    allowed: false,
+    responsePayload: JSON.stringify({ type: "error", message: CLOUD_WS_RPC_DISABLED_REASON })
+  };
 }
 
 async function buildEncodedRuntimeContext(
@@ -750,9 +775,11 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         : "http";
     const targetSessionId = extractTargetSessionId(req, params);
 
-    // 1. 禁止云端切换工作目录 / Git 分支工作区操作 / 分叉继承空间 / 自定义供应商 (#246)
+    // 1. 禁止云端切换工作目录 / Git 分支工作区操作 / 分叉继承空间 / 自定义供应商 (#246, #665)
     if (
       method === "workspace.mount" ||
+      method === "workspace.gitBranches" ||
+      method === "workspace.checkoutBranch" ||
       method === "workspace.listGitBranches" ||
       method === "workspace.checkoutGitBranch"
     ) {
@@ -1362,6 +1389,13 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         providers: undefined,
         models: undefined
       };
+      if (targetSessionId) {
+        await deps.cloudSessionSpaceService.assertSessionAccess(targetSessionId, {
+          userId: ctx.user.id,
+          orgId: ctx.activeOrg.id,
+          allowAdminInOrg: false
+        });
+      }
       let saved: HarnessSettings;
       try {
         saved = await deps.cloudSessionSpaceService.updateUserCloudSettingsRaw(
@@ -1379,7 +1413,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       );
       if (targetSessionId) {
         const runningEndpoint = await deps.cloudSessionSpaceService
-          .getRunningSessionSpaceEndpoint(targetSessionId)
+          .getRunningSessionSpaceEndpoint(targetSessionId, {
+            orgId: ctx.activeOrg.id,
+            userId: ctx.user.id
+          })
           .catch(() => null);
         if (runningEndpoint) {
           const runtimeCtxB64 = await buildEncodedRuntimeContext(
@@ -1440,6 +1477,13 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       if (!target || !isCloudOneClickMcpServer(target, validationOpts)) {
         return sendJsonRpcError(reply, rpcId, -32602, CLOUD_CUSTOM_MCP_DISABLED_REASON);
       }
+      if (targetSessionId) {
+        await deps.cloudSessionSpaceService.assertSessionAccess(targetSessionId, {
+          userId: ctx.user.id,
+          orgId: ctx.activeOrg.id,
+          allowAdminInOrg: false
+        });
+      }
       const nextServers = current.mcpServers.some((s) => s.id === srvId)
         ? current.mcpServers.map((s) => (s.id === srvId ? { ...s, enabled } : s))
         : [...current.mcpServers, { ...target, enabled }];
@@ -1455,7 +1499,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       );
       if (targetSessionId) {
         const runningEndpoint = await deps.cloudSessionSpaceService
-          .getRunningSessionSpaceEndpoint(targetSessionId)
+          .getRunningSessionSpaceEndpoint(targetSessionId, {
+            orgId: ctx.activeOrg.id,
+            userId: ctx.user.id
+          })
           .catch(() => null);
         if (runningEndpoint) {
           const runtimeCtxB64 = await buildEncodedRuntimeContext(
@@ -2934,32 +2981,12 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
       clientSocket.on("message", (buf) => {
         const msg = buf.toString();
-        const blockedWsRpc = checkBlockedCloudWsRpcFrame(msg);
-        if (blockedWsRpc) {
+        const frameCheck = validateCloudWsClientFrame(msg, targetSessionId);
+        if (!frameCheck.allowed) {
           if (clientSocket.readyState === 1) {
-            clientSocket.send(
-              JSON.stringify({
-                jsonrpc: "2.0",
-                id: blockedWsRpc.id,
-                error: {
-                  code: -32602,
-                  message: blockedWsRpc.message
-                }
-              })
-            );
+            clientSocket.send(frameCheck.responsePayload);
           }
           return;
-        }
-        try {
-          const parsedWsMsg = JSON.parse(msg) as { type?: unknown; method?: unknown };
-          if (
-            typeof parsedWsMsg?.method === "string" ||
-            (parsedWsMsg?.type !== "subscribe" && parsedWsMsg?.type !== "unsubscribe")
-          ) {
-            void deps.cloudSessionSpaceService.touchSessionActivity(targetSessionId);
-          }
-        } catch {
-          // ignore
         }
         if (upstreamWs && upstreamWs.readyState === WebSocket.OPEN) {
           upstreamWs.send(msg);
@@ -3120,6 +3147,21 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       const wsHeaders: Record<string, string> = {};
       if (endpoint.internalToken) {
         wsHeaders["x-harness-internal-token"] = endpoint.internalToken;
+      }
+      const wsProto =
+        typeof req.headers["x-forwarded-proto"] === "string"
+          ? req.headers["x-forwarded-proto"]
+          : "http";
+      const wsRuntimeCtxB64 = await buildEncodedRuntimeContext(
+        deps,
+        consumed.orgId,
+        consumed.userId,
+        targetSessionId,
+        req.headers.host,
+        wsProto
+      ).catch(() => "");
+      if (wsRuntimeCtxB64) {
+        wsHeaders["x-harness-runtime-context"] = wsRuntimeCtxB64;
       }
 
       try {

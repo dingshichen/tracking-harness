@@ -40,6 +40,7 @@ export interface EffectRow extends Record<string, unknown> {
 
 export interface OutboxRow extends Record<string, unknown> {
   id: string;
+  seq?: number | string | null;
   bot_id: string;
   ticket_id: string | null;
   channel: unknown;

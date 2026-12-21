@@ -236,7 +236,31 @@ export function registerOrgShareMcpOAuthRoutes(
       parsed.data.openerOrigin,
       Boolean(parsed.data.loopbackUri)
     );
-    return deps.mcpOAuthService.startAuthorization(ctx, parsed.data, { openerOrigin });
+    const reqMeta = resolveRequestMeta(req);
+    const allowedRedirectOrigins: string[] = [];
+    if (deps.resolvePublicBaseUrl) {
+      const publicBase = deps.resolvePublicBaseUrl(reqMeta.host, reqMeta.proto);
+      try {
+        allowedRedirectOrigins.push(new URL(publicBase).origin);
+      } catch {
+        // ignore
+      }
+    }
+    if (reqMeta.host) {
+      const proto = reqMeta.proto === "https" ? "https" : "http";
+      try {
+        allowedRedirectOrigins.push(new URL(`${proto}://${reqMeta.host}`).origin);
+      } catch {
+        // ignore
+      }
+    }
+    if (openerOrigin) {
+      allowedRedirectOrigins.push(openerOrigin);
+    }
+    return deps.mcpOAuthService.startAuthorization(ctx, parsed.data, {
+      openerOrigin,
+      allowedRedirectOrigins: allowedRedirectOrigins.length > 0 ? allowedRedirectOrigins : undefined
+    });
   });
 
   app.post("/api/me/mcp-oauth/callback", async (req) => {

@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
 import {
   CLOUD_ONE_CLICK_GITHUB_ID,
+  DEFAULT_MCP_SECURITY_POLICY,
+  matchDomainPattern,
   type CompleteMcpOAuthCallbackInput,
   type McpOAuthConnectionSummary,
   type McpOAuthStatus,
+  type McpSecurityPolicy,
   type StartMcpOAuthInput,
   type StartMcpOAuthResponse
 } from "@tracking-harness/protocol";
@@ -12,6 +15,31 @@ import type { ControlPlaneDatabase } from "../db/client.js";
 import { decryptSecret, encryptSecret, maskApiKey, randomTokenHex } from "../db/crypto.js";
 import { HttpError, newId, toIso } from "../errors.js";
 import type { AuditService } from "./audit-service.js";
+import type { OrgUserService } from "./org-user-service.js";
+import { validatePublicWebUrlWithDns, type DnsLookupFn } from "./web-tools-service.js";
+
+const RESERVED_MCP_SERVER_PREFIXES = ["cloud-one-click:", "th-", "__platform_", "system:"];
+
+/**
+ * 判断 MCP Server ID 是否为平台内置一键连接或保留前缀，严禁经由通用 MCP OAuth 接口读写或覆盖。
+ * @author ding.shichen
+ */
+export function isReservedMcpOAuthServerId(rawId: string): boolean {
+  const normalized = rawId.trim().toLowerCase();
+  if (!normalized) return true;
+  if (normalized === CLOUD_ONE_CLICK_GITHUB_ID.toLowerCase()) return true;
+  return RESERVED_MCP_SERVER_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+function assertNotReservedMcpServerId(rawId: string): void {
+  if (isReservedMcpOAuthServerId(rawId)) {
+    throw new HttpError(
+      403,
+      "RESERVED_MCP_SERVER_ID",
+      "该连接标识为平台保留标识，不支持通过自定义 MCP OAuth 接口操作。"
+    );
+  }
+}
 
 interface McpOAuthConnectionRow extends Record<string, unknown> {
   id: string;
@@ -85,7 +113,36 @@ function assertHttpUrl(raw: string, fieldName: string): string {
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new HttpError(400, "INVALID_OAUTH_URL", `${fieldName} 仅支持 http:// 或 https:// 协议。`);
   }
+  if (parsed.username || parsed.password) {
+    throw new HttpError(400, "INVALID_OAUTH_URL", `${fieldName} 不允许包含用户名或密码凭据。`);
+  }
   return parsed.toString();
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  return clean === "127.0.0.1" || clean === "localhost" || clean === "::1";
+}
+
+function assertSafeRedirectUri(
+  raw: string,
+  clientType: "web" | "desktop",
+  allowedOrigins?: readonly string[]
+): string {
+  const normalized = assertHttpUrl(raw, "回调地址");
+  const parsed = new URL(normalized);
+  if (clientType === "desktop" && parsed.protocol === "http:" && isLoopbackHost(parsed.hostname)) {
+    return normalized;
+  }
+  if (allowedOrigins && allowedOrigins.length > 0) {
+    const targetOrigin = parsed.origin.toLowerCase();
+    const matched = allowedOrigins.some((o) => o.toLowerCase() === targetOrigin);
+    if (!matched) {
+      throw new HttpError(400, "INVALID_REDIRECT_URI", "回调地址不在允许的中控或工作台来源范围内。");
+    }
+    return normalized;
+  }
+  return normalized;
 }
 
 function assertLoopbackRedirectUri(raw: string): string {
@@ -136,6 +193,9 @@ function mapConnectionSummary(row: McpOAuthConnectionRow): McpOAuthConnectionSum
 export interface McpOAuthServiceOptions {
   encryptionKey?: string;
   fetchImpl?: typeof fetch;
+  orgUserService?: OrgUserService;
+  dnsLookup?: DnsLookupFn;
+  tokenTimeoutMs?: number;
 }
 
 /**
@@ -146,6 +206,9 @@ export interface McpOAuthServiceOptions {
 export class McpOAuthService {
   private readonly encryptionKey?: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly orgUserService?: OrgUserService;
+  private readonly dnsLookup?: DnsLookupFn;
+  private readonly tokenTimeoutMs: number;
 
   constructor(
     private readonly db: ControlPlaneDatabase,
@@ -154,6 +217,40 @@ export class McpOAuthService {
   ) {
     this.encryptionKey = options.encryptionKey;
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.orgUserService = options.orgUserService;
+    this.dnsLookup = options.dnsLookup;
+    this.tokenTimeoutMs = options.tokenTimeoutMs ?? 15_000;
+  }
+
+  private async assertSafePublicOAuthUrl(raw: string, fieldName: string): Promise<{ url: string; hostname: string }> {
+    const check = await validatePublicWebUrlWithDns(raw, {
+      dnsLookup: this.dnsLookup
+    });
+    if (!check.valid) {
+      throw new HttpError(400, "INVALID_OAUTH_URL", `${fieldName}不安全或无效：${check.reason}`);
+    }
+    return { url: check.url.toString(), hostname: check.hostname };
+  }
+
+  private async assertOrgMcpPolicyAllowsOAuth(
+    orgId: string,
+    serverHostname: string
+  ): Promise<void> {
+    if (!this.orgUserService) return;
+    const org = await this.orgUserService.getOrganization(orgId).catch(() => null);
+    const policy: McpSecurityPolicy = org?.mcpPolicy ?? DEFAULT_MCP_SECURITY_POLICY;
+    const allowedTransports = policy.allowedTransports ?? ["stdio", "sse", "streamable_http"];
+    if (!allowedTransports.includes("sse") && !allowedTransports.includes("streamable_http")) {
+      throw new HttpError(403, "MCP_POLICY_DENIED", "组织安全策略已禁止使用远程 MCP 连接。");
+    }
+    const hostPatterns = (policy.allowedRemoteHostPatterns ?? []).map((p) => p.trim()).filter(Boolean);
+    if (hostPatterns.length > 0 && !hostPatterns.some((pat) => matchDomainPattern(serverHostname, pat))) {
+      throw new HttpError(
+        403,
+        "MCP_POLICY_DENIED",
+        `组织 MCP 安全策略不允许访问远程主机 "${serverHostname}"。`
+      );
+    }
   }
 
   async listConnections(orgId: string, userId: string): Promise<McpOAuthConnectionSummary[]> {
@@ -169,15 +266,27 @@ export class McpOAuthService {
   async startAuthorization(
     ctx: AuthenticatedContext,
     input: StartMcpOAuthInput,
-    options?: { openerOrigin?: string | null }
+    options?: { openerOrigin?: string | null; allowedRedirectOrigins?: readonly string[] }
   ): Promise<StartMcpOAuthResponse> {
-    const serverUrl = assertHttpUrl(input.serverUrl, "MCP 服务器地址");
-    const authorizationUrl = assertHttpUrl(input.authorizationUrl, "OAuth 授权端点");
-    const tokenUrl = assertHttpUrl(input.tokenUrl, "OAuth 令牌端点");
-    const redirectUri = assertHttpUrl(input.redirectUri, "回调地址");
+    assertNotReservedMcpServerId(input.mcpServerId);
+
+    const safeServer = await this.assertSafePublicOAuthUrl(input.serverUrl, "MCP 服务器地址");
+    const safeAuth = await this.assertSafePublicOAuthUrl(input.authorizationUrl, "OAuth 授权端点");
+    const safeToken = await this.assertSafePublicOAuthUrl(input.tokenUrl, "OAuth 令牌端点");
+    const serverUrl = safeServer.url;
+    const authorizationUrl = safeAuth.url;
+    const tokenUrl = safeToken.url;
+    await this.assertOrgMcpPolicyAllowsOAuth(ctx.activeOrg.id, safeServer.hostname);
+
+    const clientType = input.clientType ?? "web";
+    const redirectUri = assertSafeRedirectUri(
+      input.redirectUri,
+      clientType,
+      options?.allowedRedirectOrigins
+    );
     let loopbackUri: string | null = null;
     if (input.loopbackUri) {
-      if (input.clientType !== "desktop") {
+      if (clientType !== "desktop") {
         throw new HttpError(400, "INVALID_LOOPBACK_URI", "仅桌面客户端允许使用本地回环回调。");
       }
       loopbackUri = assertLoopbackRedirectUri(input.loopbackUri);
@@ -195,8 +304,18 @@ export class McpOAuthService {
     );
     const existing = existingRes.rows[0];
     const connectionId = existing?.id ?? newId("mcpoa");
-    const nextClientSecretEncrypted =
-      clientSecretEncrypted ?? existing?.client_secret_encrypted ?? null;
+    // 关键安全防护：当 token_url、server_url 或 client_id 任一发生变更时，强制清空旧密文与令牌，严禁跨端点沿用 (@author ding.shichen)
+    const endpointOrClientChanged = Boolean(
+      existing &&
+        (existing.token_url !== tokenUrl ||
+          existing.server_url !== serverUrl ||
+          existing.client_id !== input.clientId)
+    );
+    const nextClientSecretEncrypted = endpointOrClientChanged
+      ? clientSecretEncrypted
+      : (clientSecretEncrypted ?? existing?.client_secret_encrypted ?? null);
+    const nextStatus: McpOAuthStatus =
+      !endpointOrClientChanged && existing?.status === "connected" ? "connected" : "pending";
 
     const connRes = await this.db.query<McpOAuthConnectionRow>(
       `INSERT INTO cc_mcp_oauth_connections (
@@ -211,9 +330,13 @@ export class McpOAuthService {
         authorization_url = EXCLUDED.authorization_url,
         token_url = EXCLUDED.token_url,
         client_id = EXCLUDED.client_id,
-        client_secret_encrypted = COALESCE($10, cc_mcp_oauth_connections.client_secret_encrypted),
+        client_secret_encrypted = $10,
+        access_token_encrypted = CASE WHEN $13 THEN NULL ELSE cc_mcp_oauth_connections.access_token_encrypted END,
+        refresh_token_encrypted = CASE WHEN $13 THEN NULL ELSE cc_mcp_oauth_connections.refresh_token_encrypted END,
+        token_masked = CASE WHEN $13 THEN NULL ELSE cc_mcp_oauth_connections.token_masked END,
+        expires_at = CASE WHEN $13 THEN NULL ELSE cc_mcp_oauth_connections.expires_at END,
         scopes_json = EXCLUDED.scopes_json,
-        status = CASE WHEN cc_mcp_oauth_connections.status = 'connected' THEN 'connected' ELSE 'pending' END,
+        status = CASE WHEN $13 THEN 'pending' WHEN cc_mcp_oauth_connections.status = 'connected' THEN 'connected' ELSE 'pending' END,
         last_error = NULL,
         updated_at = NOW()
       RETURNING *`,
@@ -229,7 +352,8 @@ export class McpOAuthService {
         input.clientId,
         nextClientSecretEncrypted,
         JSON.stringify(input.scopes ?? []),
-        existing?.status === "connected" ? "connected" : "pending"
+        nextStatus,
+        endpointOrClientChanged
       ]
     );
     const connectionRow = connRes.rows[0]!;
@@ -339,6 +463,7 @@ export class McpOAuthService {
     if (!stateRow) {
       throw new HttpError(404, "OAUTH_STATE_NOT_FOUND", "OAuth 授权状态无效或不存在。");
     }
+    assertNotReservedMcpServerId(stateRow.mcp_server_id);
 
     if (stateRow.org_id !== ctx.activeOrg.id || stateRow.user_id !== ctx.user.id) {
       await this.auditService.record({
@@ -382,6 +507,7 @@ export class McpOAuthService {
     if (!conn) {
       throw new HttpError(404, "OAUTH_CONNECTION_NOT_FOUND", "关联的 MCP OAuth 连接配置不存在。");
     }
+    assertNotReservedMcpServerId(conn.mcp_server_id);
 
     const codeVerifier = decryptSecret(stateRow.code_verifier_encrypted, this.encryptionKey);
     const clientSecret = conn.client_secret_encrypted
@@ -447,6 +573,7 @@ export class McpOAuthService {
     mcpServerId: string,
     actor?: { email?: string; sourceIp?: string }
   ): Promise<McpOAuthConnectionSummary> {
+    assertNotReservedMcpServerId(mcpServerId);
     const res = await this.db.query<McpOAuthConnectionRow>(
       `SELECT * FROM cc_mcp_oauth_connections
        WHERE org_id = $1 AND user_id = $2 AND mcp_server_id = $3`,
@@ -521,6 +648,7 @@ export class McpOAuthService {
   }
 
   async revokeConnection(ctx: AuthenticatedContext, mcpServerId: string): Promise<{ revoked: boolean }> {
+    assertNotReservedMcpServerId(mcpServerId);
     const res = await this.db.query<McpOAuthConnectionRow>(
       `UPDATE cc_mcp_oauth_connections
        SET access_token_encrypted = NULL,
@@ -573,7 +701,7 @@ export class McpOAuthService {
     const isNearExpiry = expMs !== null && Number.isFinite(expMs) && expMs - Date.now() <= 60_000;
 
     if (isNearExpiry) {
-      if (conn.refresh_token_encrypted) {
+      if (conn.refresh_token_encrypted && !isReservedMcpOAuthServerId(mcpServerId)) {
         await this.refreshToken(orgId, userId, mcpServerId);
         const refreshedRes = await this.db.query<McpOAuthConnectionRow>(
           `SELECT * FROM cc_mcp_oauth_connections WHERE id = $1`,
@@ -626,14 +754,23 @@ export class McpOAuthService {
     };
 
     try {
-      const response = await this.fetchImpl(tokenUrl, {
+      const safeToken = await this.assertSafePublicOAuthUrl(tokenUrl, "OAuth 令牌端点");
+      const response = await this.fetchImpl(safeToken.url, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json"
         },
-        body: form.toString()
+        body: form.toString(),
+        redirect: "manual",
+        signal: AbortSignal.timeout(this.tokenTimeoutMs)
       });
+      if (response.status >= 300 && response.status < 400) {
+        return {
+          ok: false,
+          error: "OAuth 令牌端点禁止重定向，请配置最终公网令牌端点地址。"
+        };
+      }
       const text = await response.text();
       let data: TokenEndpointPayload = {};
       if (text) {

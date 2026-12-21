@@ -20,7 +20,11 @@ import type {
 import { editTextFileStrict, mutateTextFile, queueFileWrite, validateSafeUtf8Text } from "./file-edit.js";
 import { readTextFileWindow } from "./file-read-guard.js";
 import { runRipgrepGlob, runRipgrepSearch } from "./ripgrep.js";
-import { resolveSafeWorkspacePath } from "./workspace-path.js";
+import {
+  isRealPathInsideWorkspace,
+  resolveRealSafeWorkspacePath,
+  resolveSafeWorkspacePath
+} from "./workspace-path.js";
 import { searchWorkspacePaths } from "./workspace-search.js";
 
 const IGNORED_TREE_DIRS = new Set([
@@ -68,19 +72,34 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     });
   }
 
+  private resolveSafeReal(
+    targetPath: string,
+    options?: { allowWorkspaceAlias?: boolean; allowWrite?: boolean }
+  ): Promise<{ abs: string; relPosix: string }> {
+    return resolveRealSafeWorkspacePath(this.rootPath, targetPath, {
+      traversalErrorPrefix: "Path traversal denied outside workspace root",
+      allowWorkspaceAlias: options?.allowWorkspaceAlias,
+      allowWrite: options?.allowWrite
+    });
+  }
+
   async lsInfo(dirPath: string): Promise<FileEntryInfo[]> {
-    const { abs, relPosix } = this.resolveSafe(dirPath || "/");
+    const { abs, relPosix } = await this.resolveSafeReal(dirPath || "/");
     const entries = await fs.readdir(abs, { withFileTypes: true });
     const out: FileEntryInfo[] = [];
 
     for (const entry of entries) {
       const childAbs = path.join(abs, entry.name);
+      if (entry.isSymbolicLink() && !(await isRealPathInsideWorkspace(this.rootPath, childAbs))) {
+        continue;
+      }
       const st = await fs.stat(childAbs).catch(() => null);
       const base = relPosix === "/" ? "" : relPosix;
+      const isDir = st ? st.isDirectory() : entry.isDirectory();
       out.push({
-        path: `${base}/${entry.name}${entry.isDirectory() ? "/" : ""}`,
+        path: `${base}/${entry.name}${isDir ? "/" : ""}`,
         name: entry.name,
-        isDir: entry.isDirectory(),
+        isDir,
         size: st?.size ?? 0,
         modifiedAt: st?.mtime.toISOString()
       });
@@ -101,12 +120,12 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     filePath: string,
     options: ReadTextWindowOptions = {}
   ): Promise<ReadTextWindowResult> {
-    const { abs } = this.resolveSafe(filePath);
+    const { abs } = await this.resolveSafeReal(filePath);
     return readTextFileWindow(abs, options);
   }
 
   async readRaw(filePath: string): Promise<{ content: string[]; createdAt: string; modifiedAt: string }> {
-    const { abs } = this.resolveSafe(filePath);
+    const { abs } = await this.resolveSafeReal(filePath);
     const [text, st] = await Promise.all([fs.readFile(abs, "utf8"), fs.stat(abs)]);
     return {
       content: text.split(/\r?\n/),
@@ -120,7 +139,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
    * @author ding.shichen
    */
   async readBinary(filePath: string): Promise<Uint8Array> {
-    const { abs } = this.resolveSafe(filePath);
+    const { abs } = await this.resolveSafeReal(filePath);
     const buf = await fs.readFile(abs);
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
   }
@@ -131,7 +150,10 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
       if (validationErr) {
         return { error: validationErr };
       }
-      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
+      const { abs, relPosix } = await this.resolveSafeReal(filePath, {
+        allowWorkspaceAlias: false,
+        allowWrite: true
+      });
       await queueFileWrite(abs, async () => {
         await fs.mkdir(path.dirname(abs), { recursive: true });
         await fs.writeFile(abs, content, "utf8");
@@ -148,7 +170,10 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
    */
   async writeBinary(filePath: string, content: Uint8Array): Promise<WriteFileResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
+      const { abs, relPosix } = await this.resolveSafeReal(filePath, {
+        allowWorkspaceAlias: false,
+        allowWrite: true
+      });
       await queueFileWrite(abs, async () => {
         await fs.mkdir(path.dirname(abs), { recursive: true });
         await fs.writeFile(abs, content);
@@ -161,7 +186,10 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
 
   async mutateText(filePath: string, prepare: PrepareTextFileMutation): Promise<WriteFileResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
+      const { abs, relPosix } = await this.resolveSafeReal(filePath, {
+        allowWorkspaceAlias: false,
+        allowWrite: true
+      });
       return await mutateTextFile(abs, relPosix, prepare);
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
@@ -175,7 +203,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     replaceAll = false
   ): Promise<EditFileResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(filePath);
+      const { abs, relPosix } = await this.resolveSafeReal(filePath, { allowWrite: true });
       return await editTextFileStrict(abs, relPosix, oldString, newString, replaceAll);
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
@@ -196,7 +224,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     dirPath = "/",
     options?: GlobSearchOptions
   ): Promise<GlobSearchResult> {
-    const { abs, relPosix } = this.resolveSafe(dirPath);
+    const { abs, relPosix } = await this.resolveSafeReal(dirPath);
     return runRipgrepGlob({
       targetAbs: abs,
       targetRelPosix: relPosix,
@@ -226,7 +254,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     options?: GrepSearchOptions
   ): Promise<GrepSearchResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(dirPath ?? "/");
+      const { abs, relPosix } = await this.resolveSafeReal(dirPath ?? "/");
       return await runRipgrepSearch({
         targetAbs: abs,
         targetRelPosix: relPosix,
@@ -245,7 +273,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
 
   async exists(filePath: string): Promise<boolean> {
     try {
-      const { abs } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
+      const { abs } = await this.resolveSafeReal(filePath, { allowWorkspaceAlias: false });
       await fs.access(abs);
       return true;
     } catch {
@@ -258,7 +286,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
    * @author ding.shichen
    */
   async stat(filePath: string): Promise<FileEntryInfo> {
-    const { abs, relPosix } = this.resolveSafe(filePath);
+    const { abs, relPosix } = await this.resolveSafeReal(filePath);
     const st = await fs.stat(abs);
     const baseName = relPosix === "/" ? "/" : path.basename(abs);
     return {
@@ -276,7 +304,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
    */
   async delete(filePath: string): Promise<WriteFileResult> {
     try {
-      const { abs, relPosix } = this.resolveSafe(filePath, { allowWorkspaceAlias: false });
+      const { abs, relPosix } = await this.resolveSafeReal(filePath, { allowWorkspaceAlias: false });
       await fs.rm(abs, { force: true });
       return { path: relPosix };
     } catch (err) {
@@ -285,7 +313,7 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
   }
 
   async tree(dirPath = "/", maxDepth = 3): Promise<WorkspaceTreeNode[]> {
-    const { abs, relPosix } = this.resolveSafe(dirPath);
+    const { abs, relPosix } = await this.resolveSafeReal(dirPath);
     return this.buildTree(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0);
   }
 
@@ -320,6 +348,9 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     for (const entry of entries) {
       if (IGNORED_TREE_DIRS.has(entry.name)) continue;
       const childAbs = path.join(absDir, entry.name);
+      if (entry.isSymbolicLink() && !(await isRealPathInsideWorkspace(this.rootPath, childAbs))) {
+        continue;
+      }
       const childPosix = `${posixPrefix}/${entry.name}`;
       if (entry.isDirectory()) {
         nodes.push({

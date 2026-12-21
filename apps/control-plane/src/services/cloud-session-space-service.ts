@@ -1025,8 +1025,24 @@ export class CloudSessionSpaceService {
     }
   }
 
-  async getRunningSessionSpaceEndpoint(sessionId: string): Promise<SandboxEndpointInfo | null> {
-    const row = await this.getSessionRowOrThrow(sessionId);
+  async getRunningSessionSpaceEndpoint(
+    sessionId: string,
+    expectedOwner?: { orgId: string; userId: string }
+  ): Promise<SandboxEndpointInfo | null> {
+    let row: CloudSessionRow;
+    if (expectedOwner) {
+      const ownedRes = await this.db.query<CloudSessionRow>(
+        `SELECT * FROM cc_cloud_sessions
+         WHERE id = $1 AND org_id = $2 AND owner_user_id = $3
+         LIMIT 1`,
+        [sessionId, expectedOwner.orgId, expectedOwner.userId]
+      );
+      const owned = ownedRes.rows[0];
+      if (!owned) return null;
+      row = owned;
+    } else {
+      row = await this.getSessionRowOrThrow(sessionId);
+    }
     if (row.space_status !== "running" || !row.space_id || !row.internal_token_encrypted) return null;
     const existing = await this.sandboxManager.getSandbox(row.space_id);
     if (!existing || existing.status !== "running") return null;

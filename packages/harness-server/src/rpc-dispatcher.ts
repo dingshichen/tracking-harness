@@ -752,6 +752,10 @@ async function executeRpcMethod(
       return engine.runAutoArchive();
 
     case "workspace.mount": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式禁止切换工作区根目录。");
+      }
       const p = params as { sessionId?: string; rootPath: string };
       return engine.mountWorkspace(p.sessionId, p.rootPath);
     }
@@ -951,10 +955,15 @@ async function executeRpcMethod(
       return engine.getSettings();
     case "settings.update":
       return engine.updateSettings(params as Parameters<HarnessEngine["updateSettings"]>[0]);
-    case "provider.fetchModels":
+    case "provider.fetchModels": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式禁止自定义供应商模型探测。");
+      }
       return engine.fetchProviderModels(
         params as Parameters<HarnessEngine["fetchProviderModels"]>[0]
       );
+    }
     case "modelCatalog.list":
       return engine.listModelCatalog(
         params as Parameters<HarnessEngine["listModelCatalog"]>[0]

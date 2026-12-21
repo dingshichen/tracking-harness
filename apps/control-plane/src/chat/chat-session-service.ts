@@ -2223,7 +2223,12 @@ export class ChatSessionService {
           input.maxBytes ?? DEFAULT_SPREADSHEET_PREVIEW_MAX_BYTES,
           DEFAULT_SPREADSHEET_PREVIEW_MAX_BYTES
         );
-        const parsed = parseXlsxPreview(buf, { maxFileBytes });
+        const parsed = parseXlsxPreview(buf, {
+          maxFileBytes,
+          maxParseDurationMs: 500,
+          maxXmlNodes: 200_000,
+          maxSharedStrings: 50_000
+        });
         if (!parsed.ok) {
           return {
             path: normPath,

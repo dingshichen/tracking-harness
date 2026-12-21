@@ -28,6 +28,10 @@ export const DEFAULT_SPREADSHEET_MAX_COLS = 50;
 
 const MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES = 32 * 1024 * 1024;
 const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+const DEFAULT_MAX_SHARED_STRINGS = 100_000;
+const DEFAULT_MAX_XML_NODES = 500_000;
+const DEFAULT_MAX_PARSE_DURATION_MS = 1_500;
+const MAX_EXTRA_ROWS_TO_COUNT = 20_000;
 
 const OLE2_MAGIC = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
 
@@ -38,6 +42,9 @@ export interface ParseXlsxPreviewOptions {
   maxFileBytes?: number;
   maxEntryUncompressedBytes?: number;
   maxTotalUncompressedBytes?: number;
+  maxSharedStrings?: number;
+  maxXmlNodes?: number;
+  maxParseDurationMs?: number;
 }
 
 export type ParseXlsxPreviewResult =
@@ -372,44 +379,277 @@ function decodeXmlEntities(input: string): string {
   return out;
 }
 
-function parseXmlAttributes(attrSource: string): Record<string, string> {
+interface XmlParseBudget {
+  nodesVisited: number;
+  maxNodes: number;
+  deadlineMs: number;
+}
+
+function createXmlBudget(options?: ParseXlsxPreviewOptions): XmlParseBudget {
+  return {
+    nodesVisited: 0,
+    maxNodes: Math.max(1_000, options?.maxXmlNodes ?? DEFAULT_MAX_XML_NODES),
+    deadlineMs: Date.now() + Math.max(50, options?.maxParseDurationMs ?? DEFAULT_MAX_PARSE_DURATION_MS)
+  };
+}
+
+function consumeXmlBudget(budget: XmlParseBudget): void {
+  budget.nodesVisited += 1;
+  if (budget.nodesVisited > budget.maxNodes) {
+    throw new XlsxLimitError("Excel XML 节点数量超出预览安全上限，请下载后查看。");
+  }
+  if ((budget.nodesVisited & 0x7ff) === 0 && Date.now() > budget.deadlineMs) {
+    throw new XlsxLimitError("Excel 文件解析超时，请下载后查看。");
+  }
+}
+
+function extractLocalTagName(rawTagName: string): string {
+  const colonIdx = rawTagName.indexOf(":");
+  return colonIdx >= 0 ? rawTagName.slice(colonIdx + 1) : rawTagName;
+}
+
+function isXmlWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13;
+}
+
+/**
+ * 线性 O(N) 属性扫描器（无回溯正则），自动保留完整名与去除命名空间前缀的本地名。
+ * @author ding.shichen
+ */
+function parseXmlAttributesLinear(rawAttrs: string): Record<string, string> {
   const attrs: Record<string, string> = {};
-  const attrRe = /([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let match: RegExpExecArray | null;
-  while ((match = attrRe.exec(attrSource)) !== null) {
-    const key = match[1]!;
-    const val = decodeXmlEntities(match[2] ?? match[3] ?? "");
-    attrs[key] = val;
-    const colonIdx = key.indexOf(":");
-    if (colonIdx > 0) {
-      const localKey = key.slice(colonIdx + 1);
-      if (!(localKey in attrs)) {
-        attrs[localKey] = val;
+  const len = rawAttrs.length;
+  let i = 0;
+
+  while (i < len) {
+    while (i < len && isXmlWhitespace(rawAttrs.charCodeAt(i))) i += 1;
+    if (i >= len) break;
+
+    const keyStart = i;
+    while (
+      i < len &&
+      !isXmlWhitespace(rawAttrs.charCodeAt(i)) &&
+      rawAttrs.charCodeAt(i) !== 61 /* = */ &&
+      rawAttrs.charCodeAt(i) !== 47 /* / */ &&
+      rawAttrs.charCodeAt(i) !== 62 /* > */
+    ) {
+      i += 1;
+    }
+    const key = rawAttrs.slice(keyStart, i);
+    while (i < len && isXmlWhitespace(rawAttrs.charCodeAt(i))) i += 1;
+    if (i >= len || rawAttrs.charCodeAt(i) !== 61 /* = */) {
+      i += 1;
+      continue;
+    }
+    i += 1; // skip '='
+    while (i < len && isXmlWhitespace(rawAttrs.charCodeAt(i))) i += 1;
+    if (i >= len) break;
+
+    const quote = rawAttrs.charCodeAt(i);
+    let rawVal = "";
+    if (quote === 34 /* " */ || quote === 39 /* ' */) {
+      i += 1;
+      const valStart = i;
+      const closeIdx = rawAttrs.indexOf(quote === 34 ? '"' : "'", valStart);
+      if (closeIdx < 0) {
+        rawVal = rawAttrs.slice(valStart);
+        i = len;
+      } else {
+        rawVal = rawAttrs.slice(valStart, closeIdx);
+        i = closeIdx + 1;
+      }
+    } else {
+      const valStart = i;
+      while (i < len && !isXmlWhitespace(rawAttrs.charCodeAt(i))) i += 1;
+      rawVal = rawAttrs.slice(valStart, i);
+    }
+
+    if (key) {
+      const val = decodeXmlEntities(rawVal);
+      attrs[key] = val;
+      const colonIdx = key.indexOf(":");
+      if (colonIdx > 0) {
+        const localKey = key.slice(colonIdx + 1);
+        if (!(localKey in attrs)) {
+          attrs[localKey] = val;
+        }
       }
     }
   }
   return attrs;
 }
 
-function extractTextNodes(xmlFragment: string): string {
-  const parts: string[] = [];
-  const tRe = /<(?:[a-zA-Z0-9_]+:)?t(?:\s[^>]*)?>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?t>/g;
-  let match: RegExpExecArray | null;
-  while ((match = tRe.exec(xmlFragment)) !== null) {
-    parts.push(decodeXmlEntities(match[1] ?? ""));
-  }
-  return parts.join("");
+interface XmlScanHandlers {
+  onOpenTag?: (localName: string, rawAttrs: string, selfClosing: boolean) => boolean | void;
+  onCloseTag?: (localName: string) => boolean | void;
+  onText?: (rawText: string) => boolean | void;
 }
 
-function parseSharedStringsXml(xml: string | null): string[] {
+/**
+ * 严格单遍线性 O(N) XML 词法扫描器：
+ * 指针 `pos` 严格单调递增，彻底消除非贪婪跨标签正则回溯 ReDoS；
+ * 统一兼容自闭合标签与成对标签，并按预算限制总节点与解析耗时。
+ * @author ding.shichen
+ */
+function scanXmlLinear(xml: string, budget: XmlParseBudget, handlers: XmlScanHandlers): void {
+  const len = xml.length;
+  let pos = 0;
+
+  while (pos < len) {
+    const lt = xml.indexOf("<", pos);
+    if (lt < 0) {
+      if (pos < len && handlers.onText) {
+        if (handlers.onText(xml.slice(pos)) === false) return;
+      }
+      return;
+    }
+
+    if (lt > pos && handlers.onText) {
+      if (handlers.onText(xml.slice(pos, lt)) === false) return;
+    }
+
+    if (lt + 1 >= len) return;
+    const nextCode = xml.charCodeAt(lt + 1);
+
+    // 注释 <!-- ... -->、CDATA <![CDATA[ ... ]]>、DOCTYPE <!...>
+    if (nextCode === 33 /* ! */) {
+      if (xml.startsWith("<!--", lt)) {
+        const end = xml.indexOf("-->", lt + 4);
+        pos = end < 0 ? len : end + 3;
+        continue;
+      }
+      if (xml.startsWith("<![CDATA[", lt)) {
+        const end = xml.indexOf("]]>", lt + 9);
+        const text = end < 0 ? xml.slice(lt + 9) : xml.slice(lt + 9, end);
+        pos = end < 0 ? len : end + 3;
+        if (handlers.onText && text) {
+          if (handlers.onText(text) === false) return;
+        }
+        continue;
+      }
+      const end = xml.indexOf(">", lt + 2);
+      pos = end < 0 ? len : end + 1;
+      continue;
+    }
+
+    // 处理指令 <?...?>
+    if (nextCode === 63 /* ? */) {
+      const end = xml.indexOf("?>", lt + 2);
+      pos = end < 0 ? len : end + 2;
+      continue;
+    }
+
+    // 闭标签 </name>
+    if (nextCode === 47 /* / */) {
+      const gt = xml.indexOf(">", lt + 2);
+      if (gt < 0) return;
+      consumeXmlBudget(budget);
+      const rawName = xml.slice(lt + 2, gt).trim();
+      pos = gt + 1;
+      if (rawName && handlers.onCloseTag) {
+        if (handlers.onCloseTag(extractLocalTagName(rawName)) === false) return;
+      }
+      continue;
+    }
+
+    // 开标签 / 自闭合标签 <name ...> 或 <name .../>（线性跳过引号内的 '>'，防止属性内含 '>' 截断）
+    let scan = lt + 1;
+    let quote: number = 0;
+    let gt = -1;
+    while (scan < len) {
+      const ch = xml.charCodeAt(scan);
+      if (quote !== 0) {
+        if (ch === quote) quote = 0;
+      } else if (ch === 34 /* " */ || ch === 39 /* ' */) {
+        quote = ch;
+      } else if (ch === 62 /* > */) {
+        gt = scan;
+        break;
+      }
+      scan += 1;
+    }
+    if (gt < 0) return;
+
+    consumeXmlBudget(budget);
+    const selfClosing = gt > lt + 1 && xml.charCodeAt(gt - 1) === 47 /* / */;
+    const innerEnd = selfClosing ? gt - 1 : gt;
+
+    let nameEnd = lt + 1;
+    while (nameEnd < innerEnd && !isXmlWhitespace(xml.charCodeAt(nameEnd))) {
+      nameEnd += 1;
+    }
+    const rawName = xml.slice(lt + 1, nameEnd);
+    const rawAttrs = nameEnd < innerEnd ? xml.slice(nameEnd, innerEnd) : "";
+    pos = gt + 1;
+
+    if (rawName && handlers.onOpenTag) {
+      if (handlers.onOpenTag(extractLocalTagName(rawName), rawAttrs, selfClosing) === false) {
+        return;
+      }
+    }
+  }
+}
+
+function parseSharedStringsXml(
+  xml: string | null,
+  budget: XmlParseBudget,
+  maxSharedStrings: number
+): string[] {
   if (!xml) return [];
   const strings: string[] = [];
-  const siRe = /<(?:[a-zA-Z0-9_]+:)?si(?:\s[^>]*)?(?:\/>|>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?si>)/g;
-  let match: RegExpExecArray | null;
-  while ((match = siRe.exec(xml)) !== null) {
-    const body = match[1];
-    strings.push(body ? extractTextNodes(body) : "");
-  }
+  let inSi = false;
+  let rPhDepth = 0;
+  let inText = false;
+  let currentParts: string[] = [];
+
+  scanXmlLinear(xml, budget, {
+    onOpenTag(localName, _rawAttrs, selfClosing) {
+      if (localName === "si") {
+        if (strings.length >= maxSharedStrings) return false;
+        if (selfClosing) {
+          strings.push("");
+          return;
+        }
+        inSi = true;
+        rPhDepth = 0;
+        inText = false;
+        currentParts = [];
+        return;
+      }
+      if (!inSi) return;
+      if (localName === "rPh") {
+        if (!selfClosing) rPhDepth += 1;
+        return;
+      }
+      if (localName === "t" && rPhDepth === 0 && !selfClosing) {
+        inText = true;
+      }
+    },
+    onCloseTag(localName) {
+      if (!inSi) return;
+      if (localName === "t") {
+        inText = false;
+        return;
+      }
+      if (localName === "rPh") {
+        if (rPhDepth > 0) rPhDepth -= 1;
+        return;
+      }
+      if (localName === "si") {
+        strings.push(currentParts.join(""));
+        inSi = false;
+        rPhDepth = 0;
+        inText = false;
+        currentParts = [];
+        if (strings.length >= maxSharedStrings) return false;
+      }
+    },
+    onText(rawText) {
+      if (inSi && inText && rPhDepth === 0) {
+        currentParts.push(decodeXmlEntities(rawText));
+      }
+    }
+  });
   return strings;
 }
 
@@ -500,37 +740,42 @@ function classifyNumFmt(numFmtId: number, customFormatCode?: string): CellFormat
   return { kind: "general" };
 }
 
-function parseStylesXml(xml: string | null): CellFormatKind[] {
+function parseStylesXml(xml: string | null, budget: XmlParseBudget): CellFormatKind[] {
   if (!xml) return [];
   const customNumFmts = new Map<number, string>();
-  const numFmtRe = /<(?:[a-zA-Z0-9_]+:)?numFmt\s+([^>]*?)\/>/g;
-  let nfMatch: RegExpExecArray | null;
-  while ((nfMatch = numFmtRe.exec(xml)) !== null) {
-    const attrs = parseXmlAttributes(nfMatch[1] ?? "");
-    const id = Number.parseInt(attrs.numFmtId ?? "", 10);
-    if (Number.isFinite(id) && typeof attrs.formatCode === "string") {
-      customNumFmts.set(id, attrs.formatCode);
-    }
-  }
+  const rawCellXfNumFmtIds: Array<number | null> = [];
+  let inCellXfs = false;
 
-  const cellXfsMatch = /<(?:[a-zA-Z0-9_]+:)?cellXfs(?:\s[^>]*)?>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?cellXfs>/.exec(
-    xml
+  scanXmlLinear(xml, budget, {
+    onOpenTag(localName, rawAttrs, selfClosing) {
+      if (localName === "numFmt") {
+        const attrs = parseXmlAttributesLinear(rawAttrs);
+        const id = Number.parseInt(attrs.numFmtId ?? "", 10);
+        if (Number.isFinite(id) && typeof attrs.formatCode === "string") {
+          customNumFmts.set(id, attrs.formatCode);
+        }
+        return;
+      }
+      if (localName === "cellXfs") {
+        if (!selfClosing) inCellXfs = true;
+        return;
+      }
+      if (inCellXfs && localName === "xf") {
+        const attrs = parseXmlAttributesLinear(rawAttrs);
+        const numFmtId = Number.parseInt(attrs.numFmtId ?? "0", 10);
+        rawCellXfNumFmtIds.push(Number.isFinite(numFmtId) ? numFmtId : null);
+      }
+    },
+    onCloseTag(localName) {
+      if (localName === "cellXfs") {
+        inCellXfs = false;
+      }
+    }
+  });
+
+  return rawCellXfNumFmtIds.map((numFmtId) =>
+    numFmtId === null ? { kind: "general" } : classifyNumFmt(numFmtId, customNumFmts.get(numFmtId))
   );
-  if (!cellXfsMatch?.[1]) return [];
-
-  const formats: CellFormatKind[] = [];
-  const xfRe = /<(?:[a-zA-Z0-9_]+:)?xf(?:\s([^>]*?))?(?:\/>|>[\s\S]*?<\/(?:[a-zA-Z0-9_]+:)?xf>)/g;
-  let xfMatch: RegExpExecArray | null;
-  while ((xfMatch = xfRe.exec(cellXfsMatch[1])) !== null) {
-    const attrs = parseXmlAttributes(xfMatch[1] ?? "");
-    const numFmtId = Number.parseInt(attrs.numFmtId ?? "0", 10);
-    if (!Number.isFinite(numFmtId)) {
-      formats.push({ kind: "general" });
-      continue;
-    }
-    formats.push(classifyNumFmt(numFmtId, customNumFmts.get(numFmtId)));
-  }
-  return formats;
 }
 
 function pad2(num: number): string {
@@ -597,9 +842,21 @@ function formatNumericCellValue(
     const pct = num * 100;
     return `${pct.toFixed(fmt.decimals)}%`;
   }
-  // 清理 IEEE-754 二进制小数常见尾数噪音（如 0.30000000000000004）
-  if (trimmed.includes(".") && !/[eE]/.test(trimmed) && trimmed.length >= 14) {
-    return String(Number(num.toPrecision(12)));
+  // 仅清理 IEEE-754 二进制小数尾数噪音（如 0.30000000000000004 或 19.989999999999998），绝不截断 123456789012.34 等合法大额财务小数 (@author ding.shichen)
+  if (trimmed.includes(".") && !/[eE]/.test(trimmed)) {
+    const dotIdx = trimmed.indexOf(".");
+    const fracPart = trimmed.slice(dotIdx + 1);
+    const sigDigits = trimmed.replace(/^-/, "").replace(".", "").replace(/^0+/, "");
+    if (
+      sigDigits.length >= 15 &&
+      fracPart.length >= 6 &&
+      /(?:0{5,}\d|9{5,}\d)$/.test(fracPart)
+    ) {
+      const cleaned = Number(num.toPrecision(15));
+      if (Number.isFinite(cleaned)) {
+        return String(cleaned);
+      }
+    }
   }
   return trimmed;
 }
@@ -624,59 +881,6 @@ function parseCellRef(ref: string): { row: number; col: number } | null {
   return { row, col };
 }
 
-function parseMergeCells(
-  xml: string,
-  displayRows: number,
-  displayCols: number
-): SpreadsheetMergeRange[] {
-  if (displayRows <= 0 || displayCols <= 0) return [];
-  const blockMatch = /<(?:[a-zA-Z0-9_]+:)?mergeCells(?:\s[^>]*)?>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?mergeCells>/.exec(
-    xml
-  );
-  if (!blockMatch?.[1]) return [];
-
-  const merges: SpreadsheetMergeRange[] = [];
-  const cellRe = /<(?:[a-zA-Z0-9_]+:)?mergeCell\s+([^>]*?)\/>/g;
-  let match: RegExpExecArray | null;
-  while ((match = cellRe.exec(blockMatch[1])) !== null) {
-    const attrs = parseXmlAttributes(match[1] ?? "");
-    const ref = attrs.ref;
-    if (!ref) continue;
-    const [startRaw, endRaw] = ref.split(":");
-    if (!startRaw || !endRaw) continue;
-    const start = parseCellRef(startRaw);
-    const end = parseCellRef(endRaw);
-    if (!start || !end) continue;
-
-    const startRow = Math.min(start.row, end.row);
-    const endRow = Math.max(start.row, end.row);
-    const startCol = Math.min(start.col, end.col);
-    const endCol = Math.max(start.col, end.col);
-
-    if (startRow >= displayRows || startCol >= displayCols) continue;
-    const clippedEndRow = Math.min(endRow, displayRows - 1);
-    const clippedEndCol = Math.min(endCol, displayCols - 1);
-    if (clippedEndRow === startRow && clippedEndCol === startCol) continue;
-
-    merges.push({
-      startRow,
-      startCol,
-      endRow: clippedEndRow,
-      endCol: clippedEndCol
-    });
-  }
-  return merges;
-}
-
-function extractSimpleTagText(fragment: string, localName: string): string | null {
-  const re = new RegExp(
-    `<(?:[a-zA-Z0-9_]+:)?${localName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_]+:)?${localName}>`
-  );
-  const match = re.exec(fragment);
-  if (!match) return null;
-  return decodeXmlEntities(match[1] ?? "");
-}
-
 function parseWorksheetXml(
   name: string,
   xml: string,
@@ -684,108 +888,268 @@ function parseWorksheetXml(
   styles: readonly CellFormatKind[],
   isDate1904: boolean,
   maxRows: number,
-  maxCols: number
+  maxCols: number,
+  budget: XmlParseBudget
 ): SpreadsheetSheetPreview {
-  const sheetDataMatch =
-    /<(?:[a-zA-Z0-9_]+:)?sheetData(?:\s[^>]*)?>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?sheetData>/.exec(
-      xml
-    );
-  const sheetData = sheetDataMatch?.[1] ?? "";
-
   const rowMap = new Map<number, Map<number, string>>();
+  const rawMergeRefs: string[] = [];
   let maxRowIdx = -1;
   let maxColIdx = -1;
   let lastRowIdx = -1;
+  let extraRowsCounted = 0;
 
-  const rowRe = /<(?:[a-zA-Z0-9_]+:)?row(?:\s([^>]*?))?(?:\/>|>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?row>)/g;
-  let rowMatch: RegExpExecArray | null;
-  while ((rowMatch = rowRe.exec(sheetData)) !== null) {
-    const rowAttrs = parseXmlAttributes(rowMatch[1] ?? "");
-    const parsedR = rowAttrs.r ? Number.parseInt(rowAttrs.r, 10) - 1 : NaN;
-    const rowIdx = Number.isFinite(parsedR) && parsedR >= 0 ? parsedR : lastRowIdx + 1;
-    lastRowIdx = rowIdx;
+  let inSheetData = false;
+  let inMergeCells = false;
+  let inRow = false;
+  let currentRowIdx = -1;
+  let rowBeyondMax = false;
+  let lastColIdx = -1;
 
-    const rowBody = rowMatch[2];
-    if (!rowBody) continue;
+  let inCell = false;
+  let cellBeyondBounds = false;
+  let cellColIdx = -1;
+  let cellType = "n";
+  let cellStyleIdx: number | undefined;
+  let inV = false;
+  let inF = false;
+  let inIs = false;
+  let inT = false;
+  let rPhDepth = 0;
+  let vParts: string[] = [];
+  let fParts: string[] = [];
+  let tParts: string[] = [];
+  let hasV = false;
+  let hasF = false;
+  let stoppedRowScan = false;
+  let dimensionMaxRowIdx = -1;
+  let dimensionMaxColIdx = -1;
 
-    let lastColIdx = -1;
-    let currentRowCells = rowIdx < maxRows ? rowMap.get(rowIdx) : undefined;
-    const cellRe =
-      /<(?:[a-zA-Z0-9_]+:)?c(?:\s([^>]*?))?(?:\/>|>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?c>)/g;
-    let cellMatch: RegExpExecArray | null;
-    while ((cellMatch = cellRe.exec(rowBody)) !== null) {
-      const attrs = parseXmlAttributes(cellMatch[1] ?? "");
-      const parsedRef = attrs.r ? parseCellRef(attrs.r) : null;
-      const colIdx = parsedRef ? parsedRef.col : lastColIdx + 1;
-      lastColIdx = colIdx;
+  const commitCell = () => {
+    if (!inCell) return;
+    inCell = false;
+    inV = false;
+    inF = false;
+    inIs = false;
+    inT = false;
+    rPhDepth = 0;
 
-      const body = cellMatch[2];
-      if (!body) continue;
+    if (cellBeyondBounds) return;
 
-      const cellType = attrs.t ?? "n";
-      const styleIdx = attrs.s !== undefined ? Number.parseInt(attrs.s, 10) : undefined;
-      let displayValue = "";
-
-      if (cellType === "inlineStr") {
-        const isMatch = /<(?:[a-zA-Z0-9_]+:)?is(?:\s[^>]*)?>([\s\S]*?)<\/(?:[a-zA-Z0-9_]+:)?is>/.exec(
-          body
-        );
-        displayValue = isMatch?.[1] ? extractTextNodes(isMatch[1]) : extractTextNodes(body);
-      } else {
-        const rawV = extractSimpleTagText(body, "v");
-        if (rawV !== null) {
-          switch (cellType) {
-            case "s": {
-              const ssIdx = Number.parseInt(rawV.trim(), 10);
-              displayValue =
-                Number.isFinite(ssIdx) && ssIdx >= 0 && ssIdx < sharedStrings.length
-                  ? sharedStrings[ssIdx]!
-                  : "";
-              break;
-            }
-            case "b":
-              displayValue =
-                rawV.trim() === "1" || rawV.trim().toLowerCase() === "true" ? "TRUE" : "FALSE";
-              break;
-            case "str":
-            case "e":
-            case "d":
-              displayValue = rawV;
-              break;
-            default:
-              displayValue = formatNumericCellValue(
-                rawV,
-                Number.isFinite(styleIdx) ? styleIdx : undefined,
-                styles,
-                isDate1904
-              );
-              break;
-          }
-        } else {
-          // 例如 openpyxl 写入公式但未写缓存值时，回退显示 `=公式` 避免单元格呈空白
-          const rawFormula = extractSimpleTagText(body, "f");
-          if (rawFormula && rawFormula.trim()) {
-            displayValue = rawFormula.trim().startsWith("=")
-              ? rawFormula.trim()
-              : `=${rawFormula.trim()}`;
-          }
+    let displayValue = "";
+    if (cellType === "inlineStr") {
+      displayValue = tParts.join("");
+    } else if (hasV) {
+      const rawV = vParts.join("");
+      switch (cellType) {
+        case "s": {
+          const ssIdx = Number.parseInt(rawV.trim(), 10);
+          displayValue =
+            Number.isFinite(ssIdx) && ssIdx >= 0 && ssIdx < sharedStrings.length
+              ? sharedStrings[ssIdx]!
+              : "";
+          break;
         }
+        case "b":
+          displayValue =
+            rawV.trim() === "1" || rawV.trim().toLowerCase() === "true" ? "TRUE" : "FALSE";
+          break;
+        case "str":
+        case "e":
+        case "d":
+          displayValue = rawV;
+          break;
+        default:
+          displayValue = formatNumericCellValue(rawV, cellStyleIdx, styles, isDate1904);
+          break;
       }
-
-      if (displayValue === "") continue;
-
-      if (rowIdx > maxRowIdx) maxRowIdx = rowIdx;
-      if (colIdx > maxColIdx) maxColIdx = colIdx;
-
-      if (rowIdx < maxRows && colIdx < maxCols) {
-        if (!currentRowCells) {
-          currentRowCells = new Map<number, string>();
-          rowMap.set(rowIdx, currentRowCells);
-        }
-        currentRowCells.set(colIdx, displayValue);
+    } else if (hasF) {
+      const rawFormula = fParts.join("").trim();
+      if (rawFormula) {
+        displayValue = rawFormula.startsWith("=") ? rawFormula : `=${rawFormula}`;
       }
     }
-  }
+
+    if (displayValue === "") return;
+
+    if (currentRowIdx > maxRowIdx) maxRowIdx = currentRowIdx;
+    if (cellColIdx > maxColIdx) maxColIdx = cellColIdx;
+
+    if (currentRowIdx >= 0 && currentRowIdx < maxRows && cellColIdx >= 0 && cellColIdx < maxCols) {
+      let rowCells = rowMap.get(currentRowIdx);
+      if (!rowCells) {
+        rowCells = new Map<number, string>();
+        rowMap.set(currentRowIdx, rowCells);
+      }
+      rowCells.set(cellColIdx, displayValue);
+    }
+  };
+
+  scanXmlLinear(xml, budget, {
+    onOpenTag(localName, rawAttrs, selfClosing) {
+      if (localName === "dimension") {
+        const attrs = parseXmlAttributesLinear(rawAttrs);
+        const ref = attrs.ref;
+        if (ref) {
+          const parts = ref.split(":");
+          const endRef = parseCellRef(parts[parts.length - 1] ?? "");
+          if (endRef) {
+            dimensionMaxRowIdx = Math.max(dimensionMaxRowIdx, endRef.row);
+            dimensionMaxColIdx = Math.max(dimensionMaxColIdx, endRef.col);
+          }
+        }
+        return;
+      }
+      if (localName === "sheetData") {
+        if (!selfClosing) inSheetData = true;
+        return;
+      }
+      if (localName === "mergeCells") {
+        if (!selfClosing) inMergeCells = true;
+        return;
+      }
+      if (inMergeCells && localName === "mergeCell") {
+        const attrs = parseXmlAttributesLinear(rawAttrs);
+        if (attrs.ref) {
+          rawMergeRefs.push(attrs.ref);
+        }
+        return;
+      }
+      if (!inSheetData) return;
+
+      if (localName === "row") {
+        if (stoppedRowScan) return;
+        const attrs = rawAttrs ? parseXmlAttributesLinear(rawAttrs) : {};
+        const parsedR = attrs.r ? Number.parseInt(attrs.r, 10) - 1 : NaN;
+        const rowIdx = Number.isFinite(parsedR) && parsedR >= 0 ? parsedR : lastRowIdx + 1;
+        lastRowIdx = rowIdx;
+        if (rowIdx >= maxRows) {
+          extraRowsCounted += 1;
+          if (!selfClosing && rowIdx > maxRowIdx) {
+            maxRowIdx = rowIdx;
+          }
+          if (extraRowsCounted > MAX_EXTRA_ROWS_TO_COUNT) {
+            stoppedRowScan = true;
+            if (dimensionMaxRowIdx > maxRowIdx) maxRowIdx = dimensionMaxRowIdx;
+            if (dimensionMaxColIdx > maxColIdx) maxColIdx = dimensionMaxColIdx;
+          }
+        }
+        if (selfClosing) return;
+        inRow = true;
+        currentRowIdx = rowIdx;
+        rowBeyondMax = rowIdx >= maxRows;
+        lastColIdx = -1;
+        return;
+      }
+
+      if (!inRow || rowBeyondMax) {
+        if (inRow && rowBeyondMax && !stoppedRowScan && localName === "c") {
+          // 越界行仅做轻量列号统计，跳过值提取与格式化
+          const attrs = rawAttrs ? parseXmlAttributesLinear(rawAttrs) : {};
+          const parsedRef = attrs.r ? parseCellRef(attrs.r) : null;
+          const colIdx = parsedRef ? parsedRef.col : lastColIdx + 1;
+          lastColIdx = colIdx;
+          if (!selfClosing && colIdx > maxColIdx) {
+            maxColIdx = colIdx;
+          }
+        }
+        return;
+      }
+
+      if (localName === "c") {
+        if (inCell) commitCell();
+        const attrs = rawAttrs ? parseXmlAttributesLinear(rawAttrs) : {};
+        const parsedRef = attrs.r ? parseCellRef(attrs.r) : null;
+        const colIdx = parsedRef ? parsedRef.col : lastColIdx + 1;
+        lastColIdx = colIdx;
+        if (selfClosing) return;
+
+        inCell = true;
+        cellColIdx = colIdx;
+        cellBeyondBounds = colIdx >= maxCols;
+        if (cellBeyondBounds && colIdx > maxColIdx) {
+          maxColIdx = colIdx;
+          if (currentRowIdx > maxRowIdx) maxRowIdx = currentRowIdx;
+        }
+        cellType = attrs.t ?? "n";
+        const parsedStyle = attrs.s !== undefined ? Number.parseInt(attrs.s, 10) : NaN;
+        cellStyleIdx = Number.isFinite(parsedStyle) ? parsedStyle : undefined;
+        inV = false;
+        inF = false;
+        inIs = false;
+        inT = false;
+        rPhDepth = 0;
+        vParts = [];
+        fParts = [];
+        tParts = [];
+        hasV = false;
+        hasF = false;
+        return;
+      }
+
+      if (!inCell || cellBeyondBounds) return;
+
+      if (localName === "v" && !selfClosing) {
+        inV = true;
+        hasV = true;
+      } else if (localName === "f" && !selfClosing) {
+        inF = true;
+        hasF = true;
+      } else if (localName === "is" && !selfClosing) {
+        inIs = true;
+      } else if (localName === "rPh" && !selfClosing) {
+        rPhDepth += 1;
+      } else if (localName === "t" && rPhDepth === 0 && !selfClosing && (inIs || cellType === "inlineStr")) {
+        inT = true;
+      }
+    },
+    onCloseTag(localName) {
+      if (localName === "mergeCells") {
+        inMergeCells = false;
+        return;
+      }
+      if (localName === "sheetData") {
+        if (inCell) commitCell();
+        inRow = false;
+        inSheetData = false;
+        return;
+      }
+      if (!inSheetData) return;
+
+      if (localName === "row") {
+        if (inCell) commitCell();
+        inRow = false;
+        rowBeyondMax = false;
+        return;
+      }
+      if (!inCell) return;
+
+      if (localName === "c") {
+        commitCell();
+      } else if (localName === "v") {
+        inV = false;
+      } else if (localName === "f") {
+        inF = false;
+      } else if (localName === "is") {
+        inIs = false;
+      } else if (localName === "rPh") {
+        if (rPhDepth > 0) rPhDepth -= 1;
+      } else if (localName === "t") {
+        inT = false;
+      }
+    },
+    onText(rawText) {
+      if (!inCell || cellBeyondBounds) return;
+      if (inV) {
+        vParts.push(decodeXmlEntities(rawText));
+      } else if (inF) {
+        fParts.push(decodeXmlEntities(rawText));
+      } else if (inT && rPhDepth === 0) {
+        tParts.push(decodeXmlEntities(rawText));
+      }
+    }
+  });
+
+  if (inCell) commitCell();
 
   const totalRows = maxRowIdx >= 0 ? maxRowIdx + 1 : 0;
   const totalCols = maxColIdx >= 0 ? maxColIdx + 1 : 0;
@@ -806,7 +1170,33 @@ function parseWorksheetXml(
     rows.push(line);
   }
 
-  const merges = parseMergeCells(xml, displayRows, displayCols);
+  const merges: SpreadsheetMergeRange[] = [];
+  if (displayRows > 0 && displayCols > 0) {
+    for (const ref of rawMergeRefs) {
+      const [startRaw, endRaw] = ref.split(":");
+      if (!startRaw || !endRaw) continue;
+      const start = parseCellRef(startRaw);
+      const end = parseCellRef(endRaw);
+      if (!start || !end) continue;
+
+      const startRow = Math.min(start.row, end.row);
+      const endRow = Math.max(start.row, end.row);
+      const startCol = Math.min(start.col, end.col);
+      const endCol = Math.max(start.col, end.col);
+
+      if (startRow >= displayRows || startCol >= displayCols) continue;
+      const clippedEndRow = Math.min(endRow, displayRows - 1);
+      const clippedEndCol = Math.min(endCol, displayCols - 1);
+      if (clippedEndRow === startRow && clippedEndCol === startCol) continue;
+
+      merges.push({
+        startRow,
+        startCol,
+        endRow: clippedEndRow,
+        endCol: clippedEndCol
+      });
+    }
+  }
 
   return {
     name,
@@ -825,7 +1215,10 @@ interface WorkbookSheetEntry {
   hidden: boolean;
 }
 
-function parseWorkbookSheets(zip: ControlledZipReader): {
+function parseWorkbookSheets(
+  zip: ControlledZipReader,
+  budget: XmlParseBudget
+): {
   sheets: WorkbookSheetEntry[];
   isDate1904: boolean;
 } {
@@ -834,51 +1227,59 @@ function parseWorkbookSheets(zip: ControlledZipReader): {
     throw new XlsxInvalidError("Excel 文件缺少工作簿定义，无法在线预览。");
   }
 
-  const wbPrMatch = /<(?:[a-zA-Z0-9_]+:)?workbookPr\s+([^>]*?)\/>/.exec(workbookXml);
-  const wbPrAttrs = wbPrMatch ? parseXmlAttributes(wbPrMatch[1] ?? "") : {};
-  const isDate1904 =
-    wbPrAttrs.date1904 === "1" || wbPrAttrs.date1904?.toLowerCase() === "true";
-
   const relMap = new Map<string, { target: string; type: string }>();
   const relsXml = zip.readText("xl/_rels/workbook.xml.rels");
   if (relsXml) {
-    const relRe = /<(?:[a-zA-Z0-9_]+:)?Relationship\s+([^>]*?)\/>/g;
-    let match: RegExpExecArray | null;
-    while ((match = relRe.exec(relsXml)) !== null) {
-      const attrs = parseXmlAttributes(match[1] ?? "");
-      if (attrs.Id && attrs.Target) {
-        relMap.set(attrs.Id, {
-          target: resolveWorkbookRelTarget(attrs.Target),
-          type: attrs.Type ?? ""
-        });
+    scanXmlLinear(relsXml, budget, {
+      onOpenTag(localName, rawAttrs) {
+        if (localName !== "Relationship") return;
+        const attrs = parseXmlAttributesLinear(rawAttrs);
+        if (attrs.Id && attrs.Target) {
+          relMap.set(attrs.Id, {
+            target: resolveWorkbookRelTarget(attrs.Target),
+            type: attrs.Type ?? ""
+          });
+        }
       }
-    }
+    });
   }
 
+  let isDate1904 = false;
   const parsedSheets: WorkbookSheetEntry[] = [];
-  const sheetRe = /<(?:[a-zA-Z0-9_]+:)?sheet\s+([^>]*?)\/>/g;
-  let sheetMatch: RegExpExecArray | null;
   let fallbackIndex = 1;
-  while ((sheetMatch = sheetRe.exec(workbookXml)) !== null) {
-    const attrs = parseXmlAttributes(sheetMatch[1] ?? "");
-    const name = attrs.name?.trim() || `Sheet${fallbackIndex}`;
-    const relId = attrs["r:id"] ?? attrs.id;
-    const rel = relId ? relMap.get(relId) : undefined;
-    // 跳过 chartsheet / dialogsheet 等非网格工作表
-    if (rel && rel.type && !rel.type.endsWith("/worksheet") && !rel.target.includes("worksheets/")) {
+
+  scanXmlLinear(workbookXml, budget, {
+    onOpenTag(localName, rawAttrs) {
+      if (localName === "workbookPr") {
+        const attrs = parseXmlAttributesLinear(rawAttrs);
+        isDate1904 = attrs.date1904 === "1" || attrs.date1904?.toLowerCase() === "true";
+        return;
+      }
+      if (localName !== "sheet") return;
+      const attrs = parseXmlAttributesLinear(rawAttrs);
+      const name = attrs.name?.trim() || `Sheet${fallbackIndex}`;
+      const relId = attrs["r:id"] ?? attrs.id;
+      const rel = relId ? relMap.get(relId) : undefined;
+      if (
+        rel &&
+        rel.type &&
+        !rel.type.endsWith("/worksheet") &&
+        !rel.target.includes("worksheets/")
+      ) {
+        fallbackIndex += 1;
+        return;
+      }
+      const targetPath = rel?.target || `xl/worksheets/sheet${fallbackIndex}.xml`;
+      if (zip.has(targetPath)) {
+        parsedSheets.push({
+          name,
+          targetPath,
+          hidden: attrs.state === "hidden" || attrs.state === "veryHidden"
+        });
+      }
       fallbackIndex += 1;
-      continue;
     }
-    const targetPath = rel?.target || `xl/worksheets/sheet${fallbackIndex}.xml`;
-    if (zip.has(targetPath)) {
-      parsedSheets.push({
-        name,
-        targetPath,
-        hidden: attrs.state === "hidden" || attrs.state === "veryHidden"
-      });
-    }
-    fallbackIndex += 1;
-  }
+  });
 
   if (parsedSheets.length === 0) {
     // 回退扫描 xl/worksheets/sheet*.xml
@@ -936,14 +1337,20 @@ export function parseXlsxPreview(
   }
 
   try {
+    const budget = createXmlBudget(options);
+    const maxSharedStrings = Math.max(100, options?.maxSharedStrings ?? DEFAULT_MAX_SHARED_STRINGS);
     const zip = new ControlledZipReader(
       bytes,
       options?.maxEntryUncompressedBytes ?? MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES,
       options?.maxTotalUncompressedBytes ?? MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES
     );
-    const { sheets: sheetEntries, isDate1904 } = parseWorkbookSheets(zip);
-    const sharedStrings = parseSharedStringsXml(zip.readText("xl/sharedStrings.xml"));
-    const styles = parseStylesXml(zip.readText("xl/styles.xml"));
+    const { sheets: sheetEntries, isDate1904 } = parseWorkbookSheets(zip, budget);
+    const sharedStrings = parseSharedStringsXml(
+      zip.readText("xl/sharedStrings.xml"),
+      budget,
+      maxSharedStrings
+    );
+    const styles = parseStylesXml(zip.readText("xl/styles.xml"), budget);
 
     const totalSheets = sheetEntries.length;
     const truncatedSheets = totalSheets > maxSheets;
@@ -962,7 +1369,8 @@ export function parseXlsxPreview(
         styles,
         isDate1904,
         maxRows,
-        maxCols
+        maxCols,
+        budget
       );
       if (parsed.truncatedRows || parsed.truncatedCols) {
         anyTruncated = true;
