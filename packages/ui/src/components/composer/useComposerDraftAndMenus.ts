@@ -20,6 +20,7 @@ import {
   computePlusSubMenuPosition,
   flattenTreePaths,
   PLUS_ITEMS,
+  rankFileMentionPaths,
   SLASH_COMMANDS,
   type AtCandidateItem,
   type MenuRectLike,
@@ -105,6 +106,11 @@ export function useComposerDraftAndMenus({
   });
   const [paletteDismissed, setPaletteDismissed] = useState(false);
   const [highlight, setHighlight] = useState(0);
+  const [remoteFileMention, setRemoteFileMention] = useState<{
+    scopeKey: string;
+    query: string;
+    paths: string[];
+  } | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const isComposingRef = useRef(false);
@@ -116,6 +122,9 @@ export function useComposerDraftAndMenus({
   const connectorsBtnRef = useRef<HTMLButtonElement>(null);
   const pluginsBtnRef = useRef<HTMLButtonElement>(null);
   const stopMenuRootRef = useRef<HTMLDivElement>(null);
+  const remoteSearchSeqRef = useRef(0);
+  const wasFileMentionActiveRef = useRef(false);
+  const fallbackRefreshedScopeRef = useRef<string | null>(null);
 
   const focusComposerInput = useCallback((moveCaretToEnd = false) => {
     const applyFocus = () => {
@@ -220,11 +229,98 @@ export function useComposerDraftAndMenus({
 
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
   const atMatch = inputValue.match(/@([^\s@]*)$/);
+  const atQuery = atMatch ? (atMatch[1] ?? "") : null;
+  const isFileMentionActive =
+    atQuery !== null && !isGroupChatSession && !isCloudImSession && !paletteDismissed;
+  const fileMentionScopeKey = `${executionMode}:${activeSessionId ?? "__none__"}:${activeSession?.workspaceRoot ?? ""}`;
   const slashMode = !isCloudImSession && !canControlRunningConversation && inputValue.startsWith("/");
 
+  // 输入 `@` 触发文件补全时实时向后端检索最新文件（突破浅层目录树缓存与 maxDepth=3 限制）
+  useEffect(() => {
+    if (!isFileMentionActive || atQuery === null) {
+      remoteSearchSeqRef.current += 1;
+      wasFileMentionActiveRef.current = false;
+      fallbackRefreshedScopeRef.current = null;
+      setRemoteFileMention(null);
+      return;
+    }
+
+    const isFreshOpen = !wasFileMentionActiveRef.current;
+    wasFileMentionActiveRef.current = true;
+    let cancelled = false;
+
+    const triggerFallbackRefreshOnce = (
+      storeState: ReturnType<typeof useHarnessStore.getState>
+    ) => {
+      if (fallbackRefreshedScopeRef.current === fileMentionScopeKey) return;
+      fallbackRefreshedScopeRef.current = fileMentionScopeKey;
+      void storeState.refreshWorkspaceTree();
+    };
+
+    const runSearch = async () => {
+      const reqSeq = ++remoteSearchSeqRef.current;
+      const storeState = useHarnessStore.getState();
+      const client = storeState.client;
+      if (!client || typeof client.call !== "function") return;
+      const isDormantCloud =
+        executionMode === "cloud" &&
+        Boolean(activeSessionId) &&
+        (storeState.activeSessionSpaceStatus === "stopped" ||
+          storeState.activeSessionSpaceStatus === "error" ||
+          storeState.activeSessionSpaceStatus === "purged");
+      if (isDormantCloud) return;
+
+      try {
+        const res = await client.call("workspace.searchFiles", {
+          ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+          query: atQuery,
+          limit: 20
+        });
+        if (cancelled || reqSeq !== remoteSearchSeqRef.current) return;
+        if (res && Array.isArray(res.paths)) {
+          setRemoteFileMention({
+            scopeKey: fileMentionScopeKey,
+            query: atQuery,
+            paths: res.paths
+          });
+        } else {
+          triggerFallbackRefreshOnce(storeState);
+        }
+      } catch {
+        if (cancelled || reqSeq !== remoteSearchSeqRef.current) return;
+        triggerFallbackRefreshOnce(storeState);
+      }
+    };
+
+    const handleWindowFocus = () => {
+      if (!cancelled) {
+        void runSearch();
+      }
+    };
+    window.addEventListener("focus", handleWindowFocus);
+
+    if (isFreshOpen) {
+      void runSearch();
+      return () => {
+        cancelled = true;
+        window.removeEventListener("focus", handleWindowFocus);
+      };
+    }
+
+    const timer = setTimeout(() => {
+      void runSearch();
+    }, 80);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      window.removeEventListener("focus", handleWindowFocus);
+    };
+  }, [isFileMentionActive, atQuery, fileMentionScopeKey, executionMode, activeSessionId]);
+
   const atCandidates = useMemo<AtCandidateItem[]>(() => {
-    if (!atMatch) return [];
-    const q = (atMatch[1] ?? "").toLowerCase();
+    if (atQuery === null) return [];
+    const q = atQuery.toLowerCase();
     if (isGroupChatSession) {
       const currentUserId = useHarnessStore.getState().currentUser?.id;
       const otherParticipants = (activeSession?.participants ?? []).filter(
@@ -263,15 +359,34 @@ export function useComposerDraftAndMenus({
       return [...allCandidate, ...memberCandidates].slice(0, 12);
     }
     if (isCloudImSession) return [];
-    return allPaths
-      .filter((p) => p.toLowerCase().includes(q))
-      .slice(0, 8)
-      .map((p) => ({
-        key: `path:${p}`,
-        insertName: p,
-        label: p
-      }));
-  }, [atMatch, allPaths, isCloudImSession, isGroupChatSession, activeSession?.participants, bots, orgMembers]);
+    const scopedRemote =
+      remoteFileMention && remoteFileMention.scopeKey === fileMentionScopeKey
+        ? remoteFileMention
+        : null;
+    const candidatePaths =
+      scopedRemote && scopedRemote.query === atQuery
+        ? scopedRemote.paths.slice(0, 12)
+        : rankFileMentionPaths(
+            scopedRemote ? [...scopedRemote.paths, ...allPaths] : allPaths,
+            atQuery,
+            12
+          );
+    return candidatePaths.map((p) => ({
+      key: `path:${p}`,
+      insertName: p,
+      label: p
+    }));
+  }, [
+    atQuery,
+    allPaths,
+    remoteFileMention,
+    fileMentionScopeKey,
+    isCloudImSession,
+    isGroupChatSession,
+    activeSession?.participants,
+    bots,
+    orgMembers
+  ]);
 
   const slashItems = useMemo<SlashPaletteItem[]>(() => {
     if (!slashMode) return [];

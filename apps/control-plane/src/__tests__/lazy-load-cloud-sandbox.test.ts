@@ -223,17 +223,24 @@ describe("Lazy Load Cloud Sandbox", () => {
     expect(await sandboxManager.getSandbox(spaceId)).toBeNull();
 
     // 伴随的只读检查器 RPC 全部免唤醒返回兜底数据
-    const [envRes, treeRes, traceRes, statsRes, termRes] = await Promise.all([
+    const [envRes, treeRes, searchRes, traceRes, statsRes, termRes] = await Promise.all([
       rpcCall<{ mode: string; hostLabel: string }>(baseUrl, admin.accessToken, "workspace.env", {
         sessionId
       }),
       rpcCall<unknown[]>(baseUrl, admin.accessToken, "workspace.tree", { sessionId, maxDepth: 3 }),
+      rpcCall<{ paths: string[]; truncated: boolean }>(
+        baseUrl,
+        admin.accessToken,
+        "workspace.searchFiles",
+        { sessionId, query: "hello" }
+      ),
       rpcCall<{ runs: unknown[] }>(baseUrl, admin.accessToken, "trace.listRuns", { sessionId }),
       rpcCall<{ totalRuns: number }>(baseUrl, admin.accessToken, "trace.stats", { sessionId }),
       rpcCall<unknown[]>(baseUrl, admin.accessToken, "terminal.list", { sessionId })
     ]);
     expect(envRes.result?.mode).toBe("sandbox");
     expect(treeRes.result).toEqual([]);
+    expect(searchRes.result).toEqual({ paths: [], truncated: false });
     expect(traceRes.result).toEqual({ runs: [] });
     expect(statsRes.result?.totalRuns).toBe(0);
     expect(termRes.result).toEqual([]);

@@ -359,4 +359,49 @@ describe("driver-local filesystem, ripgrep & shell", () => {
     const outsideAbs = path.resolve(root, "..", "outside-forbidden.txt");
     await expect(fsDriver.read(outsideAbs)).rejects.toThrow(/Path traversal denied/);
   });
+
+  it("searchPaths 实时发现外部新增与超过 3 层的深层文件，按相关性排序并跳过忽略目录", async () => {
+    const root = await makeTempWorkspace();
+    const fsDriver = new LocalFileSystemDriver(root);
+
+    await fs.mkdir(path.join(root, "a", "b", "c", "d"), { recursive: true });
+    await fs.mkdir(path.join(root, "node_modules", "pkg"), { recursive: true });
+    await fs.mkdir(path.join(root, ".git", "objects"), { recursive: true });
+    await fs.mkdir(path.join(root, "docs", "report-archive"), { recursive: true });
+
+    await fs.writeFile(path.join(root, "README.md"), "# demo\n", "utf8");
+    await fs.writeFile(path.join(root, "a", "b", "c", "d", "deep-report.md"), "deep", "utf8");
+    await fs.writeFile(path.join(root, "docs", "report-archive", "summary.txt"), "s", "utf8");
+    await fs.writeFile(path.join(root, "node_modules", "pkg", "report.js"), "ignored", "utf8");
+    await fs.writeFile(path.join(root, ".git", "objects", "report-obj"), "ignored", "utf8");
+
+    // 1. 超过 3 层的深层文件在 maxDepth=3 的 tree 中不可见，但 searchPaths 可以搜到
+    const shallowTree = await fsDriver.tree("/", 3);
+    const flattenPaths = (nodes: Awaited<ReturnType<typeof fsDriver.tree>>): string[] =>
+      nodes.flatMap((n) => [n.path, ...(n.children ? flattenPaths(n.children) : [])]);
+    expect(flattenPaths(shallowTree)).not.toContain("/a/b/c/d/deep-report.md");
+
+    const deepSearch = await fsDriver.searchPaths("deep-report");
+    expect(deepSearch.paths).toEqual(["/a/b/c/d/deep-report.md"]);
+
+    // 2. 忽略目录中的文件不会出现
+    const reportSearch = await fsDriver.searchPaths("report");
+    expect(reportSearch.paths.some((p) => p.includes("node_modules"))).toBe(false);
+    expect(reportSearch.paths.some((p) => p.includes(".git"))).toBe(false);
+    expect(reportSearch.paths).toContain("/a/b/c/d/deep-report.md");
+    expect(reportSearch.paths).toContain("/docs/report-archive/summary.txt");
+
+    // 3. 外部后添加的新文件立即可检索，且精确文件名匹配排在前缀/路径包含之前
+    await fs.writeFile(path.join(root, "report"), "exact", "utf8");
+    await fs.writeFile(path.join(root, "report-2026.csv"), "prefix", "utf8");
+
+    const ranked = await fsDriver.searchPaths("report");
+    expect(ranked.paths[0]).toBe("/report");
+    expect(ranked.paths[1]).toBe("/report-2026.csv");
+
+    // 4. limit 截断生效
+    const limited = await fsDriver.searchPaths("report", { limit: 2 });
+    expect(limited.paths).toHaveLength(2);
+    expect(limited.truncated).toBe(true);
+  });
 });

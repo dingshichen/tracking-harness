@@ -8,6 +8,7 @@ import {
   resolveSafeWorkspacePath,
   runRipgrepGlob,
   runRipgrepSearch,
+  searchWorkspacePaths,
   validateSafeUtf8Text
 } from "@tracking-harness/driver-local";
 import type {
@@ -22,6 +23,8 @@ import type {
   PrepareTextFileMutation,
   ReadTextWindowOptions,
   ReadTextWindowResult,
+  WorkspacePathSearchOptions,
+  WorkspacePathSearchResult,
   WorkspaceTreeNode,
   WriteFileResult
 } from "@tracking-harness/protocol";
@@ -277,6 +280,20 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
   async tree(dirPath = "/", maxDepth = 3): Promise<WorkspaceTreeNode[]> {
     const { abs, relPosix } = this.resolveSafe(dirPath);
     return this.walk(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0);
+  }
+
+  /**
+   * 实时按关键字检索沙箱卷内文件路径，不依赖浅层目录树缓存。
+   * @author ding.shichen
+   */
+  async searchPaths(
+    query = "",
+    options?: WorkspacePathSearchOptions
+  ): Promise<WorkspacePathSearchResult> {
+    return searchWorkspacePaths(this.rootPath, query, {
+      ...options,
+      ignoredDirs: IGNORED_DIRS
+    });
   }
 
   private async walk(

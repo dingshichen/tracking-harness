@@ -223,6 +223,30 @@ export interface PtyHandle {
 }
 
 /**
+ * 工作区路径搜索参数，供输入框 `@` 文件补全等场景实时检索深层路径。
+ * @author ding.shichen
+ */
+export interface WorkspacePathSearchOptions {
+  /** 返回路径数量上限 */
+  limit?: number;
+  /** 最大递归目录深度 */
+  maxDepth?: number;
+  /** 单次扫描的最大条目上限（防大目录卡顿） */
+  maxEntries?: number;
+}
+
+/**
+ * 工作区路径搜索结果。
+ * @author ding.shichen
+ */
+export interface WorkspacePathSearchResult {
+  /** 命中的工作区相对路径列表（统一以 `/` 开头） */
+  paths: string[];
+  /** 是否因命中扫描上限或结果数量上限而发生截断 */
+  truncated: boolean;
+}
+
+/**
  * 文件系统驱动接口，抽象本地或沙箱中的文件读写、搜索与目录树能力。
  * @author ding.shichen
  */
@@ -287,6 +311,11 @@ export interface IFileSystemDriver {
   delete?(filePath: string): Promise<WriteFileResult>;
   /** 获取工作区目录树结构 */
   tree(dirPath?: string, maxDepth?: number): Promise<WorkspaceTreeNode[]>;
+  /** 按关键字实时搜索工作区文件与目录路径（供 `@` 补全突破浅层目录树限制） */
+  searchPaths?(
+    query: string,
+    options?: WorkspacePathSearchOptions
+  ): Promise<WorkspacePathSearchResult>;
 }
 
 /**

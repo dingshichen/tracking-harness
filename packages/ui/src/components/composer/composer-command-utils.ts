@@ -14,6 +14,49 @@ export function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
   return out;
 }
 
+/**
+ * 按文件名精确匹配 > 文件名前缀 > 文件名包含 > 相对路径包含的优先级对 `@` 候选路径排序。
+ * @author ding.shichen
+ */
+export function rankFileMentionPaths(
+  paths: readonly string[],
+  rawQuery: string,
+  limit = 12
+): string[] {
+  const q = rawQuery.trim().replaceAll("\\", "/").replace(/^\/+/, "").toLowerCase();
+  const deduped = Array.from(new Set(paths));
+  if (!q) {
+    return deduped.slice(0, limit);
+  }
+  const scored: Array<{ path: string; rank: number; depth: number }> = [];
+  for (const p of deduped) {
+    const relLower = p.replace(/^\/+/, "").toLowerCase();
+    const slashIdx = relLower.lastIndexOf("/");
+    const nameLower = slashIdx >= 0 ? relLower.slice(slashIdx + 1) : relLower;
+    let rank = -1;
+    if (nameLower === q) {
+      rank = 0;
+    } else if (nameLower.startsWith(q)) {
+      rank = 1;
+    } else if (nameLower.includes(q)) {
+      rank = 2;
+    } else if (relLower.includes(q)) {
+      rank = 3;
+    }
+    if (rank >= 0) {
+      const depth = relLower ? relLower.split("/").length : 0;
+      scored.push({ path: p, rank, depth });
+    }
+  }
+  scored.sort((a, b) => {
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.depth !== b.depth) return a.depth - b.depth;
+    if (a.path.length !== b.path.length) return a.path.length - b.path.length;
+    return a.path.localeCompare(b.path);
+  });
+  return scored.slice(0, limit).map((item) => item.path);
+}
+
 export interface SlashCommandDef {
   cmd: string;
   label?: string;

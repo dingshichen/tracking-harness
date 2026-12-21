@@ -555,12 +555,17 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
     {atCandidates.length > 0 && !paletteDismissed && (
       <div
         data-testid={isGroupChatSession ? "group-mention-menu" : "file-mention-menu"}
-        className="absolute bottom-16 left-10 z-30 w-72 rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
+        className={
+          isGroupChatSession
+            ? "slim-scroll absolute bottom-16 left-10 z-30 max-h-64 w-72 overflow-y-auto rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
+            : "slim-scroll absolute bottom-16 left-10 z-30 max-h-64 w-96 max-w-[calc(100%-2.5rem)] overflow-y-auto rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
+        }
       >
         {atCandidates.map((cand, i) => (
           <button
             key={cand.key}
             type="button"
+            title={cand.avatarKind ? undefined : cand.label}
             data-testid={isGroupChatSession ? `group-mention-option-${cand.insertName}` : undefined}
             onClick={() => {
               setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${cand.insertName} `));

@@ -12,6 +12,8 @@ import type {
   PrepareTextFileMutation,
   ReadTextWindowOptions,
   ReadTextWindowResult,
+  WorkspacePathSearchOptions,
+  WorkspacePathSearchResult,
   WorkspaceTreeNode,
   WriteFileResult
 } from "@tracking-harness/protocol";
@@ -19,6 +21,7 @@ import { editTextFileStrict, mutateTextFile, queueFileWrite, validateSafeUtf8Tex
 import { readTextFileWindow } from "./file-read-guard.js";
 import { runRipgrepGlob, runRipgrepSearch } from "./ripgrep.js";
 import { resolveSafeWorkspacePath } from "./workspace-path.js";
+import { searchWorkspacePaths } from "./workspace-search.js";
 
 const IGNORED_TREE_DIRS = new Set([
   "node_modules",
@@ -284,6 +287,20 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
   async tree(dirPath = "/", maxDepth = 3): Promise<WorkspaceTreeNode[]> {
     const { abs, relPosix } = this.resolveSafe(dirPath);
     return this.buildTree(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0);
+  }
+
+  /**
+   * 实时按关键字检索工作区路径，不依赖前端目录树缓存且支持深层目录。
+   * @author ding.shichen
+   */
+  async searchPaths(
+    query = "",
+    options?: WorkspacePathSearchOptions
+  ): Promise<WorkspacePathSearchResult> {
+    return searchWorkspacePaths(this.rootPath, query, {
+      ...options,
+      ignoredDirs: IGNORED_TREE_DIRS
+    });
   }
 
   private async buildTree(

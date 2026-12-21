@@ -660,6 +660,18 @@ export const RpcMethodSchemas = {
     }),
     result: z.array(WorkspaceTreeNodeSchema)
   },
+  "workspace.searchFiles": {
+    params: z.object({
+      sessionId: z.string().optional(),
+      query: z.string().max(300).default(""),
+      limit: z.number().int().positive().max(100).default(20),
+      wake: z.boolean().optional()
+    }),
+    result: z.object({
+      paths: z.array(z.string()),
+      truncated: z.boolean()
+    })
+  },
   "workspace.readFile": {
     params: z.object({
       sessionId: z.string().optional(),

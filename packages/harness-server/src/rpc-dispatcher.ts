@@ -766,6 +766,35 @@ async function executeRpcMethod(
       const fsDriver = await resolveRpcFs(driver, p.sessionId);
       return fsDriver.tree(p.rootPath ?? "/", p.maxDepth ?? 3);
     }
+    case "workspace.searchFiles": {
+      const p = params as { sessionId?: string; query?: string; limit?: number };
+      const fsDriver = await resolveRpcFs(driver, p.sessionId);
+      const query = p.query ?? "";
+      const limit = p.limit ?? 20;
+      if (fsDriver.searchPaths) {
+        return fsDriver.searchPaths(query, { limit });
+      }
+      const tree = await fsDriver.tree("/", 6);
+      const normalized = query.trim().replaceAll("\\", "/").replace(/^\/+/, "").toLowerCase();
+      const collected: string[] = [];
+      const stack = [...tree].reverse();
+      while (stack.length > 0) {
+        const node = stack.pop()!;
+        const relLower = node.path.replace(/^\/+/, "").toLowerCase();
+        if (!normalized || relLower.includes(normalized)) {
+          collected.push(node.path);
+        }
+        if (node.children?.length) {
+          for (let i = node.children.length - 1; i >= 0; i -= 1) {
+            stack.push(node.children[i]!);
+          }
+        }
+      }
+      return {
+        paths: collected.slice(0, limit),
+        truncated: collected.length > limit
+      };
+    }
     case "workspace.readFile": {
       const p = params as {
         sessionId?: string;

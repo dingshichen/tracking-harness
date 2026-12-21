@@ -1858,6 +1858,9 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       if (method === "trace.listRuns") {
         return sendJsonRpcResult(reply, rpcId, { runs: [] });
       }
+      if (method === "workspace.searchFiles") {
+        return sendJsonRpcResult(reply, rpcId, { paths: [], truncated: false });
+      }
       if (READONLY_EMPTY_LIST_METHODS.has(method)) {
         return sendJsonRpcResult(reply, rpcId, []);
       }
@@ -2039,6 +2042,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           return sendJsonRpcResult(reply, rpcId, { runs: [] });
         }
 
+        if (method === "workspace.searchFiles") {
+          return sendJsonRpcResult(reply, rpcId, { paths: [], truncated: false });
+        }
+
         if (READONLY_EMPTY_LIST_METHODS.has(method)) {
           return sendJsonRpcResult(reply, rpcId, []);
         }
@@ -2128,6 +2135,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const isLazyDormantEligible =
       (method === "session.get" && !explicitWake) ||
       (method === "workspace.tree" && !explicitWake) ||
+      (method === "workspace.searchFiles" && !explicitWake) ||
       method === "workspace.env" ||
       method === "trace.listRuns" ||
       method === "trace.stats" ||
@@ -2189,6 +2197,8 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             );
           } else if (method === "workspace.tree") {
             return sendJsonRpcResult(reply, rpcId, []);
+          } else if (method === "workspace.searchFiles") {
+            return sendJsonRpcResult(reply, rpcId, { paths: [], truncated: false });
           } else if (method === "trace.listRuns") {
             return sendJsonRpcResult(reply, rpcId, { runs: [] });
           } else if (method === "trace.stats") {
