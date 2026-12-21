@@ -1194,7 +1194,8 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     assertOrgRole(ctx, ["org_admin"]);
     const parsed = QuotaRuleUpsertInputSchema.safeParse(req.body);
     if (!parsed.success) {
-      throw new HttpError(400, "VALIDATION_ERROR", "Invalid quota payload.", parsed.error.flatten());
+      const firstMsg = parsed.error.issues[0]?.message || "配额规则参数无效。";
+      throw new HttpError(400, "VALIDATION_ERROR", firstMsg, parsed.error.flatten());
     }
     return deps.quotaUsageService.upsertQuota(ctx.activeOrg.id, parsed.data, {
       userId: ctx.user.id,

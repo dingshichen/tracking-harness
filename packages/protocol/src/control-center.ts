@@ -864,15 +864,25 @@ export type QuotaRule = z.infer<typeof QuotaRuleSchema>;
  * 新增或更新配额限制规则入参数据结构 Schema。
  * @author ding.shichen
  */
-export const QuotaRuleUpsertInputSchema = z.object({
-  id: z.string().optional(),
-  targetType: z.enum(["org", "user", "model"]),
-  targetId: z.string().min(1),
-  period: QuotaPeriodSchema.default("monthly"),
-  maxCostUsd: z.number().nonnegative().nullable().optional(),
-  maxTotalTokens: z.number().int().nonnegative().nullable().optional(),
-  enabled: z.boolean().default(true)
-});
+export const QuotaRuleUpsertInputSchema = z
+  .object({
+    id: z.string().optional(),
+    targetType: z.enum(["org", "user", "model"]),
+    targetId: z.string().trim().min(1, "目标对象不能为空"),
+    period: QuotaPeriodSchema.default("monthly"),
+    maxCostUsd: z.number().finite().nonnegative().nullable().optional(),
+    maxTotalTokens: z.number().int().nonnegative().nullable().optional(),
+    enabled: z.boolean().default(true)
+  })
+  .refine(
+    (val) =>
+      (val.maxCostUsd !== null && val.maxCostUsd !== undefined) ||
+      (val.maxTotalTokens !== null && val.maxTotalTokens !== undefined),
+    {
+      message: "费用上限与 Token 上限至少需要填写一项",
+      path: ["maxCostUsd"]
+    }
+  );
 /**
  * 新增或更新配额限制规则入参类型。
  * @author ding.shichen

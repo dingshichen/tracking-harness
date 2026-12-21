@@ -10,7 +10,7 @@ import type {
   UsageLogRecord
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Input, Select } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import {
   formatBillingSourceLabel,
   formatLlmLogStatusLabel,
@@ -79,6 +79,8 @@ export const QuotasUsageView: React.FC<{
   const [period, setPeriod] = useState<QuotaPeriod>("monthly");
   const [maxCostUsd, setMaxCostUsd] = useState("100");
   const [maxTotalTokens, setMaxTotalTokens] = useState("");
+  const [enabled, setEnabled] = useState(true);
+  const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [confirmDeleteQuotaId, setConfirmDeleteQuotaId] = useState<string | null>(null);
   const quotaBusy = useBusyGuard();
@@ -233,6 +235,8 @@ export const QuotasUsageView: React.FC<{
     setPeriod("monthly");
     setMaxCostUsd("100");
     setMaxTotalTokens("");
+    setEnabled(true);
+    setFormError(null);
     setModalOpen(true);
   };
 
@@ -246,6 +250,8 @@ export const QuotasUsageView: React.FC<{
     setMaxTotalTokens(
       rule.maxTotalTokens !== null && rule.maxTotalTokens !== undefined ? String(rule.maxTotalTokens) : ""
     );
+    setEnabled(rule.enabled);
+    setFormError(null);
     setModalOpen(true);
   };
 
@@ -253,6 +259,7 @@ export const QuotasUsageView: React.FC<{
     if (saving) return;
     setModalOpen(false);
     setEditingRule(null);
+    setFormError(null);
   };
 
   const targetPlaceholder =
@@ -265,26 +272,64 @@ export const QuotasUsageView: React.FC<{
   const handleSaveQuota = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite) return;
+    const nextTargetType: "org" | "user" | "model" =
+      editingRule && editingRule.targetType !== "workspace"
+        ? editingRule.targetType
+        : targetType;
+    const nextTargetId = editingRule
+      ? editingRule.targetId
+      : nextTargetType === "org"
+        ? orgId
+        : targetId.trim();
+    if (!nextTargetId) {
+      const msg = "请选择或填写配额目标对象";
+      setFormError(msg);
+      toast.error(msg);
+      return;
+    }
+    const costText = maxCostUsd.trim();
+    const tokensText = maxTotalTokens.trim();
+    const parsedCost = costText ? Number(costText) : null;
+    const parsedTokens = tokensText ? Number(tokensText) : null;
+    if (parsedCost === null && parsedTokens === null) {
+      const msg = "费用上限与 Token 上限至少需要填写一项";
+      setFormError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (parsedCost !== null && (!Number.isFinite(parsedCost) || parsedCost < 0)) {
+      const msg = "费用上限必须为非负数字";
+      setFormError(msg);
+      toast.error(msg);
+      return;
+    }
+    if (
+      parsedTokens !== null &&
+      (!Number.isFinite(parsedTokens) || !Number.isInteger(parsedTokens) || parsedTokens < 0)
+    ) {
+      const msg = "Token 上限必须为非负整数";
+      setFormError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    setFormError(null);
     setSaving(true);
     setError(null);
     try {
-      const nextTargetType: "org" | "user" | "model" =
-        editingRule && editingRule.targetType !== "workspace"
-          ? editingRule.targetType
-          : targetType;
-      const nextTargetId = editingRule ? editingRule.targetId : targetId.trim() || orgId;
       const nextPeriod = editingRule ? editingRule.period : period;
       await client.upsertQuota({
         targetType: nextTargetType,
         targetId: nextTargetId,
         period: nextPeriod,
-        maxCostUsd: maxCostUsd.trim() ? Number(maxCostUsd) : null,
-        maxTotalTokens: maxTotalTokens.trim() ? Number(maxTotalTokens) : null,
-        enabled: true
+        maxCostUsd: parsedCost,
+        maxTotalTokens: parsedTokens,
+        enabled
       });
       await load();
       setModalOpen(false);
       setEditingRule(null);
+      setFormError(null);
       toast.success(
         editingRule
           ? `已更新${formatQuotaTargetTypeLabel(nextTargetType)}${formatQuotaPeriodLabel(nextPeriod)}配额上限`
@@ -292,6 +337,7 @@ export const QuotasUsageView: React.FC<{
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      setFormError(msg);
       toast.error(msg);
     } finally {
       setSaving(false);
@@ -453,14 +499,18 @@ export const QuotasUsageView: React.FC<{
                     <tr
                       key={q.id}
                       data-testid={`admin-quota-row-${q.id}`}
-                      className="border-b border-subtle"
+                      className={`border-b border-subtle${q.enabled ? "" : " opacity-65"}`}
                     >
                       <td className="py-2.5 pr-3">
                         <div className="flex items-center gap-2">
-                          <StatusBadge tone="accent" label={formatQuotaTargetTypeLabel(q.targetType)} />
+                          <StatusBadge
+                            tone={q.enabled ? "accent" : "neutral"}
+                            label={formatQuotaTargetTypeLabel(q.targetType)}
+                          />
                           <span className="font-medium text-fg" title={targetDisplay.title}>
                             {targetDisplay.primary}
                           </span>
+                          {!q.enabled && <StatusBadge tone="neutral" label="已停用" />}
                         </div>
                       </td>
                       <td className="whitespace-nowrap py-2.5 pr-3">
@@ -827,7 +877,10 @@ export const QuotasUsageView: React.FC<{
                     min="0"
                     placeholder="例如 100（留空不限）"
                     value={maxCostUsd}
-                    onChange={(e) => setMaxCostUsd(e.target.value)}
+                    onChange={(e) => {
+                      setMaxCostUsd(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
                     className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
                   />
                   <span className="font-code ml-1.5 shrink-0 text-[11px] font-medium text-fg-muted">
@@ -850,7 +903,10 @@ export const QuotasUsageView: React.FC<{
                     min="0"
                     placeholder="留空表示不限"
                     value={maxTotalTokens}
-                    onChange={(e) => setMaxTotalTokens(e.target.value)}
+                    onChange={(e) => {
+                      setMaxTotalTokens(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
                     className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
                   />
                   <span className="font-code ml-1.5 shrink-0 text-[11px] text-fg-muted">
@@ -859,6 +915,26 @@ export const QuotasUsageView: React.FC<{
                 </div>
               </div>
             </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2">
+              <span className="text-xs font-medium text-fg">启用该配额规则</span>
+              <Switch
+                checked={enabled}
+                onCheckedChange={setEnabled}
+                aria-label="启用该配额规则"
+                data-testid="quota-enabled-switch"
+              />
+            </div>
+
+            {formError && (
+              <div
+                role="alert"
+                data-testid="quota-form-error"
+                className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger"
+              >
+                {formError}
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 border-t border-subtle pt-3">
               <Button type="button" variant="secondary" size="md" onClick={closeModal} disabled={saving}>

@@ -435,15 +435,19 @@ export class AdminControlCenterClient {
 
   getMyUsage(
     range: "today" | "7d" | "30d" = "30d",
-    tz?: string
-  ): Promise<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }> {
+    optionsOrTz?: string | { tz?: string; limit?: number; offset?: number }
+  ): Promise<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[]; logsTotal?: number }> {
     const qs = new URLSearchParams({ range });
-    const resolvedTz = tz?.trim() || resolveBrowserTimeZone();
+    const opts = typeof optionsOrTz === "string" ? { tz: optionsOrTz } : optionsOrTz ?? {};
+    const resolvedTz = opts.tz?.trim() || resolveBrowserTimeZone();
     if (resolvedTz) qs.set("tz", resolvedTz);
-    return this.rawRequest<{ dashboard: UsageDashboardStats; logs: UsageLogRecord[] }>(
-      `/api/me/usage?${qs.toString()}`,
-      { method: "GET" }
-    );
+    if (opts.limit !== undefined) qs.set("limit", String(opts.limit));
+    if (opts.offset !== undefined) qs.set("offset", String(opts.offset));
+    return this.rawRequest<{
+      dashboard: UsageDashboardStats;
+      logs: UsageLogRecord[];
+      logsTotal?: number;
+    }>(`/api/me/usage?${qs.toString()}`, { method: "GET" });
   }
 
   getMyQuotas(): Promise<MyQuotaStatusItem[]> {

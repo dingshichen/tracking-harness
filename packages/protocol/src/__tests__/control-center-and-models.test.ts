@@ -21,6 +21,7 @@ import {
   ModelCatalogEntrySchema,
   ModelConfigSchema,
   MyQuotaStatusItemSchema,
+  QuotaRuleUpsertInputSchema,
   normalizeToolPermissionRules,
   ReasoningEffortSchema,
   resolveRoutineTimezone,
@@ -442,5 +443,57 @@ describe("protocol control center, models, routines & permissions schemas", () =
 
     expect(UpdateMyProfileInputSchema.safeParse({}).success).toBe(false);
     expect(UpdateMyProfileInputSchema.safeParse({ displayName: "   " }).success).toBe(false);
+  });
+
+  it("validates QuotaRuleUpsertInputSchema requires non-empty targetId and at least one limit (#612)", () => {
+    expect(
+      QuotaRuleUpsertInputSchema.safeParse({
+        targetType: "org",
+        targetId: "org-1",
+        period: "monthly",
+        maxCostUsd: null,
+        maxTotalTokens: null,
+        enabled: true
+      }).success
+    ).toBe(false);
+
+    expect(
+      QuotaRuleUpsertInputSchema.safeParse({
+        targetType: "org",
+        targetId: "org-1",
+        period: "daily"
+      }).success
+    ).toBe(false);
+
+    expect(
+      QuotaRuleUpsertInputSchema.safeParse({
+        targetType: "user",
+        targetId: "   ",
+        period: "monthly",
+        maxCostUsd: 50
+      }).success
+    ).toBe(false);
+
+    const costOnly = QuotaRuleUpsertInputSchema.parse({
+      targetType: "org",
+      targetId: " org-1 ",
+      period: "monthly",
+      maxCostUsd: 100,
+      maxTotalTokens: null,
+      enabled: false
+    });
+    expect(costOnly.targetId).toBe("org-1");
+    expect(costOnly.maxCostUsd).toBe(100);
+    expect(costOnly.enabled).toBe(false);
+
+    const tokenOnly = QuotaRuleUpsertInputSchema.parse({
+      targetType: "model",
+      targetId: "mdl-1",
+      period: "daily",
+      maxCostUsd: null,
+      maxTotalTokens: 50000
+    });
+    expect(tokenOnly.maxTotalTokens).toBe(50000);
+    expect(tokenOnly.enabled).toBe(true);
   });
 });

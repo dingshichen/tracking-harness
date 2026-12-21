@@ -335,11 +335,14 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       from?: string;
       to?: string;
       tz?: string;
+      limit?: string;
+      offset?: string;
     };
     const range: "today" | "7d" | "30d" | "custom" =
       query.range === "today" || query.range === "7d" || query.range === "30d" || query.range === "custom"
         ? query.range
         : "30d";
+    const { limit, offset } = parsePaginationParams(query, { limit: 50, maxLimit: 200 });
     const [dashboard, logs] = await Promise.all([
       deps.quotaUsageService.getUsageDashboard(ctx.activeOrg.id, {
         range,
@@ -355,10 +358,11 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
         from: query.from,
         to: query.to,
         timezone: query.tz,
-        limit: 50
+        limit,
+        offset
       })
     ]);
-    return { dashboard, logs: logs.items };
+    return { dashboard, logs: logs.items, logsTotal: logs.total };
   });
 
   app.get("/api/me/usage/heatmap", async (req) => {
