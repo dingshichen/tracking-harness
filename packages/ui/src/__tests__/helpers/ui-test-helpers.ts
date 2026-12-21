@@ -51,6 +51,70 @@ export function readCustomSelectOptions(
   return items;
 }
 
+/**
+ * 读取主对话输入框（contenteditable 内联编辑器或原生 textarea）的原始纯文本值。
+ * @author ding.shichen
+ */
+export function getComposerInputValue(el?: HTMLElement | null): string {
+  const target = el ?? screen.getByTestId("composer-input");
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    return target.value;
+  }
+  return target.getAttribute("data-raw-value") ?? target.textContent ?? "";
+}
+
+/**
+ * 读取主对话输入框的占位符文案。
+ * @author ding.shichen
+ */
+export function getComposerPlaceholder(el?: HTMLElement | null): string {
+  const target = el ?? screen.getByTestId("composer-input");
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    return target.placeholder;
+  }
+  return target.getAttribute("data-placeholder") ?? "";
+}
+
+/**
+ * 向主对话输入框写入纯文本并派发输入事件，自动兼容 contenteditable 内联编辑器与 textarea。
+ * @author ding.shichen
+ */
+export function setComposerInputValue(el: HTMLElement, nextValue: string): void {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) {
+    fireEvent.change(el, { target: { value: nextValue } });
+    return;
+  }
+  el.focus();
+  // 清空已有子节点后按纯文本重建，触发 onInput 同步受控状态与内联芯片解析
+  while (el.firstChild) {
+    el.removeChild(el.firstChild);
+  }
+  if (nextValue) {
+    const lines = nextValue.split("\n");
+    lines.forEach((line, idx) => {
+      if (line) {
+        el.appendChild(document.createTextNode(line));
+      }
+      if (idx < lines.length - 1) {
+        el.appendChild(document.createElement("br"));
+      }
+    });
+  }
+  try {
+    const sel = window.getSelection();
+    if (sel) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  } catch {
+    // happy-dom 极端选区场景容错
+  }
+  fireEvent.input(el);
+}
+
 export const REAL_INIT = useHarnessStore.getState().init;
 export const REAL_SHOW_TOAST = useHarnessStore.getState().showToast;
 export const REAL_SET_ACTIVE_MODEL = useHarnessStore.getState().setActiveModel;

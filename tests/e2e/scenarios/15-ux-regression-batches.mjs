@@ -780,7 +780,7 @@ export async function runUxBatchSecondScenarios(ctx) {
 
         await groupsSec38.locator(`[data-session-id="${ownerGrp38.id}"]`).click();
         await page38.waitForFunction(
-          () => (document.querySelector('[data-testid="composer-input"]')?.value ?? "") === "",
+          () => (document.querySelector('[data-testid="composer-input"]')?.getAttribute("data-raw-value") ?? "") === "",
           undefined,
           { timeout: 5_000 }
         );
@@ -788,14 +788,14 @@ export async function runUxBatchSecondScenarios(ctx) {
 
         await botsSec38.locator(`[data-session-id="${uxBot38.dmSessionId}"]`).click();
         await page38.waitForFunction(
-          () => document.querySelector('[data-testid="composer-input"]')?.value === "给 Bot 的未发草稿 356",
+          () => document.querySelector('[data-testid="composer-input"]')?.getAttribute("data-raw-value") === "给 Bot 的未发草稿 356",
           undefined,
           { timeout: 5_000 }
         );
 
         await groupsSec38.locator(`[data-session-id="${ownerGrp38.id}"]`).click();
         await page38.waitForFunction(
-          () => document.querySelector('[data-testid="composer-input"]')?.value === "给群聊的未发草稿 356",
+          () => document.querySelector('[data-testid="composer-input"]')?.getAttribute("data-raw-value") === "给群聊的未发草稿 356",
           undefined,
           { timeout: 5_000 }
         );
@@ -804,7 +804,7 @@ export async function runUxBatchSecondScenarios(ctx) {
         // 5) #359 & #364: 切到 Bot DM 发送带写文件任务的提示词，验证时间/按日分隔与工作台「摘要」密度隔离
         await botsSec38.locator(`[data-session-id="${uxBot38.dmSessionId}"]`).click();
         await page38.waitForFunction(
-          () => document.querySelector('[data-testid="composer-input"]')?.value === "给 Bot 的未发草稿 356",
+          () => document.querySelector('[data-testid="composer-input"]')?.getAttribute("data-raw-value") === "给 Bot 的未发草稿 356",
           undefined,
           { timeout: 5_000 }
         );
@@ -878,7 +878,7 @@ export async function runUxBatchSecondScenarios(ctx) {
         await firstAst38.locator('[data-testid^="msg-action-quote-"]').click();
         const replyBar38 = page38.locator('[data-testid="composer-reply-bar"]');
         await replyBar38.waitFor({ state: "visible", timeout: 5_000 });
-        const draftDuringQuote = await composer38.inputValue();
+        const draftDuringQuote = (await composer38.getAttribute("data-raw-value")) ?? "";
         if (draftDuringQuote.includes(">")) {
           throw new Error(`38 IM 引用回复不应向输入框注入 > 符号 (#361): ${draftDuringQuote}`);
         }

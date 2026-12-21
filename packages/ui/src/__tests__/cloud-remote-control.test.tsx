@@ -21,7 +21,10 @@ import { PendingInterruptCard } from "../components/ChatThread.js";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { LeftSidebar } from "../components/LeftSidebar.js";
 import { resolveSessionControlRole, useHarnessStore } from "../store/useHarnessStore.js";
-import { registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -571,9 +574,9 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     expect(screen.queryByLabelText("向运行中的助手发送补充指令")).toBeNull();
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
 
-    const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-    expect(composerInput.getAttribute("placeholder")).toBe("正在其他设备运行，未开放远程接管");
-    fireEvent.change(composerInput, { target: { value: "禁止跨端发送" } });
+    const composerInput = screen.getByTestId("composer-input");
+    expect(composerInput.getAttribute("data-placeholder")).toBe("正在其他设备运行，未开放远程接管");
+    setComposerInputValue(composerInput, "禁止跨端发送");
     expect((screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement).disabled).toBe(true);
 
     let ok = true;

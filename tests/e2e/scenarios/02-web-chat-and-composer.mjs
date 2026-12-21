@@ -20,14 +20,14 @@ export async function runWebChatAndComposerScenarios(ctx) {
       }
 
       const composerAndMarkdown = await page.evaluate(() => {
-        const textarea = document.querySelector('textarea[placeholder="输入消息..."]');
+        const textarea = document.querySelector('[data-testid="composer-input"]');
         const main = document.querySelector("main");
         const strongTexts = Array.from(main?.querySelectorAll("strong") ?? []).map((el) =>
           (el.textContent || "").trim()
         );
         const mainText = main?.textContent || "";
         return {
-          composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
+          composerValue: textarea ? (textarea.getAttribute("data-raw-value") ?? "") : null,
           composerFocused: textarea === document.activeElement,
           hasBoldMockAgent: strongTexts.includes("Deterministic Mock Agent"),
           hasRawAsterisks: mainText.includes("**Deterministic Mock Agent**")
@@ -159,7 +159,7 @@ export async function runWebChatAndComposerScenarios(ctx) {
       if ((await plusMenu.getByText("添加文件夹").count()) !== 0) {
         throw new Error("Web 云端模式 + 菜单不应显示「添加文件夹」");
       }
-      await page.locator('textarea[placeholder="输入消息..."]').press("Escape");
+      await page.locator('[data-testid="composer-input"]').press("Escape");
       await plusMenu.waitFor({ state: "hidden", timeout: 3_000 });
 
       await addBtn.click();
@@ -1446,7 +1446,7 @@ export async function runWebChatAndComposerScenarios(ctx) {
           .waitFor({ state: "attached", timeout: 5_000 });
         await clarifyToggle.click();
         await page
-          .locator('textarea[placeholder="输入消息..."]')
+          .locator('[data-testid="composer-input"]')
           .waitFor({ state: "visible", timeout: 10_000 });
         await page.waitForTimeout(300);
         return { screenshot, unansweredScreenshot, telemetry, capsuleCheck };

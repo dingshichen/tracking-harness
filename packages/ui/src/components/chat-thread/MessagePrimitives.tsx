@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   Check,
   Copy,
@@ -8,6 +9,16 @@ import {
 import type {
   AttachmentRef
 } from "@tracking-harness/protocol";
+import {
+  isBotOrGroupSession,
+  resolveActiveSession,
+  useHarnessStore
+} from "../../store/useHarnessStore.js";
+import {
+  extractDirectoryPathSet,
+  parseComposerInlineSegments
+} from "../composer/composer-inline-tokens.js";
+import { InlineTokenChip } from "../composer/InlineTokenChip.js";
 import {
   copyTextToClipboard
 } from "../ContextMenu.js";
@@ -21,8 +32,98 @@ import {
 import { sanitizeImBotDisplayText } from "./chat-thread-helpers.js";
 
 export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
+  const {
+    skills,
+    workspaceTree,
+    activeSessionId,
+    activeSession,
+    bots,
+    orgMembers,
+    openFilePreview
+  } = useHarnessStore(
+    useShallow((s) => ({
+      skills: s.skills,
+      workspaceTree: s.workspaceTree,
+      activeSessionId: s.activeSessionId,
+      activeSession: resolveActiveSession({
+        sessions: s.sessions,
+        activeSessionId: s.activeSessionId,
+        activeEphemeralSession: s.activeEphemeralSession
+      }),
+      bots: s.bots,
+      orgMembers: s.orgMembers,
+      openFilePreview: s.openFilePreview
+    }))
+  );
+
+  const isCloudImSession = isBotOrGroupSession(activeSession);
+  const isGroupChatSession = activeSession?.kind === "group";
+  const directoryPaths = useMemo(
+    () => (text.includes("@/") ? extractDirectoryPathSet(workspaceTree) : undefined),
+    [text, workspaceTree]
+  );
+  const participantNames = useMemo(() => {
+    if (!isGroupChatSession || !text.includes("@")) return undefined;
+    return (activeSession?.participants ?? [])
+      .map((p) => {
+        const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
+        const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
+        return liveBot?.name || liveUser?.displayName || p.name;
+      })
+      .filter(Boolean);
+  }, [isGroupChatSession, text, activeSession?.participants, bots, orgMembers]);
+
+  const segments = useMemo(() => {
+    if (!text.trim()) return [];
+    return parseComposerInlineSegments(text, {
+      mode: "display",
+      skills,
+      directoryPaths,
+      isCloudImSession,
+      isGroupChatSession,
+      participantNames
+    });
+  }, [text, skills, directoryPaths, isCloudImSession, isGroupChatSession, participantNames]);
+
   if (!text.trim()) return null;
-  return <p className="whitespace-pre-line"><LinkifiedText text={text} /></p>;
+
+  const hasChips = segments.some((seg) => seg.type !== "text");
+  if (!hasChips) {
+    return (
+      <p className="whitespace-pre-line">
+        <LinkifiedText text={text} />
+      </p>
+    );
+  }
+
+  return (
+    <p className="whitespace-pre-line">
+      {segments.map((seg, idx) =>
+        seg.type === "text" ? (
+          <React.Fragment key={`t:${idx}`}>
+            <LinkifiedText text={seg.text} />
+          </React.Fragment>
+        ) : (
+          <span key={`c:${idx}:${seg.raw}`} className="mx-[1px] my-[1px] inline-block align-baseline">
+            <InlineTokenChip
+              segment={seg}
+              editable={false}
+              onPreviewFile={
+                seg.type === "file" && !seg.isDirectory
+                  ? (path, name) =>
+                      openFilePreview({
+                        path,
+                        name,
+                        sessionId: activeSessionId ?? undefined
+                      })
+                  : undefined
+              }
+            />
+          </span>
+        )
+      )}
+    </p>
+  );
 };
 
 export const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {

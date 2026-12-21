@@ -18,6 +18,11 @@ import { ComposerDock } from "../components/ComposerDock.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import { defaultBridge, baseSettings, registerCloudBotWorkbenchHooks } from "./helpers/cloud-bot-workbench-helpers.js";
+import {
+  getComposerInputValue,
+  getComposerPlaceholder,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerCloudBotWorkbenchHooks();
 
@@ -143,13 +148,13 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       expect(composerStop).toBeTruthy();
 
       // 一旦输入口头叫停文字（如「先停一下」），立即切换回可点击的发送按钮，不锁输入
-      const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      fireEvent.change(input, { target: { value: "先停一下" } });
+      const input = screen.getByTestId("composer-input");
+      setComposerInputValue(input, "先停一下");
       expect(screen.queryByTestId("composer-stop-btn")).toBeNull();
       expect(screen.getByRole("button", { name: "发送消息" })).toBeTruthy();
 
       // 清空输入恢复停止按钮
-      fireEvent.change(input, { target: { value: "" } });
+      setComposerInputValue(input, "");
       expect(screen.getByTestId("composer-stop-btn")).toBeTruthy();
 
       expect(screen.getByTestId("bot-activity-status-bar").textContent).toContain(
@@ -450,8 +455,8 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       expect(screen.queryByRole("button", { name: "添加上下文" })).toBeNull();
       const dmAttachBtn = screen.getByTestId("composer-attach-btn");
       expect(dmAttachBtn.getAttribute("aria-label")).toBe("添加文件或图片");
-      const dmInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      expect(dmInput.placeholder).toBe("输入消息...");
+      const dmInput = screen.getByTestId("composer-input");
+      expect(getComposerPlaceholder(dmInput)).toBe("输入消息...");
 
       fireEvent.click(dmAttachBtn);
       await waitFor(() => {
@@ -460,9 +465,9 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       expect(screen.queryByTestId("composer-plus-menu")).toBeNull();
 
       // bot_dm 中输入 @ 不回落到工作区文件路径补全
-      fireEvent.change(dmInput, { target: { value: "@" } });
+      setComposerInputValue(dmInput, "@");
       expect(screen.queryByTestId("file-mention-menu")).toBeNull();
-      fireEvent.change(dmInput, { target: { value: "" } });
+      setComposerInputValue(dmInput, "");
 
       // 2) group：同样无工作台状态条与 + 扩展菜单，保留安静附件按钮与群内 @ 点名
       act(() => {
@@ -480,11 +485,11 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       expect(screen.queryByRole("button", { name: "添加上下文" })).toBeNull();
       const grpAttachBtn = screen.getByTestId("composer-attach-btn");
       expect(grpAttachBtn).toBeTruthy();
-      const grpInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      expect(grpInput.placeholder).toBe("输入消息...");
-      fireEvent.change(grpInput, { target: { value: "@" } });
+      const grpInput = screen.getByTestId("composer-input");
+      expect(getComposerPlaceholder(grpInput)).toBe("输入消息...");
+      setComposerInputValue(grpInput, "@");
       expect(screen.getByTestId("group-mention-menu")).toBeTruthy();
-      fireEvent.change(grpInput, { target: { value: "" } });
+      setComposerInputValue(grpInput, "");
 
       // 3) direct：保持原有工作台状态条、+ 菜单与斜杠占位符不变
       act(() => {
@@ -501,7 +506,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       expect(screen.getByTestId("context-ring-gauge")).toBeTruthy();
       expect(screen.getByRole("button", { name: "添加上下文" })).toBeTruthy();
       expect(screen.queryByTestId("composer-attach-btn")).toBeNull();
-      expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe(
+      expect(getComposerPlaceholder(screen.getByTestId("composer-input"))).toBe(
         "输入消息..."
       );
     } finally {
@@ -533,7 +538,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       });
       render(<ContextMenuProvider><WorkbenchLayout platformBridge={defaultBridge} /></ContextMenuProvider>);
       const input = screen.getByTestId("composer-input");
-      fireEvent.change(input, { target: { value: "请看周报" } });
+      setComposerInputValue(input, "请看周报");
       await act(async () => fireEvent.click(screen.getByRole("button", { name: "发送消息" })));
       const textRequest = ["session.send", { sessionId: session.id, content: "请看周报", attachments: [] }] as const;
       const dock = screen.getByTestId("composer-dock");
@@ -547,7 +552,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       }
 
       act(() => useHarnessStore.setState({ settings: textOnlyModel, pendingAttachments: [image] }));
-      fireEvent.change(input, { target: { value: "请看图片" } });
+      setComposerInputValue(input, "请看图片");
       const send = screen.getByRole<HTMLButtonElement>("button", { name: "发送消息" });
       expect(send.disabled).toBe(!isIm);
       expect(Boolean(screen.queryByTestId("vision-unsupported-warning"))).toBe(!isIm);
@@ -662,9 +667,9 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
           </ContextMenuProvider>
         );
 
-        const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+        const input = screen.getByTestId("composer-input");
         for (const probe of ["/", "/new", "/mode", "/weekly-report"]) {
-          fireEvent.change(input, { target: { value: probe } });
+          setComposerInputValue(input, probe);
           expect(screen.queryByTestId("composer-slash-palette")).toBeNull();
         }
 
@@ -686,7 +691,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
           "/weekly-report 汇总"
         ]) {
           const prevSendCount = sentPayloads.length;
-          fireEvent.change(input, { target: { value: slashText } });
+          setComposerInputValue(input, slashText);
           fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
           await waitFor(() => {
             expect(sentPayloads.length).toBe(prevSendCount + 1);
@@ -716,8 +721,8 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
           <WorkbenchLayout platformBridge={defaultBridge} />
         </ContextMenuProvider>
       );
-      const directInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      fireEvent.change(directInput, { target: { value: "/" } });
+      const directInput = screen.getByTestId("composer-input");
+      setComposerInputValue(directInput, "/");
       expect(screen.getByTestId("composer-slash-palette")).toBeTruthy();
 
       fireEvent.contextMenu(directInput);
@@ -1321,11 +1326,11 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       };
       render(<Harness />);
 
-      const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      expect(input.value).toBe("");
+      const input = screen.getByTestId("composer-input");
+      expect(getComposerInputValue(input)).toBe("");
 
       // 1) 在 Bot 私聊输入草稿并设置引用目标
-      fireEvent.change(input, { target: { value: "给 Bot 的未发草稿" } });
+      setComposerInputValue(input, "给 Bot 的未发草稿");
       act(() => {
         useHarnessStore.getState().setComposerReplyTarget({
           messageId: "m_bot_1",
@@ -1334,7 +1339,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
         });
       });
       await waitFor(() => {
-        expect(input.value).toBe("给 Bot 的未发草稿");
+        expect(getComposerInputValue(input)).toBe("给 Bot 的未发草稿");
         expect(screen.getByTestId("composer-reply-bar")).toBeTruthy();
       });
 
@@ -1343,14 +1348,12 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
         await useHarnessStore.getState().selectSession(groupSession.id);
       });
       await waitFor(() => {
-        expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("");
+        expect(getComposerInputValue(screen.getByTestId("composer-input"))).toBe("");
         expect(screen.queryByTestId("composer-reply-bar")).toBeNull();
       });
 
       // 3) 在群聊输入独立草稿，切到普通工作台对话，再切回两个会话分别恢复各自草稿
-      fireEvent.change(screen.getByTestId("composer-input"), {
-        target: { value: "发往联调群的草稿" }
-      });
+      setComposerInputValue(screen.getByTestId("composer-input"), "发往联调群的草稿");
       await waitFor(() => {
         expect(useHarnessStore.getState().composerText).toBe("发往联调群的草稿");
       });
@@ -1359,14 +1362,14 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
         await useHarnessStore.getState().selectSession(directSession.id);
       });
       await waitFor(() => {
-        expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("");
+        expect(getComposerInputValue(screen.getByTestId("composer-input"))).toBe("");
       });
 
       await act(async () => {
         await useHarnessStore.getState().selectSession(botSession.id);
       });
       await waitFor(() => {
-        expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe(
+        expect(getComposerInputValue(screen.getByTestId("composer-input"))).toBe(
           "给 Bot 的未发草稿"
         );
         expect(screen.getByTestId("composer-reply-bar").textContent).toContain("请确认方案");
@@ -1376,7 +1379,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
         await useHarnessStore.getState().selectSession(groupSession.id);
       });
       await waitFor(() => {
-        expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe(
+        expect(getComposerInputValue(screen.getByTestId("composer-input"))).toBe(
           "发往联调群的草稿"
         );
         expect(screen.queryByTestId("composer-reply-bar")).toBeNull();
@@ -1438,9 +1441,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
         selectSession: origSelectSession
       });
       const pendingSelect = useHarnessStore.getState().selectSession(directSession.id, false);
-      fireEvent.change(screen.getByTestId("composer-input"), {
-        target: { value: "切会话加载途中刚打的字" }
-      });
+      setComposerInputValue(screen.getByTestId("composer-input"), "切会话加载途中刚打的字");
       await waitFor(() => {
         expect(useHarnessStore.getState().composerText).toBe("切会话加载途中刚打的字");
       });
@@ -1454,7 +1455,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
       await act(async () => {
         await pendingSelect;
       });
-      expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe(
+      expect(getComposerInputValue(screen.getByTestId("composer-input"))).toBe(
         "切会话加载途中刚打的字"
       );
       expect(useHarnessStore.getState().composerText).toBe("切会话加载途中刚打的字");

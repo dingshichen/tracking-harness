@@ -1080,7 +1080,7 @@ describe("云端连接收口与一键连接展示 (#375)", () => {
       fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
       const plusMenu = screen.getByTestId("composer-plus-menu");
       expect(within(plusMenu).queryByRole("menuitem", { name: /连接器/ })).toBeNull();
-      fireEvent.keyDown(screen.getByPlaceholderText("输入消息..."), { key: "Escape" });
+      fireEvent.keyDown(screen.getByTestId("composer-input"), { key: "Escape" });
 
       // 2) 打开设置弹窗：菜单名称是「连接」，非「MCP 连接器」，无自定义表单/模板库/空态说明/灰掉按钮/「云端不支持自定义」说明
       act(() => {

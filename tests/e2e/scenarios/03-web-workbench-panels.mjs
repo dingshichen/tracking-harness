@@ -10,7 +10,7 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
   const { controlPlaneUrl, scenarios, snap, context, page, e2eAuth } = ctx;
     await runScenario(scenarios, "06-artifact-and-todo", async () => {
       await closeAnyModal(page);
-      const composerInput = page.locator('textarea[placeholder="输入消息..."]');
+      const composerInput = page.locator('[data-testid="composer-input"]');
       await composerInput.click({ timeout: 8_000 });
       await composerInput.fill("[todo] Plan architecture review");
       await composerInput.press("Enter");
@@ -20,9 +20,9 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
         throw new Error(`工作台待办清单不应出现「实时执行计划」(#384): ${liveTodoText}`);
       }
       const enterState = await page.evaluate(() => {
-        const el = document.querySelector('textarea[placeholder="输入消息..."]');
+        const el = document.querySelector('[data-testid="composer-input"]');
         return {
-          value: el instanceof HTMLTextAreaElement ? el.value : null,
+          value: el ? (el.getAttribute("data-raw-value") ?? "") : null,
           focused: el === document.activeElement
         };
       });
@@ -56,13 +56,13 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
           (el.textContent || "").trim()
         );
         const paneText = pane?.textContent || "";
-        const textarea = document.querySelector('textarea[placeholder="输入消息..."]');
+        const textarea = document.querySelector('[data-testid="composer-input"]');
         return {
           h1,
           codes,
           hasRawHeadingSyntax: paneText.includes("# System Overview"),
           hasRawCodeBackticks: paneText.includes("`harness-core`"),
-          composerValue: textarea instanceof HTMLTextAreaElement ? textarea.value : null,
+          composerValue: textarea ? (textarea.getAttribute("data-raw-value") ?? "") : null,
           rightInspectorVisible: Boolean(inspector && inspector.getBoundingClientRect().width > 0),
           headerTitle: {
             text: titleEl?.textContent?.trim() ?? "",
@@ -566,8 +566,8 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       await page.waitForFunction(
         () => {
           const submitBtn = document.querySelector('section[aria-label="Diff 审查"] button[data-testid="submit-inline-comments"]');
-          const composer = document.querySelector('textarea[placeholder="输入消息..."]');
-          return submitBtn?.disabled === false && Boolean(composer) && !composer.disabled;
+          const composer = document.querySelector('[data-testid="composer-input"]');
+          return submitBtn?.disabled === false && Boolean(composer) && composer.getAttribute("aria-disabled") !== "true";
         },
         undefined,
         { timeout: 10_000 }
@@ -740,11 +740,11 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
       await page.keyboard.press("Control+KeyO");
       await page.locator('button[title="侧边对话"]').click();
       await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 5_000 });
-      await page.locator('textarea[placeholder="输入消息..."]').fill("Layout draft must remain editable");
+      await page.locator('[data-testid="composer-input"]').fill("Layout draft must remain editable");
       const mainSend = page.getByRole("button", { name: "发送消息" });
       await mainSend.click();
-      await page.locator('textarea[placeholder="输入消息..."]').inputValue().then((value) => {
-        if (value !== "") throw new Error("Side Chat 与 Files 同开时主发送按钮未成功提交草稿");
+      await page.locator('[data-testid="composer-input"]').getAttribute("data-raw-value").then((value) => {
+        if ((value ?? "") !== "") throw new Error("Side Chat 与 Files 同开时主发送按钮未成功提交草稿");
       });
       await page.locator('aside[aria-label="侧边对话抽屉"]').waitFor({ state: "visible", timeout: 3_000 });
       await page.keyboard.press("Control+`");
@@ -969,9 +969,9 @@ export async function runWebWorkbenchPanelScenarios(ctx) {
         timeout: 15_000
       });
       const sideSlashCheck = await page.evaluate(() => {
-        const el = document.querySelector('textarea[placeholder="输入消息..."]');
+        const el = document.querySelector('[data-testid="composer-input"]');
         return {
-          value: el instanceof HTMLTextAreaElement ? el.value : null,
+          value: el ? (el.getAttribute("data-raw-value") ?? "") : null,
           focused: el === document.activeElement
         };
       });

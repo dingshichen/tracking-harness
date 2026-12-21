@@ -757,7 +757,7 @@ export async function runAttachmentsAndFilePreviewScenarios(ctx) {
         await selectSessionAndWait(sessAId, "Paste Drop Session A");
         await attachBar.getByText("pasted-shot.png", { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
         await attachBar.getByText("dropped-spec.md", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
-        if ((await composerInput.inputValue()).trim() !== "") {
+        if (((await composerInput.getAttribute("data-raw-value")) ?? "").trim() !== "") {
           throw new Error("21 仅附件发送前置校验：Composer 输入框应保持为空");
         }
         await wPage.locator('button[aria-label="发送消息"]').click();

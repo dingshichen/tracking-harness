@@ -1324,7 +1324,7 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
     expect(statusBadge.textContent).toContain("待接管");
     expect(statusBadge.textContent).not.toContain("未开放接管");
     expect(screen.queryByTestId("remote-control-observer-banner")).toBeNull();
-    expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).placeholder).toBe("");
+    expect(screen.getByTestId("composer-input").getAttribute("data-placeholder") ?? "").toBe("");
 
     // 2. 仅收起接管面板不得提交 resumeTakeover，重新展开后仍可点击「交还继续」；#537 全屏仅右栏存在唯一「交还继续」
     await waitFor(() => {

@@ -241,7 +241,7 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
 
         await readonlySlashBtn.click();
         await slashPalette.waitFor({ state: "hidden", timeout: 5_000 });
-        const prefilledVal = await composer21.inputValue();
+        const prefilledVal = (await composer21.getAttribute("data-raw-value")) ?? "";
         if (prefilledVal !== "/e2e-readonly-skill ") {
           throw new Error(`21 点击斜杠技能项后未填入预期前缀: ${JSON.stringify(prefilledVal)}`);
         }
@@ -958,7 +958,7 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
         if (uploadedMd.kind !== "file" || uploadedMd.mimeType !== "text/markdown") {
           throw new Error(`25 Markdown 附件元数据异常: ${JSON.stringify(uploadedMd)}`);
         }
-        const composerVal = await wPage.locator('[data-testid="composer-input"]').inputValue();
+        const composerVal = (await wPage.locator('[data-testid="composer-input"]').getAttribute("data-raw-value")) ?? "";
         if (composerVal !== "") {
           throw new Error(`25 添加为附件不应往输入框插入 @路径文本，实际为: ${composerVal}`);
         }

@@ -13,7 +13,11 @@ import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { rankFileMentionPaths } from "../components/composer/composer-command-utils.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
-import { registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  getComposerInputValue,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -88,8 +92,8 @@ describe("Composer `@` 文件补全实时检索与降级刷新", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const textarea = screen.getByPlaceholderText("输入消息...");
-    fireEvent.change(textarea, { target: { value: "@" } });
+    const textarea = screen.getByTestId("composer-input");
+    setComposerInputValue(textarea, "@");
 
     await waitFor(() => {
       expect(callSpy).toHaveBeenCalledWith("workspace.searchFiles", {
@@ -101,7 +105,9 @@ describe("Composer `@` 文件补全实时检索与降级刷新", () => {
 
     const menu = await screen.findByTestId("file-mention-menu");
     await waitFor(() => {
-      expect(within(menu).getByText("/a/b/c/d/newly-added-deep.md")).toBeTruthy();
+      expect(
+        menu.querySelector('[data-file-path="/a/b/c/d/newly-added-deep.md"]')
+      ).toBeTruthy();
     });
 
     // 模拟用户停留在 `@` 状态时切出窗口添加新文件，切回后触发 focus 自动刷新
@@ -111,12 +117,20 @@ describe("Composer `@` 文件补全实时检索与降级刷新", () => {
     });
 
     await waitFor(() => {
-      expect(within(screen.getByTestId("file-mention-menu")).getByText("/brand-new-after-focus.csv")).toBeTruthy();
+      expect(
+        screen
+          .getByTestId("file-mention-menu")
+          .querySelector('[data-file-path="/brand-new-after-focus.csv"]')
+      ).toBeTruthy();
     });
 
-    // 选中深层新文件并插入输入框
-    fireEvent.click(within(screen.getByTestId("file-mention-menu")).getByText("/a/b/c/d/newly-added-deep.md"));
-    expect((textarea as HTMLTextAreaElement).value).toBe("@/a/b/c/d/newly-added-deep.md ");
+    // 选中深层新文件并插入输入框（行内以精简文件名芯片呈现，底层原始纯文本保留完整路径）
+    fireEvent.click(
+      screen
+        .getByTestId("file-mention-menu")
+        .querySelector('[data-file-path="/a/b/c/d/newly-added-deep.md"]')!
+    );
+    expect(getComposerInputValue(textarea)).toBe("@/a/b/c/d/newly-added-deep.md ");
   });
 
   it("服务端不支持 workspace.searchFiles 时自动降级刷新 workspaceTree 并展示最新文件", async () => {
@@ -154,8 +168,8 @@ describe("Composer `@` 文件补全实时检索与降级刷新", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const textarea = screen.getByPlaceholderText("输入消息...");
-    fireEvent.change(textarea, { target: { value: "@fallback" } });
+    const textarea = screen.getByTestId("composer-input");
+    setComposerInputValue(textarea, "@fallback");
 
     await waitFor(() => {
       expect(callSpy).toHaveBeenCalledWith("workspace.tree", {
@@ -165,7 +179,11 @@ describe("Composer `@` 文件补全实时检索与降级刷新", () => {
     });
 
     await waitFor(() => {
-      expect(within(screen.getByTestId("file-mention-menu")).getByText("/fallback-fresh.txt")).toBeTruthy();
+      expect(
+        screen
+          .getByTestId("file-mention-menu")
+          .querySelector('[data-file-path="/fallback-fresh.txt"]')
+      ).toBeTruthy();
     });
   });
 
@@ -193,8 +211,8 @@ describe("Composer `@` 文件补全实时检索与降级刷新", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const textarea = screen.getByPlaceholderText("输入消息...");
-    fireEvent.change(textarea, { target: { value: "@report" } });
+    const textarea = screen.getByTestId("composer-input");
+    setComposerInputValue(textarea, "@report");
 
     await new Promise((r) => setTimeout(r, 120));
     expect(callSpy).not.toHaveBeenCalledWith("workspace.searchFiles", expect.anything());

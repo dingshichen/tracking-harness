@@ -29,7 +29,13 @@ import { ArtifactsPane } from "../components/ArtifactsPane.js";
 import { RightInspector } from "../components/RightInspector.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
-import { REAL_INIT, REAL_SHOW_TOAST, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  getComposerInputValue,
+  REAL_INIT,
+  REAL_SHOW_TOAST,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -371,7 +377,7 @@ describe("packages/ui Workbench", () => {
     expect(useHarnessStore.getState().sideChatOpen).toBe(false);
 
     // + 菜单：Esc 收起
-    const textarea = screen.getByPlaceholderText("输入消息...");
+    const textarea = screen.getByTestId("composer-input");
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     expect(screen.getByText("添加文件夹")).toBeTruthy();
     fireEvent.keyDown(textarea, { key: "Escape" });
@@ -650,32 +656,32 @@ describe("packages/ui Workbench", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;
+    const textarea = screen.getByTestId("composer-input");
     const sendButton = screen.getByLabelText("发送消息");
 
     // 1. Send via clicking the Send button
-    fireEvent.change(textarea, { target: { value: "Hello via click" } });
-    expect(textarea.value).toBe("Hello via click");
+    setComposerInputValue(textarea, "Hello via click");
+    expect(getComposerInputValue(textarea)).toBe("Hello via click");
     fireEvent.click(sendButton);
 
     await waitFor(() => {
       expect(sentMessages).toEqual(["Hello via click"]);
     });
-    expect(textarea.value).toBe("");
+    expect(getComposerInputValue(textarea)).toBe("");
     expect(document.activeElement).toBe(textarea);
 
     // 2. Send via pressing Enter
-    fireEvent.change(textarea, { target: { value: "Hello via Enter" } });
+    setComposerInputValue(textarea, "Hello via Enter");
     fireEvent.keyDown(textarea, { key: "Enter" });
 
     await waitFor(() => {
       expect(sentMessages).toEqual(["Hello via click", "Hello via Enter"]);
     });
-    expect(textarea.value).toBe("");
+    expect(getComposerInputValue(textarea)).toBe("");
     expect(document.activeElement).toBe(textarea);
 
     // 3. Execute /side command via Send button
-    fireEvent.change(textarea, { target: { value: "/side quick check" } });
+    setComposerInputValue(textarea, "/side quick check");
     fireEvent.click(sendButton);
 
     await waitFor(() => {
@@ -683,7 +689,7 @@ describe("packages/ui Workbench", () => {
       expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
     });
     expect(sentMessages).toEqual(["Hello via click", "Hello via Enter"]);
-    expect(textarea.value).toBe("");
+    expect(getComposerInputValue(textarea)).toBe("");
     expect(document.activeElement).toBe(textarea);
   });
 

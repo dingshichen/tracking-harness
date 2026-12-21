@@ -31,7 +31,12 @@ import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { ControlCenterClient } from "../client/control-center-client.js";
 import { HarnessRpcClient } from "../client/harness-client.js";
-import { REAL_INIT, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  getComposerInputValue,
+  REAL_INIT,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -93,9 +98,16 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     expect(within(menu).getByText("打开全局设置")).toBeTruthy();
 
     // 2. 输入框右键应展示中文编辑菜单并可执行全选/复制/清空
-    const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: "Hello Context Menu" } });
-    textarea.setSelectionRange(0, 5);
+    const textarea = screen.getByTestId("composer-input");
+    setComposerInputValue(textarea, "Hello Context Menu");
+    const sel = window.getSelection();
+    if (sel && textarea.firstChild) {
+      const range = document.createRange();
+      range.setStart(textarea.firstChild, 0);
+      range.setEnd(textarea.firstChild, 5);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
     const inputAllowed = fireEvent.contextMenu(textarea, { clientX: 300, clientY: 600 });
     expect(inputAllowed).toBe(false);
     const editMenu = screen.getByRole("menu", { name: "上下文菜单" });
@@ -113,7 +125,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     expect(within(fileMenu).getByText("预览文件内容")).toBeTruthy();
     fireEvent.click(within(fileMenu).getByText("在对话中引用 (@路径)"));
     await waitFor(() => {
-      expect(textarea.value).toContain("@/src/app.ts");
+      expect(getComposerInputValue(textarea)).toContain("@/src/app.ts");
     });
 
     // 4. 代码块右键：复制代码 / 插入代码到输入框
@@ -124,7 +136,7 @@ describe("packages/ui 中文右键菜单与会话管理功能", () => {
     expect(within(codeMenu).getByText("在侧边对话中解释此代码")).toBeTruthy();
     fireEvent.click(within(codeMenu).getByText("插入代码到输入框"));
     await waitFor(() => {
-      expect(textarea.value).toContain("const answer = 42;");
+      expect(getComposerInputValue(textarea)).toContain("const answer = 42;");
     });
   });
 
@@ -1369,8 +1381,8 @@ describe("packages/ui 延迟创建会话流（点击 New 不产生 New conversat
     expect(call).not.toHaveBeenCalledWith("session.create", expect.anything());
 
     // 输入首条消息并发送后才创建对话记录，并以消息内容为标题
-    const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: "帮我排查登录问题" } });
+    const textarea = screen.getByTestId("composer-input");
+    setComposerInputValue(textarea, "帮我排查登录问题");
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
 
     await waitFor(() => {

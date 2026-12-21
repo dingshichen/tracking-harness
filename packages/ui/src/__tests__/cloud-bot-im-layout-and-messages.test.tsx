@@ -22,6 +22,11 @@ import { formatReplySnippet, sanitizeImBotDisplayText } from "../components/chat
 import { resolveRightPaneVisibility, useHarnessStore } from "../store/useHarnessStore.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import { defaultBridge, baseSettings, registerCloudBotWorkbenchHooks } from "./helpers/cloud-bot-workbench-helpers.js";
+import {
+  getComposerInputValue,
+  getComposerPlaceholder,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerCloudBotWorkbenchHooks();
 
@@ -686,8 +691,8 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       fireEvent.keyDown(window, { key: "Escape" });
 
       // #323 @ 菜单同样展示人类成员头像
-      const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      fireEvent.change(composerInput, { target: { value: "@" } });
+      const composerInput = screen.getByTestId("composer-input");
+      setComposerInputValue(composerInput, "@");
       const mentionMenu = await screen.findByTestId("group-mention-menu");
       expect(
         within(mentionMenu)
@@ -1268,8 +1273,8 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       const replyBar = await screen.findByTestId("composer-reply-bar");
       expect(replyBar.textContent).toContain("架构助手");
       expect(replyBar.textContent).toContain("推荐采用蓝绿双槽发布方案");
-      const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      expect(input.value).toBe("");
+      const input = screen.getByTestId("composer-input");
+      expect(getComposerInputValue(input)).toBe("");
 
       // 点击取消按钮可撤销引用
       fireEvent.click(screen.getByTestId("composer-reply-cancel-btn"));
@@ -1278,7 +1283,7 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       // 再次通过引用条发送消息，核对结构化参数传递而不带 `> ` 前缀
       fireEvent.click(screen.getByTestId("msg-action-quote-ast_361_1"));
       await screen.findByTestId("composer-reply-bar");
-      fireEvent.change(input, { target: { value: "请先输出探针命令" } });
+      setComposerInputValue(input, "请先输出探针命令");
       fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
       await waitFor(() => {
         expect(sendSpy).toHaveBeenCalled();
@@ -1593,14 +1598,14 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       expect(within(addList).queryByTestId("group-add-bot-bot_disabled_381")).toBeNull();
       expect(within(addList).queryByTestId("group-add-user-usr_disabled_381")).toBeNull();
 
-      const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      fireEvent.change(composerInput, { target: { value: "@" } });
+      const composerInput = screen.getByTestId("composer-input");
+      setComposerInputValue(composerInput, "@");
       const mentionMenu = await screen.findByTestId("group-mention-menu");
       expect(within(mentionMenu).getByTestId("group-mention-option-陈同事")).toBeTruthy();
       expect(within(mentionMenu).getByTestId("group-mention-option-值班助手")).toBeTruthy();
       expect(within(mentionMenu).queryByTestId("group-mention-option-已禁用同事")).toBeNull();
       expect(within(mentionMenu).queryByTestId("group-mention-option-下线助手")).toBeNull();
-      fireEvent.change(composerInput, { target: { value: "" } });
+      setComposerInputValue(composerInput, "");
 
       // 3) 打开与已禁用成员的现有一对一：保留侧栏和历史记录，无说明文案或横幅，输入框与发送/附件均不可用
       await act(async () => {
@@ -1614,11 +1619,11 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
 
       expect(document.body.textContent).not.toMatch(/该成员已被禁用|无法发送|对方已停用|已停用/);
 
-      const roInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      const roInput = screen.getByTestId("composer-input");
       const roAttachBtn = screen.getByTestId("composer-attach-btn") as HTMLButtonElement;
       const roSendBtn = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
-      expect(roInput.disabled).toBe(true);
-      expect(roInput.placeholder).toBe("");
+      expect(roInput.getAttribute("aria-disabled")).toBe("true");
+      expect(getComposerPlaceholder(roInput)).toBe("");
       expect(roAttachBtn.disabled).toBe(true);
       expect(roSendBtn.disabled).toBe(true);
       expect(document.querySelector('[data-readonly="true"]')).toBeTruthy();
@@ -1763,10 +1768,10 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
         </ContextMenuProvider>
       );
 
-      const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+      const composerInput = screen.getByTestId("composer-input");
 
       // 1. 输入 @ -> 首位展示「所有人」，随后展示其他成员与 Bot
-      fireEvent.change(composerInput, { target: { value: "@" } });
+      setComposerInputValue(composerInput, "@");
       const mentionMenu = await screen.findByTestId("group-mention-menu");
       const optionButtons = within(mentionMenu).getAllByRole("button");
       expect(optionButtons[0]?.getAttribute("data-testid")).toBe("group-mention-option-所有人");
@@ -1774,22 +1779,22 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       expect(within(mentionMenu).getByTestId("group-mention-option-值班助手")).toBeTruthy();
 
       // 2. 输入 @all -> 精准过滤出「所有人」，按 Enter 插入 "@所有人 "
-      fireEvent.change(composerInput, { target: { value: "请看下 @all" } });
+      setComposerInputValue(composerInput, "请看下 @all");
       const filteredByAll = await screen.findByTestId("group-mention-menu");
       expect(within(filteredByAll).getAllByRole("button")).toHaveLength(1);
       expect(within(filteredByAll).getByTestId("group-mention-option-所有人")).toBeTruthy();
 
       fireEvent.keyDown(composerInput, { key: "Enter" });
       await waitFor(() => {
-        expect(composerInput.value).toBe("请看下 @所有人 ");
+        expect(getComposerInputValue(composerInput)).toBe("请看下 @所有人 ");
       });
 
       // 3. 输入 @所 -> 点击选中同样插入 "@所有人 "
-      fireEvent.change(composerInput, { target: { value: "@所" } });
+      setComposerInputValue(composerInput, "@所");
       const filteredByCn = await screen.findByTestId("group-mention-menu");
       fireEvent.click(within(filteredByCn).getByTestId("group-mention-option-所有人"));
       await waitFor(() => {
-        expect(composerInput.value).toBe("@所有人 ");
+        expect(getComposerInputValue(composerInput)).toBe("@所有人 ");
       });
 
       // 4. 单人空群（仅有自己）输入 @ 不展示「所有人」菜单
@@ -1801,8 +1806,8 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
           <WorkbenchLayout platformBridge={defaultBridge} />
         </ContextMenuProvider>
       );
-      const soloInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-      fireEvent.change(soloInput, { target: { value: "@" } });
+      const soloInput = screen.getByTestId("composer-input");
+      setComposerInputValue(soloInput, "@");
       expect(screen.queryByTestId("group-mention-menu")).toBeNull();
     } finally {
       useHarnessStore.setState({

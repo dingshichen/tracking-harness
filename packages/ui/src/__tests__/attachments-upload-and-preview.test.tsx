@@ -37,7 +37,13 @@ import {
   resolveBrowserUploadFileName,
   shouldPreventPasteDefault
 } from "../utils/attachment-upload.js";
-import { REAL_INIT, REAL_SHOW_TOAST, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  getComposerInputValue,
+  REAL_INIT,
+  REAL_SHOW_TOAST,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -343,7 +349,7 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
     // 5. 按 Escape 收起目录挂载条并归还焦点到主输入框
     fireEvent.keyDown(folderInput, { key: "Escape" });
     expect(screen.queryByTestId("folder-mount-bar")).toBeNull();
-    const composerTextarea = screen.getByPlaceholderText("输入消息...");
+    const composerTextarea = screen.getByTestId("composer-input");
     expect(document.activeElement).toBe(composerTextarea);
 
     // 6. 再次打开并提交有效目录，成功后关闭输入条并弹出轻提示
@@ -999,10 +1005,10 @@ describe("工作台粘贴与拖放附件上传 (#178)", () => {
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    const input = screen.getByTestId("composer-input");
 
-    // 1) 纯文本粘贴不触发上传且不 preventDefault
-    const textOnlyEventNotPrevented = fireEvent.paste(input, {
+    // 1) 纯文本粘贴不触发上传，并直接写入输入框纯文本（内联编辑器屏蔽富文本样式但正常写入纯文本）
+    fireEvent.paste(input, {
       clipboardData: {
         types: ["text/plain"],
         items: [{ kind: "string", type: "text/plain", getAsFile: () => null }],
@@ -1010,8 +1016,9 @@ describe("工作台粘贴与拖放附件上传 (#178)", () => {
         getData: (t: string) => (t === "text/plain" ? "纯文本内容" : "")
       }
     });
-    expect(textOnlyEventNotPrevented).toBe(true);
+    expect(getComposerInputValue(input)).toBe("纯文本内容");
     expect(uploadFile).not.toHaveBeenCalled();
+    setComposerInputValue(input, "");
 
     // 2) 粘贴无名剪贴板图片：preventDefault 触发上传并透传 sessionId
     const unnamedImg = new File([pngBytes], "", { type: "image/png" });
@@ -1981,7 +1988,7 @@ describe("对话图片缩略图与附件及文件树点击预览 (#179)", () => 
 
     const attachBar = await screen.findByTestId("composer-attachments-bar");
     expect(within(attachBar).getByText("spec.md")).toBeTruthy();
-    expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("");
+    expect(getComposerInputValue(screen.getByTestId("composer-input"))).toBe("");
     expect(screen.queryByTestId("workbench-toast")).toBeNull();
     expect(screen.queryByText(/已添加附件/)).toBeNull();
 

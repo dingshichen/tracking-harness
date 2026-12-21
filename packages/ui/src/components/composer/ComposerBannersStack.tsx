@@ -2,6 +2,7 @@ import React from "react";
 import {
   Clock,
   CornerUpLeft,
+  Folder,
   FolderPlus,
   Loader2,
   Monitor,
@@ -26,7 +27,9 @@ import {
   useOptionalContextMenu
 } from "../ContextMenu.js";
 import { ParticipantAvatarView } from "../BotAvatar.js";
+import { FileTypeIcon } from "../FileTypeIcon.js";
 import type { AtCandidateItem, SlashPaletteItem } from "./composer-command-utils.js";
+import { splitFilePathForDisplay } from "./composer-inline-tokens.js";
 
 export interface ComposerBannersStackProps {
   activeSessionId: string | null;
@@ -521,7 +524,6 @@ export const ComposerBannersStack: React.FC<ComposerBannersStackProps> = ({
 };
 
 interface ComposerAutocompleteMenusProps {
-  inputValue: string;
   paletteDismissed: boolean;
   isGroupChatSession: boolean;
   atCandidates: AtCandidateItem[];
@@ -529,8 +531,7 @@ interface ComposerAutocompleteMenusProps {
   slashItems: SlashPaletteItem[];
   slashMenuRef: React.RefObject<HTMLDivElement | null>;
   itemCls: (menu: "plus" | "at" | "slash", i: number, base: string) => string;
-  setComposerText: (text: string) => void;
-  focusComposerInput: (moveCaretToEnd?: boolean) => void;
+  onSelectAtCandidate: (candidate: AtCandidateItem) => void;
   handleSlashExecute: (item: SlashPaletteItem) => void;
 }
 
@@ -539,7 +540,6 @@ interface ComposerAutocompleteMenusProps {
  * @author ding.shichen
  */
 export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps> = ({
-  inputValue,
   paletteDismissed,
   isGroupChatSession,
   atCandidates,
@@ -547,8 +547,7 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
   slashItems,
   slashMenuRef,
   itemCls,
-  setComposerText,
-  focusComposerInput,
+  onSelectAtCandidate,
   handleSlashExecute
 }) => (
   <>
@@ -561,50 +560,69 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
             : "slim-scroll absolute bottom-16 left-10 z-30 max-h-64 w-96 max-w-[calc(100%-2.5rem)] overflow-y-auto rounded-xl p-1.5 text-xs bg-elevated border border-strong shadow-popover"
         }
       >
-        {atCandidates.map((cand, i) => (
-          <button
-            key={cand.key}
-            type="button"
-            title={cand.avatarKind ? undefined : cand.label}
-            data-testid={isGroupChatSession ? `group-mention-option-${cand.insertName}` : undefined}
-            onClick={() => {
-              setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${cand.insertName} `));
-              focusComposerInput(true);
-            }}
-            className={itemCls(
-              "at",
-              i,
-              cand.avatarKind
-                ? "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left"
-                : "font-code block w-full truncate rounded-lg px-2.5 py-1.5 text-left"
-            )}
-          >
-            {cand.avatarKind === "all" ? (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
-                >
-                  <Users className="h-3 w-3" aria-hidden="true" />
-                </span>
-                <span className="truncate font-medium text-fg">{cand.label}</span>
-              </>
-            ) : cand.avatarKind ? (
-              <>
-                <ParticipantAvatarView
-                  type={cand.avatarKind}
-                  seed={cand.seed}
-                  avatar={cand.avatar}
-                  name={cand.label}
-                  size="sm"
-                />
-                <span className="truncate text-fg">{cand.label}</span>
-              </>
-            ) : (
-              cand.label
-            )}
-          </button>
-        ))}
+        {atCandidates.map((cand, i) => {
+          const fileParts = cand.avatarKind ? null : splitFilePathForDisplay(cand.label);
+          return (
+            <button
+              key={cand.key}
+              type="button"
+              title={cand.avatarKind ? undefined : cand.label}
+              data-file-path={cand.avatarKind ? undefined : cand.insertName}
+              data-testid={isGroupChatSession ? `group-mention-option-${cand.insertName}` : undefined}
+              onMouseDown={(e) => {
+                // 防止点击候选按钮时输入框失焦导致选区丢失
+                e.preventDefault();
+              }}
+              onClick={() => onSelectAtCandidate(cand)}
+              className={itemCls(
+                "at",
+                i,
+                cand.avatarKind
+                  ? "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left"
+                  : "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left"
+              )}
+            >
+              {cand.avatarKind === "all" ? (
+                <>
+                  <span
+                    aria-hidden="true"
+                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
+                  >
+                    <Users className="h-3 w-3" aria-hidden="true" />
+                  </span>
+                  <span className="truncate font-medium text-fg">{cand.label}</span>
+                </>
+              ) : cand.avatarKind ? (
+                <>
+                  <ParticipantAvatarView
+                    type={cand.avatarKind}
+                    seed={cand.seed}
+                    avatar={cand.avatar}
+                    name={cand.label}
+                    size="sm"
+                  />
+                  <span className="truncate text-fg">{cand.label}</span>
+                </>
+              ) : (
+                <>
+                  {cand.isDirectory ? (
+                    <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+                  ) : (
+                    <FileTypeIcon name={fileParts!.name} className="h-3.5 w-3.5" />
+                  )}
+                  <span className="shrink-0 max-w-[55%] truncate font-medium text-fg">
+                    {fileParts!.name}
+                  </span>
+                  {fileParts!.parentDir && (
+                    <span className="min-w-0 flex-1 truncate text-right font-code text-[11px] text-fg-muted">
+                      /{fileParts!.parentDir}
+                    </span>
+                  )}
+                </>
+              )}
+            </button>
+          );
+        })}
       </div>
     )}
 

@@ -102,6 +102,7 @@ export interface AtCandidateItem {
   key: string;
   insertName: string;
   label: string;
+  isDirectory?: boolean;
   avatarKind?: "user" | "bot" | "all";
   seed?: string;
   avatar?: BotAvatar;

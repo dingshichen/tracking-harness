@@ -41,7 +41,11 @@ import { useHarnessStore } from "../store/useHarnessStore.js";
 import { getTakeoverNextStepHint } from "../utils/labels.js";
 import { WorktreePreferencesSection } from "../components/WorktreePreferencesSection.js";
 import { ProviderKeySourceField } from "../components/ProviderKeySourceField.js";
-import { registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  getComposerInputValue,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -684,8 +688,8 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
     render(<WorkbenchLayout platformBridge={bridge} />);
     expect(document.body.textContent).not.toContain("请选择技能");
 
-    const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-    fireEvent.change(composerInput, { target: { value: "/" } });
+    const composerInput = screen.getByTestId("composer-input");
+    setComposerInputValue(composerInput, "/");
     const slashPalette = await screen.findByTestId("composer-slash-palette");
     expect(within(slashPalette).getByTestId("slash-skill-item-safe-audit")).toBeTruthy();
     expect(within(slashPalette).getByTestId("slash-skill-item-open-helper")).toBeTruthy();
@@ -693,10 +697,10 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
 
     // 选中 /safe-audit 后填入前缀并关闭面板，续写正文发送
     fireEvent.click(within(slashPalette).getByTestId("slash-skill-item-safe-audit"));
-    expect(composerInput.value).toBe("/safe-audit ");
+    expect(getComposerInputValue(composerInput)).toBe("/safe-audit ");
     expect(screen.queryByTestId("composer-slash-palette")).toBeNull();
 
-    fireEvent.change(composerInput, { target: { value: "/safe-audit 检查代码" } });
+    setComposerInputValue(composerInput, "/safe-audit 检查代码");
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("session.send", {
@@ -709,7 +713,7 @@ describe("P1 UX 文案克制与状态精简回归 (#195 #196 #201 #202 #203 #204
 
     // 3. 普通发送不携带 skillId 字段
     call.mockClear();
-    fireEvent.change(composerInput, { target: { value: "普通消息不选用技能" } });
+    setComposerInputValue(composerInput, "普通消息不选用技能");
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("session.send", {

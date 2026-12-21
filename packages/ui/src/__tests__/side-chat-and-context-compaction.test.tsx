@@ -21,7 +21,13 @@ import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { SideChatDrawer } from "../components/SideChatDrawer.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
-import { REAL_INIT, REAL_SET_ACTIVE_MODEL, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  getComposerInputValue,
+  REAL_INIT,
+  REAL_SET_ACTIVE_MODEL,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -934,8 +940,8 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     expect(screen.getByTestId("chat-compaction-banner").textContent).toContain("上下文已手动压缩");
 
     // 3. 在 Composer 输入 /compact <focus> 应执行 session.compact 而非发送普通消息
-    const composerInput = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-    fireEvent.change(composerInput, { target: { value: "/" } });
+    const composerInput = screen.getByTestId("composer-input");
+    setComposerInputValue(composerInput, "/");
     const slashPalette = screen.getByTestId("composer-slash-palette");
     expect(within(slashPalette).getByRole("button", { name: /^\/compact 压缩历史对话为摘要$/ })).toBeTruthy();
     expect(within(slashPalette).getByRole("button", { name: /^\/side 打开侧边对话$/ })).toBeTruthy();
@@ -949,14 +955,14 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     expect(slashPalette.textContent).not.toContain("bypass_permissions");
 
     // 按中文关键词筛选 /mode 并点击执行
-    fireEvent.change(composerInput, { target: { value: "/mode 规划" } });
+    setComposerInputValue(composerInput, "/mode 规划");
     const filteredPalette = screen.getByTestId("composer-slash-palette");
     expect(within(filteredPalette).getByTestId("slash-mode-item-plan")).toBeTruthy();
     expect(within(filteredPalette).queryByTestId("slash-mode-item-auto")).toBeNull();
     fireEvent.click(within(filteredPalette).getByTestId("slash-mode-item-plan"));
-    expect(composerInput.value).toBe("");
+    expect(getComposerInputValue(composerInput)).toBe("");
 
-    fireEvent.change(composerInput, { target: { value: "/compact Keep TS contracts" } });
+    setComposerInputValue(composerInput, "/compact Keep TS contracts");
     fireEvent.keyDown(composerInput, { key: "Enter", code: "Enter" });
     await waitFor(() => {
       expect(compactMock).toHaveBeenCalledWith({
@@ -965,7 +971,7 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
       });
     });
     expect(sendSpy).not.toHaveBeenCalled();
-    expect(composerInput.value).toBe("");
+    expect(getComposerInputValue(composerInput)).toBe("");
     expect(screen.getByTestId("chat-compaction-banner").textContent).toContain("保留焦点：Keep TS contracts");
 
     // 4. 点击 Auto-compact @ 82% 快捷入口打开 Settings 并聚焦 Context Compaction 区域

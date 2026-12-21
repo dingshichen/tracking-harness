@@ -22,7 +22,14 @@ import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { PendingInterruptCard } from "../components/ChatThread.js";
 import { CodeBlock, MarkdownContent } from "../components/MarkdownContent.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
-import { REAL_INIT, REAL_SHOW_TOAST, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  getComposerInputValue,
+  getComposerPlaceholder,
+  REAL_INIT,
+  REAL_SHOW_TOAST,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -2087,15 +2094,15 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(within(sendErrCard).getByTestId("session-error-raw-message").textContent).toBe("Gateway timeout (504)");
 
     // 2. 通过 Composer UI 点击发送失败：输入文字与附件条均自动保留
-    const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: "Retry sending with attachment" } });
+    const textarea = screen.getByTestId("composer-input");
+    setComposerInputValue(textarea, "Retry sending with attachment");
     fireEvent.click(screen.getByRole("button", { name: "发送消息" }));
 
     await waitFor(() => {
       expect(call).toHaveBeenCalledTimes(2);
     });
     await waitFor(() => {
-      expect((screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement).value).toBe(
+      expect(getComposerInputValue(screen.getByTestId("composer-input"))).toBe(
         "Retry sending with attachment"
       );
     });
@@ -2340,7 +2347,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     const { container } = render(<WorkbenchLayout platformBridge={bridge} />);
     let sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
-    const textarea = screen.getByPlaceholderText("输入消息...") as HTMLTextAreaElement;
+    const textarea = screen.getByTestId("composer-input");
 
     // 1. 无文本且无附件时按钮禁用
     expect(sendButton.disabled).toBe(true);
@@ -2882,12 +2889,12 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     const interruptGuard = screen.getByTestId("composer-interrupt-guard");
     expect(interruptGuard.textContent).toBe("等待你在上方回答澄清问题后继续。");
     expect(interruptGuard.textContent).not.toContain("斜杠命令");
-    const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
-    expect(textarea.placeholder).toBe("请先处理上方的待确认提示...");
+    const textarea = screen.getByTestId("composer-input");
+    expect(getComposerPlaceholder(textarea)).toBe("请先处理上方的待确认提示...");
     const sendButton = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
 
     // 2. 输入普通消息或挂载附件时禁用发送按钮，按 Enter 也不会触发 session.send
-    fireEvent.change(textarea, { target: { value: "Bypass clarification card" } });
+    setComposerInputValue(textarea, "Bypass clarification card");
     expect(sendButton.disabled).toBe(true);
     fireEvent.keyDown(textarea, { key: "Enter" });
     await act(async () => {
@@ -2912,7 +2919,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(useHarnessStore.getState().pendingAttachments).toEqual([att]);
 
     // 4. 保留 / 本地指令：/side 与 /new 在中断挂起期间均可正常执行
-    fireEvent.change(textarea, { target: { value: "/side explain options" } });
+    setComposerInputValue(textarea, "/side explain options");
     expect(sendButton.disabled).toBe(false);
     fireEvent.keyDown(textarea, { key: "Enter" });
     await waitFor(() => {
@@ -2922,7 +2929,7 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
       );
     });
 
-    fireEvent.change(textarea, { target: { value: "/new" } });
+    setComposerInputValue(textarea, "/new");
     expect(sendButton.disabled).toBe(false);
     fireEvent.click(sendButton);
     await waitFor(() => {

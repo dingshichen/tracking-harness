@@ -113,7 +113,7 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
         const fileInput = desktopPage.locator('input[aria-label="上传文件或图片"]');
         const attachBar = desktopPage.locator('[data-testid="composer-attachments-bar"]');
         const sendBtn = desktopPage.locator('button[aria-label="发送消息"]');
-        const textarea = desktopPage.locator('textarea[placeholder="输入消息..."]');
+        const textarea = desktopPage.locator('[data-testid="composer-input"]');
 
         // 1) 上传文件与图片但不输入文字，校验 Send 按钮解锁并点击发送（发送后才创建会话 +1）
         await fileInput.setInputFiles([
@@ -130,7 +130,7 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
         ]);
         await attachBar.getByText(longDocName, { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
         await attachBar.getByText("ui-mockup-diagram.png", { exact: true }).waitFor({ state: "visible", timeout: 8_000 });
-        if ((await textarea.inputValue()) !== "" || (await sendBtn.isDisabled())) {
+        if (((await textarea.getAttribute("data-raw-value")) ?? "") !== "" || (await sendBtn.isDisabled())) {
           throw new Error("仅挂载附件且输入框为空时发送消息按钮应可用");
         }
         await sendBtn.click();
@@ -970,15 +970,15 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
         // 3) 一键应用无参 Prompt 到输入框并关闭弹窗
         await capPanel.getByTestId("mcp-prompt-fill-stub-rich-e2e-summarize_release").click();
         await dialog.waitFor({ state: "hidden", timeout: 5_000 });
-        const composerInput = desktopPage.locator('textarea[placeholder="输入消息..."]');
+        const composerInput = desktopPage.locator('[data-testid="composer-input"]');
         await desktopPage.waitForFunction(
           () => {
-            const el = document.querySelector('textarea[placeholder="输入消息..."]');
-            return el instanceof HTMLTextAreaElement && el.value.includes("MCP Resources 与 Prompts");
+            const el = document.querySelector('[data-testid="composer-input"]');
+            return Boolean((el?.getAttribute("data-raw-value") ?? "").includes("MCP Resources 与 Prompts"));
           },
           { timeout: 5_000 }
         );
-        const filledPromptValue = await composerInput.inputValue();
+        const filledPromptValue = (await composerInput.getAttribute("data-raw-value")) ?? "";
 
         // 4) 在右侧检查器中也能展开启用连接器查看 Resources & Prompts
         const expandRightBtn = desktopPage.getByRole("button", { name: "展开右侧检查器", exact: true });
@@ -1030,7 +1030,7 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
         if (await newChatBtn.isVisible().catch(() => false)) {
           await newChatBtn.click().catch(() => {});
         }
-        const composerInput = desktopPage.locator('textarea[placeholder="输入消息..."]');
+        const composerInput = desktopPage.locator('[data-testid="composer-input"]');
         if (await composerInput.isVisible().catch(() => false)) {
           await composerInput.fill("").catch(() => {});
         }
@@ -1280,7 +1280,7 @@ export async function runDesktopLocalCustomizationAndMcpScenarios(ctx) {
         await textarea.press("Enter");
         await desktopPage.waitForTimeout(250);
         const afterPlainEnterCount = await desktopPage.locator('[data-message-role="user"]').count();
-        const valueAfterPlainEnter = await textarea.inputValue();
+        const valueAfterPlainEnter = (await textarea.getAttribute("data-raw-value")) ?? "";
         if (afterPlainEnterCount !== beforeMsgCount || !valueAfterPlainEnter.includes("Line one")) {
           throw new Error(`Ctrl+Enter 模式下普通 Enter 不应发送消息: ${JSON.stringify({ beforeMsgCount, afterPlainEnterCount, valueAfterPlainEnter })}`);
         }

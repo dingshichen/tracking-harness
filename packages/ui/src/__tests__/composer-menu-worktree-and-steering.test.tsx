@@ -21,7 +21,12 @@ import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { computePlusMenuPosition, computePlusSubMenuPosition } from "../components/ComposerDock.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
-import { REAL_INIT, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  getComposerInputValue,
+  REAL_INIT,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -148,7 +153,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     const conversationCol = screen.getByTestId("main-conversation-column");
-    const textarea = screen.getByPlaceholderText("输入消息...");
+    const textarea = screen.getByTestId("composer-input");
 
     // 1. 打开 + 菜单：按钮应使用居中的 SVG 图标而非文本字符 "+"，且 Portal 必须位于 document.body
     const plusBtn = screen.getByRole("button", { name: "添加上下文" });
@@ -262,7 +267,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
 
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
-    const textarea = screen.getByPlaceholderText("输入消息...");
+    const textarea = screen.getByTestId("composer-input");
 
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -361,7 +366,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
 
       const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
       render(<WorkbenchLayout platformBridge={bridge} />);
-      const textarea = screen.getByPlaceholderText("输入消息...");
+      const textarea = screen.getByTestId("composer-input");
 
       fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -415,7 +420,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
 
       const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
       render(<WorkbenchLayout platformBridge={bridge} />);
-      const textarea = screen.getByPlaceholderText("输入消息...");
+      const textarea = screen.getByTestId("composer-input");
 
       fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -492,54 +497,54 @@ describe("packages/ui 运行中主输入框停止与补充指令", () => {
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     const capsule = within(screen.getByTestId("composer-capsule"));
-    const steerInput = capsule.getByRole("textbox", { name: "向运行中的助手发送补充指令" }) as HTMLTextAreaElement;
+    const steerInput = capsule.getByRole("textbox", { name: "向运行中的助手发送补充指令" });
     expect(steerInput).toBe(screen.getByTestId("composer-input"));
     expect(screen.getAllByRole("button", { name: "停止" })).toEqual([capsule.getByTestId("composer-stop-btn")]);
     expect(capsule.queryByRole("button", { name: "发送消息" })).toBeNull();
     expect(capsule.queryByRole("button", { name: "发送补充指令" })).toBeNull();
 
-    fireEvent.change(steerInput, { target: { value: "zhongwen" } });
+    setComposerInputValue(steerInput, "zhongwen");
     fireEvent.click(capsule.getByRole("button", { name: "停止" }));
     expect(abortRun).toHaveBeenCalledExactlyOnceWith();
     expect(steerRun).not.toHaveBeenCalled();
-    expect(steerInput.value).toBe("zhongwen");
+    expect(getComposerInputValue(steerInput)).toBe("zhongwen");
 
     fireEvent.keyDown(steerInput, { key: "Enter", isComposing: true });
     expect(steerRun).not.toHaveBeenCalled();
-    expect(steerInput.value).toBe("zhongwen");
+    expect(getComposerInputValue(steerInput)).toBe("zhongwen");
 
     fireEvent.compositionStart(steerInput);
     fireEvent.keyDown(steerInput, { key: "Enter" });
     fireEvent.keyDown(steerInput, { key: "Enter", keyCode: 229 });
     expect(steerRun).not.toHaveBeenCalled();
-    expect(steerInput.value).toBe("zhongwen");
+    expect(getComposerInputValue(steerInput)).toBe("zhongwen");
     fireEvent.compositionEnd(steerInput);
 
     fireEvent.keyDown(steerInput, { key: "Enter", shiftKey: true });
     expect(steerRun).not.toHaveBeenCalled();
-    expect(steerInput.value).toBe("zhongwen");
+    expect(getComposerInputValue(steerInput)).toBe("zhongwen\n");
 
     // 3. 普通 Enter 提交纠偏并清空输入
-    fireEvent.change(steerInput, { target: { value: "Focus on unit tests" } });
+    setComposerInputValue(steerInput, "Focus on unit tests");
     fireEvent.keyDown(steerInput, { key: "Enter" });
     await waitFor(() => {
       expect(steerRun).toHaveBeenCalledTimes(1);
     });
     expect(steerRun).toHaveBeenLastCalledWith("Focus on unit tests");
-    expect(steerInput.value).toBe("");
+    expect(getComposerInputValue(steerInput)).toBe("");
 
-    fireEvent.change(steerInput, { target: { value: "Skip lint step" } });
+    setComposerInputValue(steerInput, "Skip lint step");
     const steerSendBtn = capsule.getByRole("button", { name: "发送补充指令" });
     expect(steerSendBtn.getAttribute("title")).toBe("发送补充指令");
     fireEvent.click(steerSendBtn);
     fireEvent.keyDown(steerInput, { key: "Enter" });
-    await waitFor(() => expect(steerInput.value).toBe(""));
+    await waitFor(() => expect(getComposerInputValue(steerInput)).toBe(""));
     expect(steerRun).toHaveBeenCalledTimes(2);
     expect(steerRun).toHaveBeenLastCalledWith("Skip lint step");
 
     act(() => useHarnessStore.setState({ sendShortcut: "ctrl_enter" }));
     steerRun.mockRejectedValueOnce(new Error("网络不可用"));
-    fireEvent.change(steerInput, { target: { value: "保留这条补充指令" } });
+    setComposerInputValue(steerInput, "保留这条补充指令");
     fireEvent.keyDown(steerInput, { key: "Enter" });
     expect(steerRun).toHaveBeenCalledTimes(2);
     fireEvent.keyDown(steerInput, { key: "Enter", ctrlKey: true });
@@ -549,7 +554,7 @@ describe("packages/ui 运行中主输入框停止与补充指令", () => {
     act(() => useHarnessStore.setState({ activeSessionStatus: "paused" }));
     expect(capsule.queryByRole("button", { name: "停止" })).toBeNull();
     expect(capsule.getByRole("button", { name: "发送消息" })).toBeTruthy();
-    expect(steerInput.value).toBe("保留这条补充指令");
+    expect(getComposerInputValue(steerInput)).toBe("保留这条补充指令\n");
   });
 });
 

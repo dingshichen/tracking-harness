@@ -16,6 +16,12 @@ import {
   type SettingsSection
 } from "../../store/useHarnessStore.js";
 import {
+  extractDirectoryPathSet,
+  findActiveAtTrigger,
+  parseComposerInlineSegments
+} from "./composer-inline-tokens.js";
+import type { InlineComposerEditorHandle } from "./InlineComposerEditor.js";
+import {
   computePlusMenuPosition,
   computePlusSubMenuPosition,
   flattenTreePaths,
@@ -112,7 +118,9 @@ export function useComposerDraftAndMenus({
     paths: string[];
   } | null>(null);
 
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [caretOffset, setCaretOffset] = useState<number>(inputValue.length);
+
+  const inputRef = useRef<InlineComposerEditorHandle>(null);
   const isComposingRef = useRef(false);
   const composerRef = useRef<HTMLDivElement>(null);
   const plusPortalRef = useRef<HTMLDivElement>(null);
@@ -128,18 +136,12 @@ export function useComposerDraftAndMenus({
 
   const focusComposerInput = useCallback((moveCaretToEnd = false) => {
     const applyFocus = () => {
-      const el = inputRef.current;
-      if (!el || el.disabled) return;
-      el.focus({ preventScroll: true });
-      if (moveCaretToEnd) {
-        const len = el.value.length;
-        el.setSelectionRange(len, len);
-      }
+      inputRef.current?.focus(moveCaretToEnd);
     };
     applyFocus();
     queueMicrotask(() => {
-      const el = inputRef.current;
-      if (!el || el.disabled) return;
+      const el = inputRef.current?.getElement();
+      if (!el || el.getAttribute("aria-disabled") === "true") return;
       if (document.activeElement !== el || moveCaretToEnd) {
         applyFocus();
       }
@@ -147,9 +149,14 @@ export function useComposerDraftAndMenus({
   }, []);
 
   const setComposerText = useCallback(
-    (next: string) => {
+    (next: string, nextCaretOffset?: number) => {
+      const targetCaret = nextCaretOffset ?? next.length;
+      setCaretOffset(targetCaret);
       aui.composer.setText(next);
       setComposerTextDraft(next);
+      if (nextCaretOffset !== undefined) {
+        inputRef.current?.setCaretOffset(targetCaret);
+      }
     },
     [aui, setComposerTextDraft]
   );
@@ -228,12 +235,68 @@ export function useComposerDraftAndMenus({
   ]);
 
   const allPaths = useMemo(() => flattenTreePaths(workspaceTree), [workspaceTree]);
-  const atMatch = inputValue.match(/@([^\s@]*)$/);
-  const atQuery = atMatch ? (atMatch[1] ?? "") : null;
+  const directoryPaths = useMemo(() => extractDirectoryPathSet(workspaceTree), [workspaceTree]);
+  const groupParticipantNames = useMemo<string[]>(() => {
+    if (!isGroupChatSession) return [];
+    const currentUserId = useHarnessStore.getState().currentUser?.id;
+    return (activeSession?.participants ?? [])
+      .filter((p) => !(p.type === "user" && currentUserId && p.id === currentUserId))
+      .map((p) => {
+        const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
+        const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
+        return liveBot?.name || liveUser?.displayName || p.name;
+      })
+      .filter(Boolean);
+  }, [isGroupChatSession, activeSession?.participants, bots, orgMembers]);
+
+  const safeCaretOffset = Math.max(0, Math.min(caretOffset, inputValue.length));
+  const activeAtTrigger = useMemo(
+    () => findActiveAtTrigger(inputValue, safeCaretOffset),
+    [inputValue, safeCaretOffset]
+  );
+  const atQuery = activeAtTrigger ? activeAtTrigger.query : null;
   const isFileMentionActive =
     atQuery !== null && !isGroupChatSession && !isCloudImSession && !paletteDismissed;
   const fileMentionScopeKey = `${executionMode}:${activeSessionId ?? "__none__"}:${activeSession?.workspaceRoot ?? ""}`;
-  const slashMode = !isCloudImSession && !canControlRunningConversation && inputValue.startsWith("/");
+  const hasClosedLeadingSlashChip = useMemo(() => {
+    if (isCloudImSession || !inputValue.startsWith("/")) return false;
+    const segs = parseComposerInlineSegments(inputValue, {
+      mode: "editor",
+      activeCaretOffset: safeCaretOffset,
+      skills,
+      isCloudImSession
+    });
+    return segs[0]?.type === "slash";
+  }, [inputValue, safeCaretOffset, skills, isCloudImSession]);
+  const slashMode =
+    !isCloudImSession &&
+    !canControlRunningConversation &&
+    inputValue.startsWith("/") &&
+    !hasClosedLeadingSlashChip;
+
+  const applyAtCandidate = useCallback(
+    (insertName: string) => {
+      const trigger =
+        findActiveAtTrigger(inputValue, Math.max(0, Math.min(caretOffset, inputValue.length))) ??
+        findActiveAtTrigger(inputValue, inputValue.length);
+      if (trigger) {
+        const inserted = `@${insertName} `;
+        const nextText =
+          inputValue.slice(0, trigger.start) + inserted + inputValue.slice(trigger.end);
+        const nextCaret = trigger.start + inserted.length;
+        setComposerText(nextText, nextCaret);
+        focusComposerInput(false);
+        queueMicrotask(() => {
+          inputRef.current?.setCaretOffset(nextCaret);
+        });
+        return;
+      }
+      const nextText = inputValue.replace(/@([^\s@]*)$/, `@${insertName} `);
+      setComposerText(nextText, nextText.length);
+      focusComposerInput(true);
+    },
+    [inputValue, caretOffset, setComposerText, focusComposerInput]
+  );
 
   // 输入 `@` 触发文件补全时实时向后端检索最新文件（突破浅层目录树缓存与 maxDepth=3 限制）
   useEffect(() => {
@@ -374,11 +437,13 @@ export function useComposerDraftAndMenus({
     return candidatePaths.map((p) => ({
       key: `path:${p}`,
       insertName: p,
-      label: p
+      label: p,
+      isDirectory: directoryPaths.has(p.replace(/\/+$/, "") || "/")
     }));
   }, [
     atQuery,
     allPaths,
+    directoryPaths,
     remoteFileMention,
     fileMentionScopeKey,
     isCloudImSession,
@@ -745,7 +810,9 @@ export function useComposerDraftAndMenus({
         }
         const isInputTarget =
           document.activeElement instanceof HTMLTextAreaElement ||
-          document.activeElement instanceof HTMLInputElement;
+          document.activeElement instanceof HTMLInputElement ||
+          (document.activeElement instanceof HTMLElement &&
+            document.activeElement.isContentEditable);
         if ((e.key === "Enter" || (e.key === " " && !isInputTarget)) && !e.isComposing) {
           e.preventDefault();
           e.stopPropagation();
@@ -834,6 +901,11 @@ export function useComposerDraftAndMenus({
     syncedDraftKeyRef,
     focusComposerInput,
     setComposerText,
+    caretOffset,
+    setCaretOffset,
+    directoryPaths,
+    groupParticipantNames,
+    applyAtCandidate,
     atCandidates,
     slashItems,
     activeMenu,

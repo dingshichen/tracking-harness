@@ -280,6 +280,91 @@ export function buildEditableContextMenuItems(
   return items;
 }
 
+export interface RichEditableContextAdapter {
+  getValue: () => string;
+  getSelectionRange: () => { start: number; end: number };
+  replaceRange: (start: number, end: number, replacement: string) => void;
+  selectAll: () => void;
+  disabled?: boolean;
+}
+
+/**
+ * 为内联芯片富文本输入框构建中文编辑右键菜单（剪切、复制纯文本、粘贴、全选）。
+ * @author ding.shichen
+ */
+export function buildRichEditableContextMenuItems(
+  adapter: RichEditableContextAdapter,
+  options?: {
+    onToast?: (message: string) => void;
+    extraItems?: ContextMenuItem[];
+  }
+): ContextMenuItem[] {
+  const rawValue = adapter.getValue();
+  const { start, end } = adapter.getSelectionRange();
+  const selectedText = rawValue.slice(start, end);
+  const hasSelection = selectedText.length > 0 && end > start;
+  const isEditable = !adapter.disabled;
+  const onToast = options?.onToast;
+
+  const items: ContextMenuItem[] = [
+    {
+      id: "edit-cut",
+      label: "剪切",
+      shortcut: "Ctrl+X",
+      disabled: !hasSelection || !isEditable,
+      onSelect: () => {
+        void copyTextToClipboard(selectedText, onToast, "已剪切到剪贴板");
+        adapter.replaceRange(start, end, "");
+      }
+    },
+    {
+      id: "edit-copy",
+      label: "复制",
+      shortcut: "Ctrl+C",
+      disabled: !hasSelection,
+      onSelect: () => {
+        void copyTextToClipboard(selectedText, onToast);
+      }
+    },
+    {
+      id: "edit-paste",
+      label: "粘贴",
+      shortcut: "Ctrl+V",
+      disabled: !isEditable,
+      onSelect: () => {
+        void (async () => {
+          try {
+            if (!navigator.clipboard?.readText) {
+              onToast?.("请使用 Ctrl+V 粘贴（当前环境不支持直接读取剪贴板）");
+              return;
+            }
+            const clipText = (await navigator.clipboard.readText()).replace(/\r\n?/g, "\n");
+            adapter.replaceRange(start, end, clipText);
+          } catch {
+            onToast?.("请使用 Ctrl+V 粘贴（浏览器未授予剪贴板读取权限）");
+          }
+        })();
+      }
+    },
+    { id: "edit-div-1", type: "divider" },
+    {
+      id: "edit-select-all",
+      label: "全选",
+      shortcut: "Ctrl+A",
+      disabled: rawValue.length === 0,
+      onSelect: () => {
+        adapter.selectAll();
+      }
+    }
+  ];
+
+  if (options?.extraItems && options.extraItems.length > 0) {
+    items.push({ id: "edit-div-extra", type: "divider" }, ...options.extraItems);
+  }
+
+  return items;
+}
+
 function getEnabledIndices(items: ContextMenuItem[]): number[] {
   const out: number[] = [];
   items.forEach((item, idx) => {

@@ -21,7 +21,10 @@ import { createBrowserPlatformBridge } from "../bridge/platform-bridge.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { CustomizeModal, RoutinesModal, SettingsModal } from "../components/Modals.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
-import { registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -1042,10 +1045,10 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    const textarea = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    const textarea = screen.getByTestId("composer-input");
 
     // 1. 默认 Enter 模式：IME 组合态回车（isComposing / compositionStart / keyCode=229）不得触发发送
-    fireEvent.change(textarea, { target: { value: "nihao" } });
+    setComposerInputValue(textarea, "nihao");
     fireEvent.keyDown(textarea, { key: "Enter", isComposing: true });
     fireEvent.compositionStart(textarea);
     fireEvent.keyDown(textarea, { key: "Enter" });
@@ -1054,7 +1057,7 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
 
     // 2. 结束组合后按 Enter 正常发送
     fireEvent.compositionEnd(textarea);
-    fireEvent.change(textarea, { target: { value: "你好" } });
+    setComposerInputValue(textarea, "你好");
     fireEvent.keyDown(textarea, { key: "Enter" });
     await waitFor(() => expect(sentContents).toEqual(["你好"]));
 
@@ -1069,7 +1072,7 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     expect(screen.getByRole("button", { name: "发送消息" }).getAttribute("title")).toContain("Ctrl+Enter");
     expect(textarea.getAttribute("data-send-shortcut")).toBe("ctrl_enter");
 
-    fireEvent.change(textarea, { target: { value: "Line 1" } });
+    setComposerInputValue(textarea, "Line 1");
     fireEvent.keyDown(textarea, { key: "Enter" });
     await act(async () => {
       await Promise.resolve();

@@ -6,7 +6,12 @@ import { PendingInterruptCard } from "../components/ChatThread.js";
 import { PermissionModeMenu } from "../components/PermissionModeMenu.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { useHarnessStore, type PendingInterruptState } from "../store/useHarnessStore.js";
-import { REAL_INIT, REAL_SHOW_TOAST, registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
+import {
+  REAL_INIT,
+  REAL_SHOW_TOAST,
+  registerUiWorkbenchHooks,
+  setComposerInputValue
+} from "./helpers/ui-test-helpers.js";
 
 registerUiWorkbenchHooks();
 
@@ -164,14 +169,14 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
     expect(trigger.getAttribute("data-value")).toBe("accept_edits");
 
     // 2. /mode 旧别名 ask 归一化为 manual；被组织禁用的 bypass_permissions 弹窗提示拒绝
-    const input = screen.getByRole("textbox") as HTMLTextAreaElement;
-    fireEvent.change(input, { target: { value: "/mode ask" } });
+    const input = screen.getByRole("textbox");
+    setComposerInputValue(input, "/mode ask");
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
       expect(setPermissionMode).toHaveBeenLastCalledWith("manual");
     });
 
-    fireEvent.change(input, { target: { value: "/mode bypass_permissions" } });
+    setComposerInputValue(input, "/mode bypass_permissions");
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
       expect(showToast).toHaveBeenLastCalledWith("权限模式「跳过权限」已被组织策略禁用。");

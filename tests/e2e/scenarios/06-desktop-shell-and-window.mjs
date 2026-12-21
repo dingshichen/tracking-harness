@@ -177,7 +177,7 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
         .waitFor({ state: "visible", timeout: 10_000 });
       await ctx.desktopPage.waitForFunction(
         () => {
-          const el = document.querySelector('textarea[placeholder="输入消息..."]');
+          const el = document.querySelector('[data-testid="composer-input"]');
           return Boolean(el);
         },
         undefined,

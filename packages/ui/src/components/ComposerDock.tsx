@@ -31,7 +31,7 @@ import {
 import { formatPermissionModeLabel } from "../utils/labels.js";
 import { isTicketActivelyRunning } from "../utils/superagent-labels.js";
 import {
-  buildEditableContextMenuItems,
+  buildRichEditableContextMenuItems,
   useOptionalContextMenu
 } from "./ContextMenu.js";
 import {
@@ -48,6 +48,7 @@ import {
 import { ComposerPlusMenuPortal } from "./composer/ComposerPlusMenuPortal.js";
 import { ComposerActionCluster } from "./composer/ComposerActionCluster.js";
 import { ComposerStatusBar } from "./composer/ComposerStatusBar.js";
+import { InlineComposerEditor } from "./composer/InlineComposerEditor.js";
 import {
   useComposerAttachments,
   type ComposerAttachmentIngress
@@ -441,6 +442,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     syncedDraftKeyRef,
     focusComposerInput,
     setComposerText,
+    setCaretOffset,
+    directoryPaths,
+    groupParticipantNames,
+    applyAtCandidate,
     atCandidates,
     slashItems,
     activeMenu,
@@ -828,6 +833,24 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     }
   };
 
+  const handleEditorSubmitKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isComposingRef.current) {
+      e.preventDefault();
+      return;
+    }
+    blockedSubmitUntilRef.current = 0;
+    if (canControlRunningConversation) {
+      void submitSteer();
+      return;
+    }
+    const mode = runPreSendChecks(e);
+    if (mode === "attachment-only") {
+      void submitAttachmentsOnlyMessage();
+    } else if (mode === "text") {
+      aui.composer.send();
+    }
+  };
+
   const submitSteer = async () => {
     const sessionId = activeSessionId;
     const pending = steeringSessionsRef.current;
@@ -863,8 +886,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       }
     } else if (activeMenu === "at") {
       const candidate = atCandidates[index]!;
-      setComposerText(inputValue.replace(/@([^\s@]*)$/, `@${candidate.insertName} `));
-      focusComposerInput(true);
+      applyAtCandidate(candidate.insertName);
     } else if (activeMenu === "slash") {
       void handleSlashExecute(slashItems[index]!);
     }
@@ -1010,7 +1032,6 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         />
 
         <ComposerAutocompleteMenus
-          inputValue={inputValue}
           paletteDismissed={paletteDismissed}
           isGroupChatSession={isGroupChatSession}
           atCandidates={atCandidates}
@@ -1018,8 +1039,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           slashItems={slashItems}
           slashMenuRef={slashMenuRef}
           itemCls={itemCls}
-          setComposerText={setComposerText}
-          focusComposerInput={focusComposerInput}
+          onSelectAtCandidate={(cand) => applyAtCandidate(cand.insertName)}
           handleSlashExecute={handleSlashExecute}
         />
 
@@ -1067,14 +1087,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             </button>
           )}
 
-          <ComposerPrimitive.Input
+          <InlineComposerEditor
             ref={inputRef}
+            value={inputValue}
             autoFocus={!isSessionReadOnly}
             disabled={isSessionReadOnly}
             data-testid="composer-input"
-            aria-label={canControlRunningConversation ? "向运行中的助手发送补充指令" : undefined}
-            data-send-shortcut={sendShortcut}
-            cancelOnEscape={false}
+            ariaLabel={canControlRunningConversation ? "向运行中的助手发送补充指令" : undefined}
+            sendShortcut={sendShortcut}
             submitMode={
               canControlRunningConversation
                 ? "none"
@@ -1082,7 +1102,6 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                   ? "ctrlEnter"
                   : "enter"
             }
-            addAttachmentOnPaste={false}
             placeholder={
               isSessionReadOnly
                 ? ""
@@ -1090,73 +1109,83 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
                   ? "输入补充指令…"
                   : composerPlaceholder
             }
-            rows={1}
-            onChange={(e) => {
+            skills={skills}
+            directoryPaths={directoryPaths}
+            isCloudImSession={isCloudImSession}
+            isGroupChatSession={isGroupChatSession}
+            participantNames={groupParticipantNames}
+            onChange={(nextValue, nextCaret) => {
+              if (nextCaret !== undefined) {
+                setCaretOffset(nextCaret);
+              }
+              aui.composer.setText(nextValue);
               if (syncedDraftKeyRef.current === currentDraftKey) {
-                setComposerTextDraft(e.currentTarget.value);
+                setComposerTextDraft(nextValue);
               }
             }}
-            onCompositionStart={() => {
-              isComposingRef.current = true;
-            }}
-            onCompositionEnd={() => {
-              isComposingRef.current = false;
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                const composing =
-                  e.nativeEvent.isComposing || isComposingRef.current || e.keyCode === 229;
-                if (composing) {
-                  blockedSubmitUntilRef.current = Date.now() + 80;
-                  return;
-                }
+            onCaretChange={setCaretOffset}
+            onCompositionChange={(composing) => {
+              isComposingRef.current = composing;
+              if (!composing) {
                 blockedSubmitUntilRef.current = 0;
-                if (
-                  canControlRunningConversation &&
-                  !e.shiftKey &&
-                  (sendShortcut !== "ctrl_enter" || e.ctrlKey || e.metaKey)
-                ) {
-                  e.preventDefault();
-                  if (!e.repeat) void submitSteer();
-                }
               }
             }}
+            onComposingEnter={() => {
+              blockedSubmitUntilRef.current = Date.now() + 80;
+            }}
+            onSubmitKey={handleEditorSubmitKey}
+            onPreviewFile={(filePath, fileName) =>
+              openFilePreview({
+                path: filePath,
+                name: fileName,
+                sessionId: activeSessionId ?? undefined
+              })
+            }
             onContextMenu={(e) => {
-              if (!ctxMenu || isSessionReadOnly) return;
-              const target = e.currentTarget;
+              if (!ctxMenu || isSessionReadOnly || !inputRef.current) return;
+              const editor = inputRef.current;
               ctxMenu.openContextMenu(
                 e,
-                buildEditableContextMenuItems(target, {
-                  onToast: showToast,
-                  extraItems: [
-                    ...(!isCloudImSession
-                      ? [
-                          {
-                            id: "composer-slash",
-                            label: "打开斜杠指令菜单",
-                            shortcut: "/",
-                            onSelect: () => {
-                              closePlusMenu();
-                              setComposerText("/");
-                              focusComposerInput(true);
+                buildRichEditableContextMenuItems(
+                  {
+                    getValue: () => editor.getValue(),
+                    getSelectionRange: () => editor.getSelectionRange(),
+                    replaceRange: (start, end, replacement) =>
+                      editor.replaceRange(start, end, replacement),
+                    selectAll: () => editor.selectAll(),
+                    disabled: isSessionReadOnly
+                  },
+                  {
+                    onToast: showToast,
+                    extraItems: [
+                      ...(!isCloudImSession
+                        ? [
+                            {
+                              id: "composer-slash",
+                              label: "打开斜杠指令菜单",
+                              shortcut: "/",
+                              onSelect: () => {
+                                closePlusMenu();
+                                setComposerText("/");
+                                focusComposerInput(true);
+                              }
                             }
-                          }
-                        ]
-                      : []),
-                    {
-                      id: "composer-clear",
-                      label: "清空输入框",
-                      disabled: !inputValue,
-                      onSelect: () => {
-                        setComposerText("");
-                        focusComposerInput();
+                          ]
+                        : []),
+                      {
+                        id: "composer-clear",
+                        label: "清空输入框",
+                        disabled: !inputValue,
+                        onSelect: () => {
+                          setComposerText("");
+                          focusComposerInput();
+                        }
                       }
-                    }
-                  ]
-                })
+                    ]
+                  }
+                )
               );
             }}
-            className="max-h-40 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] outline-none text-fg disabled:cursor-not-allowed"
           />
 
           <ComposerActionCluster
