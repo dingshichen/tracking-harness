@@ -140,12 +140,26 @@ function extractRequestedMaxOutputTokens(
 export function estimateLlmRequestBudget(
   protocol: Exclude<LlmProviderId, "mock">,
   rawBody: unknown,
-  modelMaxOutputTokens?: number | null
+  modelMaxOutputTokens?: number | null,
+  wildcardPath?: string
 ): LlmRequestBudgetEstimate {
   const fallbackMaxOutput =
     toPositiveInt(modelMaxOutputTokens) ?? DEFAULT_FALLBACK_OUTPUT_TOKENS;
+  const cleanPath = (wildcardPath ?? "").replace(/^\/+/, "");
+  const isOpenAIMediaPath =
+    (protocol === "openai" || protocol === "openai-responses") &&
+    (/(^|\/)images\//i.test(cleanPath) || /(^|\/)videos(\/|$)/i.test(cleanPath));
+  const isGeminiVideoPath =
+    protocol === "google-genai" && /:predictLongRunning\b/i.test(cleanPath);
   const obj = parseBodyObject(rawBody);
   if (!obj) {
+    if (isOpenAIMediaPath || isGeminiVideoPath) {
+      return {
+        estimatedInputTokens: MEDIA_ATTACHMENT_ESTIMATED_TOKENS,
+        requestedMaxOutputTokens: null,
+        desiredOutputTokens: /(^|\/)videos(\/|$)/i.test(cleanPath) || isGeminiVideoPath ? 2048 : 1024
+      };
+    }
     if (typeof rawBody === "string" && rawBody.length > 0) {
       return {
         estimatedInputTokens: Math.max(1, estimateTextTokens(rawBody)),
@@ -194,10 +208,18 @@ export function estimateLlmRequestBudget(
     ? Math.min(
         16,
         toPositiveInt((obj.parameters as Record<string, unknown> | undefined)?.sampleCount) ?? 1
-      ) * 1024
+      ) * (isGeminiVideoPath ? 2048 : 1024)
+    : null;
+  const openAIMediaDesiredOutput = isOpenAIMediaPath
+    ? /(^|\/)videos(\/|$)/i.test(cleanPath)
+      ? 2048
+      : Math.min(16, toPositiveInt(obj.n) ?? 1) * 1024
     : null;
   const desiredOutputTokens =
-    requestedMaxOutputTokens ?? imagenDesiredOutput ?? fallbackMaxOutput;
+    requestedMaxOutputTokens ??
+    imagenDesiredOutput ??
+    openAIMediaDesiredOutput ??
+    fallbackMaxOutput;
 
   return {
     estimatedInputTokens,

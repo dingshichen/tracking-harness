@@ -255,7 +255,8 @@ export function classifyAutoToolCallStatic(
     return { decision: "allow", source: "static_rule" };
   }
 
-  if (toolName === "generate_image") {
+  if (toolName === "generate_image" || toolName === "generate_video") {
+    const mediaLabel = toolName === "generate_video" ? "生成视频" : "生成图片";
     const outputPath = typeof args.output_path === "string" ? args.output_path.trim() : "";
     if (outputPath) {
       const sensitiveReason = checkSensitivePath(outputPath);
@@ -263,7 +264,17 @@ export function classifyAutoToolCallStatic(
         return {
           decision: "ask",
           source: "static_rule",
-          reason: `生成图片目标路径受限（${sensitiveReason}）：${outputPath}`
+          reason: `${mediaLabel}目标路径受限（${sensitiveReason}）：${outputPath}`
+        };
+      }
+    }
+    if (typeof args.reference_image_path === "string" && args.reference_image_path.trim()) {
+      const sensitiveReason = checkSensitivePath(args.reference_image_path.trim());
+      if (sensitiveReason) {
+        return {
+          decision: "ask",
+          source: "static_rule",
+          reason: `参考图片路径受限（${sensitiveReason}）：${args.reference_image_path}`
         };
       }
     }

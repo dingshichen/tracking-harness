@@ -1,0 +1,280 @@
+/**
+ * 原生视频生成内置工具中间件（`generate_video`）：
+ * 当可用模型列表中存在已启用且输出模态包含 `video` 的 Google Gemini / OpenAI 协议模型时动态挂载，
+ * 统一支持 Google Gemini Veo（`:predictLongRunning` 异步轮询与下载）与 OpenAI `/videos` 异步视频生成，
+ * 遵循中控配置的默认生视频模型，生成的视频落盘至工作区并发出 `file.produced` 终稿交付事件。
+ *
+ * @author ding.shichen
+ */
+import { tool } from "@langchain/core/tools";
+import { createMiddleware } from "langchain";
+import { z } from "zod";
+import {
+  ArtifactDeliveryRoleSchema,
+  inferImageMimeTypeFromFilename,
+  resolveModelOutputModalities,
+  type ArtifactDeliveryRole,
+  type IFileSystemDriver,
+  type ModelConfig
+} from "@tracking-harness/protocol";
+import { generateGeminiVideos } from "../models/gemini-video-generator.js";
+import { generateOpenAIVideos } from "../models/openai-video-generator.js";
+import type { ModelFactoryOptions } from "../models/provider-factory.js";
+import { createId, normalizePosixPath } from "../utils/id.js";
+
+export interface VideoGenerationTargetResolution {
+  config: ModelConfig;
+  factoryOptions: ModelFactoryOptions;
+}
+
+export interface VideoGenerationMiddlewareOptions {
+  /** 当前会话/工作区可用的已启用生视频模型候选列表（可含中控系统级默认模型）。 */
+  availableVideoModels: readonly ModelConfig[];
+  /** 中控配置的组织级默认生视频模型 ID（优先级高于当前主会话模型）。 */
+  defaultModelId?: string;
+  /** 当前主会话模型 ID（未配置组织默认生视频模型且主模型支持生视频时作为兜底）。 */
+  preferredModelId?: string;
+  /** 按模型 ID 解析实际执行目标（直连或中控网关 + 短期令牌解析器）。 */
+  resolveTarget: (modelId: string) => VideoGenerationTargetResolution;
+  /** 目标工作区文件系统驱动（用于读取首帧参考图与写入生成视频）。 */
+  fsDriver: IFileSystemDriver;
+  /** 视频落盘后的事件通知回调（通常发射 `file.produced`）。 */
+  onVideoProduced: (info: {
+    path: string;
+    name: string;
+    mimeType: string;
+    sizeBytes: number;
+    deliveryRole: ArtifactDeliveryRole;
+    deliverableId?: string;
+  }) => void;
+  /** 获取当前运行的中止信号（可选）。 */
+  getAbortSignal?: () => AbortSignal | undefined;
+  /** 轮询间隔毫秒数（可选，测试可注入 0）。 */
+  pollIntervalMs?: number;
+  /** 轮询总超时毫秒数（可选）。 */
+  timeoutMs?: number;
+  /** 自定义 sleep 实现（可选，供测试注入）。 */
+  sleepImpl?: (ms: number, signal?: AbortSignal | null) => Promise<void>;
+}
+
+const VIDEO_GEN_PROVIDERS = new Set(["google-genai", "openai", "openai-responses"]);
+
+const SENSITIVE_OR_TRAVERSAL_RE =
+  /(^|\/)\.\.(\/|$)|(^|\/)\.git(\/|$)|(^|\/)\.env(\.|$)|(^|\/)\.ssh(\/|$)/i;
+
+function extensionForVideoMime(mimeType: string): string {
+  const lower = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  switch (lower) {
+    case "video/webm":
+      return "webm";
+    case "video/quicktime":
+      return "mov";
+    default:
+      return "mp4";
+  }
+}
+
+function validateSafeVirtualPath(rawPath: string): string {
+  const trimmed = rawPath.trim().replaceAll("\\", "/");
+  if (!trimmed || trimmed.includes("\0") || /^[A-Za-z]:/.test(trimmed)) {
+    throw new Error(`非法路径：${rawPath}`);
+  }
+  const normalized = normalizePosixPath(trimmed);
+  if (SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
+    throw new Error(`禁止访问受限或越界路径：${rawPath}`);
+  }
+  return normalized;
+}
+
+function buildOutputPath(
+  requestedPath: string | undefined,
+  index: number,
+  total: number,
+  mimeType: string
+): string {
+  const ext = extensionForVideoMime(mimeType);
+  if (!requestedPath?.trim()) {
+    return `/generated/video_${Date.now()}_${createId("vid")}.${ext}`;
+  }
+  const safe = validateSafeVirtualPath(requestedPath);
+  if (total <= 1) {
+    return safe;
+  }
+  const dotIdx = safe.lastIndexOf(".");
+  const slashIdx = safe.lastIndexOf("/");
+  if (dotIdx > slashIdx) {
+    return `${safe.slice(0, dotIdx)}_${index + 1}${safe.slice(dotIdx)}`;
+  }
+  return `${safe}_${index + 1}.${ext}`;
+}
+
+/**
+ * 构建 `generate_video` 视频生成中间件；无可用 Gemini Veo / OpenAI 生视频模型时返回空工具列表。
+ *
+ * @author ding.shichen
+ */
+export function createVideoGenerationMiddleware(options: VideoGenerationMiddlewareOptions) {
+  const videoModels = options.availableVideoModels.filter(
+    (m) =>
+      m.enabled &&
+      VIDEO_GEN_PROVIDERS.has(m.provider) &&
+      resolveModelOutputModalities(m).includes("video")
+  );
+  if (videoModels.length === 0) {
+    return createMiddleware({
+      name: "VideoGenerationMiddleware",
+      tools: []
+    });
+  }
+
+  const resolvedDefaultModel =
+    (options.defaultModelId && videoModels.find((m) => m.id === options.defaultModelId)) ||
+    (options.preferredModelId && videoModels.find((m) => m.id === options.preferredModelId)) ||
+    videoModels[0]!;
+  const modelSummary = videoModels.map((m) => `${m.id} (${m.label})`).join(", ");
+
+  const generateVideoTool = tool(
+    async (input) => {
+      try {
+        const chosenId = input.model_id?.trim() || resolvedDefaultModel.id;
+        if (!videoModels.some((m) => m.id === chosenId)) {
+          return JSON.stringify({
+            ok: false,
+            error: `指定的生视频模型不可用或未启用：${chosenId}。可用模型：${modelSummary}`
+          });
+        }
+
+        let referenceImage: { mimeType: string; base64Data: string; filename?: string } | undefined;
+        if (input.reference_image_path?.trim()) {
+          const safeRef = validateSafeVirtualPath(input.reference_image_path);
+          let bytes: Uint8Array | null = null;
+          if (options.fsDriver.readBinary) {
+            bytes = await options.fsDriver.readBinary(safeRef).catch(() => null);
+          }
+          if (!bytes || bytes.byteLength === 0) {
+            return JSON.stringify({
+              ok: false,
+              error: `无法读取参考图片：${safeRef}`
+            });
+          }
+          const mimeType = inferImageMimeTypeFromFilename(safeRef) || "image/png";
+          const filename = safeRef.split("/").pop() || undefined;
+          referenceImage = {
+            mimeType,
+            base64Data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
+              "base64"
+            ),
+            ...(filename ? { filename } : {})
+          };
+        }
+
+        const resolved = options.resolveTarget(chosenId);
+        const signal = options.getAbortSignal?.();
+        const result =
+          resolved.config.provider === "google-genai"
+            ? await generateGeminiVideos(
+                resolved.config,
+                {
+                  prompt: input.prompt,
+                  aspectRatio: input.aspect_ratio,
+                  resolution: input.resolution,
+                  durationSeconds: input.duration_seconds,
+                  referenceImage,
+                  signal,
+                  pollIntervalMs: options.pollIntervalMs,
+                  timeoutMs: options.timeoutMs,
+                  sleepImpl: options.sleepImpl
+                },
+                resolved.factoryOptions
+              )
+            : await generateOpenAIVideos(
+                resolved.config,
+                {
+                  prompt: input.prompt,
+                  aspectRatio: input.aspect_ratio,
+                  resolution: input.resolution,
+                  durationSeconds: input.duration_seconds,
+                  referenceImage,
+                  signal,
+                  pollIntervalMs: options.pollIntervalMs,
+                  timeoutMs: options.timeoutMs,
+                  sleepImpl: options.sleepImpl
+                },
+                resolved.factoryOptions
+              );
+
+        if (result.videos.length === 0) {
+          return JSON.stringify({
+            ok: false,
+            error: "模型未返回任何视频数据。",
+            model: result.model
+          });
+        }
+
+        const deliveryRole: ArtifactDeliveryRole = input.delivery_role ?? "final";
+        const deliverableId = input.deliverable_id?.trim() || undefined;
+        const saved: Array<{ path: string; name: string; mimeType: string; sizeBytes: number }> = [];
+
+        for (let i = 0; i < result.videos.length; i += 1) {
+          const vid = result.videos[i]!;
+          const outPath = buildOutputPath(input.output_path, i, result.videos.length, vid.mimeType);
+          const buf = Buffer.from(vid.bytes.buffer, vid.bytes.byteOffset, vid.bytes.byteLength);
+          if (options.fsDriver.writeBinary) {
+            await options.fsDriver.writeBinary(outPath, buf);
+          } else {
+            await options.fsDriver.write(
+              outPath,
+              `[base64:${vid.mimeType}]\n${buf.toString("base64")}`
+            );
+          }
+          const name = outPath.split("/").pop() || outPath;
+          options.onVideoProduced({
+            path: outPath,
+            name,
+            mimeType: vid.mimeType,
+            sizeBytes: buf.byteLength,
+            deliveryRole,
+            ...(deliverableId ? { deliverableId } : {})
+          });
+          saved.push({
+            path: outPath,
+            name,
+            mimeType: vid.mimeType,
+            sizeBytes: buf.byteLength
+          });
+        }
+
+        return JSON.stringify({
+          ok: true,
+          model: result.model,
+          videos: saved
+        });
+      } catch (err) {
+        return JSON.stringify({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        });
+      }
+    },
+    {
+      name: "generate_video",
+      description: `Generate videos using configured Google Gemini Veo / OpenAI video models (default: ${resolvedDefaultModel.id} (${resolvedDefaultModel.label}); available: ${modelSummary}) and save them into the workspace. Omit model_id to use the configured default model. Supports optional workspace reference_image_path for image-to-video generation.`,
+      schema: z.object({
+        prompt: z.string().min(1),
+        model_id: z.string().min(1).optional(),
+        aspect_ratio: z.string().min(1).optional(),
+        resolution: z.string().min(1).optional(),
+        duration_seconds: z.number().int().min(1).max(600).optional(),
+        reference_image_path: z.string().min(1).optional(),
+        output_path: z.string().min(1).optional(),
+        delivery_role: ArtifactDeliveryRoleSchema.optional(),
+        deliverable_id: z.string().min(1).optional()
+      })
+    }
+  );
+
+  return createMiddleware({
+    name: "VideoGenerationMiddleware",
+    tools: [generateVideoTool]
+  });
+}

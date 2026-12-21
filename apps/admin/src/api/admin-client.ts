@@ -531,6 +531,9 @@ export class AdminControlCenterClient {
     botRouterModelId?: string | null;
     botRouterReasoningEffort?: ReasoningEffort | null;
     botMaxWorkers?: number;
+    autoPermissionClassifierModelId?: string | null;
+    defaultImageModelId?: string | null;
+    defaultVideoModelId?: string | null;
     maxBrowserSlots?: number;
     browserLeaseIdleTimeoutSec?: number;
     browserTakeoverTimeoutSec?: number;

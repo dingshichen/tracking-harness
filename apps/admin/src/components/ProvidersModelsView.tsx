@@ -6,6 +6,8 @@ import {
   ChevronRight,
   Database,
   Download,
+  Film,
+  Image as ImageIcon,
   KeyRound,
   MoreHorizontal,
   Pencil,
@@ -14,6 +16,7 @@ import {
   PowerOff,
   RefreshCw,
   Save,
+  ShieldCheck,
   Trash2,
   Zap
 } from "lucide-react";
@@ -68,6 +71,11 @@ const PROVIDER_TYPES: Array<{ id: LlmProviderId; label: string; placeholderUrl: 
 ];
 
 const DEFAULT_FALLBACK_EFFORTS: ReasoningEffort[] = ["low", "medium", "high", "xhigh", "max"];
+const MEDIA_GENERATION_PROVIDER_TYPES = new Set<LlmProviderId>([
+  "google-genai",
+  "openai",
+  "openai-responses"
+]);
 
 type ModelModalState =
   | { mode: "create"; provider: ControlProviderSummary }
@@ -100,6 +108,10 @@ export const ProvidersModelsView: React.FC<{
   const [botRouterReasoningEffortDraft, setBotRouterReasoningEffortDraft] = useState("");
   const [botMaxWorkersDraft, setBotMaxWorkersDraft] = useState("3");
   const [savingBotModel, setSavingBotModel] = useState(false);
+  const [autoClassifierModelDraft, setAutoClassifierModelDraft] = useState("");
+  const [defaultImageModelDraft, setDefaultImageModelDraft] = useState("");
+  const [defaultVideoModelDraft, setDefaultVideoModelDraft] = useState("");
+  const [savingSessionMediaModels, setSavingSessionMediaModels] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -149,6 +161,9 @@ export const ProvidersModelsView: React.FC<{
         setBotRouterModelDraft(orgRes.botRouterModelId ?? "");
         setBotRouterReasoningEffortDraft(orgRes.botRouterReasoningEffort ?? "");
         setBotMaxWorkersDraft(String(orgRes.botMaxWorkers ?? 3));
+        setAutoClassifierModelDraft(orgRes.autoPermissionClassifierModelId ?? "");
+        setDefaultImageModelDraft(orgRes.defaultImageModelId ?? "");
+        setDefaultVideoModelDraft(orgRes.defaultVideoModelId ?? "");
       }
       if (catalogRes) {
         setCatalogEntries(catalogRes.items);
@@ -520,6 +535,32 @@ export const ProvidersModelsView: React.FC<{
   const enabledOrgModels = models.filter(
     (m) => m.enabled && enabledProviderIds.has(m.providerId)
   );
+  const enabledImageModels = enabledOrgModels.filter(
+    (m) =>
+      MEDIA_GENERATION_PROVIDER_TYPES.has(m.providerType) &&
+      resolveModelOutputModalities(m).includes("image")
+  );
+  const enabledVideoModels = enabledOrgModels.filter(
+    (m) =>
+      MEDIA_GENERATION_PROVIDER_TYPES.has(m.providerType) &&
+      resolveModelOutputModalities(m).includes("video")
+  );
+  const configuredAutoClassifierModel = org?.autoPermissionClassifierModelId
+    ? enabledOrgModels.find((m) => m.id === org.autoPermissionClassifierModelId) ?? null
+    : null;
+  const configuredDefaultImageModel = org?.defaultImageModelId
+    ? enabledImageModels.find((m) => m.id === org.defaultImageModelId) ?? null
+    : null;
+  const configuredDefaultVideoModel = org?.defaultVideoModelId
+    ? enabledVideoModels.find((m) => m.id === org.defaultVideoModelId) ?? null
+    : null;
+  const invalidSessionMediaLabels = [
+    ...(org?.autoPermissionClassifierModelId && !configuredAutoClassifierModel
+      ? ["自动模式判定模型"]
+      : []),
+    ...(org?.defaultImageModelId && !configuredDefaultImageModel ? ["默认生成图片模型"] : []),
+    ...(org?.defaultVideoModelId && !configuredDefaultVideoModel ? ["默认生成视频模型"] : [])
+  ];
   const configuredBotModel = org?.botModelId
     ? enabledOrgModels.find((m) => m.id === org.botModelId) ?? null
     : null;
@@ -635,6 +676,34 @@ export const ProvidersModelsView: React.FC<{
     (org?.botRouterModelId ?? "") !== botRouterModelDraft ||
     (org?.botRouterReasoningEffort ?? "") !== botRouterReasoningEffortDraft ||
     String(org?.botMaxWorkers ?? 3) !== botMaxWorkersDraft.trim();
+
+  const handleSaveSessionMediaModels = async () => {
+    if (!canWrite || savingSessionMediaModels) return;
+    setSavingSessionMediaModels(true);
+    setError(null);
+    try {
+      const updatedOrg = await client.updateOrganization({
+        autoPermissionClassifierModelId: autoClassifierModelDraft.trim() || null,
+        defaultImageModelId: defaultImageModelDraft.trim() || null,
+        defaultVideoModelId: defaultVideoModelDraft.trim() || null
+      });
+      setOrg(updatedOrg);
+      setAutoClassifierModelDraft(updatedOrg.autoPermissionClassifierModelId ?? "");
+      setDefaultImageModelDraft(updatedOrg.defaultImageModelId ?? "");
+      setDefaultVideoModelDraft(updatedOrg.defaultVideoModelId ?? "");
+      toast.success("已更新会话与媒体默认模型配置");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
+    } finally {
+      setSavingSessionMediaModels(false);
+    }
+  };
+
+  const sessionMediaModelsDirty =
+    (org?.autoPermissionClassifierModelId ?? "") !== autoClassifierModelDraft ||
+    (org?.defaultImageModelId ?? "") !== defaultImageModelDraft ||
+    (org?.defaultVideoModelId ?? "") !== defaultVideoModelDraft;
 
   return (
     <div className="space-y-4" data-testid="admin-providers-view">
@@ -919,6 +988,129 @@ export const ProvidersModelsView: React.FC<{
         </div>
       </PanelCard>
 
+      <PanelCard
+        data-testid="admin-session-media-models-card"
+        header={
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="whitespace-nowrap text-sm font-semibold">会话与媒体默认模型</h2>
+            {invalidSessionMediaLabels.length > 0 && (
+              <StatusBadge
+                tone="warn"
+                label={`${invalidSessionMediaLabels.join("、")}已失效或不可用，请重新选择`}
+              />
+            )}
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
+            <div className="space-y-1">
+              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+                <span>自动模式判定模型</span>
+              </label>
+              <Select
+                aria-label="自动模式判定模型"
+                data-testid="admin-auto-classifier-model-select"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                disabled={!canWrite || savingSessionMediaModels}
+                value={autoClassifierModelDraft}
+                onValueChange={setAutoClassifierModelDraft}
+                options={[
+                  {
+                    value: "",
+                    label: "未指定（跟随当前会话模型）"
+                  },
+                  ...enabledOrgModels.map((m) => ({
+                    value: m.id,
+                    label: `${m.providerName} · ${m.label} (${m.modelKey})`
+                  }))
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                <ImageIcon className="h-3.5 w-3.5 text-fg-muted" />
+                <span>默认生成图片模型</span>
+              </label>
+              <Select
+                aria-label="默认生成图片模型"
+                data-testid="admin-default-image-model-select"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                disabled={!canWrite || savingSessionMediaModels}
+                value={defaultImageModelDraft}
+                onValueChange={setDefaultImageModelDraft}
+                options={[
+                  {
+                    value: "",
+                    label:
+                      enabledImageModels.length > 0
+                        ? "未指定（自动选取可用生图模型）"
+                        : "暂无已启用的生图模型"
+                  },
+                  ...enabledImageModels.map((m) => ({
+                    value: m.id,
+                    label: `${m.providerName} · ${m.label} (${m.modelKey})`
+                  }))
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                <Film className="h-3.5 w-3.5 text-fg-muted" />
+                <span>默认生成视频模型</span>
+              </label>
+              <Select
+                aria-label="默认生成视频模型"
+                data-testid="admin-default-video-model-select"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                disabled={!canWrite || savingSessionMediaModels}
+                value={defaultVideoModelDraft}
+                onValueChange={setDefaultVideoModelDraft}
+                options={[
+                  {
+                    value: "",
+                    label:
+                      enabledVideoModels.length > 0
+                        ? "未指定（自动选取可用生视频模型）"
+                        : "暂无已启用的生视频模型"
+                  },
+                  ...enabledVideoModels.map((m) => ({
+                    value: m.id,
+                    label: `${m.providerName} · ${m.label} (${m.modelKey})`
+                  }))
+                ]}
+              />
+            </div>
+          </div>
+
+          {canWrite && (
+            <div className="flex items-center justify-end border-t border-subtle pt-3">
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                data-testid="admin-session-media-models-save-btn"
+                disabled={savingSessionMediaModels || !sessionMediaModelsDirty}
+                onClick={() => void handleSaveSessionMediaModels()}
+                className="px-3 py-1.5"
+              >
+                <Save className="h-3.5 w-3.5" />
+                <span>{savingSessionMediaModels ? "保存中..." : "保存"}</span>
+              </Button>
+            </div>
+          )}
+        </div>
+      </PanelCard>
+
       {loading && providers.length === 0 ? (
         <PanelCard data-testid="admin-providers-loading">
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-fg-muted">
@@ -1196,6 +1388,15 @@ export const ProvidersModelsView: React.FC<{
                           const modBusy = modelBusy.isBusy(m.id);
                           const pricingText = `$${m.inputPricePerMtok}/$${m.outputPricePerMtok} /Mtok`;
                           const extraText = !canWrite ? formatModelVisibilityLabel(m.visibility) : null;
+                          const assignedRoles = [
+                            ...(org?.botModelId === m.id ? ["Bot 执行"] : []),
+                            ...(org?.botRouterModelId === m.id ? ["Bot 调度"] : []),
+                            ...(org?.autoPermissionClassifierModelId === m.id ? ["自动判定"] : []),
+                            ...(org?.defaultImageModelId === m.id ? ["默认生图"] : []),
+                            ...(org?.defaultVideoModelId === m.id ? ["默认生视频"] : [])
+                          ];
+                          const visibleRoles = assignedRoles.slice(0, 2);
+                          const overflowRoles = assignedRoles.slice(2);
 
                           return (
                             <div
@@ -1212,11 +1413,16 @@ export const ProvidersModelsView: React.FC<{
                                     {m.modelKey}
                                   </span>
                                   {!m.enabled && <StatusBadge tone="neutral" label="已停用" />}
-                                  {org?.botModelId === m.id && (
-                                    <StatusBadge tone="accent" label="Bot 执行" />
-                                  )}
-                                  {org?.botRouterModelId === m.id && (
-                                    <StatusBadge tone="accent" label="Bot 调度" />
+                                  {visibleRoles.map((roleLabel) => (
+                                    <StatusBadge key={roleLabel} tone="accent" label={roleLabel} />
+                                  ))}
+                                  {overflowRoles.length > 0 && (
+                                    <span
+                                      title={assignedRoles.join("、")}
+                                      className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-medium text-accent"
+                                    >
+                                      +{overflowRoles.length}
+                                    </span>
                                   )}
                                 </div>
                                 <ModelSpecSummary

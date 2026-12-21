@@ -4,7 +4,9 @@ import {
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
   normalizeToolRulePatternList,
+  resolveModelOutputModalities,
   type CreateOrgUserInput,
+  type LlmProviderId,
   type McpSecurityPolicy,
   type OrganizationSummary,
   type OrgDirectoryMember,
@@ -97,6 +99,9 @@ export interface UpdateOrganizationInput {
   botRouterModelId?: string | null;
   botRouterReasoningEffort?: ReasoningEffort | null;
   botMaxWorkers?: number;
+  autoPermissionClassifierModelId?: string | null;
+  defaultImageModelId?: string | null;
+  defaultVideoModelId?: string | null;
   maxBrowserSlots?: number;
   browserLeaseIdleTimeoutSec?: number;
   browserTakeoverTimeoutSec?: number;
@@ -265,6 +270,136 @@ export class OrgUserService {
         ? Math.min(16, Math.max(1, Math.trunc(patch.botMaxWorkers)))
         : (current.botMaxWorkers ?? 3);
 
+    const mediaSupportedProviders = new Set<LlmProviderId>([
+      "google-genai",
+      "openai",
+      "openai-responses"
+    ]);
+    const parseOutputModalitiesJson = (raw: unknown): unknown[] | null => {
+      if (Array.isArray(raw)) return raw;
+      if (typeof raw === "string" && raw.trim()) {
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : null;
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    };
+
+    const resolveOrgModelForRole = async (
+      candidateRaw: string | null,
+      role: "auto_classifier" | "default_image" | "default_video"
+    ): Promise<string | null> => {
+      const candidateId = typeof candidateRaw === "string" ? candidateRaw.trim() : "";
+      if (!candidateId) return null;
+      const modelCheck = await this.db.query<{
+        id: string;
+        enabled: boolean;
+        provider_enabled: boolean;
+        provider_type: LlmProviderId;
+        output_modalities: unknown;
+        supports_image_generation: boolean;
+        supports_video_generation: boolean;
+      }>(
+        `SELECT m.id,
+                m.enabled,
+                p.enabled AS provider_enabled,
+                p.type AS provider_type,
+                m.output_modalities,
+                m.supports_image_generation,
+                m.supports_video_generation
+         FROM cc_models m
+         JOIN cc_providers p ON p.id = m.provider_id
+         WHERE m.id = $1 AND m.org_id = $2 AND m.scope = 'org'`,
+        [candidateId, orgId]
+      );
+      const found = modelCheck.rows[0];
+      if (!found || !found.enabled || !found.provider_enabled) {
+        if (role === "auto_classifier") {
+          throw new HttpError(
+            400,
+            "INVALID_AUTO_CLASSIFIER_MODEL",
+            "所选自动模式判定模型不存在或未启用。"
+          );
+        }
+        if (role === "default_image") {
+          throw new HttpError(
+            400,
+            "INVALID_DEFAULT_IMAGE_MODEL",
+            "所选默认生图模型不存在或未启用。"
+          );
+        }
+        throw new HttpError(
+          400,
+          "INVALID_DEFAULT_VIDEO_MODEL",
+          "所选默认生视频模型不存在或未启用。"
+        );
+      }
+
+      if (role === "default_image") {
+        const outputModalities = resolveModelOutputModalities({
+          outputModalities: parseOutputModalitiesJson(found.output_modalities),
+          supportsImageGeneration: found.supports_image_generation,
+          supportsVideoGeneration: found.supports_video_generation
+        });
+        if (!outputModalities.includes("image")) {
+          throw new HttpError(
+            400,
+            "INVALID_DEFAULT_IMAGE_MODEL",
+            "所选模型未开启图片输出能力，无法设为默认生图模型。"
+          );
+        }
+        if (!mediaSupportedProviders.has(found.provider_type)) {
+          throw new HttpError(
+            400,
+            "INVALID_DEFAULT_IMAGE_MODEL",
+            "当前仅支持 Google Gemini 或 OpenAI 协议模型作为默认生图模型。"
+          );
+        }
+      }
+
+      if (role === "default_video") {
+        const outputModalities = resolveModelOutputModalities({
+          outputModalities: parseOutputModalitiesJson(found.output_modalities),
+          supportsImageGeneration: found.supports_image_generation,
+          supportsVideoGeneration: found.supports_video_generation
+        });
+        if (!outputModalities.includes("video")) {
+          throw new HttpError(
+            400,
+            "INVALID_DEFAULT_VIDEO_MODEL",
+            "所选模型未开启视频输出能力，无法设为默认生视频模型。"
+          );
+        }
+        if (!mediaSupportedProviders.has(found.provider_type)) {
+          throw new HttpError(
+            400,
+            "INVALID_DEFAULT_VIDEO_MODEL",
+            "当前仅支持 Google Gemini 或 OpenAI 协议模型作为默认生视频模型。"
+          );
+        }
+      }
+
+      return found.id;
+    };
+
+    const nextAutoPermissionClassifierModelId: string | null =
+      patch.autoPermissionClassifierModelId !== undefined
+        ? await resolveOrgModelForRole(patch.autoPermissionClassifierModelId, "auto_classifier")
+        : (current.autoPermissionClassifierModelId ?? null);
+
+    const nextDefaultImageModelId: string | null =
+      patch.defaultImageModelId !== undefined
+        ? await resolveOrgModelForRole(patch.defaultImageModelId, "default_image")
+        : (current.defaultImageModelId ?? null);
+
+    const nextDefaultVideoModelId: string | null =
+      patch.defaultVideoModelId !== undefined
+        ? await resolveOrgModelForRole(patch.defaultVideoModelId, "default_video")
+        : (current.defaultVideoModelId ?? null);
+
     const nextMaxBrowserSlots =
       patch.maxBrowserSlots !== undefined
         ? Math.min(100, Math.max(0, Math.trunc(patch.maxBrowserSlots)))
@@ -300,11 +435,14 @@ export class OrgUserService {
            bot_router_model_id = $16,
            bot_router_reasoning_effort = $17,
            bot_max_workers = $18,
-           max_browser_slots = $19,
-           browser_lease_idle_timeout_sec = $20,
-           browser_takeover_timeout_sec = $21,
+           auto_permission_classifier_model_id = $19,
+           default_image_model_id = $20,
+           default_video_model_id = $21,
+           max_browser_slots = $22,
+           browser_lease_idle_timeout_sec = $23,
+           browser_takeover_timeout_sec = $24,
            updated_at = NOW()
-       WHERE id = $22
+       WHERE id = $25
        RETURNING *`,
       [
         nextName,
@@ -325,6 +463,9 @@ export class OrgUserService {
         nextBotRouterModelId,
         nextBotRouterReasoningEffort,
         nextBotMaxWorkers,
+        nextAutoPermissionClassifierModelId,
+        nextDefaultImageModelId,
+        nextDefaultVideoModelId,
         nextMaxBrowserSlots,
         nextBrowserLeaseIdleTimeoutSec,
         nextBrowserTakeoverTimeoutSec,

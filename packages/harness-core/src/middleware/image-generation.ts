@@ -1,8 +1,8 @@
 /**
  * 原生图片生成内置工具中间件（`generate_image`）：
- * 当可用模型列表中存在已启用且 `supportsImageGeneration: true` 的 `google-genai` 模型时动态挂载，
- * 统一支持 Gemini Native Image（文生图 / 参考图编辑）与 Imagen `:predict`，
- * 生成的图片通过工作区文件系统落盘并发出 `file.produced` 终稿交付事件。
+ * 当可用模型列表中存在已启用且输出模态包含 `image` 的 Google Gemini / OpenAI 协议模型时动态挂载，
+ * 统一支持 Gemini Native Image、Imagen `:predict` 与 OpenAI `/images/generations` & `/images/edits`，
+ * 遵循中控配置的默认生图模型，生成的图片通过工作区文件系统落盘并发出 `file.produced` 终稿交付事件。
  *
  * @author ding.shichen
  */
@@ -12,11 +12,13 @@ import { z } from "zod";
 import {
   ArtifactDeliveryRoleSchema,
   inferImageMimeTypeFromFilename,
+  resolveModelOutputModalities,
   type ArtifactDeliveryRole,
   type IFileSystemDriver,
   type ModelConfig
 } from "@tracking-harness/protocol";
 import { generateGeminiImages } from "../models/gemini-image-generator.js";
+import { generateOpenAIImages } from "../models/openai-image-generator.js";
 import type { ModelFactoryOptions } from "../models/provider-factory.js";
 import { createId, normalizePosixPath } from "../utils/id.js";
 
@@ -26,9 +28,11 @@ export interface ImageGenerationTargetResolution {
 }
 
 export interface ImageGenerationMiddlewareOptions {
-  /** 当前会话/工作区可用的已启用 `google-genai` 生图模型列表。 */
+  /** 当前会话/工作区可用的已启用生图模型候选列表（可含中控系统级默认模型）。 */
   availableImageModels: readonly ModelConfig[];
-  /** 当前主会话模型 ID（若也在 availableImageModels 中则作为默认生图模型）。 */
+  /** 中控配置的组织级默认生图模型 ID（优先级高于当前主会话模型）。 */
+  defaultModelId?: string;
+  /** 当前主会话模型 ID（未配置组织默认生图模型且当前主模型支持生图时作为兜底）。 */
   preferredModelId?: string;
   /** 按模型 ID 解析实际执行目标（直连或中控网关 + 短期令牌解析器）。 */
   resolveTarget: (modelId: string) => ImageGenerationTargetResolution;
@@ -44,6 +48,8 @@ export interface ImageGenerationMiddlewareOptions {
     deliverableId?: string;
   }) => void;
 }
+
+const IMAGE_GEN_PROVIDERS = new Set(["google-genai", "openai", "openai-responses"]);
 
 const SENSITIVE_OR_TRAVERSAL_RE =
   /(^|\/)\.\.(\/|$)|(^|\/)\.git(\/|$)|(^|\/)\.env(\.|$)|(^|\/)\.ssh(\/|$)/i;
@@ -106,7 +112,10 @@ function buildOutputPath(
  */
 export function createImageGenerationMiddleware(options: ImageGenerationMiddlewareOptions) {
   const imageModels = options.availableImageModels.filter(
-    (m) => m.enabled && m.provider === "google-genai" && m.supportsImageGeneration
+    (m) =>
+      m.enabled &&
+      IMAGE_GEN_PROVIDERS.has(m.provider) &&
+      resolveModelOutputModalities(m).includes("image")
   );
   if (imageModels.length === 0) {
     return createMiddleware({
@@ -115,16 +124,16 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
     });
   }
 
+  const resolvedDefaultModel =
+    (options.defaultModelId && imageModels.find((m) => m.id === options.defaultModelId)) ||
+    (options.preferredModelId && imageModels.find((m) => m.id === options.preferredModelId)) ||
+    imageModels[0]!;
   const modelSummary = imageModels.map((m) => `${m.id} (${m.label})`).join(", ");
 
   const generateImageTool = tool(
     async (input) => {
       try {
-        const chosenId =
-          input.model_id?.trim() ||
-          (options.preferredModelId && imageModels.some((m) => m.id === options.preferredModelId)
-            ? options.preferredModelId
-            : imageModels[0]!.id);
+        const chosenId = input.model_id?.trim() || resolvedDefaultModel.id;
         if (!imageModels.some((m) => m.id === chosenId)) {
           return JSON.stringify({
             ok: false,
@@ -132,7 +141,8 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
           });
         }
 
-        const referenceImages: Array<{ mimeType: string; base64Data: string }> = [];
+        const referenceImages: Array<{ mimeType: string; base64Data: string; filename?: string }> =
+          [];
         for (const refPath of input.reference_image_paths ?? []) {
           const safeRef = validateSafeVirtualPath(refPath);
           let bytes: Uint8Array | null = null;
@@ -146,26 +156,42 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
             });
           }
           const mimeType = inferImageMimeTypeFromFilename(safeRef) || "image/png";
+          const filename = safeRef.split("/").pop() || undefined;
           referenceImages.push({
             mimeType,
             base64Data: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(
               "base64"
-            )
+            ),
+            ...(filename ? { filename } : {})
           });
         }
 
         const resolved = options.resolveTarget(chosenId);
-        const result = await generateGeminiImages(
-          resolved.config,
-          {
-            prompt: input.prompt,
-            aspectRatio: input.aspect_ratio,
-            resolution: input.resolution,
-            count: input.count,
-            referenceImages
-          },
-          resolved.factoryOptions
-        );
+        const result =
+          resolved.config.provider === "google-genai"
+            ? await generateGeminiImages(
+                resolved.config,
+                {
+                  prompt: input.prompt,
+                  aspectRatio: input.aspect_ratio,
+                  resolution: input.resolution,
+                  count: input.count,
+                  referenceImages
+                },
+                resolved.factoryOptions
+              )
+            : await generateOpenAIImages(
+                resolved.config,
+                {
+                  prompt: input.prompt,
+                  aspectRatio: input.aspect_ratio,
+                  resolution: input.resolution,
+                  quality: input.quality,
+                  count: input.count,
+                  referenceImages
+                },
+                resolved.factoryOptions
+              );
 
         if (result.images.length === 0) {
           return JSON.stringify({
@@ -220,12 +246,13 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
     },
     {
       name: "generate_image",
-      description: `Generate or edit images using configured Google Gemini / Imagen models (${modelSummary}) and save them into the workspace. Supports optional workspace reference_image_paths for image editing.`,
+      description: `Generate or edit images using configured Google Gemini / OpenAI image models (default: ${resolvedDefaultModel.id} (${resolvedDefaultModel.label}); available: ${modelSummary}) and save them into the workspace. Omit model_id to use the configured default model. Supports optional workspace reference_image_paths for image editing.`,
       schema: z.object({
         prompt: z.string().min(1),
         model_id: z.string().min(1).optional(),
         aspect_ratio: z.string().min(1).optional(),
-        resolution: z.enum(["1K", "2K", "4K"]).optional(),
+        resolution: z.string().min(1).optional(),
+        quality: z.enum(["low", "medium", "high", "standard", "hd", "auto"]).optional(),
         count: z.number().int().min(1).max(16).optional(),
         reference_image_paths: z.array(z.string().min(1)).optional(),
         output_path: z.string().min(1).optional(),

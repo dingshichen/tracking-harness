@@ -49,6 +49,7 @@ import {
 import { createBrowserTakeoverMiddleware } from "../middleware/browser-takeover.js";
 import { createClarifyingCardMiddleware } from "../middleware/clarifying-cards.js";
 import { createImageGenerationMiddleware } from "../middleware/image-generation.js";
+import { createVideoGenerationMiddleware } from "../middleware/video-generation.js";
 import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
 import {
   buildContextSnapshot,
@@ -160,6 +161,92 @@ export class SessionAgentBuilder {
     this.autoClassifierTimeoutMs = deps.autoClassifierTimeoutMs;
     this.githubGitProxy = deps.githubGitProxy;
     this.backgroundTasks = deps.backgroundTasks;
+  }
+
+  /** 合并用户已启用模型与中控系统级模型（去重），供媒体生成等系统能力使用而不污染普通聊天列表。 */
+  private collectMediaCandidateModels(
+    enabledModels: readonly ModelConfig[],
+    effectiveCtx: ManagedRuntimeContext | null | undefined
+  ): ModelConfig[] {
+    const systemModels = this.settingsService
+      .getManagedSystemModels(effectiveCtx)
+      .filter((m) => m.enabled);
+    if (systemModels.length === 0) {
+      return [...enabledModels];
+    }
+    const seen = new Set(enabledModels.map((m) => m.id));
+    const merged: ModelConfig[] = [...enabledModels];
+    for (const item of systemModels) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        merged.push(item);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * 解析 Auto 模式权限分类器使用的模型实例：
+   * 优先遵循中控配置的 `autoPermissionClassifierModelId`（强制关闭深度推理以保障低延迟），
+   * 未配置或不可用时平滑回退至当前会话主模型。
+   * @author ding.shichen
+   */
+  private resolveAutoClassifierModel(input: {
+    settings: HarnessSettings;
+    session: SessionSummary;
+    primaryTarget: ResolvedModelExecutionTarget;
+    primaryModelConfig: ModelConfig;
+    callSource: "interactive" | "routine";
+    isEphemeral: boolean;
+    managedCtx: ManagedRuntimeContext | null;
+  }): BaseChatModel | null {
+    if (this.autoClassifierModel !== undefined) {
+      return this.autoClassifierModel;
+    }
+
+    const configuredId = input.managedCtx?.managed
+      ? input.managedCtx.autoPermissionClassifierModelId?.trim() || undefined
+      : undefined;
+    let target = input.primaryTarget;
+    let baseConfig = input.primaryModelConfig;
+
+    if (configuredId) {
+      try {
+        const resolved = this.modelService.resolveModelExecutionTarget(
+          input.settings,
+          configuredId,
+          true,
+          input.managedCtx
+        );
+        target = resolved;
+        baseConfig = resolved.config;
+      } catch (err) {
+        console.warn(
+          `[SessionAgentBuilder] Auto classifier model "${configuredId}" unavailable, falling back to session model: ${
+            err instanceof Error ? err.message : String(err)
+          }`
+        );
+      }
+    }
+
+    if (baseConfig.provider === "mock") {
+      return null;
+    }
+
+    return createChatModel(
+      {
+        ...baseConfig,
+        reasoningEffort: "off",
+        temperature: 0,
+        maxOutputTokens: Math.min(baseConfig.maxOutputTokens, 256)
+      },
+      this.modelService.createModelFactoryOptionsForTarget(
+        target,
+        input.session.id,
+        input.callSource,
+        input.isEphemeral
+      )
+    );
   }
 
   /** 只有显式配置了次数上限时才挂上工具限额中间件，否则长任务不受限。 */
@@ -379,28 +466,19 @@ export class SessionAgentBuilder {
           ]
         : [];
 
-    const classifierModel: BaseChatModel | null =
-      this.autoClassifierModel !== undefined
-        ? this.autoClassifierModel
-        : modelConfig.provider === "mock"
-          ? null
-          : createChatModel(
-              {
-                ...modelConfig,
-                reasoningEffort: "off",
-                temperature: 0,
-                maxOutputTokens: Math.min(modelConfig.maxOutputTokens, 256)
-              },
-              this.modelService.createModelFactoryOptionsForTarget(
-                primaryTarget,
-                session.id,
-                callSource,
-                isEphemeral
-              )
-            );
+    const classifierModel = this.resolveAutoClassifierModel({
+      settings,
+      session,
+      primaryTarget,
+      primaryModelConfig: modelConfig,
+      callSource,
+      isEphemeral,
+      managedCtx
+    });
     const interruptOn: Record<string, boolean | InterruptOnConfig> | undefined = undefined;
 
     const enabledModels = getEnabledModels(settings);
+    const mediaCandidateModels = this.collectMediaCandidateModels(enabledModels, managedCtx);
     const fallbackModels = modelConfig.fallbackModels
       .filter((id) => enabledModels.some((m) => m.id === id))
       .map((id) => {
@@ -881,10 +959,16 @@ export class SessionAgentBuilder {
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
       }),
       createImageGenerationMiddleware({
-        availableImageModels: enabledModels,
+        availableImageModels: mediaCandidateModels,
+        defaultModelId: managedCtx?.managed ? (managedCtx.defaultImageModelId ?? undefined) : undefined,
         preferredModelId: modelConfig.id,
         resolveTarget: (modelId) => {
-          const target = this.modelService.resolveModelExecutionTarget(settings, modelId, true);
+          const target = this.modelService.resolveModelExecutionTarget(
+            settings,
+            modelId,
+            true,
+            managedCtx
+          );
           return {
             config: target.config,
             factoryOptions: this.modelService.createModelFactoryOptionsForTarget(
@@ -898,6 +982,48 @@ export class SessionAgentBuilder {
         },
         fsDriver: sessionFs,
         onImageProduced: (info) => {
+          emitForRun({
+            type: "file.produced",
+            file: {
+              fileId: createId("file"),
+              path: info.path,
+              name: info.name,
+              category: classifyLibraryCategoryFromPath(info.path, info.mimeType),
+              mimeType: info.mimeType,
+              sizeBytes: info.sizeBytes,
+              deliveryRole: info.deliveryRole,
+              ...(info.deliverableId ? { deliverableId: info.deliverableId } : {}),
+              source: "bot_produced",
+              createdAt: nowIso()
+            }
+          });
+        }
+      }),
+      createVideoGenerationMiddleware({
+        availableVideoModels: mediaCandidateModels,
+        defaultModelId: managedCtx?.managed ? (managedCtx.defaultVideoModelId ?? undefined) : undefined,
+        preferredModelId: modelConfig.id,
+        resolveTarget: (modelId) => {
+          const target = this.modelService.resolveModelExecutionTarget(
+            settings,
+            modelId,
+            true,
+            managedCtx
+          );
+          return {
+            config: target.config,
+            factoryOptions: this.modelService.createModelFactoryOptionsForTarget(
+              target,
+              session.id,
+              callSource,
+              isEphemeral,
+              options?.runId
+            )
+          };
+        },
+        fsDriver: sessionFs,
+        getAbortSignal: () => this.runtimeState.activeAbortControllers.get(session.id)?.signal,
+        onVideoProduced: (info) => {
           emitForRun({
             type: "file.produced",
             file: {
@@ -1263,7 +1389,10 @@ export class SessionAgentBuilder {
         fetchImpl: createResilientGatewayFetch(this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch)
       }),
       createImageGenerationMiddleware({
-        availableImageModels: getEnabledModels(settings),
+        availableImageModels: this.collectMediaCandidateModels(getEnabledModels(settings), effectiveCtx),
+        defaultModelId: effectiveCtx?.managed
+          ? (effectiveCtx.defaultImageModelId ?? undefined)
+          : undefined,
         preferredModelId: modelConfig.id,
         resolveTarget: (modelId) => {
           const target = this.modelService.resolveModelExecutionTarget(
@@ -1286,6 +1415,41 @@ export class SessionAgentBuilder {
         },
         fsDriver: sessionFs,
         onImageProduced: (info) => {
+          emitWorkerFileWritten({
+            path: info.path,
+            sizeBytes: info.sizeBytes,
+            deliveryRole: info.deliveryRole,
+            ...(info.deliverableId ? { deliverableId: info.deliverableId } : {})
+          });
+        }
+      }),
+      createVideoGenerationMiddleware({
+        availableVideoModels: this.collectMediaCandidateModels(getEnabledModels(settings), effectiveCtx),
+        defaultModelId: effectiveCtx?.managed
+          ? (effectiveCtx.defaultVideoModelId ?? undefined)
+          : undefined,
+        preferredModelId: modelConfig.id,
+        resolveTarget: (modelId) => {
+          const target = this.modelService.resolveModelExecutionTarget(
+            settings,
+            modelId,
+            true,
+            effectiveCtx
+          );
+          return {
+            config: target.config,
+            factoryOptions: this.modelService.createModelFactoryOptionsForTarget(
+              target,
+              input.sessionId,
+              input.callSource,
+              false,
+              undefined,
+              effectiveTokenResolver
+            )
+          };
+        },
+        fsDriver: sessionFs,
+        onVideoProduced: (info) => {
           emitWorkerFileWritten({
             path: info.path,
             sizeBytes: info.sizeBytes,

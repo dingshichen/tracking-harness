@@ -230,7 +230,48 @@ export class SettingsAndPolicyService {
   ): boolean {
     const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
     if (!ctx?.managed) return false;
-    return ctx.models.some((m) => m.id === modelId);
+    return (
+      ctx.models.some((m) => m.id === modelId) ||
+      Boolean(ctx.systemModels?.some((m) => m.id === modelId))
+    );
+  }
+
+  /**
+   * 返回中控下发的组织级系统能力模型列表（如设为「指定成员可见」但被选为自动判定/默认生图/默认生视频的模型），
+   * 仅供引擎内部工具与分类器调用，不合并进用户普通聊天模型选择器。
+   * @author ding.shichen
+   */
+  getManagedSystemModels(overrideCtx?: ManagedRuntimeContext | null): ModelConfig[] {
+    const ctx = overrideCtx !== undefined ? overrideCtx : this.managedContext;
+    if (!ctx?.managed || !ctx.systemModels || ctx.systemModels.length === 0) {
+      return [];
+    }
+    return ctx.systemModels.map((item) => ({
+      id: item.id,
+      providerId: item.providerId,
+      providerName: item.providerName,
+      provider: item.providerType,
+      model: item.modelKey,
+      label: item.label,
+      enabled: item.enabled,
+      catalogModelId: item.catalogModelId ?? null,
+      inputModalities: item.inputModalities,
+      outputModalities: item.outputModalities,
+      supportsVision: item.supportsVision ?? false,
+      supportsImageGeneration: item.supportsImageGeneration ?? false,
+      imageGenerationConfig: item.imageGenerationConfig ?? null,
+      supportsVideoGeneration: item.supportsVideoGeneration ?? false,
+      videoGenerationConfig: item.videoGenerationConfig ?? null,
+      supportsReasoning: item.supportsReasoning ?? false,
+      supportedReasoningEfforts: item.supportedReasoningEfforts ?? [],
+      reasoningEffort: item.reasoningEffort,
+      contextWindowTokens: item.contextWindowTokens,
+      maxOutputTokens: item.maxOutputTokens,
+      temperature: item.temperature,
+      fallbackModels: item.fallbackModelIds,
+      scope: item.scope,
+      managed: true
+    }));
   }
 
   isCloudManagedSandbox(overrideCtx?: ManagedRuntimeContext | null): boolean {
