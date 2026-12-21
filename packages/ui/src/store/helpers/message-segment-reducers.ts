@@ -327,6 +327,29 @@ export function joinReasoningDelta(
 }
 
 /**
+ * 为新追加的时间线分段分配在当前分段列表中不冲突的唯一 ID：
+ * 优先采用 `${prefix}_${preferredKey}`，若已存在则按 `_2`、`_3`... 后缀递增，
+ * 避免插入待办清单或跨轮次重用 `segmentIndex` 时产生重复 React Key 与耗时重复挂载。
+ *
+ * @author ding.shichen
+ */
+export function allocateUniqueSegmentId(
+  segments: readonly UiTimelineSegment[],
+  prefix: "seg_act" | "seg_txt" | "seg_todo",
+  preferredKey: string | number
+): string {
+  const baseId = `${prefix}_${preferredKey}`;
+  if (!segments.some((seg) => seg.id === baseId)) {
+    return baseId;
+  }
+  let suffix = 2;
+  while (segments.some((seg) => seg.id === `${baseId}_${suffix}`)) {
+    suffix += 1;
+  }
+  return `${baseId}_${suffix}`;
+}
+
+/**
  * 历史事件批量回放专用的思考分段原地追加函数，避免每条 `reasoning.delta` 重复浅拷贝数组与对象。
  * 仅可在尚未暴露给外部状态树的新建消息对象上调用。
  *
@@ -352,7 +375,7 @@ export function appendReasoningToSegmentsInPlace(
     return list;
   }
   list.push({
-    id: `seg_act_${segmentIndex ?? list.length}`,
+    id: allocateUniqueSegmentId(list, "seg_act", segmentIndex ?? list.length),
     kind: "activity",
     reasoning: delta,
     toolCallIds: [],
@@ -388,7 +411,7 @@ export function appendTextToSegmentsInPlace(
     return list;
   }
   list.push({
-    id: `seg_txt_${segmentIndex ?? list.length}`,
+    id: allocateUniqueSegmentId(list, "seg_txt", segmentIndex ?? list.length),
     kind: "text",
     text: cleanedInitial
   });
@@ -416,7 +439,7 @@ export function appendReasoningToSegments(
     return next;
   }
   next.push({
-    id: `seg_act_${segmentIndex ?? next.length}`,
+    id: allocateUniqueSegmentId(next, "seg_act", segmentIndex ?? next.length),
     kind: "activity",
     reasoning: delta,
     toolCallIds: [],
@@ -445,7 +468,7 @@ export function appendToolToSegments(
     return next;
   }
   next.push({
-    id: `seg_act_${segmentIndex ?? next.length}`,
+    id: allocateUniqueSegmentId(next, "seg_act", segmentIndex ?? next.length),
     kind: "activity",
     reasoning: "",
     toolCallIds: [toolCallId],
@@ -481,7 +504,7 @@ export function appendTextToSegments(
     return next;
   }
   next.push({
-    id: `seg_txt_${segmentIndex ?? next.length}`,
+    id: allocateUniqueSegmentId(next, "seg_txt", segmentIndex ?? next.length),
     kind: "text",
     text: cleanedInitial
   });
@@ -591,7 +614,7 @@ export function upsertTodoSegmentInMessages(
       };
     }
     baseSegments.push({
-      id: `seg_todo_${options.seq}_${baseSegments.length}`,
+      id: allocateUniqueSegmentId(baseSegments, "seg_todo", `${options.seq}_${baseSegments.length}`),
       kind: "todo",
       items: clonedItems,
       updatedAt: options.timestamp
@@ -701,7 +724,7 @@ export function finalizeSegmentsOnComplete(
       } else {
         next = [
           {
-            id: "seg_act_0",
+            id: allocateUniqueSegmentId(next, "seg_act", 0),
             kind: "activity",
             reasoning,
             toolCallIds: [],
@@ -723,7 +746,7 @@ export function finalizeSegmentsOnComplete(
       next = [
         ...next,
         {
-          id: `seg_txt_${next.length}`,
+          id: allocateUniqueSegmentId(next, "seg_txt", next.length),
           kind: "text",
           text: content
         }

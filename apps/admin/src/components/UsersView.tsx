@@ -37,8 +37,10 @@ const SESSION_PAGE_SIZE = 10;
 export const UsersView: React.FC<{
   client: AdminControlCenterClient;
   canWrite: boolean;
+  currentUserId?: string;
+  isPlatformAdmin?: boolean;
   onInspectUserBots?: (member: OrgMemberSummary) => void;
-}> = ({ client, canWrite, onInspectUserBots }) => {
+}> = ({ client, canWrite, currentUserId, isPlatformAdmin = false, onInspectUserBots }) => {
   const [users, setUsers] = useState<OrgMemberSummary[]>([]);
   const [usersTotal, setUsersTotal] = useState<number | null>(null);
   const [userPage, setUserPage] = useState(1);
@@ -218,6 +220,7 @@ export const UsersView: React.FC<{
 
   const handleToggleStatus = async (member: OrgMemberSummary) => {
     if (!canWrite) return;
+    if (currentUserId && member.userId === currentUserId && member.userStatus === "active") return;
     const nextStatus = member.userStatus === "active" ? "disabled" : "active";
     await userBusy.run(member.userId, async () => {
       setError(null);
@@ -235,6 +238,7 @@ export const UsersView: React.FC<{
 
   const handleRoleChange = async (member: OrgMemberSummary, role: OrgRole) => {
     if (!canWrite) return;
+    if (currentUserId && member.userId === currentUserId) return;
     await userBusy.run(member.userId, async () => {
       setError(null);
       try {
@@ -397,8 +401,9 @@ export const UsersView: React.FC<{
               <tbody>
                 {users.map((u) => {
                   const rowBusy = userBusy.isBusy(u.userId);
+                  const isSelf = Boolean(currentUserId && u.userId === currentUserId);
                   const confirmingDisable =
-                    canWrite && u.userStatus === "active" && confirmDisableUserId === u.userId;
+                    canWrite && !isSelf && u.userStatus === "active" && confirmDisableUserId === u.userId;
                   const botCount = u.botCount ?? 0;
                   const activeBotCount = u.activeBotCount ?? botCount;
                   return (
@@ -408,28 +413,40 @@ export const UsersView: React.FC<{
                         className="border-b border-subtle"
                       >
                         <td className="py-2.5 pr-3">
-                          <div className="font-medium text-fg">{u.displayName}</div>
+                          <div className="font-medium text-fg">
+                            <span>{u.displayName}</span>
+                            {isSelf && (
+                              <span className="ml-1.5 text-[11px] font-normal text-fg-muted">
+                                （当前账号）
+                              </span>
+                            )}
+                          </div>
                           <div className="font-code text-[11px] text-fg-muted">
                             {u.email}
                           </div>
                         </td>
                         <td className="py-2.5 pr-3">
                           {canWrite ? (
-                            <Select
-                              aria-label={`${u.email} 组织角色`}
-                              surface="sidebar"
-                              controlSize="xs"
-                              alignWidth="content"
-                              disabled={rowBusy}
-                              value={u.orgRole}
-                              onValueChange={(val) => void handleRoleChange(u, val as OrgRole)}
-                              className="text-xs"
-                              options={[
-                                { value: "member", label: "普通成员" },
-                                { value: "auditor", label: "审计员（只读）" },
-                                { value: "org_admin", label: "组织管理员" }
-                              ]}
-                            />
+                            <span
+                              className="inline-block"
+                              title={isSelf ? "不可调整当前登录账号的组织角色" : undefined}
+                            >
+                              <Select
+                                aria-label={`${u.email} 组织角色`}
+                                surface="sidebar"
+                                controlSize="xs"
+                                alignWidth="content"
+                                disabled={rowBusy || isSelf}
+                                value={u.orgRole}
+                                onValueChange={(val) => void handleRoleChange(u, val as OrgRole)}
+                                className="text-xs"
+                                options={[
+                                  { value: "member", label: "普通成员" },
+                                  { value: "auditor", label: "审计员（只读）" },
+                                  { value: "org_admin", label: "组织管理员" }
+                                ]}
+                              />
+                            </span>
                           ) : (
                             <StatusBadge tone="accent" label={formatOrgRoleLabel(u.orgRole)} />
                           )}
@@ -485,9 +502,12 @@ export const UsersView: React.FC<{
                                 <Button
                                   variant="secondary"
                                   size="xs"
-                                  disabled={rowBusy}
+                                  disabled={rowBusy || isSelf}
+                                  title={isSelf ? "不可禁用当前登录账号" : undefined}
                                   aria-label={`禁用成员 ${u.displayName}`}
-                                  onClick={() => setConfirmDisableUserId(u.userId)}
+                                  onClick={() => {
+                                    if (!isSelf) setConfirmDisableUserId(u.userId);
+                                  }}
                                   className="shrink-0 gap-1 whitespace-nowrap font-normal text-danger hover:border-danger/40"
                                 >
                                   <UserX className="h-3 w-3" />
@@ -736,49 +756,65 @@ export const UsersView: React.FC<{
               </Button>
             </form>
 
+            {canWrite && selectedUser.platformRole === "platform_admin" && !isPlatformAdmin && (
+              <div
+                data-testid="admin-user-sessions-protected-notice"
+                className="mb-3 rounded-xl border border-subtle bg-sidebar px-3 py-2 text-[11px] text-fg-secondary"
+              >
+                仅平台管理员可吊销平台管理员的登录会话。
+              </div>
+            )}
+
             {sessionsLoading && sessions.length === 0 ? (
               <div className="py-6 text-center text-xs text-fg-muted">加载会话中...</div>
             ) : sessions.length === 0 ? (
               <TableEmptyState />
             ) : (
               <div className="space-y-2">
-                {sessions.map((s) => (
-                  <div
-                    key={s.id}
-                    data-testid={`admin-user-session-row-${s.id}`}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 font-medium">
-                        <span className="truncate">{s.deviceLabel}</span>
-                        <StatusBadge
-                          tone={s.revokedAt ? "danger" : "success"}
-                          label={s.revokedAt ? "已吊销" : "有效"}
+                {sessions.map((s) => {
+                  const canRevokeSession =
+                    canWrite &&
+                    !s.revokedAt &&
+                    s.canRevoke !== false &&
+                    !(selectedUser.platformRole === "platform_admin" && !isPlatformAdmin);
+                  return (
+                    <div
+                      key={s.id}
+                      data-testid={`admin-user-session-row-${s.id}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 font-medium">
+                          <span className="truncate">{s.deviceLabel}</span>
+                          <StatusBadge
+                            tone={s.revokedAt ? "danger" : "success"}
+                            label={s.revokedAt ? "已吊销" : "有效"}
+                          />
+                        </div>
+                        <div className="font-code mt-0.5 text-[11px] text-fg-muted">
+                          IP: {s.ipAddress || "—"} · 最近活跃: {formatDateTime(s.lastSeenAt)} · 过期:{" "}
+                          {formatDateTime(s.expiresAt)}
+                        </div>
+                      </div>
+                      {canRevokeSession && (
+                        <InlineConfirmAction
+                          confirming={confirmRevokeSessionId === s.id}
+                          busy={sessionBusy.isBusy(s.id)}
+                          triggerLabel="强踢吊销"
+                          triggerAriaLabel={`强踢吊销会话 ${s.deviceLabel}`}
+                          triggerIcon={<ShieldAlert className="h-3 w-3" />}
+                          confirmLabel="确认吊销"
+                          confirmAriaLabel={`确认吊销会话 ${s.deviceLabel}`}
+                          confirmIcon={<ShieldAlert className="h-3 w-3" />}
+                          testId={`session-revoke-confirm-${s.id}`}
+                          onRequestConfirm={() => setConfirmRevokeSessionId(s.id)}
+                          onConfirm={() => void handleRevokeSession(s.id)}
+                          onCancel={() => setConfirmRevokeSessionId(null)}
                         />
-                      </div>
-                      <div className="font-code mt-0.5 text-[11px] text-fg-muted">
-                        IP: {s.ipAddress || "—"} · 最近活跃: {formatDateTime(s.lastSeenAt)} · 过期:{" "}
-                        {formatDateTime(s.expiresAt)}
-                      </div>
+                      )}
                     </div>
-                    {canWrite && !s.revokedAt && (
-                      <InlineConfirmAction
-                        confirming={confirmRevokeSessionId === s.id}
-                        busy={sessionBusy.isBusy(s.id)}
-                        triggerLabel="强踢吊销"
-                        triggerAriaLabel={`强踢吊销会话 ${s.deviceLabel}`}
-                        triggerIcon={<ShieldAlert className="h-3 w-3" />}
-                        confirmLabel="确认吊销"
-                        confirmAriaLabel={`确认吊销会话 ${s.deviceLabel}`}
-                        confirmIcon={<ShieldAlert className="h-3 w-3" />}
-                        testId={`session-revoke-confirm-${s.id}`}
-                        onRequestConfirm={() => setConfirmRevokeSessionId(s.id)}
-                        onConfirm={() => void handleRevokeSession(s.id)}
-                        onCancel={() => setConfirmRevokeSessionId(null)}
-                      />
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
             <TablePagination

@@ -41,6 +41,8 @@ export interface ModelSpecSummaryProps {
   maxOutputTokens?: number | null;
   pricingText?: string | null;
   extraText?: string | null;
+  /** 所在容器表面：白卡（bg-elevated）用 "card"（胶囊取 bg-sidebar + 细边框），灰底行（bg-sidebar）用 "inset"（胶囊取 bg-elevated + 细边框）。 */
+  surface?: "card" | "inset";
 }
 
 /**
@@ -59,8 +61,13 @@ export const ModelSpecSummary: React.FC<ModelSpecSummaryProps> = ({
   contextWindowTokens,
   maxOutputTokens,
   pricingText,
-  extraText
+  extraText,
+  surface = "card"
 }) => {
+  const modalityPillSurfaceClass =
+    surface === "inset"
+      ? "border border-subtle bg-elevated"
+      : "border border-subtle bg-sidebar";
   const inputs = resolveModelInputModalities({ inputModalities, supportsVision });
   const outputs = resolveModelOutputModalities({
     outputModalities,
@@ -104,7 +111,7 @@ export const ModelSpecSummary: React.FC<ModelSpecSummaryProps> = ({
       <span
         title={inputTitle}
         aria-label={inputTitle}
-        className="inline-flex items-center gap-1 rounded-md bg-elevated px-1.5 py-0.5 text-fg-secondary"
+        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-secondary ${modalityPillSurfaceClass}`}
       >
         <span className="text-[10px] text-fg-muted">输入</span>
         {inputs.map((mod) => {
@@ -124,7 +131,7 @@ export const ModelSpecSummary: React.FC<ModelSpecSummaryProps> = ({
       <span
         title={outputTitle}
         aria-label={outputTitle}
-        className="inline-flex items-center gap-1 rounded-md bg-elevated px-1.5 py-0.5 text-fg-secondary"
+        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-fg-secondary ${modalityPillSurfaceClass}`}
       >
         <span className="text-[10px] text-fg-muted">输出</span>
         {outputs.map((mod) => {

@@ -134,11 +134,24 @@ export class ModelAndCatalogService {
     return queryModelCatalog(entries, query, syncStatus);
   }
 
-  /** 从外部模型源重新同步目录并覆盖本地缓存。 */
+  /** 从外部模型源重新同步目录并更新本地缓存（全源失败时保留历史有效条目与上次成功同步时间）。 */
   async syncModelCatalog(): Promise<{ syncStatus: ModelCatalogSyncStatus; total: number }> {
+    const existing = await this.loadLocalModelCatalog();
     const { entries, syncStatus } = await fetchExternalModelCatalog({
       fetchImpl: this.modelFactoryOptions.fetchImpl
     });
+    if (syncStatus.status === "error") {
+      const preservedStatus: ModelCatalogSyncStatus = {
+        ...syncStatus,
+        lastSyncedAt: existing.syncStatus.lastSyncedAt,
+        totalModels: existing.entries.length
+      };
+      await this.driver.persistence.kvStore.put(["system", "model_catalog"], "cache", {
+        entries: existing.entries,
+        syncStatus: preservedStatus
+      });
+      return { syncStatus: preservedStatus, total: existing.entries.length };
+    }
     await this.driver.persistence.kvStore.put(["system", "model_catalog"], "cache", {
       entries,
       syncStatus

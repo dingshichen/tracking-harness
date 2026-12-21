@@ -4,7 +4,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Database,
   Download,
   Film,
   Image as ImageIcon,
@@ -18,6 +17,7 @@ import {
   Save,
   ShieldCheck,
   Trash2,
+  Users,
   Zap
 } from "lucide-react";
 import {
@@ -41,18 +41,15 @@ import {
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, DropdownButton, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import {
-  formatCatalogSyncStatusLabel,
   formatModelVisibilityLabel,
   formatProviderTypeLabel,
   formatReasoningEffortLabel
 } from "../utils/labels.js";
 import {
   AdminModal,
-  InlineConfirmAction,
   PanelCard,
   StatusBadge,
   formatContextWindow,
-  formatDateTime,
   useBusyGuard
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
@@ -128,11 +125,16 @@ export const ProvidersModelsView: React.FC<{
   const [discoveredByProvider, setDiscoveredByProvider] = useState<Record<string, DiscoveredModel[]>>({});
 
   const [catalogEntries, setCatalogEntries] = useState<ModelCatalogEntry[]>([]);
+  const [catalogEntriesVersion, setCatalogEntriesVersion] = useState<number>(-1);
   const [catalogSyncStatus, setCatalogSyncStatus] = useState<ModelCatalogSyncStatus | null>(null);
+  const [catalogRefreshVersion, setCatalogRefreshVersion] = useState(0);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
   const [activeSubTab, setActiveSubTab] = useState<"providers" | "catalog">("providers");
   const [editingProvider, setEditingProvider] = useState<ControlProviderSummary | null>(null);
   const [modelModal, setModelModal] = useState<ModelModalState | null>(null);
+  const [membersModalModelId, setMembersModalModelId] = useState<string | null>(null);
+  const [membersDraftIds, setMembersDraftIds] = useState<string[]>([]);
+  const [savingMembersGrant, setSavingMembersGrant] = useState(false);
   const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null);
   const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null);
   const providerBusy = useBusyGuard();
@@ -142,11 +144,11 @@ export const ProvidersModelsView: React.FC<{
     setLoading(true);
     setError(null);
     try {
-      const [provs, mods, mems, catalogRes, orgRes] = await Promise.all([
+      const [provs, mods, mems, catalogSummary, orgRes] = await Promise.all([
         client.listProviders(),
         client.listModels(),
         client.listUsers(),
-        client.listModelCatalog({ limit: 2000 }).catch(() => null),
+        client.listModelCatalog({ limit: 1 }).catch(() => null),
         typeof client.getOrganization === "function"
           ? client.getOrganization().catch(() => null)
           : Promise.resolve(null)
@@ -165,9 +167,14 @@ export const ProvidersModelsView: React.FC<{
         setDefaultImageModelDraft(orgRes.defaultImageModelId ?? "");
         setDefaultVideoModelDraft(orgRes.defaultVideoModelId ?? "");
       }
-      if (catalogRes) {
-        setCatalogEntries(catalogRes.items);
-        setCatalogSyncStatus(catalogRes.syncStatus);
+      if (catalogSummary?.syncStatus) {
+        setCatalogSyncStatus({
+          ...catalogSummary.syncStatus,
+          totalModels:
+            catalogSummary.syncStatus.totalModels > 0
+              ? catalogSummary.syncStatus.totalModels
+              : catalogSummary.total
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -180,6 +187,66 @@ export const ProvidersModelsView: React.FC<{
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 按需分页加载完整标准目录，供新增/编辑模型弹窗关联自动填充使用（消除 2000 条硬截断）
+  useEffect(() => {
+    if (!modelModal || catalogEntriesVersion === catalogRefreshVersion) return;
+    let cancelled = false;
+    const loadAllCatalogForEditor = async () => {
+      const PAGE_SIZE = 500;
+      const MAX_PAGES = 20;
+      const collected: ModelCatalogEntry[] = [];
+      const seen = new Set<string>();
+      let offset = 0;
+      try {
+        for (let i = 0; i < MAX_PAGES; i += 1) {
+          const res = await client.listModelCatalog({ limit: PAGE_SIZE, offset });
+          if (cancelled) return;
+          const batch = Array.isArray(res.items) ? res.items : [];
+          let added = 0;
+          for (const item of batch) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              collected.push(item);
+              added += 1;
+            }
+          }
+          const total = typeof res.total === "number" ? res.total : collected.length;
+          if (batch.length === 0 || added === 0 || collected.length >= total || batch.length < PAGE_SIZE) {
+            break;
+          }
+          offset += batch.length;
+        }
+        if (!cancelled) {
+          setCatalogEntries(collected);
+          setCatalogEntriesVersion(catalogRefreshVersion);
+        }
+      } catch {
+        // 忽略目录加载失败，允许管理员手填模型参数
+      }
+    };
+    void loadAllCatalogForEditor();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, modelModal, catalogRefreshVersion, catalogEntriesVersion]);
+
+  const confirmDeleteModelBusy = confirmDeleteModelId
+    ? modelBusy.isBusy(confirmDeleteModelId)
+    : false;
+
+  useEffect(() => {
+    if (!confirmDeleteModelId || confirmDeleteModelBusy) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setConfirmDeleteModelId(null);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [confirmDeleteModelId, confirmDeleteModelBusy]);
 
   const confirmDeleteProviderBusy = confirmDeleteProviderId
     ? providerBusy.isBusy(confirmDeleteProviderId)
@@ -345,11 +412,23 @@ export const ProvidersModelsView: React.FC<{
     try {
       const res = await client.syncModelCatalog();
       setCatalogSyncStatus(res.syncStatus);
-      const catalogRes = await client.listModelCatalog({ limit: 2000 });
-      setCatalogEntries(catalogRes.items);
-      toast.success(
-        `已同步 ${res.total} 个知名大模型元数据（状态：${formatCatalogSyncStatusLabel(res.syncStatus.status)}）`
-      );
+      setCatalogRefreshVersion((v) => v + 1);
+      const errorDetail = res.syncStatus.error?.trim();
+      if (res.syncStatus.status === "error") {
+        toast.error(
+          errorDetail
+            ? `标准模型目录同步失败：${errorDetail}`
+            : "标准模型目录同步失败，已保留历史有效目录。"
+        );
+      } else if (res.syncStatus.status === "partial") {
+        toast.warn(
+          errorDetail
+            ? `部分同步成功，当前共 ${res.total} 个标准模型（${errorDetail}）`
+            : `部分同步成功，当前共 ${res.total} 个标准模型`
+        );
+      } else {
+        toast.success(`已同步 ${res.total} 个标准模型元数据`);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(msg);
@@ -749,35 +828,16 @@ export const ProvidersModelsView: React.FC<{
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setActiveSubTab("catalog")}
-            className="flex items-center gap-1.5 rounded-xl bg-sidebar px-2.5 py-1 text-[11px] text-fg-secondary transition hover:bg-hover"
-          >
-            <Database className="h-3.5 w-3.5 text-accent" />
-            <span>
-              知名模型库: {catalogSyncStatus?.totalModels ?? catalogEntries.length} 个
-              {catalogSyncStatus?.lastSyncedAt
-                ? ` · 同步于 ${formatDateTime(catalogSyncStatus.lastSyncedAt)}`
-                : " · 内置快照"}
-            </span>
-          </button>
-          {canWrite && (
-            <Button
-              variant="secondary"
-              size="md"
-              disabled={syncingCatalog}
-              onClick={() => void handleSyncCatalog()}
-              className="px-3 py-1.5 font-normal"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
-              <span>{syncingCatalog ? "同步中..." : "同步模型库"}</span>
-            </Button>
-          )}
           <Button
             variant="secondary"
             size="md"
-            onClick={() => void load()}
+            onClick={() => {
+              if (activeSubTab === "catalog") {
+                setCatalogRefreshVersion((v) => v + 1);
+              } else {
+                void load();
+              }
+            }}
             className="px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
@@ -796,6 +856,19 @@ export const ProvidersModelsView: React.FC<{
               <span>新增组织供应商</span>
             </Button>
           )}
+          {canWrite && activeSubTab === "catalog" && (
+            <Button
+              variant="primary"
+              size="md"
+              data-testid="admin-catalog-sync-btn"
+              disabled={syncingCatalog}
+              onClick={() => void handleSyncCatalog()}
+              className="px-3 py-1.5"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
+              <span>{syncingCatalog ? "同步中..." : "同步标准目录"}</span>
+            </Button>
+          )}
         </div>
       </div>
 
@@ -807,11 +880,10 @@ export const ProvidersModelsView: React.FC<{
 
       {activeSubTab === "catalog" ? (
         <ModelCatalogBrowser
-          entries={catalogEntries}
+          client={client}
           syncStatus={catalogSyncStatus}
-          canWrite={canWrite}
-          syncing={syncingCatalog}
-          onSync={handleSyncCatalog}
+          refreshVersion={catalogRefreshVersion}
+          onSyncStatusChange={(nextStatus) => setCatalogSyncStatus(nextStatus)}
         />
       ) : (
         <>
@@ -1387,7 +1459,12 @@ export const ProvidersModelsView: React.FC<{
                         {provModels.map((m) => {
                           const modBusy = modelBusy.isBusy(m.id);
                           const pricingText = `$${m.inputPricePerMtok}/$${m.outputPricePerMtok} /Mtok`;
-                          const extraText = !canWrite ? formatModelVisibilityLabel(m.visibility) : null;
+                          const grantedCount = m.grantedUserIds?.length ?? 0;
+                          const extraText = !canWrite
+                            ? formatModelVisibilityLabel(m.visibility)
+                            : m.visibility === "selected_users"
+                              ? `已授权 ${grantedCount} 人`
+                              : null;
                           const assignedRoles = [
                             ...(org?.botModelId === m.id ? ["Bot 执行"] : []),
                             ...(org?.botRouterModelId === m.id ? ["Bot 调度"] : []),
@@ -1412,7 +1489,7 @@ export const ProvidersModelsView: React.FC<{
                                   <span className="font-code text-[11px] text-fg-muted">
                                     {m.modelKey}
                                   </span>
-                                  {!m.enabled && <StatusBadge tone="neutral" label="已停用" />}
+                                  {!canWrite && !m.enabled && <StatusBadge tone="neutral" label="已停用" />}
                                   {visibleRoles.map((roleLabel) => (
                                     <StatusBadge key={roleLabel} tone="accent" label={roleLabel} />
                                   ))}
@@ -1426,6 +1503,7 @@ export const ProvidersModelsView: React.FC<{
                                   )}
                                 </div>
                                 <ModelSpecSummary
+                                  surface="inset"
                                   inputModalities={m.inputModalities}
                                   outputModalities={m.outputModalities}
                                   supportsVision={m.supportsVision}
@@ -1443,92 +1521,122 @@ export const ProvidersModelsView: React.FC<{
 
                               {canWrite && (
                                 <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
-                                  <Select
-                                    aria-label={`${m.modelKey} 可见范围`}
-                                    surface="elevated"
-                                    controlSize="xs"
-                                    alignWidth="content"
-                                    disabled={modBusy}
-                                    value={m.visibility}
-                                    onValueChange={(val) =>
-                                      void handleUpdateModelVisibility(m, val as ModelVisibility)
-                                    }
-                                    options={[
-                                      { value: "org_all", label: "全员可见" },
-                                      { value: "selected_users", label: "指定成员可见" }
-                                    ]}
-                                  />
+                                  {confirmDeleteModelId === m.id ? (
+                                    <div
+                                      className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                                      data-testid={`model-delete-confirm-${m.id}`}
+                                    >
+                                      <Button
+                                        variant="dangerSolid"
+                                        size="xs"
+                                        disabled={modBusy}
+                                        aria-label={`确认删除模型 ${m.label}`}
+                                        onClick={() => void handleDeleteModel(m.id)}
+                                        className="gap-1 whitespace-nowrap"
+                                      >
+                                        <Trash2 className="h-3 w-3" />
+                                        <span>确认删除</span>
+                                      </Button>
+                                      <Button
+                                        variant="secondary"
+                                        size="xs"
+                                        disabled={modBusy}
+                                        onClick={() => setConfirmDeleteModelId(null)}
+                                        className="whitespace-nowrap font-normal"
+                                      >
+                                        取消
+                                      </Button>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <Select
+                                        aria-label={`${m.modelKey} 可见范围`}
+                                        surface="elevated"
+                                        controlSize="xs"
+                                        alignWidth="content"
+                                        disabled={modBusy}
+                                        value={m.visibility}
+                                        onValueChange={(val) =>
+                                          void handleUpdateModelVisibility(m, val as ModelVisibility)
+                                        }
+                                        options={[
+                                          { value: "org_all", label: "全员可见" },
+                                          { value: "selected_users", label: "指定成员可见" }
+                                        ]}
+                                      />
 
-                                  {m.visibility === "selected_users" && (
-                                    <DropdownButton
-                                      aria-label={`${m.modelKey} 授权成员`}
-                                      menuAriaLabel={`${m.modelKey} 授权成员列表`}
-                                      variant="secondary"
-                                      size="xs"
-                                      closeOnSelect={false}
-                                      label={
-                                        (m.grantedUserIds?.length ?? 0) > 0
-                                          ? `已授权 ${m.grantedUserIds!.length} 人`
-                                          : "选择授权成员"
-                                      }
-                                      triggerClassName="whitespace-nowrap font-normal"
-                                      items={members.map((mem) => {
-                                        const granted = m.grantedUserIds ?? [];
-                                        const isGranted = granted.includes(mem.userId);
-                                        return {
-                                          id: mem.userId,
-                                          label: mem.email,
-                                          selected: isGranted,
-                                          disabled: modBusy,
-                                          onSelect: () => {
-                                            const next = isGranted
-                                              ? granted.filter((id) => id !== mem.userId)
-                                              : [...granted, mem.userId];
-                                            void handleUpdateModelVisibility(
-                                              m,
-                                              "selected_users",
-                                              next
-                                            );
+                                      <Switch
+                                        checked={m.enabled}
+                                        disabled={modBusy}
+                                        aria-label={`${m.enabled ? "停用" : "启用"}模型 ${m.label}`}
+                                        title={m.enabled ? "已启用，点击停用" : "已停用，点击启用"}
+                                        onCheckedChange={() => void handleToggleModelEnabled(m)}
+                                      />
+
+                                      <DropdownButton
+                                        variant="secondary"
+                                        size="xs"
+                                        hideChevron
+                                        disabled={modBusy}
+                                        placement="bottom-end"
+                                        data-testid={`admin-model-more-${m.id}`}
+                                        menuTestId={`admin-model-more-menu-${m.id}`}
+                                        aria-label={`更多操作 ${m.label}`}
+                                        menuAriaLabel={`模型 ${m.label} 更多操作`}
+                                        triggerClassName="shrink-0 gap-1 whitespace-nowrap font-normal"
+                                        icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                                        label="更多"
+                                        groups={[
+                                          {
+                                            id: "ops",
+                                            items: [
+                                              {
+                                                id: "edit",
+                                                label: "编辑",
+                                                ariaLabel: `编辑模型 ${m.label}`,
+                                                icon: <Pencil className="h-3.5 w-3.5" />,
+                                                disabled: modBusy,
+                                                testId: `admin-model-edit-btn-${m.id}`,
+                                                onSelect: () =>
+                                                  setModelModal({ mode: "edit", provider: prov, model: m })
+                                              },
+                                              ...(m.visibility === "selected_users"
+                                                ? [
+                                                    {
+                                                      id: "members",
+                                                      label: `指定成员（${grantedCount}）`,
+                                                      ariaLabel: `${m.modelKey} 授权成员`,
+                                                      icon: <Users className="h-3.5 w-3.5" />,
+                                                      disabled: modBusy,
+                                                      testId: `admin-model-members-btn-${m.id}`,
+                                                      onSelect: () => {
+                                                        setMembersDraftIds(m.grantedUserIds ?? []);
+                                                        setMembersModalModelId(m.id);
+                                                      }
+                                                    }
+                                                  ]
+                                                : [])
+                                            ]
+                                          },
+                                          {
+                                            id: "danger",
+                                            items: [
+                                              {
+                                                id: "delete",
+                                                label: "删除模型",
+                                                ariaLabel: `移除模型 ${m.label}`,
+                                                icon: <Trash2 className="h-3.5 w-3.5" />,
+                                                tone: "danger",
+                                                disabled: modBusy,
+                                                testId: `admin-model-delete-btn-${m.id}`,
+                                                onSelect: () => setConfirmDeleteModelId(m.id)
+                                              }
+                                            ]
                                           }
-                                        };
-                                      })}
-                                    />
+                                        ]}
+                                      />
+                                    </>
                                   )}
-
-                                  <Switch
-                                    checked={m.enabled}
-                                    disabled={modBusy}
-                                    aria-label={`${m.enabled ? "停用" : "启用"}模型 ${m.label}`}
-                                    title={m.enabled ? "已启用，点击停用" : "已停用，点击启用"}
-                                    onCheckedChange={() => void handleToggleModelEnabled(m)}
-                                  />
-
-                                  <Button
-                                    variant="secondary"
-                                    size="xs"
-                                    disabled={modBusy}
-                                    onClick={() =>
-                                      setModelModal({ mode: "edit", provider: prov, model: m })
-                                    }
-                                    className="gap-1 whitespace-nowrap font-normal"
-                                  >
-                                    <Pencil className="h-3 w-3" />
-                                    <span>编辑</span>
-                                  </Button>
-
-                                  <InlineConfirmAction
-                                    confirming={confirmDeleteModelId === m.id}
-                                    busy={modBusy}
-                                    triggerLabel="删除"
-                                    triggerAriaLabel={`移除模型 ${m.label}`}
-                                    confirmLabel="确认删除"
-                                    confirmAriaLabel={`确认删除模型 ${m.label}`}
-                                    confirmIcon={<Trash2 className="h-3 w-3" />}
-                                    testId={`model-delete-confirm-${m.id}`}
-                                    onRequestConfirm={() => setConfirmDeleteModelId(m.id)}
-                                    onConfirm={() => void handleDeleteModel(m.id)}
-                                    onCancel={() => setConfirmDeleteModelId(null)}
-                                  />
                                 </div>
                               )}
                             </div>
@@ -1726,6 +1834,93 @@ export const ProvidersModelsView: React.FC<{
           />
         </AdminModal>
       )}
+
+      {canWrite && membersModalModelId && (() => {
+        const targetModel = models.find((item) => item.id === membersModalModelId);
+        if (!targetModel) return null;
+        return (
+          <AdminModal
+            open
+            data-testid="admin-model-members-modal"
+            title={`指定授权成员 · ${targetModel.label}`}
+            subtitle={targetModel.modelKey}
+            onClose={() => {
+              if (!savingMembersGrant) setMembersModalModelId(null);
+            }}
+          >
+            <div className="space-y-3 text-xs">
+              {members.length === 0 ? (
+                <div className="py-6 text-center text-fg-muted">暂无可授权成员</div>
+              ) : (
+                <div className="max-h-72 divide-y divide-subtle overflow-y-auto rounded-xl border border-subtle bg-sidebar">
+                  {members.map((mem) => {
+                    const checked = membersDraftIds.includes(mem.userId);
+                    return (
+                      <div
+                        key={mem.userId}
+                        className="flex items-center justify-between gap-3 px-3 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-medium text-fg">{mem.displayName}</div>
+                          <div className="font-code truncate text-[11px] text-fg-muted">
+                            {mem.email}
+                          </div>
+                        </div>
+                        <Switch
+                          checked={checked}
+                          disabled={savingMembersGrant}
+                          aria-label={`授权成员 ${mem.email}`}
+                          onCheckedChange={(nextChecked) => {
+                            setMembersDraftIds((prev) =>
+                              nextChecked
+                                ? prev.includes(mem.userId)
+                                  ? prev
+                                  : [...prev, mem.userId]
+                                : prev.filter((id) => id !== mem.userId)
+                            );
+                          }}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+              <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  disabled={savingMembersGrant}
+                  onClick={() => setMembersModalModelId(null)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="md"
+                  disabled={savingMembersGrant}
+                  onClick={async () => {
+                    setSavingMembersGrant(true);
+                    try {
+                      await handleUpdateModelVisibility(
+                        targetModel,
+                        "selected_users",
+                        membersDraftIds
+                      );
+                      setMembersModalModelId(null);
+                    } finally {
+                      setSavingMembersGrant(false);
+                    }
+                  }}
+                >
+                  {savingMembersGrant ? "保存中..." : "保存授权"}
+                </Button>
+              </div>
+            </div>
+          </AdminModal>
+        );
+      })()}
     </div>
   );
 };

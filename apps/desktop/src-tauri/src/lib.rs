@@ -471,9 +471,41 @@ fn parse_query_params(query: &str) -> HashMap<String, String> {
     map
 }
 
-fn write_http_response(stream: &mut TcpStream, status_line: &str, content_type: &str, body: &str) {
+const SSO_AUTO_CLOSE_SCRIPT: &str = "setTimeout(function(){try{window.close();}catch(e){}}, 900);";
+const SSO_AUTO_CLOSE_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-nogiruzdLHjmSA0QuDvLTMXwIJ8us6rPxYzgAWRliFU='; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const SSO_NO_SCRIPT_CSP: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// 对插入 HTML 文档的动态文本进行严格 HTML 实体转义，防止反射型 XSS。
+/// @author ding.shichen
+fn escape_html(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&#39;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status_line: &str,
+    content_type: &str,
+    body: &str,
+    allow_auto_close_script: bool,
+) {
+    let csp = if allow_auto_close_script {
+        SSO_AUTO_CLOSE_CSP
+    } else {
+        SSO_NO_SCRIPT_CSP
+    };
     let resp = format!(
-        "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status_line}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: {csp}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
@@ -481,16 +513,140 @@ fn write_http_response(stream: &mut TcpStream, status_line: &str, content_type: 
 }
 
 fn render_sso_result_html(success: bool, title: &str, detail: &str) -> String {
+    let safe_title = escape_html(title);
+    let safe_detail = escape_html(detail);
     let badge = if success { "✓" } else { "!" };
     let color = if success { "#15803d" } else { "#b91c1c" };
     let auto_close = if success {
-        "<script>setTimeout(function(){try{window.close();}catch(e){}}, 900);</script>"
+        format!("<script>{SSO_AUTO_CLOSE_SCRIPT}</script>")
     } else {
-        ""
+        String::new()
     };
     format!(
-        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"/><title>{title}</title><style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f7f5f0;color:#1c1b19}}.card{{max-width:420px;padding:32px;border-radius:16px;background:#fff;border:1px solid #e5e0d5;box-shadow:0 12px 32px rgba(0,0,0,.08);text-align:center}}.badge{{width:44px;height:44px;margin:0 auto 14px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#fff;background:{color}}}h1{{margin:0 0 8px;font-size:18px}}p{{margin:0;font-size:13px;line-height:1.6;color:#5c5852}}</style></head><body><div class=\"card\"><div class=\"badge\">{badge}</div><h1>{title}</h1><p>{detail}</p></div>{auto_close}</body></html>"
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"/><title>{safe_title}</title><style>body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f7f5f0;color:#1c1b19}}.card{{max-width:420px;padding:32px;border-radius:16px;background:#fff;border:1px solid #e5e0d5;box-shadow:0 12px 32px rgba(0,0,0,.08);text-align:center}}.badge{{width:44px;height:44px;margin:0 auto 14px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:#fff;background:{color}}}h1{{margin:0 0 8px;font-size:18px}}p{{margin:0;font-size:13px;line-height:1.6;color:#5c5852}}</style></head><body><div class=\"card\"><div class=\"badge\">{badge}</div><h1>{safe_title}</h1><p>{safe_detail}</p></div>{auto_close}</body></html>"
     )
+}
+
+/// 执行本地回环 SSO 回调监听循环：对所有分支（含 error）强制校验 state，不匹配时返回 400 并继续等待合法回调。
+/// @author ding.shichen
+fn run_sso_loopback_loop<F>(
+    listener: TcpListener,
+    cancelled: Arc<AtomicBool>,
+    expected_state: &str,
+    wait_timeout: Duration,
+    mut on_matched: F,
+) -> Result<SsoLoopbackCallbackResult, String>
+where
+    F: FnMut(),
+{
+    let deadline = Instant::now() + wait_timeout;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err("已取消 SSO 登录。".to_string());
+        }
+        if Instant::now() >= deadline {
+            return Err("等待浏览器 SSO 回调超时。".to_string());
+        }
+
+        match listener.accept() {
+            Ok((mut stream, _addr)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let raw_target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let (path_part, query_part) = raw_target
+                    .split_once('?')
+                    .unwrap_or((raw_target, ""));
+
+                if path_part == "/favicon.ico" {
+                    write_http_response(&mut stream, "204 No Content", "text/plain", "", false);
+                    continue;
+                }
+                if path_part != "/auth/callback" {
+                    let html = render_sso_result_html(
+                        false,
+                        "无效的回调路径",
+                        "请关闭此页面并在 Tracking Harness 中重新发起登录。",
+                    );
+                    write_http_response(
+                        &mut stream,
+                        "404 Not Found",
+                        "text/html; charset=utf-8",
+                        &html,
+                        false,
+                    );
+                    continue;
+                }
+
+                let params = parse_query_params(query_part);
+                let code = params.get("code").cloned();
+                let cb_state = params.get("state").cloned();
+                let err = params.get("error").cloned();
+                let err_desc = params.get("error_description").cloned();
+
+                if cb_state.as_deref() != Some(expected_state) {
+                    let html = render_sso_result_html(
+                        false,
+                        "登录状态校验失败",
+                        "state 参数缺失或不匹配，已忽略此回调请求，请继续在原始浏览器窗口完成登录。",
+                    );
+                    write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "text/html; charset=utf-8",
+                        &html,
+                        false,
+                    );
+                    continue;
+                }
+
+                if let Some(ref e_code) = err {
+                    let html = render_sso_result_html(
+                        false,
+                        "授权未完成",
+                        err_desc.as_deref().unwrap_or(e_code.as_str()),
+                    );
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        &html,
+                        false,
+                    );
+                } else {
+                    let html = render_sso_result_html(
+                        true,
+                        "登录成功",
+                        "您已成功授权 Tracking Harness 客户端，正在返回应用（可关闭此浏览器标签页）。",
+                    );
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        &html,
+                        true,
+                    );
+                }
+
+                on_matched();
+
+                return Ok(SsoLoopbackCallbackResult {
+                    code,
+                    state: cb_state,
+                    error: err,
+                    error_description: err_desc,
+                });
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            Err(e) => {
+                return Err(format!("SSO loopback accept failed: {e}"));
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -561,103 +717,12 @@ async fn await_sso_loopback(
     let app_handle = app.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let deadline = Instant::now() + wait_timeout;
-        loop {
-            if cancelled.load(Ordering::SeqCst) {
-                return Err("已取消 SSO 登录。".to_string());
+        run_sso_loopback_loop(listener, cancelled, &expected_state, wait_timeout, || {
+            if let Some(w) = app_handle.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
             }
-            if Instant::now() >= deadline {
-                return Err("等待浏览器 SSO 回调超时。".to_string());
-            }
-
-            match listener.accept() {
-                Ok((mut stream, _addr)) => {
-                    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-                    let mut buf = [0u8; 8192];
-                    let n = stream.read(&mut buf).unwrap_or(0);
-                    let req = String::from_utf8_lossy(&buf[..n]);
-                    let first_line = req.lines().next().unwrap_or("");
-                    let raw_target = first_line.split_whitespace().nth(1).unwrap_or("/");
-                    let (path_part, query_part) = raw_target
-                        .split_once('?')
-                        .unwrap_or((raw_target, ""));
-
-                    if path_part == "/favicon.ico" {
-                        write_http_response(&mut stream, "204 No Content", "text/plain", "");
-                        continue;
-                    }
-                    if path_part != "/auth/callback" {
-                        let html = render_sso_result_html(
-                            false,
-                            "无效的回调路径",
-                            "请关闭此页面并在 Tracking Harness 中重新发起登录。",
-                        );
-                        write_http_response(&mut stream, "404 Not Found", "text/html; charset=utf-8", &html);
-                        continue;
-                    }
-
-                    let params = parse_query_params(query_part);
-                    let code = params.get("code").cloned();
-                    let cb_state = params.get("state").cloned();
-                    let err = params.get("error").cloned();
-                    let err_desc = params.get("error_description").cloned();
-
-                    if err.is_none() && cb_state.as_deref() != Some(expected_state.as_str()) {
-                        let html = render_sso_result_html(
-                            false,
-                            "登录状态校验失败",
-                            "state 参数不匹配，请回到客户端重新发起登录。",
-                        );
-                        write_http_response(
-                            &mut stream,
-                            "400 Bad Request",
-                            "text/html; charset=utf-8",
-                            &html,
-                        );
-                        return Ok(SsoLoopbackCallbackResult {
-                            code: None,
-                            state: cb_state,
-                            error: Some("state_mismatch".to_string()),
-                            error_description: Some("SSO 状态校验参数（state）不匹配。".to_string()),
-                        });
-                    }
-
-                    if let Some(ref e_code) = err {
-                        let html = render_sso_result_html(
-                            false,
-                            "授权未完成",
-                            err_desc.as_deref().unwrap_or(e_code.as_str()),
-                        );
-                        write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html);
-                    } else {
-                        let html = render_sso_result_html(
-                            true,
-                            "登录成功",
-                            "您已成功授权 Tracking Harness 客户端，正在返回应用（可关闭此浏览器标签页）。",
-                        );
-                        write_http_response(&mut stream, "200 OK", "text/html; charset=utf-8", &html);
-                    }
-
-                    if let Some(w) = app_handle.get_webview_window("main") {
-                        let _ = w.unminimize();
-                        let _ = w.set_focus();
-                    }
-
-                    return Ok(SsoLoopbackCallbackResult {
-                        code,
-                        state: cb_state,
-                        error: err,
-                        error_description: err_desc,
-                    });
-                }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(60));
-                }
-                Err(e) => {
-                    return Err(format!("SSO loopback accept failed: {e}"));
-                }
-            }
-        }
+        })
     })
     .await
     .map_err(|e| format!("SSO loopback task failed: {e}"))?;
@@ -1542,5 +1607,125 @@ mod tests {
 
         assert!(is_daemon_healthy(port));
         let _ = handle.join();
+    }
+
+    fn send_local_http_get(port: u16, target: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        resp
+    }
+
+    #[test]
+    fn escapes_html_special_characters_in_sso_result_page() {
+        let html = render_sso_result_html(
+            false,
+            "Title <\"&'>",
+            "<img src=x onerror=alert(1)> & 'quote' \"double\"",
+        );
+        assert!(!html.contains("<img"));
+        assert!(!html.contains("onerror=alert(1)>"));
+        assert!(html.contains("Title &lt;&quot;&amp;&#39;&gt;"));
+        assert!(html.contains(
+            "&lt;img src=x onerror=alert(1)&gt; &amp; &#39;quote&#39; &quot;double&quot;"
+        ));
+        assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn sso_loopback_rejects_forged_error_and_wrong_state_without_aborting() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let matched_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let matched_clone = matched_count.clone();
+
+        let server = std::thread::spawn(move || {
+            run_sso_loopback_loop(
+                listener,
+                cancelled,
+                "expected_state_abc",
+                Duration::from_secs(5),
+                move || {
+                    matched_clone.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+        });
+
+        // 1. 伪造无 state 的 error + XSS payload：必须返回 400、附带安全头且不中止监听
+        let resp1 = send_local_http_get(
+            port,
+            "/auth/callback?error=x&error_description=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E",
+        );
+        assert!(resp1.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+        assert!(resp1.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(resp1.contains("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'none';"));
+        assert!(!resp1.contains("<img"));
+
+        // 2. 伪造错误 state 的 error 回调：同样返回 400 且继续监听
+        let resp2 = send_local_http_get(
+            port,
+            "/auth/callback?error=access_denied&state=wrong_state",
+        );
+        assert!(resp2.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+
+        // 3. 伪造错误 state 的 code 回调：返回 400 且继续监听
+        let resp3 = send_local_http_get(port, "/auth/callback?code=evil_code&state=wrong_state");
+        assert!(resp3.starts_with("HTTP/1.1 400 Bad Request\r\n"));
+
+        // 4. 合法回调到达后正常返回 200 并完成登录
+        let resp4 = send_local_http_get(
+            port,
+            "/auth/callback?code=real_code_123&state=expected_state_abc",
+        );
+        assert!(resp4.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(resp4.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(resp4.contains("script-src 'sha256-nogiruzdLHjmSA0QuDvLTMXwIJ8us6rPxYzgAWRliFU='"));
+
+        let callback_res = server.join().unwrap().unwrap();
+        assert_eq!(callback_res.code.as_deref(), Some("real_code_123"));
+        assert_eq!(callback_res.state.as_deref(), Some("expected_state_abc"));
+        assert_eq!(callback_res.error, None);
+        assert_eq!(matched_count.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn sso_loopback_escapes_error_description_when_state_matches() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cancelled = Arc::new(AtomicBool::new(false));
+
+        let server = std::thread::spawn(move || {
+            run_sso_loopback_loop(
+                listener,
+                cancelled,
+                "valid_state_xyz",
+                Duration::from_secs(5),
+                || {},
+            )
+        });
+
+        let resp = send_local_http_get(
+            port,
+            "/auth/callback?error=access_denied&error_description=%3Cscript%3Ealert(1)%3C%2Fscript%3E&state=valid_state_xyz",
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(resp.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(resp.contains("script-src 'none'"));
+        assert!(!resp.contains("<script>alert(1)</script>"));
+        assert!(resp.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+        let callback_res = server.join().unwrap().unwrap();
+        assert_eq!(callback_res.error.as_deref(), Some("access_denied"));
+        assert_eq!(
+            callback_res.error_description.as_deref(),
+            Some("<script>alert(1)</script>")
+        );
+        assert_eq!(callback_res.state.as_deref(), Some("valid_state_xyz"));
     }
 }

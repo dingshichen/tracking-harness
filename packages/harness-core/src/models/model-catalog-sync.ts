@@ -880,8 +880,12 @@ export function queryModelCatalog(
   });
 
   const total = filtered.length;
-  if (query?.limit && filtered.length > query.limit) {
-    filtered = filtered.slice(0, query.limit);
+  const offset = Math.max(0, query?.offset ?? 0);
+  if (offset > 0 || (query?.limit !== undefined && filtered.length > query.limit)) {
+    filtered =
+      query?.limit !== undefined
+        ? filtered.slice(offset, offset + query.limit)
+        : filtered.slice(offset);
   }
 
   return {

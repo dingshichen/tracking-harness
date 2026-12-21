@@ -362,7 +362,8 @@ export const AuthSessionSummarySchema = z.object({
   createdAt: z.string(),
   lastSeenAt: z.string(),
   expiresAt: z.string(),
-  revokedAt: z.string().nullable().optional()
+  revokedAt: z.string().nullable().optional(),
+  canRevoke: z.boolean().optional()
 });
 /**
  * 用户登录会话摘要类型。

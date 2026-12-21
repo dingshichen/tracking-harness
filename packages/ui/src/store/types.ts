@@ -1176,7 +1176,7 @@ export interface HarnessUiState {
     apiKeyEnv?: string;
   }) => Promise<DiscoveredModel[]>;
   fetchAndSyncProviderModels: (providerId: string) => Promise<number>;
-  loadModelCatalog: () => Promise<void>;
+  loadModelCatalog: (options?: { preferLocal?: boolean }) => Promise<void>;
   syncModelCatalog: () => Promise<number>;
   matchModelCatalog: (modelKey: string, providerType?: LlmProviderId) => Promise<ModelCatalogMatchResult[]>;
   addCustomModel: (

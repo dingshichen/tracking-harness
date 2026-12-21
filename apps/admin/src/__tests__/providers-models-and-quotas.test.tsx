@@ -79,12 +79,14 @@ describe("apps/admin providers, model catalog & quotas", () => {
       expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
     });
 
-    // 1. 触发同步知名模型库
-    fireEvent.click(screen.getByRole("button", { name: "同步模型库" }));
+    // 1. 切换至「标准模型目录」并触发同步标准目录
+    fireEvent.click(screen.getByTestId("admin-models-tab-catalog"));
+    fireEvent.click(screen.getByRole("button", { name: "同步标准目录" }));
     await waitFor(() => {
       expect(syncSpy).toHaveBeenCalledTimes(1);
     });
-    expect((await screen.findByTestId("admin-toast-viewport")).textContent).toContain("已同步 52 个知名大模型元数据");
+    expect((await screen.findByTestId("admin-toast-viewport")).textContent).toContain("已同步 52 个标准模型元数据");
+    fireEvent.click(screen.getByTestId("admin-models-tab-providers"));
 
     // 2. 展开供应商详情默认不渲染内联空白表单；点击「新增模型」弹出浮动模态框并支持下拉搜索过滤
     expect(screen.queryByTestId("admin-add-model-form-prov-org-1")).toBeNull();
@@ -431,28 +433,24 @@ describe("apps/admin providers, model catalog & quotas", () => {
     const visibilitySelect = within(providersView).getByLabelText("gpt-4o 可见范围");
     selectCustomSelectOption(visibilitySelect, "selected_users");
 
-    const membersTrigger = await within(providersView).findByRole("button", {
-      name: "gpt-4o 授权成员"
-    });
-    expect(membersTrigger.textContent).toContain("选择授权成员");
-
-    fireEvent.click(membersTrigger);
-    const membersMenu = screen.getByRole("menu", { name: "gpt-4o 授权成员列表" });
-    fireEvent.click(within(membersMenu).getByRole("menuitemcheckbox", { name: "org_admin@acme.dev" }));
-
     await waitFor(() => {
       expect(upsertModelSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          visibility: "selected_users",
-          grantedUserIds: ["u-org_admin"]
+          visibility: "selected_users"
         })
       );
-      expect(membersTrigger.textContent).toContain("已授权 1 人");
     });
 
-    // 多选模式下菜单保持展开，可连续勾选第二位成员
-    const openMenu = screen.getByRole("menu", { name: "gpt-4o 授权成员列表" });
-    fireEvent.click(within(openMenu).getByRole("menuitemcheckbox", { name: "member@acme.dev" }));
+    const modelRow = await within(providersView).findByTestId("admin-model-row-m-1");
+    expect(modelRow.textContent).toContain("已授权 0 人");
+
+    fireEvent.click(within(modelRow).getByTestId("admin-model-more-m-1"));
+    fireEvent.click(screen.getByTestId("admin-model-members-btn-m-1"));
+
+    const membersModal = await screen.findByTestId("admin-model-members-modal");
+    fireEvent.click(within(membersModal).getByRole("switch", { name: "授权成员 org_admin@acme.dev" }));
+    fireEvent.click(within(membersModal).getByRole("switch", { name: "授权成员 member@acme.dev" }));
+    fireEvent.click(within(membersModal).getByRole("button", { name: "保存授权" }));
 
     await waitFor(() => {
       expect(upsertModelSpy).toHaveBeenCalledWith(
@@ -461,7 +459,7 @@ describe("apps/admin providers, model catalog & quotas", () => {
           grantedUserIds: ["u-org_admin", "u-member"]
         })
       );
-      expect(membersTrigger.textContent).toContain("已授权 2 人");
+      expect(modelRow.textContent).toContain("已授权 2 人");
     });
   });
 

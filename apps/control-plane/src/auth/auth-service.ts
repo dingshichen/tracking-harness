@@ -1643,21 +1643,31 @@ export class AuthService {
     };
   }
 
-  async listUserSessions(userId: string): Promise<AuthSessionSummary[]> {
+  async listUserSessions(
+    userId: string,
+    options: { activeOrgId?: string } = {}
+  ): Promise<AuthSessionSummary[]> {
+    const clauses = ["user_id = $1"];
+    const params: unknown[] = [userId];
+    if (options.activeOrgId) {
+      params.push(options.activeOrgId);
+      clauses.push(`active_org_id = $${params.length}`);
+    }
     const res = await this.db.query<AuthSessionRow>(
-      "SELECT * FROM cc_auth_sessions WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT 50",
-      [userId]
+      `SELECT * FROM cc_auth_sessions WHERE ${clauses.join(" AND ")} ORDER BY created_at DESC, id DESC LIMIT 50`,
+      params
     );
     return res.rows.map((r) => this.mapAuthSessionRow(r));
   }
 
   /**
-   * 服务端分页检索用户登录设备与会话（默认按创建时间从新到旧排序，支持设备/IP/UA 搜索与状态过滤）。
+   * 服务端分页检索用户登录设备与会话（默认按创建时间从新到旧排序，支持按组织隔离及设备/IP/UA 搜索与状态过滤）。
    * @author ding.shichen
    */
   async listUserSessionsPaginated(
     userId: string,
     query: {
+      activeOrgId?: string;
       query?: string;
       status?: "active" | "revoked";
       limit?: number;
@@ -1667,6 +1677,10 @@ export class AuthService {
     const clauses = ["user_id = $1"];
     const params: unknown[] = [userId];
 
+    if (query.activeOrgId) {
+      params.push(query.activeOrgId);
+      clauses.push(`active_org_id = $${params.length}`);
+    }
     if (query.query?.trim()) {
       params.push(`%${escapeSqlLikePattern(query.query.trim())}%`);
       const p = `$${params.length}`;
