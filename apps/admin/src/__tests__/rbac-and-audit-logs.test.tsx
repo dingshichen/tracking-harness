@@ -473,7 +473,10 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     expect(screen.getByTestId("portal-quotas-timezone").textContent).toBe("按 UTC 周期统计");
     expect(screen.getByText("80%")).toBeTruthy();
     expect(screen.getByText("Token：8.0K / 10.0K")).toBeTruthy();
-    expect(getMyUsage.mock.calls).toEqual([["30d"], ["30d"]]);
+    expect(getMyUsage.mock.calls).toEqual([
+      ["30d", { limit: 20, offset: 0 }],
+      ["30d", { limit: 20, offset: 0 }]
+    ]);
     expect(getMyQuotas).toHaveBeenCalledTimes(2);
   });
 

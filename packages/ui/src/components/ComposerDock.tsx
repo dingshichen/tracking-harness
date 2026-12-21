@@ -45,6 +45,7 @@ import {
   ComposerAutocompleteMenus,
   ComposerBannersStack
 } from "./composer/ComposerBannersStack.js";
+import { ComposerBackgroundTasksBar } from "./composer/ComposerBackgroundTasksBar.js";
 import { ComposerPlusMenuPortal } from "./composer/ComposerPlusMenuPortal.js";
 import { ComposerActionCluster } from "./composer/ComposerActionCluster.js";
 import { ComposerStatusBar } from "./composer/ComposerStatusBar.js";
@@ -992,6 +993,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         focusComposerInput={focusComposerInput}
         showToast={showToast}
       />
+
+      <ComposerBackgroundTasksBar isCloudImSession={isCloudImSession} />
 
       {/* Main Capsule Composer */}
       <div

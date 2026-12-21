@@ -468,6 +468,52 @@ export class QuotaUsageService {
         "不支持按工作区维度配置配额，请按组织、成员或模型配置。"
       );
     }
+    const maxCostUsd = input.maxCostUsd ?? null;
+    const maxTotalTokens = input.maxTotalTokens ?? null;
+    if (maxCostUsd === null && maxTotalTokens === null) {
+      throw new HttpError(
+        400,
+        "QUOTA_LIMIT_REQUIRED",
+        "费用上限与 Token 上限至少需要填写一项。"
+      );
+    }
+    const targetId = input.targetId.trim();
+    if (!targetId) {
+      throw new HttpError(400, "INVALID_QUOTA_TARGET", "配额目标对象不能为空。");
+    }
+    if (input.targetType === "org") {
+      if (targetId !== orgId) {
+        throw new HttpError(
+          400,
+          "QUOTA_TARGET_ORG_MISMATCH",
+          "组织配额的目标对象必须为当前组织。"
+        );
+      }
+    } else if (input.targetType === "user") {
+      const memberRes = await this.db.query<{ user_id: string }>(
+        `SELECT user_id FROM cc_org_memberships WHERE org_id = $1 AND user_id = $2 LIMIT 1`,
+        [orgId, targetId]
+      );
+      if (memberRes.rows.length === 0) {
+        throw new HttpError(
+          404,
+          "QUOTA_TARGET_USER_NOT_FOUND",
+          "指定的成员不存在或不属于当前组织。"
+        );
+      }
+    } else if (input.targetType === "model") {
+      const modelRes = await this.db.query<{ id: string }>(
+        `SELECT id FROM cc_models WHERE org_id = $1 AND scope = 'org' AND id = $2 LIMIT 1`,
+        [orgId, targetId]
+      );
+      if (modelRes.rows.length === 0) {
+        throw new HttpError(
+          404,
+          "QUOTA_TARGET_MODEL_NOT_FOUND",
+          "指定的模型不存在或不属于当前组织。"
+        );
+      }
+    }
     const id = input.id?.trim() || newId("quota");
     const res = await this.db.query<QuotaRow>(
       `INSERT INTO cc_quotas
@@ -483,10 +529,10 @@ export class QuotaUsageService {
         id,
         orgId,
         input.targetType,
-        input.targetId.trim(),
+        targetId,
         input.period,
-        input.maxCostUsd ?? null,
-        input.maxTotalTokens ?? null,
+        maxCostUsd,
+        maxTotalTokens,
         input.enabled ?? true
       ]
     );

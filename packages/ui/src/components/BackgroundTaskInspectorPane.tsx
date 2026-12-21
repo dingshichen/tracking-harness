@@ -12,10 +12,10 @@ import {
   X
 } from "lucide-react";
 import {
-  useHarnessStore,
-  type UiBackgroundTask
+  useHarnessStore
 } from "../store/useHarnessStore.js";
 import { Badge, Button, Select } from "../primitives/index.js";
+import { computeBackgroundTaskDurationMs } from "../utils/background-task-display.js";
 import {
   formatBackgroundTaskKindLabel,
   formatBackgroundTaskStatusLabel,
@@ -43,24 +43,6 @@ function backgroundTaskStatusTone(
     default:
       return "neutral";
   }
-}
-
-function computeTaskDurationMs(task: UiBackgroundTask, nowMs: number): number | null {
-  if (task.status === "running") {
-    const startMs = Date.parse(task.startedAt);
-    return Number.isFinite(startMs) ? Math.max(0, nowMs - startMs) : null;
-  }
-  if (typeof task.durationMs === "number" && Number.isFinite(task.durationMs)) {
-    return task.durationMs;
-  }
-  if (task.endedAt) {
-    const startMs = Date.parse(task.startedAt);
-    const endMs = Date.parse(task.endedAt);
-    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
-      return Math.max(0, endMs - startMs);
-    }
-  }
-  return null;
 }
 
 function formatTimeLabel(iso?: string): string {
@@ -230,7 +212,7 @@ export const BackgroundTaskInspectorPane: React.FC = () => {
     }, 1500);
   };
 
-  const durationMs = activeTask ? computeTaskDurationMs(activeTask, nowMs) : null;
+  const durationMs = activeTask ? computeBackgroundTaskDurationMs(activeTask, nowMs) : null;
   const specText = activeTask?.command || activeTask?.prompt || "";
   const canLoadFullLog = Boolean(
     activeTask &&

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type {
   EffectiveCatalogResponse,
@@ -14,10 +14,14 @@ import {
   SegmentedControl,
   StatCard,
   StatusBadge,
+  TablePagination,
   formatDateTime,
+  formatPaginatedTitle,
   formatTokens,
   formatUsd
 } from "./AdminPrimitives.js";
+
+const MY_USAGE_LOGS_PAGE_SIZE = 20;
 
 /**
  * 面向所有登录用户的个人用量、配额进度与调用明细视图。
@@ -29,30 +33,73 @@ export const MyUsageView: React.FC<{
   const [range, setRange] = useState<"today" | "7d" | "30d">("30d");
   const [dashboard, setDashboard] = useState<UsageDashboardStats | null>(null);
   const [logs, setLogs] = useState<UsageLogRecord[]>([]);
+  const [logsTotal, setLogsTotal] = useState<number | null>(null);
+  const [logsPage, setLogsPage] = useState(1);
+  const [logsLoading, setLogsLoading] = useState(false);
   const [quotas, setQuotas] = useState<MyQuotaStatusItem[]>([]);
   const [catalog, setCatalog] = useState<EffectiveCatalogResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
-  const load = async (nextRange: "today" | "7d" | "30d" = range) => {
-    setLoading(true);
+  const applyUsageLogs = (usageRes: { logs?: UsageLogRecord[]; logsTotal?: number }) => {
+    const nextLogs = Array.isArray(usageRes.logs) ? usageRes.logs : [];
+    setLogs(nextLogs);
+    setLogsTotal(
+      typeof usageRes.logsTotal === "number" && Number.isFinite(usageRes.logsTotal)
+        ? usageRes.logsTotal
+        : null
+    );
+  };
+
+  const load = async (
+    nextRange: "today" | "7d" | "30d" = range,
+    nextPage = logsPage,
+    options?: { logsOnly?: boolean }
+  ) => {
+    const seq = ++reqSeqRef.current;
+    const logsOnly = Boolean(options?.logsOnly);
+    if (logsOnly) {
+      setLogsLoading(true);
+    } else {
+      setLoading(true);
+    }
     setError(null);
+    const pageParams = {
+      limit: MY_USAGE_LOGS_PAGE_SIZE,
+      offset: (nextPage - 1) * MY_USAGE_LOGS_PAGE_SIZE
+    };
     try {
-      const [usageRes, quotaList, catRes] = await Promise.all([
-        client.getMyUsage(nextRange),
-        client.getMyQuotas().catch(() => []),
-        typeof client.getMyCatalog === "function"
-          ? client.getMyCatalog().catch(() => null)
-          : Promise.resolve(null)
-      ]);
-      setDashboard(usageRes.dashboard);
-      setLogs(usageRes.logs ?? []);
-      setQuotas(quotaList);
-      if (catRes) setCatalog(catRes);
+      if (logsOnly) {
+        const usageRes = await client.getMyUsage(nextRange, pageParams);
+        if (seq !== reqSeqRef.current) return;
+        setDashboard(usageRes.dashboard);
+        applyUsageLogs(usageRes);
+      } else {
+        const [usageRes, quotaList, catRes] = await Promise.all([
+          client.getMyUsage(nextRange, pageParams),
+          client.getMyQuotas().catch(() => []),
+          typeof client.getMyCatalog === "function"
+            ? client.getMyCatalog().catch(() => null)
+            : Promise.resolve(null)
+        ]);
+        if (seq !== reqSeqRef.current) return;
+        setDashboard(usageRes.dashboard);
+        applyUsageLogs(usageRes);
+        setQuotas(quotaList);
+        if (catRes) setCatalog(catRes);
+      }
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        if (logsOnly) {
+          setLogsLoading(false);
+        } else {
+          setLoading(false);
+        }
+      }
     }
   };
 
@@ -85,7 +132,8 @@ export const MyUsageView: React.FC<{
             value={range}
             onChange={(next) => {
               setRange(next);
-              void load(next);
+              setLogsPage(1);
+              void load(next, 1);
             }}
             options={[
               { value: "today", label: "今日" },
@@ -295,7 +343,7 @@ export const MyUsageView: React.FC<{
         );
       })()}
 
-      <PanelCard title="近期个人调用流水">
+      <PanelCard title={formatPaginatedTitle("近期个人调用流水", logsTotal)}>
         {logs.length === 0 ? (
           <div data-testid="my-usage-logs-empty" className="py-3 text-xs text-fg-muted">
             暂无调用记录
@@ -346,6 +394,18 @@ export const MyUsageView: React.FC<{
             </table>
           </div>
         )}
+        <TablePagination
+          testId="my-usage-logs-pagination"
+          page={logsPage}
+          pageSize={MY_USAGE_LOGS_PAGE_SIZE}
+          total={logsTotal}
+          itemCount={logs.length}
+          loading={loading || logsLoading}
+          onPageChange={(nextPage) => {
+            setLogsPage(nextPage);
+            void load(range, nextPage, { logsOnly: true });
+          }}
+        />
       </PanelCard>
     </div>
   );

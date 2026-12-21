@@ -9,68 +9,18 @@ import {
 } from "lucide-react";
 import {
   resolveRightPaneVisibility,
-  useHarnessStore,
-  type UiBackgroundTask
+  useHarnessStore
 } from "../store/useHarnessStore.js";
+import {
+  buildBackgroundTaskSubtitle,
+  computeBackgroundTaskDurationMs,
+  orderBackgroundTasksForDisplay
+} from "../utils/background-task-display.js";
 import {
   formatBackgroundTaskKindLabel,
   formatBackgroundTaskStatusLabel,
   formatDurationCompact
 } from "../utils/labels.js";
-
-function computeBackgroundTaskDurationMs(
-  task: UiBackgroundTask,
-  nowMs: number
-): number | null {
-  if (task.status === "running") {
-    const startMs = Date.parse(task.startedAt);
-    if (!Number.isFinite(startMs)) return null;
-    return Math.max(0, nowMs - startMs);
-  }
-  if (typeof task.durationMs === "number" && Number.isFinite(task.durationMs)) {
-    return task.durationMs;
-  }
-  if (task.endedAt) {
-    const startMs = Date.parse(task.startedAt);
-    const endMs = Date.parse(task.endedAt);
-    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
-      return Math.max(0, endMs - startMs);
-    }
-  }
-  return null;
-}
-
-function buildBackgroundTaskSubtitle(task: UiBackgroundTask): string {
-  if (task.status === "running") {
-    if (task.latestLine) return task.latestLine;
-    if (task.kind === "subagent") {
-      return task.stepCount && task.stepCount > 0
-        ? `已执行 ${task.stepCount} 步`
-        : "正在执行后台子代理…";
-    }
-    return "正在后台运行…";
-  }
-  if (task.status === "failed") {
-    if (task.error) return task.error;
-    if (typeof task.exitCode === "number" && task.exitCode !== 0) {
-      return `退出码 ${task.exitCode}`;
-    }
-    return "执行失败";
-  }
-  if (task.status === "stopped") {
-    return task.error || "已停止";
-  }
-  if (task.latestLine) {
-    return task.latestLine;
-  }
-  if (task.kind === "shell" && typeof task.exitCode === "number") {
-    return `退出码 ${task.exitCode}`;
-  }
-  if (task.kind === "subagent" && task.stepCount && task.stepCount > 0) {
-    return `共 ${task.stepCount} 步`;
-  }
-  return "已完成";
-}
 
 /**
  * 右侧检查器「后台任务」监控栏目：
@@ -109,16 +59,10 @@ export const BackgroundTaskInspectorSection: React.FC<{
   }, [runningCount]);
 
   // 按运行中优先、最新启动靠前排序展示（保持在早退分支之前以满足 React Hooks 调用顺序规则）
-  const orderedTasks = useMemo(() => {
-    const running: UiBackgroundTask[] = [];
-    const settled: UiBackgroundTask[] = [];
-    for (let i = backgroundTasks.length - 1; i >= 0; i -= 1) {
-      const task = backgroundTasks[i]!;
-      if (task.status === "running") running.push(task);
-      else settled.push(task);
-    }
-    return [...running, ...settled];
-  }, [backgroundTasks]);
+  const orderedTasks = useMemo(
+    () => orderBackgroundTasksForDisplay(backgroundTasks),
+    [backgroundTasks]
+  );
 
   if (backgroundTasks.length === 0) {
     return null;

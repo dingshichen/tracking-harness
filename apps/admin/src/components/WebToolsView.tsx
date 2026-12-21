@@ -1411,11 +1411,20 @@ export const WebToolsView: React.FC<{
             <div className="flex flex-col justify-between p-3.5">
               <div className="text-xs font-medium text-fg-secondary">调用成功率</div>
               <div
+                data-testid="web-tools-success-rate"
                 className={`font-code mt-1.5 text-xl font-semibold tracking-tight ${
-                  usageStats.errorCount > 0 ? "text-status-warn-fg" : "text-status-success-fg"
+                  usageStats.totalRequests === 0
+                    ? "text-fg-muted"
+                    : usageStats.errorCount > 0 ||
+                        usageStats.deniedCount > 0 ||
+                        usageStats.successRate < 1
+                      ? "text-status-warn-fg"
+                      : "text-status-success-fg"
                 }`}
               >
-                {Math.round(usageStats.successRate * 100)}%
+                {usageStats.totalRequests === 0
+                  ? "—"
+                  : `${Math.round(usageStats.successRate * 100)}%`}
               </div>
               <div className="mt-1 text-[11px] text-fg-muted">
                 策略拦截 {usageStats.deniedCount} · 失败 {usageStats.errorCount}
@@ -1423,8 +1432,13 @@ export const WebToolsView: React.FC<{
             </div>
             <div className="flex flex-col justify-between p-3.5">
               <div className="text-xs font-medium text-fg-secondary">平均响应延迟</div>
-              <div className="font-code mt-1.5 text-xl font-semibold tracking-tight text-fg">
-                {usageStats.avgLatencyMs}ms
+              <div
+                data-testid="web-tools-avg-latency"
+                className={`font-code mt-1.5 text-xl font-semibold tracking-tight ${
+                  usageStats.totalRequests === 0 ? "text-fg-muted" : "text-fg"
+                }`}
+              >
+                {usageStats.totalRequests === 0 ? "—" : `${usageStats.avgLatencyMs}ms`}
               </div>
               <div className="mt-1 text-[11px] text-fg-muted">所选时段均值</div>
             </div>
