@@ -10,6 +10,7 @@ import {
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
   redactMcpServerConfig,
+  resolveConversationSortTimestamp,
   resolveRoutineTimezone,
   RoutineDefinitionSchema,
   RpcMethodSchemas,
@@ -785,7 +786,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
           : Promise.resolve([])
       ]);
       const combined = [...directSessions, ...chatSessions].sort(
-        (a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
+        (a, b) => resolveConversationSortTimestamp(b) - resolveConversationSortTimestamp(a)
       );
       return sendJsonRpcResult(reply, rpcId, combined);
     }
@@ -860,7 +861,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         }
       }
       const mergedItems = Array.from(deduped.values()).sort(
-        (a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
+        (a, b) => resolveConversationSortTimestamp(b) - resolveConversationSortTimestamp(a)
       );
       const total = directSearch.total + chatSearch.total;
       const items = useMergedWindow
@@ -2362,7 +2363,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         } else if (method === "session.send") {
           const parsedSend = JSON.parse(text) as { result?: unknown; error?: unknown };
           if (!parsedSend.error) {
-            await deps.cloudSessionSpaceService.markSessionRunning(targetSessionId).catch(() => {});
+            await Promise.all([
+              deps.cloudSessionSpaceService.markSessionRunning(targetSessionId).catch(() => {}),
+              deps.cloudSessionSpaceService.recordUserMessageSent(targetSessionId).catch(() => {})
+            ]);
           }
           const row = await deps.cloudSessionSpaceService
             .getSessionRowOrThrow(targetSessionId)

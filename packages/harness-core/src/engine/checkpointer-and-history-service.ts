@@ -816,6 +816,9 @@ export class CheckpointerAndHistoryService {
         : `${sourceSession.title} (分支)`).slice(0, 64);
 
     const now = nowIso();
+    const lastCopiedUserEvent = [...copiedEvents]
+      .reverse()
+      .find((env) => env.event.type === "message.user");
     const newSession = await this.driver.persistence.sessions.create({
       id: createId("sess"),
       title: forkedTitle,
@@ -831,11 +834,14 @@ export class CheckpointerAndHistoryService {
       isArchived: false,
       groupId: sourceSession.groupId,
       createdAt: now,
-      updatedAt: now
+      updatedAt: now,
+      ...(lastCopiedUserEvent ? { lastUserMessageAt: lastCopiedUserEvent.timestamp } : {})
     });
 
     for (const env of copiedEvents) {
-      await this.runtimeState.emitEvent(newSession.id, env.runId, env.event);
+      await this.runtimeState.emitEvent(newSession.id, env.runId, env.event, {
+        updateLastUserMessageAt: false
+      });
     }
     const lastCopied = copiedEvents[copiedEvents.length - 1]?.event;
     if (

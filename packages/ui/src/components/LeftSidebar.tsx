@@ -116,7 +116,7 @@ function groupSessionsByDate(sessions: SessionSummary[]): Array<{
   const buckets = new Map<string, SessionSummary[]>();
 
   for (const s of sessions) {
-    const dt = new Date(s.updatedAt || s.createdAt);
+    const dt = new Date(s.lastUserMessageAt || s.createdAt);
     const diffDays = Math.floor((now.getTime() - dt.getTime()) / (1000 * 60 * 60 * 24));
     let label: string;
     if (dt.toDateString() === todayKey) {
@@ -430,7 +430,14 @@ export const LeftSidebar: React.FC = () => {
   const cloudGroupSessions = useMemo(() => {
     if (!showCloudImSections) return [];
     const list = activeSessions.filter((s) => s.kind === "group");
-    return [...list].sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
+    return [...list].sort((a, b) => {
+      const pinDiff = Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned));
+      if (pinDiff !== 0) return pinDiff;
+      return (
+        (Date.parse(b.updatedAt || b.createdAt) || 0) -
+        (Date.parse(a.updatedAt || a.createdAt) || 0)
+      );
+    });
   }, [showCloudImSections, activeSessions]);
   const cloudGroupArchivedSessions = useMemo(
     () =>

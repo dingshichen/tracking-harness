@@ -131,24 +131,28 @@ describe("Desktop 统一本机与云端会话视图与交互", () => {
       title: "置顶云端调研",
       isPinned: true,
       workspaceRoot: "/workspace",
+      lastUserMessageAt: "2026-12-16T08:20:00.000Z",
       updatedAt: "2026-12-16T08:20:00.000Z"
     });
     const cloudNewest = makeSession({
       id: "cloud-s-newest",
       title: "云端最新对话",
       workspaceRoot: "/workspace",
+      lastUserMessageAt: "2026-12-16T08:15:00.000Z",
       updatedAt: "2026-12-16T08:15:00.000Z"
     });
     const localMiddle = makeSession({
       id: "local-s-middle",
       title: "本机中间对话",
       workspaceRoot: "D:/repo-a",
+      lastUserMessageAt: "2026-12-16T08:10:00.000Z",
       updatedAt: "2026-12-16T08:10:00.000Z"
     });
     const cloudOlder = makeSession({
       id: "cloud-s-older",
       title: "云端较早对话",
       workspaceRoot: "/workspace",
+      lastUserMessageAt: "2026-12-16T08:05:00.000Z",
       updatedAt: "2026-12-16T08:05:00.000Z"
     });
 
