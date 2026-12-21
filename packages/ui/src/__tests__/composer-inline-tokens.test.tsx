@@ -20,6 +20,7 @@ import {
   removeInlineTokenRange,
   splitFilePathForDisplay
 } from "../components/composer/composer-inline-tokens.js";
+import { readNormalizedEditorText } from "../components/composer/InlineComposerEditor.js";
 import { WorkbenchLayout } from "../components/WorkbenchLayout.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
@@ -117,7 +118,7 @@ describe("parseComposerInlineSegments 纯函数解析", () => {
       type: "slash",
       kind: "skill",
       raw: "/review-pr",
-      label: "/review-pr"
+      label: "review-pr"
     });
     expect(segsSkill[1]).toEqual({
       type: "text",
@@ -271,7 +272,8 @@ describe("Composer 内联芯片编辑与用户消息一致展示", () => {
     expect(screen.queryByTestId("composer-slash-palette")).toBeNull();
     const slashChip = editor.querySelector('[data-inline-chip-kind="slash"]') as HTMLElement;
     expect(slashChip).toBeTruthy();
-    expect(slashChip.textContent).toContain("/review-pr");
+    expect(slashChip.textContent).toContain("review-pr");
+    expect(slashChip.textContent).not.toContain("/");
 
     // 2. 继续输入文字并触发 `@` 文件两段式补全 -> 选中后在行内展示精简文件名芯片
     setComposerInputValue(editor, "/review-pr 请检查 @");
@@ -350,7 +352,8 @@ describe("Composer 内联芯片编辑与用户消息一致展示", () => {
 
     const slashChip = userRow.querySelector('[data-inline-chip-kind="slash"]') as HTMLElement;
     expect(slashChip).toBeTruthy();
-    expect(slashChip.textContent).toContain("/review-pr");
+    expect(slashChip.textContent).toContain("review-pr");
+    expect(slashChip.textContent).not.toContain("/");
     // 已发送消息内芯片为只读，不渲染移除按钮
     expect(slashChip.querySelector('[data-inline-chip-remove="true"]')).toBeNull();
 
@@ -366,6 +369,102 @@ describe("Composer 内联芯片编辑与用户消息一致展示", () => {
       path: "/apps/web/main.tsx",
       name: "main.tsx",
       sessionId: "sess-inline-1"
+    });
+  });
+
+  it("readNormalizedEditorText 过滤浏览器清空 contenteditable 后的占位 <br>，保留真实换行", () => {
+    const makeRoot = (html: string) => {
+      const div = document.createElement("div");
+      div.innerHTML = html;
+      return div;
+    };
+
+    expect(readNormalizedEditorText(makeRoot("<br>"), "/review-pr ", "deleteContentForward").text).toBe("");
+    expect(readNormalizedEditorText(makeRoot("\u200B<br>"), "@/README.md ", "deleteContentForward").text).toBe("");
+    expect(readNormalizedEditorText(makeRoot("<div><br></div>"), "/review-pr ", "deleteContentBackward").text).toBe("");
+    expect(readNormalizedEditorText(makeRoot("<p><br></p>"), "/review-pr ").text).toBe("");
+    expect(readNormalizedEditorText(makeRoot("<br>"), "\n", "deleteContentForward").text).toBe("");
+
+    // 真实换行（带 data-trailing-br 哨兵或显式换行输入）必须保留
+    expect(
+      readNormalizedEditorText(makeRoot('<br><br data-trailing-br="true">'), "a\n", "deleteContentBackward").text
+    ).toBe("\n");
+    expect(readNormalizedEditorText(makeRoot("<br>"), "", "insertLineBreak").text).toBe("\n");
+  });
+
+  it("使用 Delete 删除含技能或 @文件芯片的内容后恢复单行空态与占位符，不残余换行", async () => {
+    useHarnessStore.setState({
+      client: {
+        call: vi.fn(async () => ({ paths: ["/README.md"], truncated: false })),
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        setBaseUrl: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310",
+        getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/sess-inline-1"
+      } as never,
+      init: vi.fn(async () => {}),
+      connected: true,
+      executionMode: "local-daemon",
+      sessions: [makeSession()],
+      activeSessionId: "sess-inline-1",
+      workspaceTree: SAMPLE_TREE,
+      skills: SAMPLE_SKILLS
+    });
+
+    const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+    render(<WorkbenchLayout platformBridge={bridge} />);
+    const editor = screen.getByTestId("composer-input") as HTMLDivElement;
+
+    // 1. 选区覆盖技能芯片并按 Delete -> 受控清空为 ""，无 <br>，显示占位符，支持 Ctrl+Z 撤销
+    setComposerInputValue(editor, "/review-pr ");
+    await waitFor(() => {
+      expect(editor.querySelector('[data-inline-chip-kind="slash"]')).toBeTruthy();
+    });
+    editor.focus();
+    const selAll = window.getSelection()!;
+    const rangeAll = document.createRange();
+    rangeAll.selectNodeContents(editor);
+    selAll.removeAllRanges();
+    selAll.addRange(rangeAll);
+
+    fireEvent.keyDown(editor, { key: "Delete" });
+    await waitFor(() => {
+      expect(getComposerInputValue(editor)).toBe("");
+      expect(editor.querySelector("br")).toBeNull();
+      expect(screen.getByTestId("composer-placeholder")).toBeTruthy();
+    });
+
+    fireEvent.keyDown(editor, { key: "z", ctrlKey: true });
+    await waitFor(() => {
+      expect(getComposerInputValue(editor)).toBe("/review-pr ");
+      expect(editor.querySelector('[data-inline-chip-kind="slash"]')).toBeTruthy();
+    });
+
+    // 2. 光标在芯片前按 Delete -> 原子移除芯片及紧随空格，恢复干净空态
+    const caretStart = document.createRange();
+    caretStart.setStart(editor, 0);
+    caretStart.collapse(true);
+    selAll.removeAllRanges();
+    selAll.addRange(caretStart);
+
+    fireEvent.keyDown(editor, { key: "Delete" });
+    await waitFor(() => {
+      expect(getComposerInputValue(editor)).toBe("");
+      expect(editor.querySelector("br")).toBeNull();
+      expect(screen.getByTestId("composer-placeholder")).toBeTruthy();
+    });
+
+    // 3. 模拟浏览器原生删除 @文件芯片后遗留孤立 <br> 并派发 input -> 规整为 "" 并清理 DOM
+    setComposerInputValue(editor, "@/README.md ");
+    await waitFor(() => {
+      expect(editor.querySelector('[data-inline-chip-kind="file"]')).toBeTruthy();
+    });
+    editor.innerHTML = "<br>";
+    fireEvent.input(editor);
+    await waitFor(() => {
+      expect(getComposerInputValue(editor)).toBe("");
+      expect(editor.querySelector("br")).toBeNull();
+      expect(screen.getByTestId("composer-placeholder")).toBeTruthy();
     });
   });
 });

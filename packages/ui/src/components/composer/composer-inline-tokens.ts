@@ -246,7 +246,7 @@ function parseLeadingSlashSegment(
       raw,
       command: `/${matchedSkill.id}`,
       kind: "skill",
-      label: `/${matchedSkill.id}`,
+      label: matchedSkill.id,
       description:
         matchedSkill.name && matchedSkill.name !== matchedSkill.id
           ? `${matchedSkill.name}${matchedSkill.description ? ` · ${matchedSkill.description}` : ""}`

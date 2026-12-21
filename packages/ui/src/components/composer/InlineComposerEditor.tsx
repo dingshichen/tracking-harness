@@ -20,6 +20,19 @@ import { InlineTokenChip, type InlineTokenChipSegment } from "./InlineTokenChip.
 
 const ZERO_WIDTH_SPACE = "\u200B";
 const MAX_UNDO_HISTORY = 60;
+const DELETE_INPUT_TYPES = new Set([
+  "deleteContentBackward",
+  "deleteContentForward",
+  "deleteByCut",
+  "deleteByDrag",
+  "deleteWordBackward",
+  "deleteWordForward",
+  "deleteHardLineBackward",
+  "deleteHardLineForward",
+  "deleteSoftLineBackward",
+  "deleteSoftLineForward",
+  "deleteEntireSoftLine"
+]);
 
 export interface InlineComposerEditorHandle {
   focus: (moveCaretToEnd?: boolean) => void;
@@ -125,6 +138,38 @@ export function serializeEditorDom(root: HTMLElement): string {
   };
   walk(root);
   return out;
+}
+
+/**
+ * 规整编辑器 DOM 序列化结果：识别浏览器在清空 contenteditable 后自动插入的占位 `<br>` / `<div><br></div>`，
+ * 避免将其误判为真实换行 `\n` 导致空输入框被撑成两行并遮蔽占位符。
+ * @author ding.shichen
+ */
+export function readNormalizedEditorText(
+  root: HTMLElement,
+  previousValue: string,
+  inputType?: string
+): { text: string; rawSerialized: string } {
+  const rawSerialized = serializeEditorDom(root);
+  if (rawSerialized === "\n") {
+    const hasTokenHost = Boolean(root.querySelector('[data-inline-token-host="true"]'));
+    const hasText = stripZeroWidth(root.textContent ?? "").length > 0;
+    const hasOwnTrailingBr = Boolean(root.querySelector('br[data-trailing-br="true"]'));
+    const isLineBreakInput =
+      inputType === "insertLineBreak" || inputType === "insertParagraph";
+    const isDeletionInput = inputType ? DELETE_INPUT_TYPES.has(inputType) : false;
+
+    if (
+      !hasTokenHost &&
+      !hasText &&
+      !hasOwnTrailingBr &&
+      !isLineBreakInput &&
+      (!previousValue.includes("\n") || isDeletionInput)
+    ) {
+      return { text: "", rawSerialized };
+    }
+  }
+  return { text: rawSerialized, rawSerialized };
 }
 
 /**
@@ -744,15 +789,30 @@ export const InlineComposerEditor = forwardRef<
       [disabled, value, updateCaretState, applyValueChange]
     );
 
-    const handleInput = () => {
+    const handleInput = (e: React.FormEvent<HTMLDivElement>) => {
       const el = editorRef.current;
       if (!el || disabled) return;
       if (isComposingRef.current) {
         return;
       }
-      const nextText = serializeEditorDom(el);
-      const sel = getDomSelectionOffsets(el);
-      const nextCaret = sel ? sel.end : nextText.length;
+      const nativeEvent = e.nativeEvent;
+      const inputType =
+        nativeEvent && "inputType" in nativeEvent && typeof nativeEvent.inputType === "string"
+          ? nativeEvent.inputType
+          : undefined;
+      const { text: nextText, rawSerialized } = readNormalizedEditorText(el, value, inputType);
+      const sel = nextText === "" && rawSerialized !== "" ? null : getDomSelectionOffsets(el);
+      const nextCaret = sel ? Math.min(sel.end, nextText.length) : nextText.length;
+
+      // 若浏览器在空编辑器中遗留占位 <br> 且受控 value 本就为空，直接清理 DOM 防止 React 跳过重建
+      if (nextText === "" && rawSerialized !== "" && value === "") {
+        while (el.firstChild) {
+          el.removeChild(el.firstChild);
+        }
+        if (document.activeElement === el) {
+          setDomSelectionOffsets(el, 0, 0);
+        }
+      }
 
       if (nextText !== value) {
         pushUndoSnapshot({ value, caret: caretOffsetRef.current });
@@ -793,30 +853,34 @@ export const InlineComposerEditor = forwardRef<
         }
       }
 
-      // 原子 Backspace / Delete：光标紧贴内联芯片边沿时整块移除
+      // 原子 Backspace / Delete：选区覆盖全文或芯片时受控删除，光标紧贴芯片边沿时整块移除（避免浏览器遗留占位 <br>）
       if ((e.key === "Backspace" || e.key === "Delete") && !composing && el) {
         const sel = getDomSelectionOffsets(el);
-        if (sel && sel.start === sel.end) {
-          if (e.key === "Backspace") {
-            const targetSeg = segments.find(
-              (seg) => seg.type !== "text" && seg.end === sel.start
+        if (sel && sel.start !== sel.end) {
+          const coversAll = sel.start === 0 && sel.end >= value.length;
+          const touchesToken = segments.some(
+            (seg) => seg.type !== "text" && seg.start < sel.end && seg.end > sel.start
+          );
+          if (coversAll || touchesToken) {
+            e.preventDefault();
+            const nextText = value.slice(0, sel.start) + value.slice(sel.end);
+            applyValueChange(nextText, sel.start, true);
+            return;
+          }
+        } else if (sel && sel.start === sel.end) {
+          const targetSeg =
+            e.key === "Backspace"
+              ? segments.find((seg) => seg.type !== "text" && seg.end === sel.start)
+              : segments.find((seg) => seg.type !== "text" && seg.start === sel.start);
+          if (targetSeg) {
+            e.preventDefault();
+            const { nextText, nextCaret } = removeInlineTokenRange(
+              value,
+              targetSeg.start,
+              targetSeg.end
             );
-            if (targetSeg) {
-              e.preventDefault();
-              const nextText = value.slice(0, targetSeg.start) + value.slice(targetSeg.end);
-              applyValueChange(nextText, targetSeg.start, true);
-              return;
-            }
-          } else {
-            const targetSeg = segments.find(
-              (seg) => seg.type !== "text" && seg.start === sel.start
-            );
-            if (targetSeg) {
-              e.preventDefault();
-              const nextText = value.slice(0, targetSeg.start) + value.slice(targetSeg.end);
-              applyValueChange(nextText, targetSeg.start, true);
-              return;
-            }
+            applyValueChange(nextText, nextCaret, true);
+            return;
           }
         }
       }
@@ -934,9 +998,17 @@ export const InlineComposerEditor = forwardRef<
             queueMicrotask(() => {
               const el = editorRef.current;
               if (!el || disabled) return;
-              const nextText = serializeEditorDom(el);
-              const sel = getDomSelectionOffsets(el);
-              const nextCaret = sel ? sel.end : nextText.length;
+              const { text: nextText, rawSerialized } = readNormalizedEditorText(el, value);
+              const sel = nextText === "" && rawSerialized !== "" ? null : getDomSelectionOffsets(el);
+              const nextCaret = sel ? Math.min(sel.end, nextText.length) : nextText.length;
+              if (nextText === "" && rawSerialized !== "" && value === "") {
+                while (el.firstChild) {
+                  el.removeChild(el.firstChild);
+                }
+                if (document.activeElement === el) {
+                  setDomSelectionOffsets(el, 0, 0);
+                }
+              }
               pendingCaretRef.current = { start: nextCaret, end: nextCaret };
               caretOffsetRef.current = nextCaret;
               setCaretState(nextCaret);
