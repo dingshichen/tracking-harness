@@ -156,13 +156,15 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     // 2) ProvidersModelsView: 移除模型 & 删除供应商两步确认、防双击、失败显 alert
     fireEvent.click(within(nav).getByText("供应商与模型"));
     const modelRow = await screen.findByTestId("admin-model-row-m-1");
-    fireEvent.click(within(modelRow).getByRole("button", { name: "移除模型 GPT-4o Enterprise" }));
+    fireEvent.click(within(modelRow).getByTestId("admin-model-more-m-1"));
+    fireEvent.click(screen.getByTestId("admin-model-delete-btn-m-1"));
     expect(deleteModelSpy).not.toHaveBeenCalled();
     expect(within(modelRow).getByTestId("model-delete-confirm-m-1")).toBeTruthy();
     fireEvent.click(within(modelRow).getByRole("button", { name: "取消" }));
     expect(within(modelRow).queryByTestId("model-delete-confirm-m-1")).toBeNull();
 
-    fireEvent.click(within(modelRow).getByRole("button", { name: "移除模型 GPT-4o Enterprise" }));
+    fireEvent.click(within(modelRow).getByTestId("admin-model-more-m-1"));
+    fireEvent.click(screen.getByTestId("admin-model-delete-btn-m-1"));
     modDef = createDeferred<{ deleted: boolean }>();
     const modConfirmBtn = within(modelRow).getByRole("button", { name: "确认删除模型 GPT-4o Enterprise" }) as HTMLButtonElement;
     fireEvent.click(modConfirmBtn);
@@ -170,7 +172,6 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     expect(deleteModelSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => {
       expect(modConfirmBtn.disabled).toBe(true);
-      expect((within(modelRow).getByRole("switch", { name: "停用模型 GPT-4o Enterprise" }) as HTMLButtonElement).disabled).toBe(true);
     });
     modDef.reject(new Error("Model delete denied"));
     await waitFor(() => {

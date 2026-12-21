@@ -519,6 +519,22 @@ export class OrgUserService {
   }
 
   /**
+   * 查询指定组织成员的平台角色；若该用户不属于目标组织则返回 null。
+   * @author ding.shichen
+   */
+  async getMemberPlatformRole(orgId: string, userId: string): Promise<PlatformRole | null> {
+    const res = await this.db.query<{ platform_role: PlatformRole }>(
+      `SELECT u.platform_role
+       FROM cc_org_memberships m
+       JOIN cc_users u ON u.id = m.user_id
+       WHERE m.org_id = $1 AND m.user_id = $2
+       LIMIT 1`,
+      [orgId, userId]
+    );
+    return res.rows[0]?.platform_role ?? null;
+  }
+
+  /**
    * 服务端分页检索组织成员列表（默认按创建时间从新到旧排序，支持邮箱/名称模糊搜索与角色/状态过滤）。
    * @author ding.shichen
    */
@@ -798,7 +814,7 @@ export class OrgUserService {
       );
       const current = currentRes.rows[0];
       if (!current) {
-        throw new HttpError(404, "MEMBER_NOT_FOUND", "Organization member not found.");
+        throw new HttpError(404, "MEMBER_NOT_FOUND", "组织成员不存在。");
       }
 
       // 防纵向提权：普通组织管理员禁止修改平台管理员的密码、状态、角色或停用其成员资格
@@ -810,6 +826,20 @@ export class OrgUserService {
           message: "仅平台管理员可修改平台管理员账号信息、密码或组织权限。"
         };
         return null;
+      }
+
+      // 防自锁：不允许操作者停用或调整当前自身账号的组织角色
+      const isSelf = targetUserId === actor.userId;
+      if (
+        isSelf &&
+        (patch.status === "disabled" ||
+          (patch.orgRole !== undefined && patch.orgRole !== current.org_role))
+      ) {
+        throw new HttpError(
+          400,
+          "SELF_LOCKOUT_FORBIDDEN",
+          "不允许停用或调整当前登录账号的组织角色。"
+        );
       }
 
       // 保护：不允许停用或降级组织内最后一个活跃管理员
@@ -828,7 +858,7 @@ export class OrgUserService {
           throw new HttpError(
             400,
             "LAST_ORG_ADMIN",
-            "Cannot disable or demote the last active organization administrator."
+            "不允许停用或降级组织内最后一个活跃管理员。"
           );
         }
       }

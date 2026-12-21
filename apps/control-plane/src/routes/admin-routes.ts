@@ -242,10 +242,22 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const ctx = await requireAuth(req, deps.authService);
     assertOrgRole(ctx, ["org_admin", "auditor"]);
     const { userId } = req.params as { userId: string };
-    const isMember = await deps.orgUserService.hasMember(ctx.activeOrg.id, userId);
-    if (!isMember) {
-      throw new HttpError(404, "MEMBER_NOT_FOUND", "User does not belong to this organization.");
+    const targetPlatformRole = await deps.orgUserService.getMemberPlatformRole(
+      ctx.activeOrg.id,
+      userId
+    );
+    if (!targetPlatformRole) {
+      throw new HttpError(404, "MEMBER_NOT_FOUND", "该用户不属于当前组织。");
     }
+    const isPlatformAdmin = ctx.user.platformRole === "platform_admin";
+    const activeOrgId = isPlatformAdmin ? undefined : ctx.activeOrg.id;
+    const canRevokeSession = (item: { activeOrgId: string; revokedAt?: string | null }) =>
+      Boolean(
+        ctx.orgRole === "org_admin" &&
+          !item.revokedAt &&
+          (isPlatformAdmin ||
+            (targetPlatformRole !== "platform_admin" && item.activeOrgId === ctx.activeOrg.id))
+      );
     const q = (req.query ?? {}) as {
       query?: string;
       status?: string;
@@ -256,14 +268,26 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     if (hasPaginatedQuery(q, ["query", "status", "limit", "offset"])) {
       const status = q.status === "active" || q.status === "revoked" ? q.status : undefined;
       const { limit, offset } = parsePaginationParams(q, { limit: 20, maxLimit: 100 });
-      return deps.authService.listUserSessionsPaginated(userId, {
+      const res = await deps.authService.listUserSessionsPaginated(userId, {
+        activeOrgId,
         query: q.query,
         status,
         limit,
         offset
       });
+      return {
+        ...res,
+        items: res.items.map((item) => ({
+          ...item,
+          canRevoke: canRevokeSession(item)
+        }))
+      };
     }
-    return deps.authService.listUserSessions(userId);
+    const items = await deps.authService.listUserSessions(userId, { activeOrgId });
+    return items.map((item) => ({
+      ...item,
+      canRevoke: canRevokeSession(item)
+    }));
   });
 
   app.delete("/api/admin/sessions/:sessionId", async (req) => {

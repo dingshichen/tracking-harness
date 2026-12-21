@@ -1,8 +1,7 @@
 import {
   BUILTIN_MODEL_CATALOG,
   fetchExternalModelCatalog,
-  matchCatalogModels,
-  queryModelCatalog
+  matchCatalogModels
 } from "@tracking-harness/harness-core";
 import {
   normalizeModalities,
@@ -16,10 +15,12 @@ import {
   type ModelCatalogSource,
   type ModelCatalogSyncSourceStatus,
   type ModelCatalogSyncStatus,
+  type ModelCatalogVendorSummary,
   type ModelModality,
   type ReasoningEffort
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
+import { escapeSqlLikePattern } from "../db/pagination.js";
 import { toIso, toNullableIso, toNum } from "../errors.js";
 import type { AuditService } from "./audit-service.js";
 
@@ -262,9 +263,102 @@ export class ModelCatalogService {
     return { entries, syncStatus };
   }
 
+  /**
+   * 在数据库层执行关键词、厂商、协议、输入/输出模态与推理能力筛选及 LIMIT/OFFSET 服务端分页。
+   * @author ding.shichen
+   */
   async listCatalog(query?: ModelCatalogListQuery): Promise<ModelCatalogResponse> {
-    const { entries, syncStatus } = await this.getAllEntries();
-    return queryModelCatalog(entries, query, syncStatus);
+    await this.ensureSeeded();
+
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    const vendorFilter = query?.vendor?.trim();
+    if (vendorFilter) {
+      params.push(vendorFilter.toLowerCase());
+      clauses.push(`LOWER(vendor) = $${params.length}`);
+    }
+
+    if (query?.providerType) {
+      params.push(JSON.stringify([query.providerType]));
+      clauses.push(`suggested_provider_types @> $${params.length}::jsonb`);
+    }
+
+    const requiredInputs = normalizeModalities(
+      [...(query?.inputModalities ?? []), ...(query?.visionOnly ? (["image"] as const) : [])],
+      []
+    );
+    if (requiredInputs.length > 0) {
+      params.push(JSON.stringify(requiredInputs));
+      clauses.push(`input_modalities @> $${params.length}::jsonb`);
+    }
+
+    const requiredOutputs = normalizeModalities(query?.outputModalities, []);
+    if (requiredOutputs.length > 0) {
+      params.push(JSON.stringify(requiredOutputs));
+      clauses.push(`output_modalities @> $${params.length}::jsonb`);
+    }
+
+    if (query?.reasoningOnly) {
+      clauses.push("supports_reasoning = TRUE");
+    }
+
+    const kw = query?.query?.trim();
+    if (kw) {
+      params.push(`%${escapeSqlLikePattern(kw)}%`);
+      const p = `$${params.length}`;
+      clauses.push(
+        `(id ILIKE ${p} ESCAPE '\\' OR model_key ILIKE ${p} ESCAPE '\\' OR name ILIKE ${p} ESCAPE '\\' OR vendor ILIKE ${p} ESCAPE '\\' OR vendor_name ILIKE ${p} ESCAPE '\\' OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(aliases) AS alias_val WHERE alias_val ILIKE ${p} ESCAPE '\\'))`
+      );
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rowParams = [...params];
+    let limitOffsetSql = "";
+    if (query?.limit !== undefined) {
+      rowParams.push(query.limit);
+      limitOffsetSql += ` LIMIT $${rowParams.length}`;
+    }
+    if (query?.offset !== undefined && query.offset > 0) {
+      rowParams.push(query.offset);
+      limitOffsetSql += ` OFFSET $${rowParams.length}`;
+    }
+
+    const [vendorsRes, stateRes, countRes, rowsRes] = await Promise.all([
+      this.db.query<{ vendor: string; vendor_name: string; cnt: string | number }>(
+        `SELECT vendor, MIN(vendor_name) AS vendor_name, COUNT(*)::int AS cnt
+         FROM cc_model_catalog
+         GROUP BY vendor
+         ORDER BY cnt DESC, vendor ASC`
+      ),
+      this.db.query<SyncStateRow>("SELECT * FROM cc_model_catalog_sync_state WHERE id = 'default'"),
+      this.db.query<{ cnt: string | number }>(
+        `SELECT COUNT(*)::int AS cnt FROM cc_model_catalog ${whereSql}`,
+        params
+      ),
+      this.db.query<CatalogRow>(
+        `SELECT * FROM cc_model_catalog ${whereSql} ORDER BY vendor ASC, name ASC, id ASC${limitOffsetSql}`,
+        rowParams
+      )
+    ]);
+
+    const vendors: ModelCatalogVendorSummary[] = vendorsRes.rows.map((r) => ({
+      id: r.vendor,
+      name: r.vendor_name,
+      count: Number(r.cnt ?? 0)
+    }));
+    const catalogTotal = vendors.reduce((sum, v) => sum + v.count, 0);
+    const syncStatus = mapSyncStateRow(stateRes.rows[0]);
+    if (syncStatus.totalModels === 0 && catalogTotal > 0) {
+      syncStatus.totalModels = catalogTotal;
+    }
+
+    return {
+      items: rowsRes.rows.map(mapCatalogRow),
+      total: Number(countRes.rows[0]?.cnt ?? 0),
+      vendors,
+      syncStatus
+    };
   }
 
   async matchCatalog(
@@ -287,8 +381,34 @@ export class ModelCatalogService {
       fetchImpl: this.options.fetchImpl
     });
 
-    await this.db.transaction(async (tx) => {
-      await this.upsertEntries(tx, entries);
+    const isAllFailed = syncStatus.status === "error";
+
+    const persisted = await this.db.transaction(async (tx) => {
+      const existingStateRes = await tx.query<SyncStateRow>(
+        "SELECT * FROM cc_model_catalog_sync_state WHERE id = 'default'"
+      );
+      const existingState = mapSyncStateRow(existingStateRes.rows[0]);
+
+      if (!isAllFailed) {
+        await this.upsertEntries(tx, entries);
+      }
+
+      const totalRes = await tx.query<{ cnt: string | number }>(
+        "SELECT COUNT(*)::int AS cnt FROM cc_model_catalog"
+      );
+      const effectiveTotal = Number(totalRes.rows[0]?.cnt ?? entries.length);
+      const effectiveLastSyncedAt = isAllFailed
+        ? existingState.lastSyncedAt
+        : syncStatus.lastSyncedAt;
+
+      const finalSyncStatus: ModelCatalogSyncStatus = {
+        lastSyncedAt: effectiveLastSyncedAt,
+        status: syncStatus.status,
+        totalModels: effectiveTotal,
+        sources: syncStatus.sources,
+        error: syncStatus.error ?? null
+      };
+
       await tx.query(
         `INSERT INTO cc_model_catalog_sync_state
          (id, last_synced_at, status, total_models, sources_json, last_error, updated_at)
@@ -301,11 +421,11 @@ export class ModelCatalogService {
            last_error = EXCLUDED.last_error,
            updated_at = NOW()`,
         [
-          syncStatus.lastSyncedAt,
-          syncStatus.status,
-          entries.length,
-          JSON.stringify(syncStatus.sources),
-          syncStatus.error ?? null
+          finalSyncStatus.lastSyncedAt,
+          finalSyncStatus.status,
+          finalSyncStatus.totalModels,
+          JSON.stringify(finalSyncStatus.sources),
+          finalSyncStatus.error ?? null
         ]
       );
       if (ctx?.orgId && ctx.actorUserId) {
@@ -318,19 +438,21 @@ export class ModelCatalogService {
             targetType: "model_catalog",
             targetId: "default",
             sourceIp: ctx.sourceIp,
-            result: syncStatus.status === "error" ? "failed" : "success",
+            result: finalSyncStatus.status === "error" ? "failed" : "success",
             detail: {
-              status: syncStatus.status,
-              totalModels: entries.length,
-              sources: syncStatus.sources
+              status: finalSyncStatus.status,
+              totalModels: effectiveTotal,
+              sources: finalSyncStatus.sources
             }
           },
           tx
         );
       }
+
+      return { syncStatus: finalSyncStatus, total: effectiveTotal };
     });
 
-    return { syncStatus, total: entries.length };
+    return persisted;
   }
 
   startPeriodicSync(intervalMs = 24 * 60 * 60 * 1000): void {

@@ -4,6 +4,9 @@ import {
   resolveModelInputModalities,
   resolveModelOutputModalities,
   type HarnessSettingsPatch,
+  type ModelCatalogEntry,
+  type ModelCatalogSyncStatus,
+  type ModelCatalogVendorSummary,
   type ModelConfig,
   type ProviderConfig
 } from "@tracking-harness/protocol";
@@ -326,31 +329,99 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
     return res.models.length;
   },
 
-  loadModelCatalog: async () => {
-    const { client, controlCenterClient, authStatus, executionMode } = get();
+  loadModelCatalog: async (options) => {
+    const state = get();
+    const { client, controlCenterClient, authStatus, executionMode } = state;
+    const preferLocal = Boolean(options?.preferLocal);
+    const localClient = resolveClientForMode(state, "local-daemon");
+    const PAGE_SIZE = 500;
+    const MAX_PAGES = 20;
+
+    const fetchAllPages = async (
+      fetchPage: (offset: number) => Promise<{
+        items?: ModelCatalogEntry[];
+        total?: number;
+        vendors?: ModelCatalogVendorSummary[];
+        syncStatus?: ModelCatalogSyncStatus | null;
+      }>
+    ) => {
+      const collected: ModelCatalogEntry[] = [];
+      const seenIds = new Set<string>();
+      let vendors: ModelCatalogVendorSummary[] = [];
+      let syncStatus: ModelCatalogSyncStatus | null = null;
+      let offset = 0;
+
+      for (let page = 0; page < MAX_PAGES; page += 1) {
+        const res = await fetchPage(offset);
+        if (!res || !Array.isArray(res.items)) {
+          break;
+        }
+        if (page === 0) {
+          vendors = Array.isArray(res.vendors) ? res.vendors : [];
+          syncStatus = res.syncStatus ?? null;
+        }
+        let added = 0;
+        for (const item of res.items) {
+          if (!seenIds.has(item.id)) {
+            seenIds.add(item.id);
+            collected.push(item);
+            added += 1;
+          }
+        }
+        const total = typeof res.total === "number" ? res.total : collected.length;
+        if (
+          res.items.length === 0 ||
+          added === 0 ||
+          collected.length >= total ||
+          res.items.length < PAGE_SIZE
+        ) {
+          break;
+        }
+        offset += res.items.length;
+      }
+
+      return { items: collected, vendors, syncStatus };
+    };
+
     set({ modelCatalogLoading: true });
     try {
-      let res;
-      if (authStatus === "authenticated" && executionMode === "cloud" && controlCenterClient.getAccessToken()) {
-        res = await controlCenterClient.listModelCatalog({ limit: 500 });
+      let result: {
+        items: ModelCatalogEntry[];
+        vendors: ModelCatalogVendorSummary[];
+        syncStatus: ModelCatalogSyncStatus | null;
+      };
+      if (preferLocal) {
+        result = await fetchAllPages((offset) =>
+          localClient.call("modelCatalog.list", { limit: PAGE_SIZE, offset })
+        );
+      } else if (
+        authStatus === "authenticated" &&
+        executionMode === "cloud" &&
+        controlCenterClient.getAccessToken()
+      ) {
+        result = await fetchAllPages((offset) =>
+          controlCenterClient.listModelCatalog({ limit: PAGE_SIZE, offset })
+        );
       } else {
         try {
-          res = await client.call("modelCatalog.list", { limit: 500 });
+          result = await fetchAllPages((offset) =>
+            client.call("modelCatalog.list", { limit: PAGE_SIZE, offset })
+          );
         } catch (err) {
           if (authStatus === "authenticated" && controlCenterClient.getAccessToken()) {
-            res = await controlCenterClient.listModelCatalog({ limit: 500 });
+            result = await fetchAllPages((offset) =>
+              controlCenterClient.listModelCatalog({ limit: PAGE_SIZE, offset })
+            );
           } else {
             throw err;
           }
         }
       }
-      if (res && Array.isArray(res.items)) {
-        set({
-          modelCatalog: res.items,
-          modelCatalogVendors: Array.isArray(res.vendors) ? res.vendors : [],
-          modelCatalogSyncStatus: res.syncStatus ?? null
-        });
-      }
+      set({
+        modelCatalog: result.items,
+        modelCatalogVendors: result.vendors,
+        modelCatalogSyncStatus: result.syncStatus
+      });
     } catch {
       // 忽略离线或未提供 modelCatalog RPC 的测试环境异常
     } finally {
@@ -369,7 +440,7 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
     set({ modelCatalogSyncing: true });
     try {
       const res = await localClient.call("modelCatalog.sync", { force: true });
-      await get().loadModelCatalog();
+      await get().loadModelCatalog({ preferLocal: true });
       set({ modelCatalogSyncStatus: res.syncStatus });
       return res.total;
     } finally {

@@ -21,7 +21,33 @@ import type {
 
 export function resolveMessageTimelineSegments(msg: UiChatMessage): UiTimelineSegment[] {
   if (msg.segments && msg.segments.length > 0) {
-    return msg.segments;
+    // 兜底防御：若历史快照中已存在重复 segment id，按出现次序补齐唯一后缀，避免 React 重复 key 与耗时重复挂载
+    const seen = new Set<string>();
+    let hasDuplicate = false;
+    for (const seg of msg.segments) {
+      if (seen.has(seg.id)) {
+        hasDuplicate = true;
+        break;
+      }
+      seen.add(seg.id);
+    }
+    if (!hasDuplicate) {
+      return msg.segments;
+    }
+    const used = new Set<string>();
+    return msg.segments.map((seg) => {
+      if (!used.has(seg.id)) {
+        used.add(seg.id);
+        return seg;
+      }
+      let suffix = 2;
+      while (used.has(`${seg.id}_${suffix}`)) {
+        suffix += 1;
+      }
+      const uniqueId = `${seg.id}_${suffix}`;
+      used.add(uniqueId);
+      return { ...seg, id: uniqueId };
+    });
   }
   const derived: UiTimelineSegment[] = [];
   if ((msg.reasoning && msg.reasoning.length > 0) || msg.toolCalls.length > 0) {

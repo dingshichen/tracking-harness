@@ -227,7 +227,8 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
       outputModalities,
       visionOnly: single(q.visionOnly) === "true" ? true : undefined,
       reasoningOnly: single(q.reasoningOnly) === "true" ? true : undefined,
-      limit: single(q.limit) ? Number(single(q.limit)) : undefined
+      limit: single(q.limit) !== undefined ? Number(single(q.limit)) : undefined,
+      offset: single(q.offset) !== undefined ? Number(single(q.offset)) : undefined
     });
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid model-catalog query.", parsed.error.flatten());
