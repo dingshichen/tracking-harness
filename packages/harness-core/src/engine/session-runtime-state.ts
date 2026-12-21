@@ -183,7 +183,8 @@ export class SessionRuntimeState {
   emitEvent(
     sessionId: string,
     runId: string,
-    event: HarnessEvent
+    event: HarnessEvent,
+    options?: { updateLastUserMessageAt?: boolean }
   ): Promise<HarnessEventEnvelope> {
     const prev = this.emitQueues.get(sessionId) ?? Promise.resolve();
     const task = prev.then(async () => {
@@ -193,9 +194,12 @@ export class SessionRuntimeState {
       const envelope = await this.driver.persistence.events.append(sessionId, runId, event);
       this.touchActivity();
       if (!this.deletedSessionIds.has(sessionId)) {
+        const shouldTouchLastUserMessageAt =
+          event.type === "message.user" && options?.updateLastUserMessageAt !== false;
         await this.driver.persistence.sessions.update(sessionId, {
           lastSeq: envelope.seq,
-          updatedAt: envelope.timestamp
+          updatedAt: envelope.timestamp,
+          ...(shouldTouchLastUserMessageAt ? { lastUserMessageAt: envelope.timestamp } : {})
         });
       }
       return envelope;

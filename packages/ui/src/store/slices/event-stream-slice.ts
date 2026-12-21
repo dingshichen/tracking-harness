@@ -58,7 +58,8 @@ import {
 } from "../helpers/auth-and-takeover-helpers.js";
 import {
   buildSessionPoolUpdatePatch,
-  isUnifiedDesktopMode
+  isUnifiedDesktopMode,
+  sortSessionsChronologically
 } from "../helpers/unified-desktop.js";
 
 type EventStreamSliceKeys =
@@ -86,14 +87,16 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
       if (existingSession && !isViewingConversation) {
         set((s) =>
           buildSessionPoolUpdatePatch(s, "cloud", (list) =>
-            list.map((item) =>
-              item.id === event.sessionId
-                ? {
-                    ...item,
-                    isUnread: true,
-                    updatedAt: event.timestamp || item.updatedAt
-                  }
-                : item
+            sortSessionsChronologically(
+              list.map((item) =>
+                item.id === event.sessionId
+                  ? {
+                      ...item,
+                      isUnread: true,
+                      updatedAt: event.timestamp || item.updatedAt
+                    }
+                  : item
+              )
             )
           )
         );

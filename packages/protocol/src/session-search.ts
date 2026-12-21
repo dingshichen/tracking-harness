@@ -1,6 +1,11 @@
 import { z } from "zod";
 import type { HarnessEventEnvelope } from "./events.js";
-import { SessionStatusSchema, type SessionSummary } from "./state-machine.js";
+import { SessionKindSchema } from "./models.js";
+import {
+  resolveConversationSortTimestamp,
+  SessionStatusSchema,
+  type SessionSummary
+} from "./state-machine.js";
 
 /**
  * 会话全文搜索过滤范围枚举 Schema。
@@ -102,6 +107,9 @@ export const SessionSearchResultItemSchema = z.object({
   isPinned: z.boolean().optional(),
   isArchived: z.boolean().optional(),
   groupId: z.string().optional(),
+  kind: SessionKindSchema.optional(),
+  createdAt: z.string().optional(),
+  lastUserMessageAt: z.string().optional(),
   updatedAt: z.string(),
   hitKind: SessionSearchHitKindSchema,
   seq: z.number().int().nonnegative().optional(),
@@ -732,6 +740,9 @@ export function aggregateSessionSearchHits(
       isPinned: Boolean(session.isPinned),
       isArchived: Boolean(session.isArchived),
       ...(session.groupId ? { groupId: session.groupId } : {}),
+      ...(session.kind ? { kind: session.kind } : {}),
+      ...(session.createdAt ? { createdAt: session.createdAt } : {}),
+      ...(session.lastUserMessageAt ? { lastUserMessageAt: session.lastUserMessageAt } : {}),
       updatedAt: session.updatedAt,
       hitKind: primary.hitKind,
       seq: primary.seq,
@@ -754,7 +765,9 @@ export function aggregateSessionSearchHits(
     if (Boolean(b.session.isPinned) !== Boolean(a.session.isPinned)) {
       return b.session.isPinned ? 1 : -1;
     }
-    return b.session.updatedAt.localeCompare(a.session.updatedAt);
+    return (
+      resolveConversationSortTimestamp(b.session) - resolveConversationSortTimestamp(a.session)
+    );
   });
 
   const total = rankedSessions.length;

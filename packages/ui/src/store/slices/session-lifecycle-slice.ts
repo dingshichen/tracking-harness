@@ -2,6 +2,7 @@ import {
   collapseLatestFinalFiles,
   filterFinalArtifacts,
   formatSessionExport,
+  resolveConversationSortTimestamp,
   type EnvironmentInfo,
   type SessionDetail,
   type SessionExportFormat,
@@ -1104,6 +1105,9 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
                 ...(detail.session.readOnly ? { readOnly: true } : { readOnly: undefined }),
                 workspaceRoot: detail.session.workspaceRoot,
                 updatedAt: detail.session.updatedAt,
+                ...(detail.session.lastUserMessageAt
+                  ? { lastUserMessageAt: detail.session.lastUserMessageAt }
+                  : {}),
                 ...(detail.session.control ? { control: detail.session.control } : {}),
                 isUnread: wasUnread ? false : item.isUnread,
                 ...(detail.session.isMuted !== undefined ? { isMuted: detail.session.isMuted } : {}),
@@ -1315,7 +1319,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     }
 
     combined.sort((a, b) => {
-      const timeDiff = (Date.parse(b.updatedAt || "") || 0) - (Date.parse(a.updatedAt || "") || 0);
+      const timeDiff = resolveConversationSortTimestamp(b) - resolveConversationSortTimestamp(a);
       if (timeDiff !== 0) return timeDiff;
       return (b.matchCount ?? 0) - (a.matchCount ?? 0);
     });

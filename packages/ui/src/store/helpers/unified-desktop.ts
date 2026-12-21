@@ -1,5 +1,7 @@
 import {
   getEnabledModels,
+  resolveConversationSortTimestamp,
+  resolveSessionSortTimestamp,
   type EffectiveCatalogResponse,
   type EnvironmentInfo,
   type EnvironmentPreset,
@@ -29,21 +31,16 @@ export function isUnifiedDesktopMode(
   );
 }
 
-/**
- * 解析会话时间戳（毫秒），用于跨端统一按最近更新时间倒序排序。
- * @author ding.shichen
- */
-export function resolveSessionSortTimestamp(session: Pick<SessionSummary, "updatedAt" | "createdAt">): number {
-  const ts = Date.parse(session.updatedAt || session.createdAt || "");
-  return Number.isFinite(ts) ? ts : 0;
-}
+export { resolveConversationSortTimestamp, resolveSessionSortTimestamp };
 
 /**
- * 按最近更新时间倒序排序会话列表。
+ * 按列表排序口径倒序排列会话列表（普通会话按用户最后发消息时间，IM 会话保留按任意新消息时间）。
  * @author ding.shichen
  */
 export function sortSessionsChronologically(list: readonly SessionSummary[]): SessionSummary[] {
-  return [...list].sort((a, b) => resolveSessionSortTimestamp(b) - resolveSessionSortTimestamp(a));
+  return [...list].sort(
+    (a, b) => resolveConversationSortTimestamp(b) - resolveConversationSortTimestamp(a)
+  );
 }
 
 /**
@@ -68,7 +65,7 @@ export function mergeUnifiedSessions(
     const existing = byId.get(item.id);
     if (
       !existing ||
-      resolveSessionSortTimestamp(item) >= resolveSessionSortTimestamp(existing.session)
+      resolveConversationSortTimestamp(item) >= resolveConversationSortTimestamp(existing.session)
     ) {
       byId.set(item.id, { session: item, origin: "cloud" });
     }
