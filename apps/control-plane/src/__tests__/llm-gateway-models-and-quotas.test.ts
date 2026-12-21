@@ -1564,6 +1564,126 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
     ]);
   }, 15_000);
 
+  it("normalizes openai-responses input image blocks and fills detail=auto before forwarding upstream (#734)", async () => {
+    const upstreamPayloads: Array<{
+      input: Array<{ role?: string; content?: unknown; output?: unknown }>;
+    }> = [];
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+        input: Array<{ role?: string; content?: unknown; output?: unknown }>;
+      };
+      upstreamPayloads.push(parsed);
+      return Response.json({
+        id: "resp_734",
+        status: "completed",
+        output: [
+          {
+            id: "msg_734",
+            type: "message",
+            role: "assistant",
+            status: "completed",
+            content: [{ type: "output_text", text: "ok" }]
+          }
+        ],
+        usage: { input_tokens: 50, output_tokens: 10, total_tokens: 60 }
+      });
+    };
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-oai-resp-img-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager, fetchImpl: mockFetch });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Responses Multimodal Lab",
+          email: "owner@resp-mm.test",
+          displayName: "Owner",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const oaiProv = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          name: "Grok Responses Gateway",
+          type: "openai-responses",
+          baseUrl: "https://grok-upstream.test/v1",
+          apiKey: "sk-grok-734"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const grokModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${boot.accessToken}`
+        },
+        body: JSON.stringify({
+          providerId: oaiProv.id,
+          modelKey: "grok-4.7",
+          label: "Grok 4.7",
+          supportsVision: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    const res = await fetch(
+      `${runtimeCtx.llmGatewayBaseUrl}/openai-responses/${grokModel.id}/responses`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${runtimeCtx.llmToken}`
+        },
+        body: JSON.stringify({
+          model: "grok-4.7",
+          stream: false,
+          input: [
+            {
+              type: "message",
+              role: "user",
+              content: [
+                { type: "input_text", text: "看看这两张截图" },
+                { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" },
+                { type: "image", mimeType: "image/png", data: "AAAA" }
+              ]
+            }
+          ]
+        })
+      }
+    );
+    expect(res.status).toBe(200);
+    expect(upstreamPayloads).toHaveLength(1);
+    expect(upstreamPayloads[0]!.input[0]!.content).toEqual([
+      { type: "input_text", text: "看看这两张截图" },
+      { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=", detail: "auto" },
+      { type: "input_image", image_url: "data:image/png;base64,AAAA", detail: "auto" }
+    ]);
+  }, 15_000);
+
   it("counts parsed tokens & cost from interrupted SSE streams and inline SSE errors toward quotas, dashboard, overview & heatmap (#496)", async () => {
     const encoder = new TextEncoder();
     let callIndex = 0;

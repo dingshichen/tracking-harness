@@ -347,7 +347,36 @@ export async function readImageAttachmentForVision(
   };
 }
 
-/** 把本轮文字、附件说明和可读图片组装成一条模型消息；不支持读图时直接拒绝。 */
+/**
+ * 构造用户消息附带的 `[Attached Context]` 说明段，保留每个附件的精确工作区路径，
+ * 并显式区分已内联图片、磁盘缺失图片与待读取图片，避免模型误扫仓库无关图片混淆为用户附件。
+ *
+ * @author ding.shichen
+ */
+export function formatAttachmentContextBlock(
+  attachments: readonly AttachmentRef[],
+  options?: {
+    inlineImagePaths?: ReadonlySet<string>;
+    missingImagePaths?: ReadonlySet<string>;
+  }
+): string {
+  if (attachments.length === 0) return "";
+  const lines = attachments.map((a) => {
+    if (a.kind === "image") {
+      if (options?.inlineImagePaths?.has(a.path)) {
+        return `- image: ${a.name} (${a.path}) [attached inline in this message; use this exact path if you need to reference or upload the user's image]`;
+      }
+      if (options?.missingImagePaths?.has(a.path)) {
+        return `- image: ${a.name} (${a.path}) [image file unavailable on disk; do not substitute unrelated workspace images]`;
+      }
+      return `- image: ${a.name} (${a.path}) [use read_file on this exact path to inspect the user's image; do not substitute unrelated workspace images]`;
+    }
+    return `- ${a.kind}: ${a.name} (${a.path})`;
+  });
+  return `[Attached Context]\n${lines.join("\n")}`;
+}
+
+/** 把本轮文字、附件说明和可读图片组装成一条模型消息；不支持读图或图片附件不可读时直接拒绝，禁止静默丢图。 */
 export async function prepareHumanMessageForTurn(
   driver: IHarnessDriver,
   modelConfig: ModelConfig,
@@ -365,7 +394,8 @@ export async function prepareHumanMessageForTurn(
     );
   }
 
-  const imageParts: Array<{ type: "image_url"; image_url: { url: string } }> = [];
+  const imageParts: Array<{ type: "image_url"; image_url: { url: string; detail: "auto" } }> = [];
+  const inlineImagePaths = new Set<string>();
   if (imageAttachments.length > 0 && supportsVision) {
     const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
     const sessionFs = resolveFsForRoot(driver, workspaceRoot);
@@ -374,25 +404,27 @@ export async function prepareHumanMessageForTurn(
       if (!loaded && sessionFs !== driver.fs) {
         loaded = await readImageAttachmentForVision(driver.fs, att);
       }
-      if (!loaded) continue;
+      if (!loaded) {
+        throw new Error(
+          `无法读取图片附件“${att.name}”（路径：${att.path}），文件可能不存在或已失效，请重新上传后再试。`
+        );
+      }
       if (loaded.byteLength > MAX_IMAGE_BYTES) {
         throw new Error(`图片附件“${att.name}”超过 10MB 视觉模型限制。`);
       }
+      inlineImagePaths.add(att.path);
       imageParts.push({
         type: "image_url",
-        image_url: { url: `data:${loaded.mimeType};base64,${loaded.b64}` }
+        image_url: {
+          url: `data:${loaded.mimeType};base64,${loaded.b64}`,
+          detail: "auto"
+        }
       });
     }
   }
 
-  const attachmentContext =
-    attachments.length > 0
-      ? `\n\n[Attached Context]\n${attachments
-          .map((a) => `- ${a.kind}: ${a.name} (${a.path})`)
-          .join("\n")}`
-      : "";
-
-  const fullPromptText = `${content}${attachmentContext}`;
+  const attachmentBlock = formatAttachmentContextBlock(attachments, { inlineImagePaths });
+  const fullPromptText = attachmentBlock ? `${content}\n\n${attachmentBlock}` : content;
   return imageParts.length > 0
     ? new HumanMessage({
         id: messageId,

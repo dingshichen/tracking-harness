@@ -12,6 +12,7 @@ import {
   normalizePermissionMode,
   normalizeTracePolicy,
   resolveEffectiveTraceLevel,
+  resolveModelInputModalities,
   type AttachmentRef,
   type IHarnessDriver,
   type InlineDiffComment,
@@ -49,7 +50,7 @@ import {
   classifyToolCategory,
   findLastUserMessageId,
   formatToolMessageResultForEvent,
-  reconstructChatHistoryMessages,
+  reconstructChatHistoryMessagesWithAttachments,
   resolveEffectiveEvents,
   restoreInterruptedTurnState
 } from "./event-history.js";
@@ -508,8 +509,9 @@ export class AgentRunExecutor {
     }
     const settings = await this.settingsService.getRawSettings();
     const target = this.modelService.resolveModelExecutionTarget(settings, session.modelId);
+    const sideModelConfig = this.modelService.resolveSessionModelConfig(target.config, session);
     const model = createChatModel(
-      this.modelService.resolveSessionModelConfig(target.config, session),
+      sideModelConfig,
       this.modelService.createModelFactoryOptionsForTarget(
         target,
         input.sessionId,
@@ -519,11 +521,25 @@ export class AgentRunExecutor {
     );
 
     const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+    const effectiveTurnEvents = resolveEffectiveEvents(existingEvents).filter(
+      (env) =>
+        env.event.type === "message.user" ||
+        env.event.type === "message.completed" ||
+        (env.event.type === "background_task.completed" && !env.event.stoppedByUser)
+    );
+    const reconstructedHistory = await reconstructChatHistoryMessagesWithAttachments(
+      effectiveTurnEvents.slice(-30),
+      {
+        driver: this.driver,
+        workspaceRoot: session.workspaceRoot,
+        supportsVision: resolveModelInputModalities(sideModelConfig).includes("image")
+      }
+    );
     const contextMessages: BaseMessage[] = [
       new SystemMessage(
         "You are answering a temporary Side Chat question. Use the main conversation context to explain or verify concepts concisely. Do not mutate files or claim edits."
       ),
-      ...reconstructChatHistoryMessages(existingEvents.slice(-30)),
+      ...reconstructedHistory,
       new HumanMessage(input.prompt)
     ];
 
