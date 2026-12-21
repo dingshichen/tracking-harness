@@ -5,6 +5,8 @@ import {
   AlertTriangle,
   Download,
   EyeOff,
+  Layers,
+  Loader2,
   MessageSquareDashed,
   PanelLeftOpen,
   PanelRightOpen,
@@ -230,6 +232,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     setModalOpen,
     activeArtifactId,
     activeArtifactFile,
+    backgroundTasks,
     sessions,
     activeEphemeralSession,
     pendingSessionIsEphemeral,
@@ -1154,6 +1157,19 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     [effectiveExpandedPane, handleOpenLeftSidebar, leftSidebarVisibleAnywhere, platformBridge]
   );
 
+  const { runningBackgroundTaskCount, hasFailedBackgroundTask } = useMemo(() => {
+    let running = 0;
+    let hasFailed = false;
+    for (const task of backgroundTasks) {
+      if (task.status === "running") running += 1;
+      else if (task.status === "failed") hasFailed = true;
+    }
+    return {
+      runningBackgroundTaskCount: running,
+      hasFailedBackgroundTask: hasFailed
+    };
+  }, [backgroundTasks]);
+
   if (requiresCcAuth && authStatus !== "authenticated") {
     return (
       <>
@@ -1492,6 +1508,44 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 onClick={toggleRightInspector}
               >
                 <PanelRightOpen className="h-4 w-4" />
+              </Button>
+            )}
+
+            {!isImSession && !rightInspectorVisible && (backgroundTasks.length > 0 || showBackground) && (
+              <Button
+                variant={
+                  showBackground || runningBackgroundTaskCount > 0 ? "soft" : "ghost"
+                }
+                size="xs"
+                pill
+                data-testid="header-background-tasks-btn"
+                data-bg-running-count={runningBackgroundTaskCount}
+                title="打开/关闭后台任务"
+                aria-label={
+                  runningBackgroundTaskCount > 0
+                    ? `打开或关闭后台任务，当前 ${runningBackgroundTaskCount} 个运行中`
+                    : `打开或关闭后台任务，共 ${backgroundTasks.length} 个`
+                }
+                aria-pressed={showBackground}
+                onClick={() => togglePanel("background")}
+                className={`px-2.5 py-1 font-normal ${
+                  runningBackgroundTaskCount > 0
+                    ? "text-accent"
+                    : hasFailedBackgroundTask && !showBackground
+                      ? "text-status-danger-fg"
+                      : ""
+                }`}
+              >
+                {runningBackgroundTaskCount > 0 ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>
+                  {runningBackgroundTaskCount > 0
+                    ? `后台任务 ${runningBackgroundTaskCount}`
+                    : `后台任务 ${backgroundTasks.length}`}
+                </span>
               </Button>
             )}
 

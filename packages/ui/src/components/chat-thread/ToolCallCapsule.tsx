@@ -23,6 +23,7 @@ import {
 import {
   Badge
 } from "../../primitives/index.js";
+import { formatBackgroundTaskStatusLabel } from "../../utils/labels.js";
 
 export type ToolCallCapsuleProps = Pick<
   ToolCallMessagePartProps,
@@ -53,9 +54,9 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
   );
   const openSubagentPanel = useHarnessStore((s) => s.openSubagentPanel);
   const openBackgroundTaskPanel = useHarnessStore((s) => s.openBackgroundTaskPanel);
-  const matchedBgTaskId = useHarnessStore((s) => {
+  const matchedBgTask = useHarnessStore((s) => {
     const byToolCall = s.backgroundTasks.find((t) => t.toolCallId === toolCallId);
-    if (byToolCall) return byToolCall.taskId;
+    if (byToolCall) return byToolCall;
     if (
       (toolName === "execute" ||
         toolName === "bg_subagent" ||
@@ -65,16 +66,19 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
       result.includes("\"task_id\"")
     ) {
       const m = result.match(/"task_id"\s*:\s*"([^"]+)"/);
-      if (m?.[1] && s.backgroundTasks.some((t) => t.taskId === m[1])) {
-        return m[1];
+      if (m?.[1]) {
+        const byResult = s.backgroundTasks.find((t) => t.taskId === m[1]);
+        if (byResult) return byResult;
       }
     }
     const argTaskId = typeof args?.task_id === "string" ? args.task_id : "";
-    if (argTaskId && s.backgroundTasks.some((t) => t.taskId === argTaskId)) {
-      return argTaskId;
+    if (argTaskId) {
+      const byArg = s.backgroundTasks.find((t) => t.taskId === argTaskId);
+      if (byArg) return byArg;
     }
-    return null;
+    return undefined;
   });
+  const matchedBgTaskId = matchedBgTask?.taskId ?? null;
   const canOpenBackgroundDetail = Boolean(allowSummaryHide && matchedBgTaskId);
   const effectiveDensity = allowSummaryHide ? density : "normal";
   const [expanded, setExpanded] = useState(false);
@@ -253,6 +257,29 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
           {canOpenSubagentDetail && subagentStepCount > 0 && (
             <Badge data-testid="task-subagent-step-count" tone="elevated" size="xs" pill>
               {subagentStepCount} 步
+            </Badge>
+          )}
+          {canOpenBackgroundDetail && matchedBgTask && (
+            <Badge
+              data-testid={`tool-bg-task-status-${toolCallId}`}
+              data-bg-task-status={matchedBgTask.status}
+              tone={
+                matchedBgTask.status === "running"
+                  ? "soft"
+                  : matchedBgTask.status === "failed"
+                    ? "danger"
+                    : matchedBgTask.status === "completed"
+                      ? "success"
+                      : "neutral"
+              }
+              size="xs"
+              pill
+            >
+              {matchedBgTask.status === "running"
+                ? "后台运行中"
+                : matchedBgTask.status === "failed"
+                  ? "后台失败"
+                  : `后台${formatBackgroundTaskStatusLabel(matchedBgTask.status)}`}
             </Badge>
           )}
           {isAwaitingInput && (
