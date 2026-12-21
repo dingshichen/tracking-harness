@@ -164,8 +164,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         const createTx = this.db.transaction((item: SessionSummary) => {
           this.db
             .prepare(
-              `INSERT INTO sessions (id, title, status, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, is_ephemeral, group_id, worktree_json, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              `INSERT INTO sessions (id, title, status, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, is_ephemeral, group_id, worktree_json, created_at, updated_at, last_user_message_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               item.id,
@@ -183,7 +183,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.groupId ?? null,
               item.worktree ? JSON.stringify(item.worktree) : null,
               item.createdAt,
-              item.updatedAt
+              item.updatedAt,
+              item.lastUserMessageAt ?? null
             );
           if (item.isEphemeral) {
             this.ephemeralSessionIds.add(item.id);
@@ -210,7 +211,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       },
       list: async () => {
         const rows = this.db
-          .prepare("SELECT * FROM sessions WHERE is_ephemeral = 0 ORDER BY updated_at DESC")
+          .prepare(
+            "SELECT * FROM sessions WHERE is_ephemeral = 0 ORDER BY COALESCE(last_user_message_at, created_at) DESC, created_at DESC"
+          )
           .all() as SessionRow[];
         return rows.map(rowToSession);
       },
@@ -236,6 +239,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
             : patch.worktree === null
               ? undefined
               : (patch.worktree ?? existing.worktree);
+          const nextLastUserMessageAt =
+            patch.lastUserMessageAt ?? existing.lastUserMessageAt;
           const merged: SessionSummary = {
             ...existing,
             ...patch,
@@ -245,12 +250,13 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
             ...(isEphemeral ? { isEphemeral: true } : {}),
             groupId: nextGroupId,
             reasoningEffort: nextReasoningEffort,
-            worktree: nextWorktree
+            worktree: nextWorktree,
+            lastUserMessageAt: nextLastUserMessageAt
           };
           this.db
             .prepare(
               `UPDATE sessions
-               SET title = ?, status = ?, permission_mode = ?, workspace_root = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, worktree_json = ?, updated_at = ?
+               SET title = ?, status = ?, permission_mode = ?, workspace_root = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, worktree_json = ?, updated_at = ?, last_user_message_at = ?
                WHERE id = ?`
             )
             .run(
@@ -267,6 +273,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               merged.groupId ?? null,
               merged.worktree ? JSON.stringify(merged.worktree) : null,
               merged.updatedAt,
+              merged.lastUserMessageAt ?? null,
               sessionId
             );
           if (patch.title !== undefined && !merged.isEphemeral) {
@@ -466,7 +473,20 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           .prepare("DELETE FROM event_log WHERE session_id = ? AND seq > ?")
           .run(targetSessionId, maxSeq);
         this.db
-          .prepare("UPDATE sessions SET last_seq = MAX(COALESCE(last_seq, 0), ?) WHERE id = ?")
+          .prepare(
+            `UPDATE sessions
+             SET last_seq = MAX(COALESCE(last_seq, 0), ?),
+                 last_user_message_at = (
+                   SELECT e.timestamp
+                   FROM event_log e
+                   WHERE e.session_id = sessions.id
+                     AND json_valid(e.event_json) = 1
+                     AND json_extract(e.event_json, '$.type') = 'message.user'
+                   ORDER BY e.seq DESC
+                   LIMIT 1
+                 )
+             WHERE id = ?`
+          )
           .run(nextSeqBase, targetSessionId);
 
         this.deleteSessionSearchDocs(targetSessionId);
@@ -975,7 +995,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         group_id TEXT,
         worktree_json TEXT,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        last_user_message_at TEXT
       );
       CREATE TABLE IF NOT EXISTS session_groups (
         id TEXT PRIMARY KEY,
@@ -1086,11 +1107,18 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     if (!cols.has("worktree_json")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN worktree_json TEXT;");
     }
+    if (!cols.has("last_user_message_at")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN last_user_message_at TEXT;");
+      this.backfillLastUserMessageAt();
+    }
     if (cols.has("workbench_mode")) {
       this.db.exec("ALTER TABLE sessions DROP COLUMN workbench_mode;");
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_ephemeral ON sessions (is_ephemeral);");
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_sessions_last_user_message_at ON sessions (last_user_message_at DESC);"
+    );
 
     const groupCols = new Set(
       (this.db.prepare("PRAGMA table_info(session_groups)").all() as Array<{ name: string }>).map(
@@ -1217,6 +1245,26 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       )
       .run(sessionId);
     this.db.prepare("DELETE FROM search_docs WHERE session_id = ?").run(sessionId);
+  }
+
+  /**
+   * 兼容存量 SQLite 数据库：新增 `last_user_message_at` 列时从 `event_log` 回填最近一条用户消息时间。
+   * @author ding.shichen
+   */
+  private backfillLastUserMessageAt(): void {
+    this.db.exec(`
+      UPDATE sessions
+      SET last_user_message_at = (
+        SELECT e.timestamp
+        FROM event_log e
+        WHERE e.session_id = sessions.id
+          AND json_valid(e.event_json) = 1
+          AND json_extract(e.event_json, '$.type') = 'message.user'
+        ORDER BY e.seq DESC
+        LIMIT 1
+      )
+      WHERE last_user_message_at IS NULL;
+    `);
   }
 
   /**
@@ -1527,7 +1575,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       d.title_text, d.body_text, d.matched_at,
       s.id, s.title, s.status, s.permission_mode, s.workspace_root,
       s.model_id, s.reasoning_effort, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.is_ephemeral, s.group_id,
-      s.worktree_json, s.created_at, s.updated_at
+      s.worktree_json, s.created_at, s.updated_at, s.last_user_message_at
     `;
 
     const candidateMap = new Map<number, SearchableSessionDoc>();
@@ -1558,7 +1606,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
              JOIN search_docs d ON d.id = search_docs_fts.rowid
              JOIN sessions s ON s.id = d.session_id
              WHERE search_docs_fts MATCH ? AND ${filterSql}
-             ORDER BY fts_score ASC, s.updated_at DESC
+             ORDER BY fts_score ASC, COALESCE(s.last_user_message_at, s.created_at) DESC, s.created_at DESC
              LIMIT 500`
           )
           .all(ftsExpr, ...filterArgs) as Array<SearchJoinRow & { fts_score: number }>;
@@ -1585,7 +1633,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
            JOIN sessions s ON s.id = d.session_id
            WHERE ${filterSql}
              AND INSTR(LOWER(d.title_text || char(10) || d.body_text), LOWER(?)) > 0
-           ORDER BY s.updated_at DESC, d.seq DESC
+           ORDER BY COALESCE(s.last_user_message_at, s.created_at) DESC, s.created_at DESC, d.seq DESC
            LIMIT 300`
         )
         .all(...filterArgs, anchorTerm) as SearchJoinRow[];
@@ -1630,6 +1678,7 @@ interface SessionRow {
   worktree_json?: string | null;
   created_at: string;
   updated_at: string;
+  last_user_message_at?: string | null;
 }
 
 interface SessionGroupRow {
@@ -1695,7 +1744,8 @@ function rowToSession(row: SessionRow): SessionSummary {
     groupId: row.group_id ?? undefined,
     ...(worktree ? { worktree } : {}),
     createdAt: row.created_at,
-    updatedAt: row.updated_at
+    updatedAt: row.updated_at,
+    ...(row.last_user_message_at ? { lastUserMessageAt: row.last_user_message_at } : {})
   };
 }
 

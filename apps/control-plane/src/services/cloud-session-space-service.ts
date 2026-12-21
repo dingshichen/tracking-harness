@@ -8,6 +8,8 @@ import {
   normalizeAllowedPermissionModes,
   normalizeHarnessSettings,
   normalizePermissionMode,
+  resolveConversationSortTimestamp,
+  resolveSessionSortTimestamp,
   restoreMaskedMcpSecrets,
   type ActiveCloudSessionItem,
   type CloudOneClickMcpValidationOptions,
@@ -70,6 +72,7 @@ interface CloudSessionRow extends Record<string, unknown> {
   internal_token_encrypted: string | null;
   last_active_at: unknown;
   last_error: string | null;
+  last_user_message_at?: unknown;
   created_at: unknown;
   updated_at: unknown;
 }
@@ -112,7 +115,8 @@ function mapRowToSessionSummary(row: CloudSessionRow): SessionSummary {
     ...(row.is_ephemeral ? { isEphemeral: true } : {}),
     ...(row.group_id ? { groupId: row.group_id } : {}),
     createdAt: toIso(row.created_at),
-    updatedAt: toIso(row.updated_at)
+    updatedAt: toIso(row.updated_at),
+    ...(row.last_user_message_at ? { lastUserMessageAt: toIso(row.last_user_message_at) } : {})
   };
 }
 
@@ -432,6 +436,22 @@ export class CloudSessionSpaceService {
     );
   }
 
+  /**
+   * 记录普通云端会话的用户最后一次发送消息时间（仅对 `kind = 'direct'` 生效，不影响 IM 会话口径）。
+   * @author ding.shichen
+   */
+  async recordUserMessageSent(sessionId: string, sentAt?: string): Promise<void> {
+    const parsed = sentAt ? new Date(sentAt) : new Date();
+    const iso = Number.isFinite(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString();
+    await this.db.query(
+      `UPDATE cc_cloud_sessions
+       SET last_user_message_at = GREATEST(COALESCE(last_user_message_at, $2::TIMESTAMPTZ), $2::TIMESTAMPTZ),
+           updated_at = NOW()
+       WHERE id = $1 AND COALESCE(kind, 'direct') = 'direct'`,
+      [sessionId, iso]
+    );
+  }
+
   async listUserSessions(orgId: string, userId: string): Promise<SessionSummary[]> {
     const res = await this.db.query<CloudSessionRow>(
       `SELECT * FROM cc_cloud_sessions
@@ -440,7 +460,7 @@ export class CloudSessionSpaceService {
          AND is_ephemeral = FALSE
          AND space_status <> 'purged'
          AND COALESCE(kind, 'direct') = 'direct'
-       ORDER BY updated_at DESC`,
+       ORDER BY COALESCE(last_user_message_at, created_at) DESC, created_at DESC`,
       [orgId, userId]
     );
     const items = await Promise.all(
@@ -473,18 +493,20 @@ export class CloudSessionSpaceService {
             ? payload.result.find((s) => s.id === row.id)
             : undefined;
           if (!live) return base;
+          const mergedLastUserMessageAt = live.lastUserMessageAt ?? base.lastUserMessageAt;
           return {
             ...base,
             ...live,
             workspaceRoot: "",
-            ...(row.group_id ? { groupId: row.group_id } : {})
+            ...(row.group_id ? { groupId: row.group_id } : {}),
+            ...(mergedLastUserMessageAt ? { lastUserMessageAt: mergedLastUserMessageAt } : {})
           };
         } catch {
           return base;
         }
       })
     );
-    items.sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+    items.sort((a, b) => resolveSessionSortTimestamp(b) - resolveSessionSortTimestamp(a));
     return items;
   }
 
@@ -553,6 +575,8 @@ export class CloudSessionSpaceService {
         isPinned: s.isPinned,
         isArchived: s.isArchived,
         ...(s.groupId ? { groupId: s.groupId } : {}),
+        createdAt: s.createdAt,
+        ...(s.lastUserMessageAt ? { lastUserMessageAt: s.lastUserMessageAt } : {}),
         updatedAt: s.updatedAt,
         hitKind: "title",
         snippet: s.title,
@@ -563,7 +587,7 @@ export class CloudSessionSpaceService {
     }
 
     const items = Array.from(itemsById.values()).sort(
-      (a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)
+      (a, b) => resolveConversationSortTimestamp(b) - resolveConversationSortTimestamp(a)
     );
     const limit = Math.max(1, Math.min(params.limit ?? 20, 50));
     const offset = Math.max(0, params.offset ?? 0);
@@ -1292,8 +1316,9 @@ export class CloudSessionSpaceService {
              is_unread = COALESCE($6, is_unread),
              is_pinned = COALESCE($7, is_pinned),
              is_archived = COALESCE($8, is_archived),
+             last_user_message_at = COALESCE($9::TIMESTAMPTZ, last_user_message_at),
              updated_at = NOW()
-         WHERE id = $9`,
+         WHERE id = $10`,
         [
           summary.title ?? "",
           summary.status ?? "idle",
@@ -1303,6 +1328,7 @@ export class CloudSessionSpaceService {
           summary.isUnread ?? null,
           summary.isPinned ?? null,
           summary.isArchived ?? null,
+          summary.lastUserMessageAt ?? null,
           sessionId
         ]
       );
@@ -1318,9 +1344,10 @@ export class CloudSessionSpaceService {
            is_unread = COALESCE($6, is_unread),
            is_pinned = COALESCE($7, is_pinned),
            is_archived = COALESCE($8, is_archived),
+           last_user_message_at = COALESCE($9::TIMESTAMPTZ, last_user_message_at),
            last_active_at = NOW(),
            updated_at = NOW()
-       WHERE id = $9`,
+       WHERE id = $10`,
       [
         summary.title ?? "",
         summary.status ?? "idle",
@@ -1330,6 +1357,7 @@ export class CloudSessionSpaceService {
         summary.isUnread ?? null,
         summary.isPinned ?? null,
         summary.isArchived ?? null,
+        summary.lastUserMessageAt ?? null,
         sessionId
       ]
     );
@@ -1516,7 +1544,10 @@ export class CloudSessionSpaceService {
       ...(baseSummary.isEphemeral ? { isEphemeral: true } : {}),
       ...(baseSummary.groupId ? { groupId: baseSummary.groupId } : {}),
       createdAt: baseSummary.createdAt,
-      updatedAt: baseSummary.updatedAt
+      updatedAt: baseSummary.updatedAt,
+      ...((baseSummary.lastUserMessageAt || snapSession?.lastUserMessageAt)
+        ? { lastUserMessageAt: baseSummary.lastUserMessageAt || snapSession?.lastUserMessageAt }
+        : {})
     };
     if (!baseSummary.groupId) {
       delete mergedSession.groupId;
@@ -1746,7 +1777,7 @@ export class CloudSessionSpaceService {
     const res = await this.db.query<CloudSessionRow>(
       `SELECT * FROM cc_cloud_sessions
        WHERE org_id = $1 AND owner_user_id = $2 AND is_ephemeral = FALSE AND space_status = 'running'
-       ORDER BY updated_at DESC`,
+       ORDER BY COALESCE(last_user_message_at, created_at) DESC, created_at DESC`,
       [orgId, userId]
     );
     const collected: ActiveCloudSessionItem[] = [];
@@ -1781,11 +1812,10 @@ export class CloudSessionSpaceService {
         }
       })
     );
-    collected.sort((a, b) => {
-      const ta = Date.parse(b.session.updatedAt || b.session.createdAt || "") || 0;
-      const tb = Date.parse(a.session.updatedAt || a.session.createdAt || "") || 0;
-      return ta - tb;
-    });
+    collected.sort(
+      (a, b) =>
+        resolveConversationSortTimestamp(b.session) - resolveConversationSortTimestamp(a.session)
+    );
     return collected;
   }
 

@@ -477,11 +477,21 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         if (!isImConversation && sendEpoch === storeRuntime.serverEpoch) {
           set((s) =>
             buildSessionPoolUpdatePatch(s, resolveSessionOrigin(s, activeSessionId), (list) =>
-              list.map((item) =>
-                item.id === activeSessionId && item.status === "idle"
-                  ? { ...item, status: "running" as const }
-                  : item
-              )
+              list
+                .map((item) =>
+                  item.id === activeSessionId
+                    ? {
+                        ...item,
+                        ...(item.status === "idle" ? { status: "running" as const } : {}),
+                        lastUserMessageAt: now
+                      }
+                    : item
+                )
+                .sort(
+                  (a, b) =>
+                    (Date.parse(b.lastUserMessageAt || b.createdAt || "") || 0) -
+                    (Date.parse(a.lastUserMessageAt || a.createdAt || "") || 0)
+                )
             )
           );
         }

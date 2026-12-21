@@ -452,6 +452,7 @@ export type SessionUpdatePatch = Partial<
     | "isArchived"
     | "isMuted"
     | "updatedAt"
+    | "lastUserMessageAt"
   >
 > & {
   groupId?: string | null;

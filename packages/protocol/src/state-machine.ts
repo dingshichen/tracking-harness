@@ -151,10 +151,49 @@ export const SessionSummarySchema = z.object({
   worktree: SessionWorktreeInfoSchema.optional(),
   control: SessionControlStateSchema.optional(),
   createdAt: z.string(),
-  updatedAt: z.string()
+  updatedAt: z.string(),
+  /**
+   * 普通会话中用户最后一次发送消息的时间（ISO 字符串），用于会话列表稳定降序排列。
+   * 缺失时（例如新建但尚未发消息的会话）排序应回退至 `createdAt`。
+   * @author ding.shichen
+   */
+  lastUserMessageAt: z.string().optional()
 });
 /**
  * 会话摘要信息类型。
  * @author ding.shichen
  */
 export type SessionSummary = z.infer<typeof SessionSummarySchema>;
+
+/**
+ * 解析普通会话的排序时间戳（毫秒）：优先取用户最后一次发送消息时间，无则回退至创建时间。
+ * @author ding.shichen
+ */
+export function resolveSessionSortTimestamp(
+  session: Pick<SessionSummary, "lastUserMessageAt" | "createdAt">
+): number {
+  const ts = Date.parse(session.lastUserMessageAt || session.createdAt || "");
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+/**
+ * 解析会话在统一列表中的排序时间戳（毫秒）：
+ * IM 会话（`bot_dm` / `user_dm` / `group`）保留按任意新消息时间（`updatedAt || createdAt`）降序；
+ * 普通会话按用户最后一次发送消息时间（`lastUserMessageAt || createdAt`）降序。
+ * @author ding.shichen
+ */
+export function resolveConversationSortTimestamp(
+  session: {
+    kind?: SessionSummary["kind"];
+    lastUserMessageAt?: string;
+    updatedAt?: string;
+    createdAt?: string;
+  }
+): number {
+  if (session.kind === "bot_dm" || session.kind === "user_dm" || session.kind === "group") {
+    const ts = Date.parse(session.updatedAt || session.createdAt || "");
+    return Number.isFinite(ts) ? ts : 0;
+  }
+  const ts = Date.parse(session.lastUserMessageAt || session.createdAt || "");
+  return Number.isFinite(ts) ? ts : 0;
+}

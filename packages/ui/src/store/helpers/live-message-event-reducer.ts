@@ -4,6 +4,7 @@ import {
   isExcludedLibraryFilePath,
   normalizeClarifyingQuestions,
   normalizeLibraryFilePath,
+  resolveConversationSortTimestamp,
   type HarnessEventEnvelope,
   type PermissionMode,
   type SessionControlState,
@@ -847,14 +848,28 @@ export function reduceLiveMessageAndStatusEvent(
         ...(ev.type === "session.status" ||
         ev.type === "session.permission_mode_changed" ||
         ev.type === "control.transferred" ||
+        ev.type === "message.user" ||
         nextPreviewUpdate !== undefined
           ? {
               ...buildSessionPoolUpdatePatch(
                 s,
                 resolveSessionOrigin(s, env.sessionId),
-                (list) =>
-                  list.map((item) => {
+                (list) => {
+                  let shouldResort = false;
+                  const nextList = list.map((item) => {
                     if (item.id !== env.sessionId) return item;
+                    const isIm = isBotOrGroupSession(item);
+                    const nextUserMsgAt =
+                      !isIm &&
+                      ev.type === "message.user" &&
+                      (!item.lastUserMessageAt ||
+                        (Date.parse(env.timestamp) || 0) >
+                          (Date.parse(item.lastUserMessageAt) || 0))
+                        ? env.timestamp
+                        : undefined;
+                    if (nextUserMsgAt !== undefined || (isIm && nextPreviewUpdate !== undefined)) {
+                      shouldResort = true;
+                    }
                     return {
                       ...item,
                       ...(ev.type === "session.status" ? { status: nextStatus } : {}),
@@ -862,11 +877,19 @@ export function reduceLiveMessageAndStatusEvent(
                         ? { permissionMode: nextPermissionModeUpdate }
                         : {}),
                       ...(nextSessionControl ? { control: nextSessionControl } : {}),
+                      ...(nextUserMsgAt !== undefined ? { lastUserMessageAt: nextUserMsgAt } : {}),
                       ...(nextPreviewUpdate !== undefined
                         ? { lastMessagePreview: nextPreviewUpdate, updatedAt: env.timestamp }
                         : {})
                     };
-                  })
+                  });
+                  return shouldResort
+                    ? [...nextList].sort(
+                        (a, b) =>
+                          resolveConversationSortTimestamp(b) - resolveConversationSortTimestamp(a)
+                      )
+                    : nextList;
+                }
               ),
               activeCloudSessions:
                 ev.type === "session.status" && !isSessionActiveOrAwaiting(nextStatus)
