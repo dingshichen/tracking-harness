@@ -307,6 +307,8 @@ export function formatCatalogSyncStatusLabel(status: string): string {
   switch (status) {
     case "ok":
       return "成功";
+    case "partial":
+      return "部分同步成功";
     case "idle":
       return "空闲";
     case "syncing":

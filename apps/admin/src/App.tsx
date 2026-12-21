@@ -870,6 +870,8 @@ const AdminPortalRoot: React.FC<{
             <UsersView
               client={client}
               canWrite={canWrite}
+              currentUserId={user?.id}
+              isPlatformAdmin={user?.platformRole === "platform_admin"}
               onInspectUserBots={(member) => {
                 setBotsInitialTarget(null);
                 setBotOwnerFilter({

@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ControlModelSummary, ModelCatalogEntry } from "@tracking-harness/protocol";
+import type {
+  ControlModelSummary,
+  ModelCatalogEntry,
+  ModelCatalogListQuery,
+  ModelModality
+} from "@tracking-harness/protocol";
 import {
   resolveDefaultAdminControlCenterUrl,
   savePersistedAdminSession
@@ -115,17 +120,38 @@ describe("apps/admin model modalities editor & standard model catalog tab (#618)
     const mockClient = makeMockAdminClient({
       refreshWithToken: vi.fn(async () => makeTokens("org_admin")),
       listModels: vi.fn(async () => [existingModel]),
-      listModelCatalog: vi.fn(async () => ({
-        items: catalogItems,
-        total: catalogItems.length,
-        vendors: [{ id: "google", name: "Google", count: 2 }],
-        syncStatus: {
-          lastSyncedAt: now,
-          status: "ok" as const,
-          totalModels: catalogItems.length,
-          sources: []
-        }
-      })),
+      listModelCatalog: vi.fn(async (params?: ModelCatalogListQuery) => {
+        const filtered = catalogItems.filter((item) => {
+          if (params?.vendor && item.vendor !== params.vendor) return false;
+          if (params?.reasoningOnly && !item.supportsReasoning) return false;
+          if (
+            params?.inputModalities?.length &&
+            !params.inputModalities.every((m: ModelModality) => item.inputModalities.includes(m))
+          ) {
+            return false;
+          }
+          if (
+            params?.outputModalities?.length &&
+            !params.outputModalities.every((m: ModelModality) => item.outputModalities.includes(m))
+          ) {
+            return false;
+          }
+          return true;
+        });
+        const offset = params?.offset ?? 0;
+        const limit = params?.limit ?? filtered.length;
+        return {
+          items: filtered.slice(offset, offset + limit),
+          total: filtered.length,
+          vendors: [{ id: "google", name: "Google", count: 2 }],
+          syncStatus: {
+            lastSyncedAt: now,
+            status: "ok" as const,
+            totalModels: catalogItems.length,
+            sources: []
+          }
+        };
+      }),
       upsertModel: upsertModelSpy
     });
 
@@ -139,29 +165,36 @@ describe("apps/admin model modalities editor & standard model catalog tab (#618)
       expect(screen.getByTestId("admin-providers-view")).toBeTruthy();
     });
 
-    // 1. 切换到「标准模型目录」Tab 并验证输入/输出模态与推理组合筛选
+    // 1. 切换到「标准模型目录」Tab 并验证输入/输出模态与推理组合筛选（服务端筛选）
     fireEvent.click(screen.getByTestId("admin-models-tab-catalog"));
     const catalogBrowser = await screen.findByTestId("admin-model-catalog-browser");
-    expect(within(catalogBrowser).getByTestId("admin-catalog-row-google/gemini-2.5-pro")).toBeTruthy();
-    expect(within(catalogBrowser).getByTestId("admin-catalog-row-google/imagen-4")).toBeTruthy();
+    await waitFor(() => {
+      expect(within(catalogBrowser).getByTestId("admin-catalog-row-google/gemini-2.5-pro")).toBeTruthy();
+      expect(within(catalogBrowser).getByTestId("admin-catalog-row-google/imagen-4")).toBeTruthy();
+    });
 
     // 按输出模态「图像」筛选 -> 仅命中 Imagen 4
     fireEvent.click(within(catalogBrowser).getByTestId("admin-catalog-filter-output-image"));
-    expect(within(catalogBrowser).queryByTestId("admin-catalog-row-google/gemini-2.5-pro")).toBeNull();
-    expect(within(catalogBrowser).getByTestId("admin-catalog-row-google/imagen-4")).toBeTruthy();
+    await waitFor(() => {
+      expect(within(catalogBrowser).queryByTestId("admin-catalog-row-google/gemini-2.5-pro")).toBeNull();
+      expect(within(catalogBrowser).getByTestId("admin-catalog-row-google/imagen-4")).toBeTruthy();
+    });
 
     // 取消输出图像筛选，改为输入语音 + 仅看推理 -> 仅命中 Gemini 2.5 Pro
     fireEvent.click(within(catalogBrowser).getByTestId("admin-catalog-filter-output-image"));
     fireEvent.click(within(catalogBrowser).getByTestId("admin-catalog-filter-input-audio"));
     fireEvent.click(within(catalogBrowser).getByTestId("admin-catalog-filter-reasoning"));
-    const geminiRow = within(catalogBrowser).getByTestId("admin-catalog-row-google/gemini-2.5-pro");
-    expect(geminiRow.textContent).toContain("1M 上下文 / 66K 输出");
-    expect(within(catalogBrowser).queryByTestId("admin-catalog-row-google/imagen-4")).toBeNull();
+    await waitFor(() => {
+      const geminiRow = within(catalogBrowser).getByTestId("admin-catalog-row-google/gemini-2.5-pro");
+      expect(geminiRow.textContent).toContain("1M 上下文 / 66K 输出");
+      expect(within(catalogBrowser).queryByTestId("admin-catalog-row-google/imagen-4")).toBeNull();
+    });
 
     // 2. 切回「组织供应商与模型」编辑已有模型，验证「从目录重新填充」与输出图像/视频专属配置动态显隐
     fireEvent.click(screen.getByTestId("admin-models-tab-providers"));
     const modelRow = await screen.findByTestId("admin-model-row-m-edit-618");
-    fireEvent.click(within(modelRow).getByRole("button", { name: "编辑" }));
+    fireEvent.click(within(modelRow).getByTestId("admin-model-more-m-edit-618"));
+    fireEvent.click(screen.getByTestId("admin-model-edit-btn-m-edit-618"));
 
     const modal = await screen.findByTestId("admin-model-editor-modal");
     const editForm = within(modal).getByTestId("admin-edit-model-form-m-edit-618");
@@ -170,8 +203,9 @@ describe("apps/admin model modalities editor & standard model catalog tab (#618)
     expect(within(editForm).queryByTestId("admin-model-image-gen-config")).toBeNull();
     expect(within(editForm).queryByTestId("admin-model-video-gen-config")).toBeNull();
 
-    // 点击「从目录重新填充」后，回填 4 项输入模态、推理档位与默认思考强度 medium、上下文 1048576，并保留管理员自定义名称
-    fireEvent.click(within(editForm).getByTestId("admin-model-refill-catalog-btn"));
+    // 等待按需加载的目录就绪后点击「从目录重新填充」
+    const refillBtn = await within(editForm).findByTestId("admin-model-refill-catalog-btn");
+    fireEvent.click(refillBtn);
     expect(
       within(editForm).getByTestId("admin-model-input-modality-audio").getAttribute("aria-pressed")
     ).toBe("true");

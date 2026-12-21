@@ -121,7 +121,8 @@ export const ModelCatalogListQuerySchema = z.object({
   outputModalities: z.array(ModelModalitySchema).optional(),
   visionOnly: z.boolean().optional(),
   reasoningOnly: z.boolean().optional(),
-  limit: z.number().int().positive().max(2000).optional()
+  limit: z.number().int().positive().max(2000).optional(),
+  offset: z.number().int().nonnegative().optional()
 });
 /**
  * 知名大模型目录查询请求参数类型。

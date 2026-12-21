@@ -1048,6 +1048,7 @@ export class AdminControlCenterClient {
     if (params?.visionOnly) qs.set("visionOnly", "true");
     if (params?.reasoningOnly) qs.set("reasoningOnly", "true");
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+    if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return this.rawRequest<ModelCatalogResponse>(`/api/model-catalog${suffix}`, { method: "GET" });
   }

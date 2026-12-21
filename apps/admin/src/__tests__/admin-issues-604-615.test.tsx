@@ -236,9 +236,9 @@ describe("apps/admin issues #604 #605 #607 #612 #615", () => {
         models: [],
         policy: {
           defaultPermissionMode: "auto" as const,
-          allowedPermissionModes: ["manual", "auto", "plan"] as ("manual" | "auto" | "plan")[],
-          systemInstructionsPrefix: "",
-          deniedTools: []
+          allowedPermissionModes: ["manual" as const, "auto" as const, "plan" as const],
+          deniedTools: [],
+          systemInstructionsPrefix: ""
         }
       }))
     });
