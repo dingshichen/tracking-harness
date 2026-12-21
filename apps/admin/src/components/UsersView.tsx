@@ -1,5 +1,18 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, Plus, RefreshCw, ShieldAlert, UserCheck, UserX, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  Eye,
+  EyeOff,
+  KeyRound,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  UserCheck,
+  UserX,
+  X
+} from "lucide-react";
 import type {
   AuthSessionSummary,
   OrgMemberSummary,
@@ -7,7 +20,7 @@ import type {
   UserStatus
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Input, Select } from "@tracking-harness/ui/primitives";
+import { Button, DropdownButton, Input, Select } from "@tracking-harness/ui/primitives";
 import {
   formatOrgRoleLabel,
   formatPlatformRoleLabel,
@@ -39,15 +52,26 @@ export const UsersView: React.FC<{
   canWrite: boolean;
   currentUserId?: string;
   isPlatformAdmin?: boolean;
+  initialStatusFilter?: "" | UserStatus;
+  resetVersion?: number;
   onInspectUserBots?: (member: OrgMemberSummary) => void;
-}> = ({ client, canWrite, currentUserId, isPlatformAdmin = false, onInspectUserBots }) => {
+}> = ({
+  client,
+  canWrite,
+  currentUserId,
+  isPlatformAdmin = false,
+  initialStatusFilter = "",
+  resetVersion = 0,
+  onInspectUserBots
+}) => {
   const [users, setUsers] = useState<OrgMemberSummary[]>([]);
   const [usersTotal, setUsersTotal] = useState<number | null>(null);
   const [userPage, setUserPage] = useState(1);
   const [userQuery, setUserQuery] = useState("");
   const [appliedUserQuery, setAppliedUserQuery] = useState("");
   const [roleFilter, setRoleFilter] = useState<"" | OrgRole>("");
-  const [statusFilter, setStatusFilter] = useState<"" | UserStatus>("");
+  const [statusFilter, setStatusFilter] = useState<"" | UserStatus>(initialStatusFilter);
+  const lastResetVersionRef = useRef(resetVersion);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
@@ -56,8 +80,20 @@ export const UsersView: React.FC<{
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
   const [orgRole, setOrgRole] = useState<OrgRole>("member");
   const [saving, setSaving] = useState(false);
+
+  const [editNameUser, setEditNameUser] = useState<OrgMemberSummary | null>(null);
+  const [editNameValue, setEditNameValue] = useState("");
+  const [editNameSaving, setEditNameSaving] = useState(false);
+  const [editNameError, setEditNameError] = useState<string | null>(null);
+
+  const [resetPwdUser, setResetPwdUser] = useState<OrgMemberSummary | null>(null);
+  const [resetPwdValue, setResetPwdValue] = useState("");
+  const [showResetPwd, setShowResetPwd] = useState(false);
+  const [resetPwdSaving, setResetPwdSaving] = useState(false);
+  const [resetPwdError, setResetPwdError] = useState<string | null>(null);
 
   const [selectedUser, setSelectedUser] = useState<OrgMemberSummary | null>(null);
   const [sessions, setSessions] = useState<AuthSessionSummary[]>([]);
@@ -67,6 +103,7 @@ export const UsersView: React.FC<{
   const [appliedSessionQuery, setAppliedSessionQuery] = useState("");
   const [sessionStatusFilter, setSessionStatusFilter] = useState<"" | "active" | "revoked">("");
   const [sessionsLoading, setSessionsLoading] = useState(false);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [confirmDisableUserId, setConfirmDisableUserId] = useState<string | null>(null);
   const [confirmRevokeSessionId, setConfirmRevokeSessionId] = useState<string | null>(null);
   const usersReqSeqRef = useRef(0);
@@ -134,6 +171,18 @@ export const UsersView: React.FC<{
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (resetVersion === lastResetVersionRef.current) return;
+    lastResetVersionRef.current = resetVersion;
+    setUserQuery("");
+    setAppliedUserQuery("");
+    setRoleFilter("");
+    setStatusFilter(initialStatusFilter);
+    setUserPage(1);
+    void load(1, "", "", initialStatusFilter);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetVersion, initialStatusFilter]);
+
   const loadUserSessions = async (
     member: OrgMemberSummary,
     nextPage = sessionPage,
@@ -142,6 +191,7 @@ export const UsersView: React.FC<{
   ) => {
     const seq = ++sessionsReqSeqRef.current;
     setSessionsLoading(true);
+    setSessionsError(null);
     try {
       const res = await client.listUserSessions(member.userId, {
         query: nextQuery.trim() || undefined,
@@ -166,7 +216,7 @@ export const UsersView: React.FC<{
       setSessionsTotal(normalized.total);
     } catch (err) {
       if (seq !== sessionsReqSeqRef.current) return;
-      setError(err instanceof Error ? err.message : String(err));
+      setSessionsError(err instanceof Error ? err.message : String(err));
     } finally {
       if (seq === sessionsReqSeqRef.current) {
         setSessionsLoading(false);
@@ -176,6 +226,9 @@ export const UsersView: React.FC<{
 
   const openSessions = async (member: OrgMemberSummary) => {
     setSelectedUser(member);
+    setSessions([]);
+    setSessionsTotal(null);
+    setSessionsError(null);
     setConfirmRevokeSessionId(null);
     setSessionPage(1);
     setSessionQuery("");
@@ -184,9 +237,68 @@ export const UsersView: React.FC<{
     await loadUserSessions(member, 1, "", "");
   };
 
+  const closeSessionsModal = () => {
+    setSelectedUser(null);
+    setSessions([]);
+    setSessionsTotal(null);
+    setSessionsError(null);
+    setConfirmRevokeSessionId(null);
+  };
+
   const closeCreateModal = () => {
     if (saving) return;
     setCreateOpen(false);
+    setEmail("");
+    setDisplayName("");
+    setPassword("");
+    setShowCreatePassword(false);
+    setOrgRole("member");
+  };
+
+  const handleSaveEditName = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canWrite || !editNameUser || editNameSaving) return;
+    const trimmed = editNameValue.trim();
+    if (!trimmed) {
+      setEditNameError("显示名不能为空");
+      return;
+    }
+    setEditNameSaving(true);
+    setEditNameError(null);
+    try {
+      await client.updateMember(editNameUser.userId, { displayName: trimmed });
+      setEditNameUser(null);
+      await load();
+      toast.success(`已更新成员显示名为「${trimmed}」`);
+    } catch (err) {
+      setEditNameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setEditNameSaving(false);
+    }
+  };
+
+  const handleSaveResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canWrite || !resetPwdUser || resetPwdSaving) return;
+    if (resetPwdValue.length < 8) {
+      setResetPwdError("新密码长度至少 8 位");
+      return;
+    }
+    setResetPwdSaving(true);
+    setResetPwdError(null);
+    const targetName = resetPwdUser.displayName;
+    try {
+      await client.updateMember(resetPwdUser.userId, { resetPassword: resetPwdValue });
+      setResetPwdUser(null);
+      setResetPwdValue("");
+      setShowResetPwd(false);
+      await load();
+      toast.success(`已重置「${targetName}」的登录密码并吊销其旧会话`);
+    } catch (err) {
+      setResetPwdError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setResetPwdSaving(false);
+    }
   };
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -402,15 +514,76 @@ export const UsersView: React.FC<{
                 {users.map((u) => {
                   const rowBusy = userBusy.isBusy(u.userId);
                   const isSelf = Boolean(currentUserId && u.userId === currentUserId);
+                  const isProtectedPlatformAdmin =
+                    u.platformRole === "platform_admin" && !isPlatformAdmin;
+                  const canMutateRow = canWrite && !isProtectedPlatformAdmin;
                   const confirmingDisable =
-                    canWrite && !isSelf && u.userStatus === "active" && confirmDisableUserId === u.userId;
+                    canMutateRow && !isSelf && u.userStatus === "active" && confirmDisableUserId === u.userId;
                   const botCount = u.botCount ?? 0;
                   const activeBotCount = u.activeBotCount ?? botCount;
+                  const isDisabled = u.userStatus === "disabled";
+                  const moreMenuItems = canMutateRow
+                    ? [
+                        {
+                          id: "edit-name",
+                          label: "编辑名称",
+                          icon: <Pencil className="h-3.5 w-3.5" />,
+                          disabled: rowBusy,
+                          testId: `admin-user-edit-name-${u.userId}`,
+                          onSelect: () => {
+                            setEditNameUser(u);
+                            setEditNameValue(u.displayName);
+                            setEditNameError(null);
+                          }
+                        },
+                        {
+                          id: "reset-password",
+                          label: "重置密码",
+                          icon: <KeyRound className="h-3.5 w-3.5" />,
+                          disabled: rowBusy,
+                          testId: `admin-user-reset-password-${u.userId}`,
+                          onSelect: () => {
+                            setResetPwdUser(u);
+                            setResetPwdValue("");
+                            setShowResetPwd(false);
+                            setResetPwdError(null);
+                          }
+                        },
+                        ...(u.userStatus === "active"
+                          ? [
+                              {
+                                id: "disable",
+                                label: "禁用成员",
+                                ariaLabel: `禁用成员 ${u.displayName}`,
+                                icon: <UserX className="h-3.5 w-3.5" />,
+                                tone: "danger" as const,
+                                disabled: rowBusy || isSelf,
+                                testId: `admin-user-disable-${u.userId}`,
+                                onSelect: () => {
+                                  if (!isSelf) setConfirmDisableUserId(u.userId);
+                                }
+                              }
+                            ]
+                          : [
+                              {
+                                id: "enable",
+                                label: "启用成员",
+                                ariaLabel: `启用成员 ${u.displayName}`,
+                                icon: <UserCheck className="h-3.5 w-3.5" />,
+                                disabled: rowBusy,
+                                testId: `admin-user-enable-${u.userId}`,
+                                onSelect: () => void handleToggleStatus(u)
+                              }
+                            ])
+                      ]
+                    : [];
                   return (
                     <React.Fragment key={u.id}>
                       <tr
                         data-testid={`admin-user-row-${u.userId}`}
-                        className="border-b border-subtle"
+                        className={`border-b border-subtle last:border-b-0 transition hover:bg-hover/40 ${
+                          isDisabled ? "opacity-65" : ""
+                        }`}
                       >
                         <td className="py-2.5 pr-3">
                           <div className="font-medium text-fg">
@@ -429,14 +602,20 @@ export const UsersView: React.FC<{
                           {canWrite ? (
                             <span
                               className="inline-block"
-                              title={isSelf ? "不可调整当前登录账号的组织角色" : undefined}
+                              title={
+                                isSelf
+                                  ? "不可调整当前登录账号的组织角色"
+                                  : isProtectedPlatformAdmin
+                                    ? "仅平台管理员可调整平台管理员的组织角色"
+                                    : undefined
+                              }
                             >
                               <Select
                                 aria-label={`${u.email} 组织角色`}
                                 surface="sidebar"
                                 controlSize="xs"
                                 alignWidth="content"
-                                disabled={rowBusy || isSelf}
+                                disabled={rowBusy || isSelf || isProtectedPlatformAdmin}
                                 value={u.orgRole}
                                 onValueChange={(val) => void handleRoleChange(u, val as OrgRole)}
                                 className="text-xs"
@@ -448,20 +627,28 @@ export const UsersView: React.FC<{
                               />
                             </span>
                           ) : (
-                            <StatusBadge tone="accent" label={formatOrgRoleLabel(u.orgRole)} />
+                            <span className="text-fg-secondary">{formatOrgRoleLabel(u.orgRole)}</span>
                           )}
                         </td>
                         <td className="py-2.5 pr-3">
-                          <StatusBadge
-                            tone={u.platformRole === "platform_admin" ? "accent" : "neutral"}
-                            label={formatPlatformRoleLabel(u.platformRole)}
-                          />
+                          {u.platformRole === "platform_admin" ? (
+                            <StatusBadge
+                              tone="accent"
+                              label={formatPlatformRoleLabel(u.platformRole)}
+                            />
+                          ) : (
+                            <span className="text-fg-muted">{formatPlatformRoleLabel(u.platformRole)}</span>
+                          )}
                         </td>
                         <td className="py-2.5 pr-3">
-                          <StatusBadge
-                            tone={u.userStatus === "active" ? "success" : "danger"}
-                            label={formatUserStatusLabel(u.userStatus)}
-                          />
+                          {u.userStatus === "disabled" ? (
+                            <StatusBadge
+                              tone="danger"
+                              label={formatUserStatusLabel(u.userStatus)}
+                            />
+                          ) : (
+                            <span className="text-fg-secondary">{formatUserStatusLabel(u.userStatus)}</span>
+                          )}
                         </td>
                         <td className="py-2.5 pr-3">
                           {onInspectUserBots && botCount > 0 ? (
@@ -484,7 +671,7 @@ export const UsersView: React.FC<{
                             </span>
                           )}
                         </td>
-                        <td className="py-2.5 pr-3 whitespace-nowrap text-[11px] text-fg-secondary">
+                        <td className="py-2.5 pr-3 whitespace-nowrap text-[11px] tabular-nums text-fg-secondary">
                           {formatDateTime(u.lastLoginAt)}
                         </td>
                         <td className="py-2.5 text-right whitespace-nowrap">
@@ -498,34 +685,16 @@ export const UsersView: React.FC<{
                               在线会话
                             </Button>
                             {canWrite && (
-                              u.userStatus === "active" ? (
-                                <Button
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={rowBusy || isSelf}
-                                  title={isSelf ? "不可禁用当前登录账号" : undefined}
-                                  aria-label={`禁用成员 ${u.displayName}`}
-                                  onClick={() => {
-                                    if (!isSelf) setConfirmDisableUserId(u.userId);
-                                  }}
-                                  className="shrink-0 gap-1 whitespace-nowrap font-normal text-danger hover:border-danger/40"
-                                >
-                                  <UserX className="h-3 w-3" />
-                                  <span>禁用</span>
-                                </Button>
-                              ) : (
-                                <Button
-                                  variant="secondary"
-                                  size="xs"
-                                  disabled={rowBusy}
-                                  aria-label={`启用成员 ${u.displayName}`}
-                                  onClick={() => void handleToggleStatus(u)}
-                                  className="shrink-0 gap-1 whitespace-nowrap font-normal text-status-success-fg hover:text-status-success-fg"
-                                >
-                                  <UserCheck className="h-3 w-3" />
-                                  <span>启用</span>
-                                </Button>
-                              )
+                              <DropdownButton
+                                icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                                aria-label={`更多操作 ${u.displayName}`}
+                                data-testid={`admin-user-more-${u.userId}`}
+                                hideChevron
+                                disabled={rowBusy || isProtectedPlatformAdmin}
+                                placement="bottom-end"
+                                items={moreMenuItems}
+                                triggerClassName="h-6 w-6 px-0"
+                              />
                             )}
                           </div>
                         </td>
@@ -636,19 +805,31 @@ export const UsersView: React.FC<{
                 <label htmlFor="create-user-password" className="block text-[11px] font-medium text-fg-secondary">
                   初始密码
                 </label>
-                <Input
-                  id="create-user-password"
-                  type="password"
-                  aria-label="新用户初始密码"
-                  placeholder="至少 8 位"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  required
-                  minLength={8}
-                />
+                <div className="relative">
+                  <Input
+                    id="create-user-password"
+                    type={showCreatePassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    aria-label="新用户初始密码"
+                    placeholder="至少 8 位"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="pr-9"
+                    required
+                    minLength={8}
+                  />
+                  <button
+                    type="button"
+                    aria-label={showCreatePassword ? "隐藏初始密码" : "显示初始密码"}
+                    onClick={() => setShowCreatePassword((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
+                  >
+                    {showCreatePassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
               </div>
               <div className="space-y-1">
                 <label htmlFor="create-user-role" className="block text-[11px] font-medium text-fg-secondary">
@@ -692,7 +873,7 @@ export const UsersView: React.FC<{
             : "登录会话"
         }
         subtitle={selectedUser?.email}
-        onClose={() => setSelectedUser(null)}
+        onClose={closeSessionsModal}
       >
         {selectedUser && (
           <div>
@@ -765,9 +946,34 @@ export const UsersView: React.FC<{
               </div>
             )}
 
+            {sessionsError && (
+              <div
+                role="alert"
+                data-testid="admin-user-sessions-error"
+                className="mb-3 flex items-center justify-between gap-2 rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger"
+              >
+                <span className="min-w-0 flex-1 break-words">{sessionsError}</span>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  onClick={() =>
+                    void loadUserSessions(
+                      selectedUser,
+                      sessionPage,
+                      appliedSessionQuery,
+                      sessionStatusFilter
+                    )
+                  }
+                >
+                  重试
+                </Button>
+              </div>
+            )}
+
             {sessionsLoading && sessions.length === 0 ? (
               <div className="py-6 text-center text-xs text-fg-muted">加载会话中...</div>
-            ) : sessions.length === 0 ? (
+            ) : sessionsError && sessions.length === 0 ? null : sessions.length === 0 ? (
               <TableEmptyState />
             ) : (
               <div className="space-y-2">
@@ -832,6 +1038,117 @@ export const UsersView: React.FC<{
           </div>
         )}
       </AdminModal>
+
+      {editNameUser && (
+        <AdminModal
+          open
+          title="编辑成员名称"
+          subtitle={editNameUser.email}
+          data-testid="admin-edit-user-name-modal"
+          maxWidthClass="max-w-md"
+          onClose={() => !editNameSaving && setEditNameUser(null)}
+        >
+          <form onSubmit={(e) => void handleSaveEditName(e)} className="space-y-3 text-xs">
+            {editNameError && (
+              <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-danger">
+                {editNameError}
+              </div>
+            )}
+            <div className="space-y-1">
+              <label htmlFor="edit-user-display-name" className="block text-[11px] font-medium text-fg-secondary">
+                显示名
+              </label>
+              <Input
+                id="edit-user-display-name"
+                aria-label="成员新显示名"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                value={editNameValue}
+                onChange={(e) => setEditNameValue(e.target.value)}
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                disabled={editNameSaving}
+                onClick={() => setEditNameUser(null)}
+              >
+                取消
+              </Button>
+              <Button type="submit" variant="primary" size="md" loading={editNameSaving}>
+                保存名称
+              </Button>
+            </div>
+          </form>
+        </AdminModal>
+      )}
+
+      {resetPwdUser && (
+        <AdminModal
+          open
+          title="重置成员密码"
+          subtitle={`${resetPwdUser.displayName} (${resetPwdUser.email})`}
+          data-testid="admin-reset-user-password-modal"
+          maxWidthClass="max-w-md"
+          onClose={() => !resetPwdSaving && setResetPwdUser(null)}
+        >
+          <form onSubmit={(e) => void handleSaveResetPassword(e)} className="space-y-3 text-xs">
+            {resetPwdError && (
+              <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-danger">
+                {resetPwdError}
+              </div>
+            )}
+            <div className="space-y-1">
+              <label htmlFor="reset-user-password" className="block text-[11px] font-medium text-fg-secondary">
+                新登录密码
+              </label>
+              <div className="relative">
+                <Input
+                  id="reset-user-password"
+                  type={showResetPwd ? "text" : "password"}
+                  autoComplete="new-password"
+                  aria-label="成员新密码"
+                  placeholder="至少 8 位"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  value={resetPwdValue}
+                  onChange={(e) => setResetPwdValue(e.target.value)}
+                  className="pr-9"
+                  required
+                  minLength={8}
+                />
+                <button
+                  type="button"
+                  aria-label={showResetPwd ? "隐藏新密码" : "显示新密码"}
+                  onClick={() => setShowResetPwd((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-fg-muted hover:bg-hover hover:text-fg"
+                >
+                  {showResetPwd ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                </button>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                disabled={resetPwdSaving}
+                onClick={() => setResetPwdUser(null)}
+              >
+                取消
+              </Button>
+              <Button type="submit" variant="primary" size="md" loading={resetPwdSaving}>
+                确认重置
+              </Button>
+            </div>
+          </form>
+        </AdminModal>
+      )}
     </div>
   );
 };

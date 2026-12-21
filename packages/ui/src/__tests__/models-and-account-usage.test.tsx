@@ -757,6 +757,7 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
 
     expect(within(dialog).queryByRole("button", { name: "Revoke session auth-sess-current" })).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "吊销会话 auth-sess-remote" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "确认吊销会话 auth-sess-remote" }));
     await waitFor(() => {
       expect(revokeSpy).toHaveBeenCalledWith("auth-sess-remote");
       expect(within(dialog).queryByTestId("auth-session-auth-sess-remote")).toBeNull();

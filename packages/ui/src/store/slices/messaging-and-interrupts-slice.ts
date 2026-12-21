@@ -8,6 +8,7 @@ import {
 import {
   formatCompactTokens
 } from "../../utils/context-metrics.js";
+import { formatSessionErrorDisplay } from "../../utils/session-error.js";
 import type {
   UiChatMessage,
   UiBotRouterActivity,
@@ -574,8 +575,13 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             timestamp: new Date().toISOString()
           }
         });
+      } else {
+        const display = formatSessionErrorDisplay({
+          code: "SEND_MESSAGE_ERROR",
+          message
+        });
+        get().showToast(`发送消息失败：${display.summary}`);
       }
-      get().showToast(`发送消息失败：${message}`);
       if (currentActiveSessForSend?.kind === "user_dm") {
         void get().refreshSessions().catch(() => {});
       }

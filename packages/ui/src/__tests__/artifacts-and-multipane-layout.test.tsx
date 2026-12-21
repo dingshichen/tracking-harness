@@ -1080,18 +1080,17 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
 
       expect(screen.queryByTestId("browser-notification-permission-badge")).toBeNull();
 
-      const toggle = screen.getByTestId("setting-notifications-toggle");
-      expect(toggle.classList).toContain("bg-warn");
+      const toggle = screen.getByTestId("setting-notifications-toggle") as HTMLButtonElement;
+      expect(toggle.disabled).toBe(true);
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
       expect(toggle.style.backgroundColor).toBe("");
 
       const hint = screen.getByTestId("browser-notification-denied-hint");
-      expect(hint.textContent).toBe("浏览器已拦截通知");
+      expect(hint.textContent).toContain("浏览器已拦截通知");
       expect(hint.classList).toContain("bg-status-warn-bg");
       expect(hint.classList).toContain("text-status-warn-fg");
       expect(hint.style.backgroundColor).toBe("");
-
-      fireEvent.click(toggle);
-      expect(screen.queryByTestId("browser-notification-denied-hint")).toBeNull();
+      expect(screen.getByTestId("recheck-notification-permission-btn")).toBeTruthy();
     } finally {
       window.localStorage.removeItem("tracking-harness.notifications.enabled");
       if (originalNotification === undefined) {

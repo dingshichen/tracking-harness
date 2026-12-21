@@ -143,17 +143,184 @@ function isNonChatMediaPath(
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
+function normalizeModelKeyForCompare(
+  protocol: Exclude<LlmProviderId, "mock">,
+  raw: string
+): string {
+  const trimmed = raw.trim();
+  return protocol === "google-genai" ? trimmed.replace(/^models\//i, "") : trimmed;
+}
+
+function hasUnsafePathSequence(rawPath: string): boolean {
+  if (rawPath.includes("\0") || rawPath.includes("\\")) return true;
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return true;
+  }
+  if (decoded.includes("\0") || decoded.includes("\\")) return true;
+  const check = (value: string) => {
+    const stripped = value.replace(/^\/+/, "");
+    if (!stripped) return false;
+    if (stripped.includes("//")) return true;
+    const segments = stripped.split("/");
+    return segments.some((seg) => seg === "." || seg === "..");
+  };
+  return check(rawPath) || check(decoded);
+}
+
+/**
+ * 校验 LLM 网关允许的 HTTP 方法与子路径白名单，阻止路径穿越、管理端点越权与 Gemini 路径模型借壳。
+ * @author ding.shichen
+ */
+function validateGatewayMethodAndPath(
+  protocol: Exclude<LlmProviderId, "mock">,
+  method: string,
+  wildcardPath: string,
+  authoritativeModelKey: string
+): void {
+  const cleanMethod = method.toUpperCase();
+  if (cleanMethod !== "POST" && cleanMethod !== "GET") {
+    throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", "不允许的 HTTP 方法。");
+  }
+  if (hasUnsafePathSequence(wildcardPath)) {
+    throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", "检测到非法的网关请求路径。");
+  }
+  const cleanPath = wildcardPath.replace(/^\/+/, "").replace(/\/+$/, "");
+
+  if (protocol === "openai") {
+    if (
+      cleanMethod === "POST" &&
+      /^(?:v1\/)?(?:chat\/completions|images\/generations|images\/edits|videos)$/i.test(cleanPath)
+    ) {
+      return;
+    }
+    if (cleanMethod === "GET" && /^(?:v1\/)?videos\/[^/]+(?:\/content)?$/i.test(cleanPath)) {
+      return;
+    }
+    throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", `不允许访问 OpenAI 端点：${cleanMethod} /${cleanPath}`);
+  }
+
+  if (protocol === "openai-responses") {
+    if (
+      cleanMethod === "POST" &&
+      /^(?:v1\/)?(?:responses|images\/generations|images\/edits|videos)$/i.test(cleanPath)
+    ) {
+      return;
+    }
+    if (cleanMethod === "GET" && /^(?:v1\/)?videos\/[^/]+(?:\/content)?$/i.test(cleanPath)) {
+      return;
+    }
+    throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", `不允许访问 Responses 端点：${cleanMethod} /${cleanPath}`);
+  }
+
+  if (protocol === "deepseek") {
+    if (cleanMethod === "POST" && /^(?:v1\/)?chat\/completions$/i.test(cleanPath)) {
+      return;
+    }
+    throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", `不允许访问 DeepSeek 端点：${cleanMethod} /${cleanPath}`);
+  }
+
+  if (protocol === "anthropic") {
+    if (cleanMethod === "POST" && /^(?:v1\/)?messages$/i.test(cleanPath)) {
+      return;
+    }
+    throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", `不允许访问 Anthropic 端点：${cleanMethod} /${cleanPath}`);
+  }
+
+  if (protocol === "google-genai") {
+    const authModel = normalizeModelKeyForCompare("google-genai", authoritativeModelKey);
+    if (cleanMethod === "POST") {
+      const match = cleanPath.match(
+        /^(?:v\d+(?:beta|alpha)?\/)?models\/([^/:]+):(?:generateContent|streamGenerateContent|predict|predictLongRunning)$/i
+      );
+      if (match?.[1]) {
+        let reqModel = match[1];
+        try {
+          reqModel = decodeURIComponent(reqModel);
+        } catch {
+          throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", "Gemini 模型路径编码无效。");
+        }
+        if (normalizeModelKeyForCompare("google-genai", reqModel) !== authModel) {
+          throw new HttpError(403, "MODEL_MISMATCH", `请求路径模型 "${reqModel}" 与授权模型 "${authModel}" 不一致。`);
+        }
+        return;
+      }
+      throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", `不允许访问 Gemini 端点：${cleanMethod} /${cleanPath}`);
+    }
+    // GET: 仅允许 Veo operation 轮询与生成文件下载
+    const opWithModelMatch = cleanPath.match(/^(?:v\d+(?:beta|alpha)?\/)?models\/([^/]+)\/operations\/[^/]+$/i);
+    if (opWithModelMatch?.[1]) {
+      if (normalizeModelKeyForCompare("google-genai", opWithModelMatch[1]) !== authModel) {
+        throw new HttpError(403, "MODEL_MISMATCH", `请求路径模型 "${opWithModelMatch[1]}" 与授权模型 "${authModel}" 不一致。`);
+      }
+      return;
+    }
+    if (
+      /^(?:v\d+(?:beta|alpha)?\/)?operations\/[^/]+$/i.test(cleanPath) ||
+      /^(?:v\d+(?:beta|alpha)?\/)?files\/[^/:]+:download$/i.test(cleanPath)
+    ) {
+      return;
+    }
+    throw new HttpError(403, "FORBIDDEN_LLM_ENDPOINT", `不允许访问 Gemini 端点：${cleanMethod} /${cleanPath}`);
+  }
+}
+
+function validateMultipartModelField(
+  protocol: Exclude<LlmProviderId, "mock">,
+  rawBody: Buffer,
+  contentType: string,
+  authoritativeModelKey: string
+): void {
+  const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+  const boundary = (boundaryMatch?.[1] ?? boundaryMatch?.[2])?.trim();
+  if (!boundary) return;
+  const text = rawBody.toString("latin1");
+  const parts = text.split(`--${boundary}`);
+  const expected = normalizeModelKeyForCompare(protocol, authoritativeModelKey);
+  for (const part of parts) {
+    if (!/content-disposition:\s*form-data/i.test(part)) continue;
+    if (!/name="model"/i.test(part)) continue;
+    const sepIdx = part.indexOf("\r\n\r\n");
+    const altSepIdx = sepIdx >= 0 ? -1 : part.indexOf("\n\n");
+    const headerEnd = sepIdx >= 0 ? sepIdx + 4 : altSepIdx >= 0 ? altSepIdx + 2 : -1;
+    if (headerEnd < 0) continue;
+    const value = part.slice(headerEnd).replace(/\r?\n--$/, "").trim();
+    if (value && normalizeModelKeyForCompare(protocol, value) !== expected) {
+      throw new HttpError(403, "MODEL_MISMATCH", `表单模型 "${value}" 与授权模型 "${expected}" 不一致。`);
+    }
+  }
+}
+
+function enforceBodyModelBinding(
+  protocol: Exclude<LlmProviderId, "mock">,
+  obj: Record<string, unknown>,
+  authoritativeModelKey: string
+): void {
+  if (protocol === "google-genai") return;
+  const expected = normalizeModelKeyForCompare(protocol, authoritativeModelKey);
+  if (typeof obj.model === "string" && obj.model.trim()) {
+    const requested = normalizeModelKeyForCompare(protocol, obj.model);
+    if (requested !== expected) {
+      throw new HttpError(403, "MODEL_MISMATCH", `请求体模型 "${requested}" 与授权模型 "${expected}" 不一致。`);
+    }
+  }
+  obj.model = authoritativeModelKey;
+}
+
 async function fetchUpstreamWithSafeRedirects(
   fetchImpl: typeof fetch,
   targetUrl: string,
-  init: { method: string; headers: Headers; body?: string | Uint8Array }
+  init: { method: string; headers: Headers; body?: string | Uint8Array; signal?: AbortSignal }
 ): Promise<Response> {
   const isReadMethod = init.method === "GET" || init.method === "HEAD";
   if (!isReadMethod) {
     return fetchImpl(targetUrl, {
       method: init.method,
       headers: init.headers,
-      body: init.body
+      body: init.body,
+      signal: init.signal
     });
   }
 
@@ -165,7 +332,8 @@ async function fetchUpstreamWithSafeRedirects(
     const res = await fetchImpl(currentUrl, {
       method: init.method,
       headers: currentHeaders,
-      redirect: "manual"
+      redirect: "manual",
+      signal: init.signal
     });
     if (!REDIRECT_STATUSES.has(res.status) || hop === maxRedirects) {
       return res;
@@ -200,7 +368,8 @@ async function fetchUpstreamWithSafeRedirects(
   return fetchImpl(currentUrl, {
     method: init.method,
     headers: currentHeaders,
-    redirect: "manual"
+    redirect: "manual",
+    signal: init.signal
   });
 }
 
@@ -209,7 +378,12 @@ function prepareOutboundBody(
   wildcardPath: string,
   rawBody: unknown,
   effectiveMaxOutputTokens?: number | null,
-  cacheOptions?: { sessionId?: string | null; upstreamBaseUrl?: string | null; contentType?: string }
+  cacheOptions?: {
+    sessionId?: string | null;
+    upstreamBaseUrl?: string | null;
+    contentType?: string;
+    authoritativeModelKey?: string;
+  }
 ): { body?: string | Uint8Array; isStreamingRequest: boolean } {
   if (rawBody === undefined || rawBody === null) {
     return { isStreamingRequest: false };
@@ -221,6 +395,17 @@ function prepareOutboundBody(
     (contentTypeLower.includes("multipart/form-data") ||
       contentTypeLower.includes("application/octet-stream"));
   if (isBinaryOrMultipart) {
+    if (
+      contentTypeLower.includes("multipart/form-data") &&
+      cacheOptions?.authoritativeModelKey
+    ) {
+      validateMultipartModelField(
+        protocol,
+        rawBody,
+        cacheOptions.contentType ?? "",
+        cacheOptions.authoritativeModelKey
+      );
+    }
     return { body: rawBody, isStreamingRequest: false };
   }
 
@@ -232,16 +417,20 @@ function prepareOutboundBody(
     isOfficialOpenAIEndpoint(cacheOptions?.upstreamBaseUrl);
 
   if (typeof rawBody === "string" || Buffer.isBuffer(rawBody)) {
-    if (
+    const shouldInspectJson =
+      Boolean(cacheOptions?.authoritativeModelKey) ||
       (!skipOutputCap &&
         effectiveMaxOutputTokens !== null &&
         effectiveMaxOutputTokens !== undefined) ||
-      shouldInjectCacheKey
-    ) {
+      shouldInjectCacheKey;
+    if (shouldInspectJson) {
       try {
         const parsed = JSON.parse(typeof rawBody === "string" ? rawBody : rawBody.toString("utf8"));
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           const obj = { ...(parsed as Record<string, unknown>) };
+          if (cacheOptions?.authoritativeModelKey) {
+            enforceBodyModelBinding(protocol, obj, cacheOptions.authoritativeModelKey);
+          }
           if (shouldInjectCacheKey) {
             applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
           }
@@ -254,7 +443,8 @@ function prepareOutboundBody(
           }
           return { body: JSON.stringify(obj), isStreamingRequest: obj.stream === true };
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
         // 非 JSON 原样透传
       }
     }
@@ -262,6 +452,9 @@ function prepareOutboundBody(
   }
   if (typeof rawBody === "object") {
     const obj = { ...(rawBody as Record<string, unknown>) };
+    if (cacheOptions?.authoritativeModelKey) {
+      enforceBodyModelBinding(protocol, obj, cacheOptions.authoritativeModelKey);
+    }
     const isStream = obj.stream === true;
     if (
       (protocol === "openai" || protocol === "deepseek") &&
@@ -329,7 +522,12 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       throw new HttpError(400, "INVALID_LLM_PROTOCOL", `Unsupported LLM gateway protocol: ${params.protocol}`);
     }
     const protocol = parsedProtocol.data;
-    const modelId = decodeURIComponent(params.modelId);
+    let modelId: string;
+    try {
+      modelId = decodeURIComponent(params.modelId);
+    } catch {
+      throw new HttpError(400, "INVALID_MODEL_ID", "Invalid modelId encoding.");
+    }
     const wildcard = params["*"] ?? "";
 
     const inboundToken = extractInboundLlmToken(req);
@@ -371,6 +569,75 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
     const requestId = newId("llmr");
     const method = req.method.toUpperCase();
     const hasBody = method !== "GET" && method !== "HEAD";
+    const inboundContentType =
+      typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : undefined;
+
+    // 严格校验 HTTP 方法、端点白名单、路径穿越与模型身份绑定（防止跨模型借壳与管理端点越权）
+    try {
+      validateGatewayMethodAndPath(protocol, method, wildcard, resolved.model.modelKey);
+      if (hasBody && req.body !== undefined && req.body !== null) {
+        if (
+          Buffer.isBuffer(req.body) &&
+          (inboundContentType ?? "").toLowerCase().includes("multipart/form-data")
+        ) {
+          validateMultipartModelField(
+            protocol,
+            req.body,
+            inboundContentType ?? "",
+            resolved.model.modelKey
+          );
+        } else if (typeof req.body === "object" && !Buffer.isBuffer(req.body)) {
+          enforceBodyModelBinding(
+            protocol,
+            { ...(req.body as Record<string, unknown>) },
+            resolved.model.modelKey
+          );
+        } else if (typeof req.body === "string" || Buffer.isBuffer(req.body)) {
+          try {
+            const parsed = JSON.parse(
+              typeof req.body === "string" ? req.body : req.body.toString("utf8")
+            );
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              enforceBodyModelBinding(
+                protocol,
+                { ...(parsed as Record<string, unknown>) },
+                resolved.model.modelKey
+              );
+            }
+          } catch (parseErr) {
+            if (parseErr instanceof HttpError) throw parseErr;
+          }
+        }
+      }
+    } catch (err) {
+      const httpErr = err instanceof HttpError ? err : null;
+      await deps.auditService
+        ?.record({
+          orgId: tokenClaims.orgId,
+          actorUserId: tokenClaims.userId,
+          action: "llm.invoke",
+          targetType: "llm_model",
+          targetId: resolved.model.id,
+          sourceIp,
+          result: "denied",
+          detail: {
+            requestId,
+            workspaceId: tokenClaims.workspaceId,
+            sessionId,
+            ephemeral: isEphemeral,
+            providerId: resolved.provider.id,
+            providerType: protocol,
+            modelKey: resolved.model.modelKey,
+            billingSource,
+            callSource,
+            httpStatus: httpErr?.statusCode ?? 403,
+            errorCode: httpErr?.code ?? "FORBIDDEN_LLM_ENDPOINT"
+          }
+        })
+        .catch(() => {});
+      throw err;
+    }
+
     const budgetEstimate = hasBody
       ? estimateLlmRequestBudget(protocol, req.body, resolved.model.maxOutputTokens, wildcard)
       : { estimatedInputTokens: 1, requestedMaxOutputTokens: null, desiredOutputTokens: 1 };
@@ -466,18 +733,25 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         outboundHeaders.set("authorization", `Bearer ${apiKey}`);
       }
 
-      const inboundContentType =
-        typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : undefined;
       const { body } = hasBody
         ? prepareOutboundBody(protocol, wildcard, req.body, reservation.effectiveMaxOutputTokens, {
             sessionId,
             upstreamBaseUrl: resolved.provider.baseUrl,
-            contentType: inboundContentType
+            contentType: inboundContentType,
+            authoritativeModelKey: resolved.model.modelKey
           })
         : { body: undefined };
       if (hasBody && body && !outboundHeaders.has("content-type")) {
         outboundHeaders.set("content-type", "application/json");
       }
+
+      const upstreamAbort = new AbortController();
+      const onClientClose = () => {
+        if (!reply.raw.writableEnded) {
+          upstreamAbort.abort();
+        }
+      };
+      reply.raw.on("close", onClientClose);
 
       const startedAt = Date.now();
       let upstream: Response;
@@ -485,9 +759,11 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         upstream = await fetchUpstreamWithSafeRedirects(fetchImpl, targetUrl, {
           method,
           headers: outboundHeaders,
-          body
+          body,
+          signal: upstreamAbort.signal
         });
       } catch (err) {
+        reply.raw.off("close", onClientClose);
         const latencyMs = Math.max(1, Date.now() - startedAt);
         await deps.quotaUsageService.recordUsage({
           requestId,
@@ -574,21 +850,25 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         let streamFailed = false;
         let clientDisconnected = false;
         let streamFinished = false;
+        let receivedBytes = 0;
         let ttftMs: number | null = null;
 
         const onResponseClose = () => {
           if (!streamFinished && !reply.raw.writableEnded) {
             clientDisconnected = true;
             streamFailed = true;
+            upstreamAbort.abort();
             void reader.cancel().catch(() => {});
           }
         };
         const onResponseError = () => {
           if (!streamFinished) {
             streamFailed = true;
+            upstreamAbort.abort();
             void reader.cancel().catch(() => {});
           }
         };
+        reply.raw.off("close", onClientClose);
         reply.raw.on("close", onResponseClose);
         reply.raw.on("error", onResponseError);
 
@@ -597,6 +877,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             const { value, done } = await reader.read();
             if (done) break;
             if (value && value.byteLength > 0) {
+              receivedBytes += value.byteLength;
               if (ttftMs === null) {
                 ttftMs = Math.max(1, Date.now() - startedAt);
               }
@@ -614,6 +895,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           streamFinished = true;
           reply.raw.off("close", onResponseClose);
           if (streamFailed) {
+            upstreamAbort.abort();
             void reader.cancel().catch(() => {});
           }
           try {
@@ -624,7 +906,21 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             // 忽略已断开连接的收尾错误，确保后续用量记账与审计不中断
           }
           reply.raw.off("error", onResponseError);
-          const usage = accumulator.finish();
+          const rawUsage = accumulator.finish();
+          // 流提前中断且上游未下发真实 usage 末帧时，启用输入预算与已收字节的保底估算，防止断连白嫖；
+          // 若上游已下发非零真实 usage（如 Anthropic message_start），严格保留精确值。
+          const shouldFallbackEstimate =
+            streamFailed &&
+            rawUsage.inputTokens === 0 &&
+            rawUsage.outputTokens === 0 &&
+            (receivedBytes > 0 || clientDisconnected);
+          const usage = shouldFallbackEstimate
+            ? {
+                ...rawUsage,
+                inputTokens: Math.max(1, budgetEstimate.estimatedInputTokens),
+                outputTokens: receivedBytes > 0 ? Math.max(1, Math.ceil(receivedBytes / 16)) : 0
+              }
+            : rawUsage;
           const sseError = accumulator.getStreamError();
           const isError = streamFailed || sseError !== null;
           const errorCode = streamFailed ? "STREAM_INTERRUPTED" : (sseError?.code ?? null);
@@ -712,6 +1008,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
 
       // 非流式或错误响应
       const buf = Buffer.from(await upstream.arrayBuffer());
+      reply.raw.off("close", onClientClose);
       const latencyMs = Math.max(1, Date.now() - startedAt);
 
       let extracted = {
@@ -851,8 +1148,10 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         done(null, payload);
       }
     );
-    scope.all("/llm/:protocol/:modelId/*", handler);
-    scope.all("/llm/:protocol/:modelId", handler);
+    scope.post("/llm/:protocol/:modelId/*", handler);
+    scope.get("/llm/:protocol/:modelId/*", handler);
+    scope.post("/llm/:protocol/:modelId", handler);
+    scope.get("/llm/:protocol/:modelId", handler);
   });
 }
 

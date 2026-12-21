@@ -1594,6 +1594,23 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         )}
 
+        {!isMainAreaExpanded && activeSession?.isArchived && (
+          <div
+            data-testid="session-archived-banner"
+            className="flex shrink-0 items-center justify-between gap-3 border-b border-subtle bg-sidebar px-4 py-1.5 text-xs text-fg-secondary"
+          >
+            <span>此对话已归档</span>
+            <button
+              type="button"
+              data-testid="session-unarchive-btn"
+              onClick={() => void useHarnessStore.getState().toggleSessionArchive(activeSession.id)}
+              className="shrink-0 rounded-md border border-subtle bg-elevated px-2.5 py-0.5 text-[11px] font-medium text-fg transition hover:bg-hover"
+            >
+              取消归档
+            </button>
+          </div>
+        )}
+
         {!isMainAreaExpanded && <DesktopUpdateBanner placement="workbench" />}
 
         {/* Elastic Multi-Panel Workspace Area */}
@@ -1948,7 +1965,13 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           data-testid="workbench-toast"
           data-toast-placement={hasOpenModal ? "modal-top" : "workbench"}
           data-toast-anchor={!hasOpenModal && toastAnchorStyle ? "conversation-column" : undefined}
-          className={`pointer-events-none fixed ${hasOpenModal ? "top-2.5" : "top-14"} ${
+          className={`pointer-events-none fixed ${
+            hasOpenModal
+              ? "top-2.5"
+              : !isMainAreaExpanded && (deepLinkError || activeSession?.isArchived)
+                ? "top-24"
+                : "top-14"
+          } ${
             !hasOpenModal && toastAnchorStyle ? "" : "left-1/2"
           } z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))] bg-elevated border border-strong shadow-popover text-fg`}
           style={

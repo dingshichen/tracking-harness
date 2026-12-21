@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { ChevronDown, ChevronUp, RefreshCw } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
+import { isUnifiedDesktopMode } from "../store/helpers/unified-desktop.js";
 import { Select } from "../primitives/index.js";
 import { formatTokenCount, formatUsdAmount } from "../utils/token-usage.js";
 import {
@@ -66,6 +67,9 @@ export const UsageHeatmapSection: React.FC<{
 }> = ({ highlightedAnchor = null, todayKey, onRefresh, refreshing = false, className = "" }) => {
   const {
     executionMode,
+    platformBridge,
+    currentUser,
+    authStatus,
     myUsageHeatmap,
     localUsageHeatmap,
     selectedHeatmapDate,
@@ -73,7 +77,9 @@ export const UsageHeatmapSection: React.FC<{
     selectHeatmapDate
   } = useHarnessStore();
 
-  const isLocalDaemon = executionMode === "local-daemon";
+  const isLocalDaemon =
+    executionMode === "local-daemon" ||
+    isUnifiedDesktopMode({ platformBridge, currentUser, authStatus });
   const [sourceFilter, setSourceFilter] = useState<HeatmapSourceFilter>("all");
   const [metric, setMetric] = useState<HeatmapMetric>("totalTokens");
   const [expanded, setExpanded] = useState(false);
@@ -242,7 +248,7 @@ export const UsageHeatmapSection: React.FC<{
             data-testid="heatmap-kpi-cache-hit"
             className="font-code mt-0.5 text-xl font-semibold tracking-tight tabular-nums text-fg"
           >
-            {(kpis.cacheHitRate * 100).toFixed(1)}%
+            {kpis.requests === 0 ? "—" : `${(kpis.cacheHitRate * 100).toFixed(1)}%`}
           </div>
         </div>
       </div>

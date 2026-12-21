@@ -342,6 +342,8 @@ export const LeftSidebar: React.FC = () => {
   const [deletingSession, setDeletingSession] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [groupDialog, setGroupDialog] = useState<GroupDialogState | null>(null);
+  const [groupSubmitting, setGroupSubmitting] = useState(false);
+  const [groupDialogError, setGroupDialogError] = useState<string | null>(null);
   const [groupNameInput, setGroupNameInput] = useState("");
   const [groupDescInput, setGroupDescInput] = useState("");
   const [groupInstructionsInput, setGroupInstructionsInput] = useState("");
@@ -574,6 +576,7 @@ export const LeftSidebar: React.FC = () => {
     setGroupInstructionsInput(state.group?.systemInstructions ?? "");
     setGroupRefsInput(state.group?.references ? [...state.group.references] : []);
     setGroupRefPathDraft("");
+    setGroupDialogError(null);
     setGroupDialog(state);
   };
 
@@ -1283,6 +1286,12 @@ export const LeftSidebar: React.FC = () => {
                 label: "解散分组",
                 danger: true,
                 onSelect: () => {
+                  if (
+                    typeof window !== "undefined" &&
+                    !window.confirm(`确认解散分组「${grp.name}」？组内对话不会被删除。`)
+                  ) {
+                    return;
+                  }
                   void deleteSessionGroup(grp.id);
                 }
               }
@@ -1938,7 +1947,7 @@ export const LeftSidebar: React.FC = () => {
                         <div data-testid="sidebar-cloud-direct-im-archived" className="pt-1">
                           <SidebarListRow
                             tone="muted"
-                            ariaExpanded={!collapsedGroups.__cloud_user_dm_archived__}
+                            ariaExpanded={!(collapsedGroups.__cloud_user_dm_archived__ ?? true)}
                             onClick={() =>
                               setCollapsedGroups((p) => ({
                                 ...p,
@@ -2332,40 +2341,62 @@ export const LeftSidebar: React.FC = () => {
                 : "重命名分组"
           }
           maxWidthClass={groupDialog.kind === "rename" ? "max-w-sm" : "max-w-lg"}
-          onClose={() => setGroupDialog(null)}
+          onClose={() => {
+            if (!groupSubmitting) {
+              setGroupDialogError(null);
+              setGroupDialog(null);
+            }
+          }}
         >
           <form
             data-testid="session-group-dialog-form"
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               const trimmed = groupNameInput.trim();
-              if (!trimmed) return;
+              if (!trimmed || groupSubmitting) return;
               const current = groupDialog;
-              setGroupDialog(null);
-              if (current.kind === "create") {
-                void createSessionGroup(
-                  {
+              setGroupSubmitting(true);
+              setGroupDialogError(null);
+              try {
+                if (current.kind === "create") {
+                  await createSessionGroup(
+                    {
+                      name: trimmed,
+                      description: groupDescInput.trim() || undefined,
+                      systemInstructions: groupInstructionsInput.trim() || undefined,
+                      references: groupRefsInput
+                    },
+                    current.assignSessionId
+                  );
+                } else if (current.kind === "settings" && current.groupId) {
+                  await updateSessionGroup({
+                    groupId: current.groupId,
                     name: trimmed,
-                    description: groupDescInput.trim() || undefined,
-                    systemInstructions: groupInstructionsInput.trim() || undefined,
+                    description: groupDescInput.trim(),
+                    systemInstructions: groupInstructionsInput.trim(),
                     references: groupRefsInput
-                  },
-                  current.assignSessionId
-                );
-              } else if (current.kind === "settings" && current.groupId) {
-                void updateSessionGroup({
-                  groupId: current.groupId,
-                  name: trimmed,
-                  description: groupDescInput.trim(),
-                  systemInstructions: groupInstructionsInput.trim(),
-                  references: groupRefsInput
-                });
-              } else if (current.groupId) {
-                void renameSessionGroup(current.groupId, trimmed);
+                  });
+                } else if (current.groupId) {
+                  await renameSessionGroup(current.groupId, trimmed);
+                }
+                setGroupDialog(null);
+              } catch (err) {
+                setGroupDialogError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setGroupSubmitting(false);
               }
             }}
             className="space-y-4"
           >
+            {groupDialogError && (
+              <div
+                role="alert"
+                data-testid="session-group-dialog-error"
+                className="rounded-lg bg-danger/10 px-3 py-2 text-xs text-danger"
+              >
+                {groupDialogError}
+              </div>
+            )}
             <div className="space-y-1.5">
               <label className="block text-[11px] font-medium text-fg-secondary">
                 名称
@@ -2496,11 +2527,26 @@ export const LeftSidebar: React.FC = () => {
             )}
 
             <div className="flex justify-end gap-2">
-              <Button variant="ghost" size="sm" onClick={() => setGroupDialog(null)} className="px-3">
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={groupSubmitting}
+                onClick={() => {
+                  setGroupDialogError(null);
+                  setGroupDialog(null);
+                }}
+                className="px-3"
+              >
                 取消
               </Button>
-              <Button type="submit" variant="primary" size="sm" disabled={!groupNameInput.trim()} className="px-3.5">
-                {groupDialog.kind === "settings" ? "保存配置" : "确定"}
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={!groupNameInput.trim() || groupSubmitting}
+                className="px-3.5"
+              >
+                {groupSubmitting ? "保存中..." : groupDialog.kind === "settings" ? "保存配置" : "确定"}
               </Button>
             </div>
           </form>

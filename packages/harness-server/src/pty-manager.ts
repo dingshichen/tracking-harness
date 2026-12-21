@@ -355,6 +355,13 @@ export class PtyManager {
       return;
     }
 
+    const session = await this.driver.persistence.sessions.get(sessionId).catch(() => null);
+    if (!session) {
+      socket.send("Session not found.\r\n");
+      socket.close(4404, "Session not found");
+      return;
+    }
+
     let entry: ManagedPtyEntry;
     try {
       entry = await this.ensureEntry({
@@ -431,7 +438,13 @@ export class PtyManager {
       socket.close();
       return;
     }
-    const cwd = await this.resolveCwd(sessionId);
+    const session = await this.driver.persistence.sessions.get(sessionId).catch(() => null);
+    if (!session) {
+      socket.send("Session not found.\r\n");
+      socket.close(4404, "Session not found");
+      return;
+    }
+    const cwd = session.workspaceRoot || this.driver.fs.getRootPath();
     if (socket.readyState !== 1) return;
     const pty = await this.driver.shell.spawnPty({ cwd });
     if (socket.readyState !== 1) {

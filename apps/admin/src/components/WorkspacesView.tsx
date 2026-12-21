@@ -28,6 +28,7 @@ import {
   formatUpgradeStateLabel
 } from "../utils/labels.js";
 import {
+  AdminModal,
   InlineConfirmAction,
   PanelCard,
   StatusBadge,
@@ -59,7 +60,9 @@ export const WorkspacesView: React.FC<{
   client: AdminControlCenterClient;
   canWrite: boolean;
   onInspectRuntime: (sessionId: string) => void;
-}> = ({ client, canWrite, onInspectRuntime }) => {
+  initialStatusFilter?: SpaceStatusFilter;
+  resetVersion?: number;
+}> = ({ client, canWrite, onInspectRuntime, initialStatusFilter = "all", resetVersion = 0 }) => {
   const [spaces, setSpaces] = useState<CloudSessionSpaceSummary[]>([]);
   const [spacesTotal, setSpacesTotal] = useState<number | null>(null);
   const [isServerPaginated, setIsServerPaginated] = useState(false);
@@ -75,13 +78,19 @@ export const WorkspacesView: React.FC<{
   const [confirmReapPool, setConfirmReapPool] = useState(false);
   const [confirmReleaseSlotId, setConfirmReleaseSlotId] = useState<string | null>(null);
   const [rollingOut, setRollingOut] = useState(false);
+  const [confirmRolloutOpen, setConfirmRolloutOpen] = useState(false);
+  const [confirmPowerAction, setConfirmPowerAction] = useState<{
+    space: CloudSessionSpaceSummary;
+    action: "stop" | "restart";
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [appliedSearchQuery, setAppliedSearchQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<SpaceStatusFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<SpaceStatusFilter>(initialStatusFilter);
   const [upgradeFilter, setUpgradeFilter] = useState<UpgradeFilter>("all");
+  const lastResetVersionRef = useRef(resetVersion);
   const spaceBusy = useBusyGuard();
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
@@ -109,6 +118,19 @@ export const WorkspacesView: React.FC<{
       if (seq !== spacesReqSeqRef.current) return;
       const serverPaginated = !Array.isArray(res);
       const normalized = normalizePaginatedResult(res);
+      if (
+        serverPaginated &&
+        normalized.items.length === 0 &&
+        nextPage > 1 &&
+        typeof normalized.total === "number" &&
+        normalized.total > 0
+      ) {
+        const lastPage = Math.max(1, Math.ceil(normalized.total / SPACES_PAGE_SIZE));
+        const fallbackPage = Math.min(lastPage, nextPage - 1);
+        setPage(fallbackPage);
+        await loadSpacesPage(fallbackPage, nextQuery, nextStatus, nextUpgrade);
+        return;
+      }
       setIsServerPaginated(serverPaginated);
       setSpaces(normalized.items);
       setSpacesTotal(normalized.total);
@@ -164,6 +186,18 @@ export const WorkspacesView: React.FC<{
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (resetVersion === lastResetVersionRef.current) return;
+    lastResetVersionRef.current = resetVersion;
+    setSearchQuery("");
+    setAppliedSearchQuery("");
+    setStatusFilter(initialStatusFilter);
+    setUpgradeFilter("all");
+    setPage(1);
+    void load(1, "", initialStatusFilter, "all");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetVersion, initialStatusFilter]);
 
   useEffect(() => {
     if (!confirmDeleteId) return;
@@ -262,10 +296,11 @@ export const WorkspacesView: React.FC<{
     }
   };
 
-  const pendingOrOutdatedCount =
-    (rollout?.pendingBusyCount ?? 0) +
-    (rollout?.stoppedOutdatedCount ?? 0) +
-    (rollout?.botSpacesOutdatedCount ?? 0);
+  const sessionPendingOutdatedCount =
+    (rollout?.pendingBusyCount ?? 0) + (rollout?.stoppedOutdatedCount ?? 0);
+  const botSpacesOutdatedCount = rollout?.botSpacesOutdatedCount ?? 0;
+  const totalRolloutCandidates =
+    sessionPendingOutdatedCount + botSpacesOutdatedCount + (rollout?.failedCount ?? 0);
 
   const inFlightTotal = controlPlane
     ? controlPlane.inFlightLlmStreams + controlPlane.inFlightBotRuns
@@ -319,11 +354,11 @@ export const WorkspacesView: React.FC<{
             <Button
               variant="secondary"
               size="md"
-              disabled={rollingOut || loading}
+              disabled={rollingOut || loading || (Boolean(rollout) && totalRolloutCandidates === 0)}
               loading={rollingOut}
               data-testid="admin-sandbox-rollout-btn"
-              onClick={() => void handleTriggerRollout()}
-              className="px-3 py-1.5 font-normal"
+              onClick={() => setConfirmRolloutOpen(true)}
+              className="px-3 py-1.5 font-normal whitespace-nowrap"
             >
               <ArrowUpCircle className="h-3.5 w-3.5" />
               <span>平滑滚动升级</span>
@@ -366,7 +401,7 @@ export const WorkspacesView: React.FC<{
             >
               最新 {rollout.currentCount}
             </button>
-            {pendingOrOutdatedCount > 0 && (
+            {sessionPendingOutdatedCount > 0 && (
               <button
                 type="button"
                 aria-pressed={upgradeFilter === "pending"}
@@ -378,8 +413,16 @@ export const WorkspacesView: React.FC<{
                     : "border-subtle bg-sidebar text-status-warn-fg hover:border-accent/50"
                 }`}
               >
-                待升级 {pendingOrOutdatedCount}
+                待升级 {sessionPendingOutdatedCount}
               </button>
+            )}
+            {botSpacesOutdatedCount > 0 && (
+              <span
+                data-testid="rollout-bot-outdated-hint"
+                className="text-[11px] text-fg-muted"
+              >
+                另有 {botSpacesOutdatedCount} 个 Bot 空间待升级
+              </span>
             )}
             {rollout.upgradingCount > 0 && (
               <button
@@ -484,26 +527,28 @@ export const WorkspacesView: React.FC<{
               { value: "error", label: "异常" }
             ]}
           />
-          <Select
-            aria-label="按镜像状态筛选"
-            surface="composer"
-            controlSize="md"
-            alignWidth="content"
-            value={upgradeFilter}
-            onValueChange={(val) => {
-              const next = val as UpgradeFilter;
-              setUpgradeFilter(next);
-              setPage(1);
-              void loadSpacesPage(1, appliedSearchQuery, statusFilter, next);
-            }}
-            options={[
-              { value: "all", label: "全部镜像状态" },
-              { value: "current", label: "最新" },
-              { value: "pending", label: "待升级" },
-              { value: "upgrading", label: "升级中" },
-              { value: "failed", label: "升级失败" }
-            ]}
-          />
+          {!rollout && (
+            <Select
+              aria-label="按镜像状态筛选"
+              surface="composer"
+              controlSize="md"
+              alignWidth="content"
+              value={upgradeFilter}
+              onValueChange={(val) => {
+                const next = val as UpgradeFilter;
+                setUpgradeFilter(next);
+                setPage(1);
+                void loadSpacesPage(1, appliedSearchQuery, statusFilter, next);
+              }}
+              options={[
+                { value: "all", label: "全部镜像状态" },
+                { value: "current", label: "最新" },
+                { value: "pending", label: "待升级" },
+                { value: "upgrading", label: "升级中" },
+                { value: "failed", label: "升级失败" }
+              ]}
+            />
+          )}
           <Button type="submit" variant="secondary" size="md" className="px-3 py-1.5 font-normal">
             查询
           </Button>
@@ -588,12 +633,17 @@ export const WorkspacesView: React.FC<{
                             label: "停止空间",
                             icon: <Square className="h-3.5 w-3.5" />,
                             disabled: busy,
-                            onSelect: () =>
+                            onSelect: () => {
+                              if (busyLabels.length > 0) {
+                                setConfirmPowerAction({ space: sp, action: "stop" });
+                                return;
+                              }
                               void act(
                                 sp.sessionId,
                                 () => client.stopSessionSpace(sp.sessionId),
                                 `已停止会话空间「${sp.title}」`
-                              )
+                              );
+                            }
                           }
                         ]
                       : []),
@@ -602,12 +652,17 @@ export const WorkspacesView: React.FC<{
                       label: "重启空间",
                       icon: <RotateCcw className="h-3.5 w-3.5" />,
                       disabled: busy,
-                      onSelect: () =>
+                      onSelect: () => {
+                        if (busyLabels.length > 0) {
+                          setConfirmPowerAction({ space: sp, action: "restart" });
+                          return;
+                        }
                         void act(
                           sp.sessionId,
                           () => client.restartSessionSpace(sp.sessionId),
                           `已重启会话空间「${sp.title}」`
-                        )
+                        );
+                      }
                     }
                   ];
 
@@ -849,12 +904,15 @@ export const WorkspacesView: React.FC<{
                 <InlineConfirmAction
                   confirming={confirmReapPool}
                   busy={reapingPool}
+                  disabled={!browserPool.enabled || browserPool.slots.length === 0}
+                  triggerVariant="secondary"
                   triggerLabel="清理过期租约"
                   triggerAriaLabel="清理过期租约"
                   triggerIcon={<RefreshCw className="h-3 w-3" aria-hidden="true" />}
                   confirmLabel="确认清理"
                   confirmAriaLabel="确认清理过期租约"
                   testId="browser-pool-reap-btn"
+                  triggerTestId="browser-pool-reap-btn"
                   onRequestConfirm={() => setConfirmReapPool(true)}
                   onCancel={() => setConfirmReapPool(false)}
                   onConfirm={() => {
@@ -898,7 +956,7 @@ export const WorkspacesView: React.FC<{
                     <th className="py-2 pr-3 font-medium">所属作用域</th>
                     <th className="py-2 pr-3 font-medium">累计服务</th>
                     <th className="py-2 pr-3 font-medium">过期时间</th>
-                    {canWrite && <th className="py-2 font-medium">操作</th>}
+                    {canWrite && <th className="py-2 text-right font-medium whitespace-nowrap">操作</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -932,7 +990,7 @@ export const WorkspacesView: React.FC<{
                           {slot.expiresAt ? formatDateTime(slot.expiresAt) : "—"}
                         </td>
                         {canWrite && (
-                          <td className="py-2">
+                          <td className="py-2 text-right whitespace-nowrap">
                             <InlineConfirmAction
                               confirming={confirmReleaseSlotId === slot.slotId}
                               busy={busy}
@@ -966,6 +1024,101 @@ export const WorkspacesView: React.FC<{
         </PanelCard>
         );
       })()}
+
+      {confirmRolloutOpen && (
+        <AdminModal
+          open
+          title="确认平滑滚动升级"
+          onClose={() => !rollingOut && setConfirmRolloutOpen(false)}
+          data-testid="admin-sandbox-rollout-confirm-modal"
+          maxWidthClass="max-w-md"
+        >
+          <div className="space-y-4 text-xs text-fg-secondary">
+            <p className="text-fg">
+              即将对本组织以下待更新沙箱执行零打断滚动升级（忙碌空间将排入队列，空闲后自动更新）：
+            </p>
+            <div className="space-y-1 rounded-xl border border-subtle bg-sidebar px-3 py-2 text-fg">
+              <div>待升级会话空间：{sessionPendingOutdatedCount}</div>
+              <div>待升级 Bot 空间：{botSpacesOutdatedCount}</div>
+              {(rollout?.failedCount ?? 0) > 0 && (
+                <div>待重试失败空间：{rollout?.failedCount ?? 0}</div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="secondary"
+                size="md"
+                disabled={rollingOut}
+                onClick={() => setConfirmRolloutOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="primary"
+                size="md"
+                loading={rollingOut}
+                data-testid="admin-sandbox-rollout-confirm-btn"
+                onClick={() => {
+                  setConfirmRolloutOpen(false);
+                  void handleTriggerRollout();
+                }}
+              >
+                确认开始升级
+              </Button>
+            </div>
+          </div>
+        </AdminModal>
+      )}
+
+      {confirmPowerAction && (
+        <AdminModal
+          open
+          title={confirmPowerAction.action === "stop" ? "确认停止活跃空间" : "确认重启活跃空间"}
+          onClose={() => setConfirmPowerAction(null)}
+          data-testid="admin-workspace-power-confirm-modal"
+          maxWidthClass="max-w-md"
+        >
+          <div className="space-y-4 text-xs text-fg-secondary">
+            <p className="text-fg">
+              会话空间「{confirmPowerAction.space.title}」当前存在活跃负载（
+              {Array.from(
+                new Set((confirmPowerAction.space.busyReasons ?? []).map(formatBusyReasonLabel))
+              ).join("、")}
+              ），强制{confirmPowerAction.action === "stop" ? "停止" : "重启"}将中断进行中的任务。
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => setConfirmPowerAction(null)}
+              >
+                取消
+              </Button>
+              <Button
+                variant="danger"
+                size="md"
+                data-testid="admin-workspace-power-confirm-btn"
+                onClick={() => {
+                  const target = confirmPowerAction;
+                  setConfirmPowerAction(null);
+                  void act(
+                    target.space.sessionId,
+                    () =>
+                      target.action === "stop"
+                        ? client.stopSessionSpace(target.space.sessionId)
+                        : client.restartSessionSpace(target.space.sessionId),
+                    target.action === "stop"
+                      ? `已停止会话空间「${target.space.title}」`
+                      : `已重启会话空间「${target.space.title}」`
+                  );
+                }}
+              >
+                确认{confirmPowerAction.action === "stop" ? "停止" : "重启"}
+              </Button>
+            </div>
+          </div>
+        </AdminModal>
+      )}
     </div>
   );
 };

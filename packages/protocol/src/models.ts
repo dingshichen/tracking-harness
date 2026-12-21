@@ -1557,6 +1557,7 @@ export const MANUAL_DEFAULT_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
   "edit_file",
   "delete",
   "execute",
+  "bg_subagent",
   "browser_navigate",
   "browser_click",
   "browser_type"
@@ -1575,6 +1576,7 @@ export const ASK_DEFAULT_INTERACTIVE_TOOLS: ReadonlySet<string> = MANUAL_DEFAULT
 export const ACCEPT_EDITS_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
   "delete",
   "execute",
+  "bg_subagent",
   "browser_navigate",
   "browser_click",
   "browser_type"

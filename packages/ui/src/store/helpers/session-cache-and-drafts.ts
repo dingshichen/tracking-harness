@@ -227,6 +227,8 @@ export function createRpcClientForTarget(
           onUnauthorized: () => get().controlCenterClient.tryRefresh()
         }
       : {
+          getLocalDaemonToken: () =>
+            get().platformBridge?.getLocalDaemonToken?.() ?? get().platformBridge?.localDaemonToken,
           getClientId: () => get().clientId,
           getDeviceLabel: () => get().deviceLabel
         }

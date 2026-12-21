@@ -90,27 +90,33 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
         : "local";
     const targetClient = resolveClientForOrigin(state, targetOrigin);
     const { showToast } = state;
-    const created = await targetClient.call("sessionGroup.create", {
-      name: trimmed,
-      ...(payload.description?.trim() ? { description: payload.description.trim() } : {}),
-      ...(payload.systemInstructions?.trim()
-        ? { systemInstructions: payload.systemInstructions.trim() }
-        : {}),
-      ...(payload.references && payload.references.length > 0
-        ? { references: payload.references }
-        : {})
-    });
-    set((s) => buildGroupPoolUpdatePatch(s, targetOrigin, (list) => [...list, created]));
-    syncCurrentBucketMetaToCache(get());
-    const assignTarget = assignSessionId
-      ? get().sessions.find((s) => s.id === assignSessionId)
-      : undefined;
-    if (assignSessionId && !(assignTarget && isBotOrGroupSession(assignTarget))) {
-      await get().moveSessionToGroup(assignSessionId, created.id);
-    } else {
-      showToast(`已创建分组「${created.name}」`);
+    try {
+      const created = await targetClient.call("sessionGroup.create", {
+        name: trimmed,
+        ...(payload.description?.trim() ? { description: payload.description.trim() } : {}),
+        ...(payload.systemInstructions?.trim()
+          ? { systemInstructions: payload.systemInstructions.trim() }
+          : {}),
+        ...(payload.references && payload.references.length > 0
+          ? { references: payload.references }
+          : {})
+      });
+      set((s) => buildGroupPoolUpdatePatch(s, targetOrigin, (list) => [...list, created]));
+      syncCurrentBucketMetaToCache(get());
+      const assignTarget = assignSessionId
+        ? get().sessions.find((s) => s.id === assignSessionId)
+        : undefined;
+      if (assignSessionId && !(assignTarget && isBotOrGroupSession(assignTarget))) {
+        await get().moveSessionToGroup(assignSessionId, created.id);
+      } else {
+        showToast(`已创建分组「${created.name}」`);
+      }
+      return created;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`创建分组失败：${msg}`);
+      throw err;
     }
-    return created;
   },
 
   renameSessionGroup: async (groupId: string, name: string) => {
@@ -120,14 +126,20 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
     const targetOrigin = resolveGroupOrigin(state, groupId);
     const targetClient = resolveClientForOrigin(state, targetOrigin);
     const { showToast } = state;
-    const updated = await targetClient.call("sessionGroup.rename", { groupId, name: trimmed });
-    set((s) =>
-      buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
-        list.map((g) => (g.id === groupId ? updated : g))
-      )
-    );
-    syncCurrentBucketMetaToCache(get());
-    showToast("已重命名分组");
+    try {
+      const updated = await targetClient.call("sessionGroup.rename", { groupId, name: trimmed });
+      set((s) =>
+        buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
+          list.map((g) => (g.id === groupId ? updated : g))
+        )
+      );
+      syncCurrentBucketMetaToCache(get());
+      showToast("已重命名分组");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`重命名分组失败：${msg}`);
+      throw err;
+    }
   },
 
   updateSessionGroup: async (input) => {
@@ -153,24 +165,30 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
     }
     if (input.references !== undefined) payload.references = input.references;
 
-    const updated = await targetClient.call("sessionGroup.update", payload);
-    set((s) =>
-      buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
-        list.map((g) => (g.id === input.groupId ? updated : g))
-      )
-    );
-    syncCurrentBucketMetaToCache(get());
-    const activeSession = activeSessionId
-      ? sessions.find((item) => item.id === activeSessionId)
-      : undefined;
-    if (
-      activeSession?.groupId === input.groupId ||
-      (!activeSessionId && pendingSessionGroupId === input.groupId)
-    ) {
-      void refreshBaselineContext(get, set);
+    try {
+      const updated = await targetClient.call("sessionGroup.update", payload);
+      set((s) =>
+        buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
+          list.map((g) => (g.id === input.groupId ? updated : g))
+        )
+      );
+      syncCurrentBucketMetaToCache(get());
+      const activeSession = activeSessionId
+        ? sessions.find((item) => item.id === activeSessionId)
+        : undefined;
+      if (
+        activeSession?.groupId === input.groupId ||
+        (!activeSessionId && pendingSessionGroupId === input.groupId)
+      ) {
+        void refreshBaselineContext(get, set);
+      }
+      showToast(`已更新分组「${updated.name}」配置`);
+      return updated;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`更新分组失败：${msg}`);
+      throw err;
     }
-    showToast(`已更新分组「${updated.name}」配置`);
-    return updated;
   },
 
   deleteSessionGroup: async (groupId: string) => {
@@ -182,21 +200,26 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
       (activeSessionId &&
         sessions.find((item) => item.id === activeSessionId)?.groupId === groupId) ||
       (!activeSessionId && pendingSessionGroupId === groupId);
-    await targetClient.call("sessionGroup.delete", { groupId });
-    set((s) => ({
-      pendingSessionGroupId: s.pendingSessionGroupId === groupId ? null : s.pendingSessionGroupId,
-      ...buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
-        list.filter((g) => g.id !== groupId)
-      ),
-      ...buildSessionPoolUpdatePatch(s, targetOrigin, (list) =>
-        list.map((item) => (item.groupId === groupId ? { ...item, groupId: undefined } : item))
-      )
-    }));
-    syncCurrentBucketMetaToCache(get());
-    if (affectedActive) {
-      void refreshBaselineContext(get, set);
+    try {
+      await targetClient.call("sessionGroup.delete", { groupId });
+      set((s) => ({
+        pendingSessionGroupId: s.pendingSessionGroupId === groupId ? null : s.pendingSessionGroupId,
+        ...buildGroupPoolUpdatePatch(s, targetOrigin, (list) =>
+          list.filter((g) => g.id !== groupId)
+        ),
+        ...buildSessionPoolUpdatePatch(s, targetOrigin, (list) =>
+          list.map((item) => (item.groupId === groupId ? { ...item, groupId: undefined } : item))
+        )
+      }));
+      syncCurrentBucketMetaToCache(get());
+      if (affectedActive) {
+        void refreshBaselineContext(get, set);
+      }
+      showToast("已解散分组");
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      showToast(`解散分组失败：${msg}`);
     }
-    showToast("已解散分组");
   },
 
   insertIntoComposer: (text: string, mode: "append" | "replace" = "append") => {

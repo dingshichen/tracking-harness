@@ -252,7 +252,8 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     // 4) UsersView: 禁用成员 & 强踢吊销在线会话两步确认、防双击、失败显 alert
     fireEvent.click(within(nav).getByText("用户与角色"));
     const userRow = await screen.findByTestId("admin-user-row-u-member");
-    fireEvent.click(within(userRow).getByRole("button", { name: "禁用成员 Carl Member" }));
+    fireEvent.click(within(userRow).getByTestId("admin-user-more-u-member"));
+    fireEvent.click(screen.getByTestId("admin-user-disable-u-member"));
     expect(updateMemberSpy).not.toHaveBeenCalled();
     const firstDisableConfirm = screen.getByTestId("user-disable-confirm-u-member");
     expect(firstDisableConfirm.textContent).toContain("Carl Member");
@@ -260,7 +261,8 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     fireEvent.click(within(firstDisableConfirm).getByRole("button", { name: "取消" }));
     expect(screen.queryByTestId("user-disable-confirm-u-member")).toBeNull();
 
-    fireEvent.click(within(userRow).getByRole("button", { name: "禁用成员 Carl Member" }));
+    fireEvent.click(within(userRow).getByTestId("admin-user-more-u-member"));
+    fireEvent.click(screen.getByTestId("admin-user-disable-u-member"));
     memberDef = createDeferred<OrgMemberSummary>();
     const disableConfirmBar = screen.getByTestId("user-disable-confirm-u-member");
     const disableConfirmBtn = within(disableConfirmBar).getByRole("button", { name: "确认禁用成员 Carl Member" }) as HTMLButtonElement;
@@ -860,13 +862,15 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
 
     // 1) 名下有 2 只活跃 Bot（共 3 只）：确认条点明成员与 2 只 Bot，支持 Esc 取消，确认后调用禁用
     const rowWithBots = await screen.findByTestId("admin-user-row-u-with-bots");
-    fireEvent.click(within(rowWithBots).getByRole("button", { name: "禁用成员 张三" }));
+    fireEvent.click(within(rowWithBots).getByTestId("admin-user-more-u-with-bots"));
+    fireEvent.click(screen.getByTestId("admin-user-disable-u-with-bots"));
     const confirmWithBots = screen.getByTestId("user-disable-confirm-u-with-bots");
     expect(confirmWithBots.textContent).toContain("确认禁用成员「张三」？其名下 2 只 Bot 将一并停用。");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByTestId("user-disable-confirm-u-with-bots")).toBeNull();
 
-    fireEvent.click(within(rowWithBots).getByRole("button", { name: "禁用成员 张三" }));
+    fireEvent.click(within(rowWithBots).getByTestId("admin-user-more-u-with-bots"));
+    fireEvent.click(screen.getByTestId("admin-user-disable-u-with-bots"));
     fireEvent.click(
       within(screen.getByTestId("user-disable-confirm-u-with-bots")).getByRole("button", {
         name: "确认禁用成员 张三"
@@ -878,7 +882,8 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
 
     // 2) 名下无 Bot（botCount=0）：点明成员且不提 Bot
     const rowNoBots = screen.getByTestId("admin-user-row-u-no-bots");
-    fireEvent.click(within(rowNoBots).getByRole("button", { name: "禁用成员 李四" }));
+    fireEvent.click(within(rowNoBots).getByTestId("admin-user-more-u-no-bots"));
+    fireEvent.click(screen.getByTestId("admin-user-disable-u-no-bots"));
     const confirmNoBots = screen.getByTestId("user-disable-confirm-u-no-bots");
     expect(confirmNoBots.textContent).toContain("确认禁用成员「李四」？");
     expect(confirmNoBots.textContent).not.toContain("Bot");
@@ -886,7 +891,8 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
 
     // 3) 名下 2 只 Bot 已全部停用（activeBotCount=0）：同样不提 Bot
     const rowDisabledBots = screen.getByTestId("admin-user-row-u-only-disabled-bots");
-    fireEvent.click(within(rowDisabledBots).getByRole("button", { name: "禁用成员 王五" }));
+    fireEvent.click(within(rowDisabledBots).getByTestId("admin-user-more-u-only-disabled-bots"));
+    fireEvent.click(screen.getByTestId("admin-user-disable-u-only-disabled-bots"));
     const confirmDisabledBots = screen.getByTestId("user-disable-confirm-u-only-disabled-bots");
     expect(confirmDisabledBots.textContent).toContain("确认禁用成员「王五」？");
     expect(confirmDisabledBots.textContent).not.toContain("Bot");
@@ -894,7 +900,8 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
 
     // 4) 重新启用已禁用成员直接生效，不弹确认也不提「其 Bot 仍停用」
     const rowDisabled = screen.getByTestId("admin-user-row-u-disabled");
-    fireEvent.click(within(rowDisabled).getByRole("button", { name: "启用成员 赵六" }));
+    fireEvent.click(within(rowDisabled).getByTestId("admin-user-more-u-disabled"));
+    fireEvent.click(screen.getByTestId("admin-user-enable-u-disabled"));
     await waitFor(() => {
       expect(updateMemberSpy).toHaveBeenCalledWith("u-disabled", { status: "active" });
     });

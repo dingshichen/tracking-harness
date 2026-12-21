@@ -52,15 +52,27 @@ export const QuotasUsageView: React.FC<{
   canWrite: boolean;
   orgId: string;
   orgName?: string;
-}> = ({ client, canWrite, orgId, orgName }) => {
+  initialRange?: "today" | "7d" | "30d";
+  initialLogsQuery?: string;
+  resetVersion?: number;
+}> = ({
+  client,
+  canWrite,
+  orgId,
+  orgName,
+  initialRange = "7d",
+  initialLogsQuery = "",
+  resetVersion = 0
+}) => {
   const [quotas, setQuotas] = useState<QuotaRule[]>([]);
   const [users, setUsers] = useState<OrgMemberSummary[]>([]);
   const [models, setModels] = useState<ControlModelSummary[]>([]);
-  const [range, setRange] = useState<"today" | "7d" | "30d">("7d");
+  const [range, setRange] = useState<"today" | "7d" | "30d">(initialRange);
   const [billingFilter, setBillingFilter] = useState<"" | BillingSource>("");
   const [statusFilter, setStatusFilter] = useState<"" | "ok" | "error" | "quota_rejected">("");
-  const [logsQuery, setLogsQuery] = useState("");
-  const [appliedLogsQuery, setAppliedLogsQuery] = useState("");
+  const [logsQuery, setLogsQuery] = useState(initialLogsQuery);
+  const [appliedLogsQuery, setAppliedLogsQuery] = useState(initialLogsQuery);
+  const lastResetVersionRef = useRef(resetVersion);
   const [logsPage, setLogsPage] = useState(1);
   const [logsTotal, setLogsTotal] = useState<number | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
@@ -70,6 +82,19 @@ export const QuotasUsageView: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
   const logsReqSeqRef = useRef(0);
+
+  useEffect(() => {
+    if (resetVersion === lastResetVersionRef.current) return;
+    lastResetVersionRef.current = resetVersion;
+    setRange(initialRange);
+    setBillingFilter("");
+    setStatusFilter("");
+    setLogsQuery(initialLogsQuery);
+    setAppliedLogsQuery(initialLogsQuery);
+    setLogsPage(1);
+    void load(initialRange, "", 1, initialLogsQuery, "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resetVersion, initialRange, initialLogsQuery]);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<QuotaRule | null>(null);

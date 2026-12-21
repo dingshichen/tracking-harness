@@ -441,6 +441,13 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
         onScroll={handleListScroll}
         className="slim-scroll max-h-72 min-h-8 overflow-y-auto px-2 pb-2"
       >
+        {membersLoading && allEntries.length === 0 ? (
+          <div className="px-2.5 py-4 text-center text-xs text-fg-muted">加载中…</div>
+        ) : allEntries.length === 0 ? (
+          <div className="px-2.5 py-4 text-center text-xs text-fg-muted">
+            {normalizedQuery ? "没有匹配的对象" : "暂无可转发对象"}
+          </div>
+        ) : null}
         {(!normalizedQuery || "新对话".includes(normalizedQuery)) && (() => {
           const idx = nextIndex();
           const entry = allEntries[idx]!;

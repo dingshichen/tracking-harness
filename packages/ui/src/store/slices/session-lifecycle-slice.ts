@@ -1365,17 +1365,21 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const origin = resolveSessionOrigin(state, sessionId);
     const targetClient = resolveClientForOrigin(state, origin);
     const nextUnread = !target.isUnread;
-    const updated = await targetClient.call("session.update", {
-      sessionId,
-      isUnread: nextUnread
-    });
-    set((s) =>
-      buildSessionPoolUpdatePatch(s, origin, (list) =>
-        list.map((item) => (item.id === sessionId ? updated : item))
-      )
-    );
-    syncCurrentBucketMetaToCache(get());
-    showToast(nextUnread ? "已标记为未读" : "已标记为已读");
+    try {
+      const updated = await targetClient.call("session.update", {
+        sessionId,
+        isUnread: nextUnread
+      });
+      set((s) =>
+        buildSessionPoolUpdatePatch(s, origin, (list) =>
+          list.map((item) => (item.id === sessionId ? updated : item))
+        )
+      );
+      syncCurrentBucketMetaToCache(get());
+      showToast(nextUnread ? "已标记为未读" : "已标记为已读");
+    } catch (err) {
+      showToast(`更新未读状态失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   },
 
   toggleSessionPin: async (sessionId: string) => {
@@ -1386,17 +1390,21 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const origin = resolveSessionOrigin(state, sessionId);
     const targetClient = resolveClientForOrigin(state, origin);
     const nextPinned = !target.isPinned;
-    const updated = await targetClient.call("session.update", {
-      sessionId,
-      isPinned: nextPinned
-    });
-    set((s) =>
-      buildSessionPoolUpdatePatch(s, origin, (list) =>
-        list.map((item) => (item.id === sessionId ? updated : item))
-      )
-    );
-    syncCurrentBucketMetaToCache(get());
-    showToast(nextPinned ? "已置顶对话" : "已取消置顶");
+    try {
+      const updated = await targetClient.call("session.update", {
+        sessionId,
+        isPinned: nextPinned
+      });
+      set((s) =>
+        buildSessionPoolUpdatePatch(s, origin, (list) =>
+          list.map((item) => (item.id === sessionId ? updated : item))
+        )
+      );
+      syncCurrentBucketMetaToCache(get());
+      showToast(nextPinned ? "已置顶对话" : "已取消置顶");
+    } catch (err) {
+      showToast(`更新置顶状态失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   },
 
   toggleSessionMute: async (sessionId: string) => {
@@ -1407,17 +1415,21 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const origin = resolveSessionOrigin(state, sessionId);
     const targetClient = resolveClientForOrigin(state, origin);
     const nextMuted = !target.isMuted;
-    const updated = await targetClient.call("session.update", {
-      sessionId,
-      isMuted: nextMuted
-    });
-    set((s) =>
-      buildSessionPoolUpdatePatch(s, origin, (list) =>
-        list.map((item) => (item.id === sessionId ? updated : item))
-      )
-    );
-    syncCurrentBucketMetaToCache(get());
-    showToast(nextMuted ? "已开启免打扰" : "已关闭免打扰");
+    try {
+      const updated = await targetClient.call("session.update", {
+        sessionId,
+        isMuted: nextMuted
+      });
+      set((s) =>
+        buildSessionPoolUpdatePatch(s, origin, (list) =>
+          list.map((item) => (item.id === sessionId ? updated : item))
+        )
+      );
+      syncCurrentBucketMetaToCache(get());
+      showToast(nextMuted ? "已开启免打扰" : "已关闭免打扰");
+    } catch (err) {
+      showToast(`更新免打扰状态失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   },
 
   renameSession: async (sessionId: string, title: string) => {
@@ -1430,17 +1442,21 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     if (target && target.title === trimmed) return;
     const origin = resolveSessionOrigin(state, sessionId);
     const targetClient = resolveClientForOrigin(state, origin);
-    const updated = await targetClient.call("session.update", {
-      sessionId,
-      title: trimmed
-    });
-    set((s) =>
-      buildSessionPoolUpdatePatch(s, origin, (list) =>
-        list.map((item) => (item.id === sessionId ? updated : item))
-      )
-    );
-    syncCurrentBucketMetaToCache(get());
-    showToast("已重命名对话");
+    try {
+      const updated = await targetClient.call("session.update", {
+        sessionId,
+        title: trimmed
+      });
+      set((s) =>
+        buildSessionPoolUpdatePatch(s, origin, (list) =>
+          list.map((item) => (item.id === sessionId ? updated : item))
+        )
+      );
+      syncCurrentBucketMetaToCache(get());
+      showToast("已重命名对话");
+    } catch (err) {
+      showToast(`重命名对话失败：${err instanceof Error ? err.message : String(err)}`);
+    }
   },
 
   moveSessionToGroup: async (sessionId: string, groupId: string | null) => {
@@ -1460,24 +1476,28 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       }
     }
     const targetClient = resolveClientForOrigin(state, origin);
-    const updated = await targetClient.call("session.update", {
-      sessionId,
-      groupId
-    });
-    set((s) =>
-      buildSessionPoolUpdatePatch(s, origin, (list) =>
-        list.map((item) => (item.id === sessionId ? updated : item))
-      )
-    );
-    syncCurrentBucketMetaToCache(get());
-    if (activeSessionId === sessionId && !isBotOrGroupSession(updated)) {
-      void refreshBaselineContext(get, set);
-    }
-    if (groupId) {
-      const grp = sessionGroups.find((g) => g.id === groupId);
-      showToast(grp ? `已移动到分组「${grp.name}」` : "已移动到分组");
-    } else {
-      showToast("已移出分组");
+    try {
+      const updated = await targetClient.call("session.update", {
+        sessionId,
+        groupId
+      });
+      set((s) =>
+        buildSessionPoolUpdatePatch(s, origin, (list) =>
+          list.map((item) => (item.id === sessionId ? updated : item))
+        )
+      );
+      syncCurrentBucketMetaToCache(get());
+      if (activeSessionId === sessionId && !isBotOrGroupSession(updated)) {
+        void refreshBaselineContext(get, set);
+      }
+      if (groupId) {
+        const grp = sessionGroups.find((g) => g.id === groupId);
+        showToast(grp ? `已移动到分组「${grp.name}」` : "已移动到分组");
+      } else {
+        showToast("已移出分组");
+      }
+    } catch (err) {
+      showToast(`移动分组失败：${err instanceof Error ? err.message : String(err)}`);
     }
   },
 
@@ -1503,10 +1523,16 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         deleteBranch: options.deleteWorktreeBranch
       });
     }
-    const updated = await targetClient.call("session.update", {
-      sessionId,
-      isArchived: nextArchived
-    });
+    let updated: Awaited<ReturnType<typeof targetClient.call<"session.update">>>;
+    try {
+      updated = await targetClient.call("session.update", {
+        sessionId,
+        isArchived: nextArchived
+      });
+    } catch (err) {
+      showToast(`${nextArchived ? "归档" : "取消归档"}对话失败：${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
     set((s) =>
       buildSessionPoolUpdatePatch(s, origin, (list) =>
         list.map((item) => (item.id === sessionId ? updated : item))

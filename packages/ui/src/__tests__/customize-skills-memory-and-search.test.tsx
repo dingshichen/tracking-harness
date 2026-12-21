@@ -1159,9 +1159,13 @@ describe("Customize Skills & Memory (#98)", () => {
       const assistantActionOrder = Array.from(assistantActionsBar.querySelectorAll("button")).map((b) =>
         b.getAttribute("data-testid")
       );
-      expect(assistantActionOrder).toEqual(["msg-action-copy", "msg-action-fork"]);
-      expect(within(firstAssistantRow).queryByTestId("msg-action-regenerate")).toBeNull();
-      expect(within(firstAssistantRow).queryByTestId("msg-action-rewind")).toBeNull();
+      expect(assistantActionOrder).toEqual([
+        "msg-action-copy",
+        "msg-action-sidechat",
+        "msg-action-regenerate",
+        "msg-action-rewind",
+        "msg-action-fork"
+      ]);
       expect(within(firstAssistantRow).queryByTestId("msg-checkpoint-badge")).toBeNull();
       expect(within(firstAssistantRow).queryByTestId("message-token-usage")).toBeNull();
 

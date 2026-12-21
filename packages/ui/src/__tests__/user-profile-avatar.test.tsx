@@ -373,6 +373,8 @@ describe("member profile avatar settings and cross-view sync (#404)", () => {
       });
 
       // 4) 关闭设置并打开通讯录、一对一与群聊，验证多视图复用设置头像且顶栏/详情只读
+      // 首次 Esc 优先收起头像编辑子表单，再次 Esc 关闭设置弹窗 (#639)
+      fireEvent.keyDown(window, { key: "Escape" });
       fireEvent.keyDown(window, { key: "Escape" });
       await waitFor(() => {
         expect(screen.queryByRole("dialog", { name: "设置" })).toBeNull();

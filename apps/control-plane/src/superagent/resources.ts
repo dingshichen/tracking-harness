@@ -20,6 +20,7 @@ import {
   type Trigger
 } from "@tracking-harness/superagent-core";
 import { resolveRoutineTimezone } from "@tracking-harness/protocol";
+import { HttpError } from "../errors.js";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import type { ChatEventStore } from "../chat/chat-event-store.js";
 import {
@@ -292,7 +293,34 @@ export async function readSuperagentResource(params: {
 
   if (resource.startsWith("conversation/")) {
     if (isWorker) throw new Error("Worker 请通过话题 thread/* 读取所属对话消息。");
-    const sessionId = resource.slice("conversation/".length);
+    const sessionId = resource.slice("conversation/".length).trim();
+    if (!sessionId) {
+      throw new HttpError(400, "INVALID_SESSION_ID", "会话 ID 不能为空。");
+    }
+    const accessRow = await db.query<{ id: string }>(
+      `SELECT s.id
+       FROM cc_cloud_sessions s
+       JOIN cc_bots b ON b.id = $2
+       WHERE s.id = $1
+         AND s.org_id = b.org_id
+         AND (
+           (s.kind = 'bot_dm' AND s.bot_id = $2)
+           OR (
+             s.kind = 'group'
+             AND EXISTS (
+               SELECT 1 FROM cc_session_participants p
+               WHERE p.session_id = s.id
+                 AND p.participant_type = 'bot'
+                 AND p.participant_id = $2
+             )
+           )
+         )
+       LIMIT 1`,
+      [sessionId, botId]
+    );
+    if (!accessRow.rows[0]) {
+      throw new HttpError(403, "FORBIDDEN", "无权读取该会话消息。");
+    }
     const { events } = await chatEvents.readRecent(sessionId, listLimit);
     return {
       resource,

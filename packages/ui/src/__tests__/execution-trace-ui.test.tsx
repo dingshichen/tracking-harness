@@ -98,6 +98,7 @@ describe("TraceSettingsSection and TraceInspectorPane UI", () => {
     });
 
     fireEvent.click(screen.getByTestId("clear-trace-payloads-btn"));
+    fireEvent.click(screen.getByTestId("clear-trace-payloads-confirm-btn"));
     await waitFor(() => {
       expect(clearTracePayloads).toHaveBeenCalledTimes(1);
     });

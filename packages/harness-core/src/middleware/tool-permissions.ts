@@ -207,6 +207,42 @@ export function createToolPermissionMiddleware(options: ToolPermissionMiddleware
 
       let approvalPayload = pendingApprovalPayloads.get(callKey);
 
+      if (!approvalPayload && options.enableInteractiveApproval === false) {
+        if (resolved.decision === "ask") {
+          pendingApprovalPayloads.delete(callKey);
+          return new ToolMessage({
+            tool_call_id: request.toolCall.id ?? "",
+            name,
+            status: "error",
+            content: `当前为非交互后台执行环境，工具「${name}」需要人工审批，已拒绝自动放行，请回到主会话发起审批。`
+          });
+        }
+        if (
+          resolved.decision === "allow" &&
+          currentMode === "auto" &&
+          resolved.source === "mode-default"
+        ) {
+          const classification = await evaluateAutoToolPermission({
+            toolName: name,
+            args,
+            recentUserGoal: extractRecentUserGoal(request.state),
+            classifierModel: options.classifierModel,
+            timeoutMs: options.classifierTimeoutMs
+          });
+          if (classification.decision === "ask") {
+            pendingApprovalPayloads.delete(callKey);
+            return new ToolMessage({
+              tool_call_id: request.toolCall.id ?? "",
+              name,
+              status: "error",
+              content:
+                classification.reason ??
+                `当前为非交互后台执行环境，智能权限评估判定工具「${name}」存在潜在风险，已拒绝自动放行，请回到主会话发起审批。`
+            });
+          }
+        }
+      }
+
       if (!approvalPayload && options.enableInteractiveApproval !== false) {
         if (resolved.decision === "ask") {
           const allowedModes = options.getAllowedPermissionModes?.();

@@ -1155,7 +1155,7 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       });
 
       const sideDrawerCompact = screen.getByLabelText("侧边对话抽屉");
-      expect(sideDrawerCompact.querySelector("input")?.className).toContain("min-w-0");
+      expect(sideDrawerCompact.querySelector("textarea")?.className).toContain("min-w-0");
 
       const artifactPane = screen.getByLabelText("产物预览");
       expect(artifactPane.className).toContain("@container");

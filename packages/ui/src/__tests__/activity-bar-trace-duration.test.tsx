@@ -405,9 +405,9 @@ describe("过程行与追踪用时合一展示 (#482)", () => {
     const actionsBar = within(footer).getByTestId("assistant-message-actions");
     expect(footer.contains(standalone)).toBe(true);
     expect(actionsBar.contains(standalone)).toBe(false);
-    expect(actionsBar.className).toContain("opacity-0");
-    expect(actionsBar.className).toContain("pointer-events-none");
-    expect(actionsBar.className).toContain("group-hover:opacity-100");
+    // 最新一条已完成助手回复默认轻量常显操作栏 (#637)
+    expect(actionsBar.className).toContain("opacity-75");
+    expect(actionsBar.className).toContain("pointer-events-auto");
     const footerButtons = Array.from(footer.querySelectorAll("button")).map((b) =>
       b.getAttribute("data-testid")
     );

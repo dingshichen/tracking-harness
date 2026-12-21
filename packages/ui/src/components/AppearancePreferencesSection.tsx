@@ -118,6 +118,20 @@ export const AppearancePreferencesSection: React.FC<{
     setBrowserPermission(getBrowserNotificationPermission());
   }, [notificationsEnabled, isDesktop]);
 
+  useEffect(() => {
+    if (isDesktop || typeof window === "undefined") return;
+    const refreshPermission = () => setBrowserPermission(getBrowserNotificationPermission());
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") refreshPermission();
+    };
+    window.addEventListener("focus", refreshPermission);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.removeEventListener("focus", refreshPermission);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [isDesktop]);
+
   const handleToggleNotifications = async () => {
     const next = !notificationsEnabled;
     setNotificationsEnabled(next);
@@ -370,19 +384,34 @@ export const AppearancePreferencesSection: React.FC<{
                   允许浏览器通知
                 </Button>
               )}
-              {!isDesktop && notificationsEnabled && browserPermission === "denied" && (
+              {!isDesktop && browserPermission === "denied" && (
                 <div
                   role="status"
                   data-testid="browser-notification-denied-hint"
-                  className="mt-1.5 flex items-start gap-1.5 rounded-lg px-2.5 py-1.5 text-[10.5px] leading-snug bg-status-warn-bg text-status-warn-fg border border-warn/25"
+                  className="mt-1.5 flex w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-warn/25 bg-status-warn-bg px-2.5 py-1.5 text-[10.5px] leading-snug text-status-warn-fg"
                 >
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>浏览器已拦截通知</span>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>浏览器已拦截通知，请在浏览器站点设置中允许后重新检测</span>
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="recheck-notification-permission-btn"
+                    onClick={() => setBrowserPermission(getBrowserNotificationPermission())}
+                    className="shrink-0 font-medium underline hover:opacity-80"
+                  >
+                    重新检测
+                  </button>
                 </div>
               )}
             </div>
             <Switch
-              checked={notificationsEnabled}
+              checked={
+                isDesktop || (browserPermission !== "denied" && browserPermission !== "unsupported")
+                  ? notificationsEnabled
+                  : false
+              }
+              disabled={!isDesktop && (browserPermission === "unsupported" || browserPermission === "denied")}
               tone={!isDesktop && browserPermission === "denied" ? "warn" : "accent"}
               onCheckedChange={() => void handleToggleNotifications()}
               aria-label="开启系统通知"

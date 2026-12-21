@@ -134,6 +134,11 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
                       {hit.groupLabel} · {hit.menuLabel}
                     </span>
                   </div>
+                  {hit.description && (
+                    <div className="truncate text-[11px] text-fg-secondary">
+                      {hit.description}
+                    </div>
+                  )}
                 </div>
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
               </button>

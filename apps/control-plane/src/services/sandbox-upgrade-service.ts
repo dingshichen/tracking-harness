@@ -563,15 +563,50 @@ export class SandboxUpgradeService {
     });
   }
 
+  private async listOrgBotSpaceIds(orgId?: string): Promise<Set<string> | null> {
+    if (!orgId) return null;
+    const res = await this.db
+      .query<{ runtime_space_id: string | null }>(
+        `SELECT runtime_space_id FROM cc_bots WHERE org_id = $1 AND runtime_space_id IS NOT NULL`,
+        [orgId]
+      )
+      .catch(() => ({ rows: [] }));
+    const set = new Set<string>();
+    for (const row of res.rows) {
+      if (row.runtime_space_id) set.add(row.runtime_space_id);
+    }
+    return set;
+  }
+
+  private matchesAuxiliaryOrg(
+    workspaceId: string,
+    orgId: string | undefined,
+    orgBotSpaceIds: Set<string> | null
+  ): boolean {
+    if (!workspaceId.startsWith("bot_") && !workspaceId.startsWith("rtn_")) return false;
+    if (!orgId) return true;
+    if (workspaceId.startsWith("rtn_")) {
+      return workspaceId.startsWith(`rtn_${orgId}_`);
+    }
+    return orgBotSpaceIds ? orgBotSpaceIds.has(workspaceId) : false;
+  }
+
   /**
    * 对运行中但空闲的轻量 Bot 沙箱与例行任务沙箱执行零打断镜像滚动升级（忙碌则跳过等待自然空闲）。
+   * 传入 `orgId` 时仅处理该组织所属的 Bot 与例行任务空间，防止跨组织越权操作。
    * @author ding.shichen
    */
-  private async rolloutAuxiliarySpaces(target: TargetSandboxImageInfo): Promise<number> {
-    const sandboxes = await this.sandboxManager.listSandboxes();
+  private async rolloutAuxiliarySpaces(
+    target: TargetSandboxImageInfo,
+    orgId?: string
+  ): Promise<number> {
+    const [sandboxes, orgBotSpaceIds] = await Promise.all([
+      this.sandboxManager.listSandboxes(),
+      this.listOrgBotSpaceIds(orgId)
+    ]);
     const auxSandboxes = sandboxes.filter(
       (s) =>
-        (s.workspaceId.startsWith("bot_") || s.workspaceId.startsWith("rtn_")) &&
+        this.matchesAuxiliaryOrg(s.workspaceId, orgId, orgBotSpaceIds) &&
         this.isImageOutdated(s.imageId, null, target.imageId)
     );
     let remainingOutdated = 0;
@@ -670,7 +705,7 @@ export class SandboxUpgradeService {
 
     const target = await this.resolveTargetImage(options.orgId);
     if (target) {
-      await this.rolloutAuxiliarySpaces(target);
+      await this.rolloutAuxiliarySpaces(target, options.orgId);
     }
 
     this.lastScanAt = new Date().toISOString();
@@ -725,9 +760,10 @@ export class SandboxUpgradeService {
          FROM cc_cloud_sessions
          WHERE space_id IS NOT NULL AND space_status <> 'purged'`;
 
-    const [rowsRes, liveList] = await Promise.all([
+    const [rowsRes, liveList, orgBotSpaceIds] = await Promise.all([
       this.db.query<UpgradeSpaceRow>(querySql, orgId ? [orgId] : undefined),
-      this.sandboxManager.listSandboxes().catch(() => [])
+      this.sandboxManager.listSandboxes().catch(() => []),
+      this.listOrgBotSpaceIds(orgId)
     ]);
     const liveBySpace = new Map(liveList.map((s) => [s.workspaceId, s]));
 
@@ -757,7 +793,7 @@ export class SandboxUpgradeService {
 
     const botSpacesOutdatedCount = liveList.filter(
       (s) =>
-        (s.workspaceId.startsWith("bot_") || s.workspaceId.startsWith("rtn_")) &&
+        this.matchesAuxiliaryOrg(s.workspaceId, orgId, orgBotSpaceIds) &&
         this.isImageOutdated(s.imageId, null, targetImageId)
     ).length;
 

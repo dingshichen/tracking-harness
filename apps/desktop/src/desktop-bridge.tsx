@@ -62,12 +62,14 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       import("@tauri-apps/plugin-dialog")
     ]);
     const win = getCurrentWindow();
-    const [daemonUrl, configuredCcUrl, configuredPortalUrl, appVersion] = await Promise.all([
+    const [daemonUrl, initialDaemonToken, configuredCcUrl, configuredPortalUrl, appVersion] = await Promise.all([
       invoke<string>("get_daemon_url").catch(() => "http://127.0.0.1:14310"),
+      invoke<string | null>("get_daemon_token").catch(() => null),
       invoke<string | null>("get_control_center_url").catch(() => null),
       invoke<string | null>("get_control_center_portal_url").catch(() => null),
       invoke<string>("get_app_version").catch(() => undefined)
     ]);
+    let cachedDaemonToken: string | null = initialDaemonToken?.trim() || null;
 
     return {
       platform: detectPlatformKind(),
@@ -78,6 +80,8 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       deviceLabel: "桌面端",
       defaultServerUrl: daemonUrl,
       localDaemonUrl: daemonUrl,
+      localDaemonToken: cachedDaemonToken ?? undefined,
+      getLocalDaemonToken: () => cachedDaemonToken,
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
       defaultControlCenterPortalUrl: configuredPortalUrl?.trim() || defaultControlCenterPortalUrl,
       requireControlCenterAuth: true,
@@ -100,12 +104,18 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       installAppUpdate: async () => {
         await invoke("install_app_update");
       },
-      ensureLocalDaemon: async () =>
-        invoke<EnsureLocalDaemonResult>("ensure_local_daemon").catch((err) => ({
+      ensureLocalDaemon: async () => {
+        const result = await invoke<EnsureLocalDaemonResult>("ensure_local_daemon").catch((err) => ({
           ok: false,
           url: daemonUrl,
+          token: null,
           error: err instanceof Error ? err.message : String(err)
-        })),
+        }));
+        if (result.token?.trim()) {
+          cachedDaemonToken = result.token.trim();
+        }
+        return result;
+      },
       openExternalUrl: async (url: string) => {
         await invoke("open_external_url", { url });
       },

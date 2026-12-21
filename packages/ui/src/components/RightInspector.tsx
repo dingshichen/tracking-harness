@@ -410,7 +410,7 @@ export const RightInspector: React.FC<{
     setBusyPresetId(presetId);
     setPresetError(null);
     try {
-      await applyPreset(presetId);
+      await applyPreset(presetId, { silentToast: true });
     } catch (error) {
       setPresetError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -423,7 +423,7 @@ export const RightInspector: React.FC<{
     setBusyPresetId(presetId);
     setPresetError(null);
     try {
-      await deletePreset(presetId);
+      await deletePreset(presetId, { silentToast: true });
       if (renamingPresetId === presetId) {
         setRenamingPresetId(null);
       }

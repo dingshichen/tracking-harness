@@ -522,11 +522,10 @@ export async function hydrateControlCenterSession(
           set({ deepLinkError: null });
         } else {
           const msg =
-            err instanceof Error && err.message.trim()
+            err instanceof Error && /[\u4e00-\u9fff]/.test(err.message)
               ? err.message
               : "无法打开指定云端会话：会话不存在或当前账号无权访问。";
           set({ deepLinkError: msg });
-          get().showToast(msg);
         }
       }
     } else {

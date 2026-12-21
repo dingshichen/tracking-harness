@@ -940,7 +940,7 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
     return saved;
   },
 
-  applyPreset: async (presetId: string) => {
+  applyPreset: async (presetId: string, options?: { silentToast?: boolean }) => {
     const { presets } = get();
     const preset = presets.find((p) => p.id === presetId);
     if (!preset) {
@@ -978,12 +978,14 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
       get().showToast(`已应用环境预设「${preset.name}」`);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      get().showToast(`应用环境预设失败：${msg}`);
+      if (!options?.silentToast) {
+        get().showToast(`应用环境预设失败：${msg}`);
+      }
       throw error;
     }
   },
 
-  deletePreset: async (presetId: string) => {
+  deletePreset: async (presetId: string, options?: { silentToast?: boolean }) => {
     const { client, presets } = get();
     const target = presets.find((p) => p.id === presetId);
     try {
@@ -998,7 +1000,9 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
       get().showToast(target ? `已删除环境预设「${target.name}」` : "已删除环境预设");
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      get().showToast(`删除环境预设失败：${msg}`);
+      if (!options?.silentToast) {
+        get().showToast(`删除环境预设失败：${msg}`);
+      }
       throw error;
     }
   },

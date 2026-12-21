@@ -507,9 +507,14 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       }
       try {
         const runtimeCtx = await controlCenterClient.getRuntimeContext("local-desktop");
+        const localToken =
+          platformBridge?.getLocalDaemonToken?.()?.trim() || platformBridge?.localDaemonToken?.trim();
         const syncRes = await fetch(`${daemonUrl}/internal/runtime-context`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(localToken ? { "X-Harness-Internal-Token": localToken } : {})
+          },
           body: JSON.stringify(runtimeCtx)
         });
         if (!syncRes.ok) {
@@ -1390,7 +1395,6 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
         if (hadErr) {
           const msg = "无法打开指定云端会话：会话不存在或当前账号无权访问。";
           set({ deepLinkError: msg });
-          get().showToast(msg);
         }
         const fallback = get().sessions.find((item) => !item.isArchived);
         if (fallback) {
@@ -1859,7 +1863,6 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
     if (!cleanSessionId) {
       const msg = "无效的云端会话深链参数。";
       set({ deepLinkError: msg });
-      get().showToast(msg);
       return false;
     }
     const { controlCenterClient, executionMode, platformBridge, activeWorkspaceId } = get();
@@ -1910,11 +1913,10 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
         return false;
       }
       const msg =
-        err instanceof Error && err.message.trim()
+        err instanceof Error && /[\u4e00-\u9fff]/.test(err.message)
           ? err.message
           : "无法打开指定云端会话：会话不存在或当前账号无权访问。";
       set({ deepLinkError: msg });
-      get().showToast(msg);
       return false;
     }
   },
@@ -2251,7 +2253,6 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
                 if (hadLoadErr) {
                   const msg = "无法打开指定云端会话：会话不存在或当前账号无权访问。";
                   set({ deepLinkError: msg });
-                  get().showToast(msg);
                 } else {
                   set({ deepLinkError: null });
                 }

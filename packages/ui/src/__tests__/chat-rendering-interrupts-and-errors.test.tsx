@@ -2080,7 +2080,8 @@ describe("packages/ui 错误事件双路径展示、失败工具胶囊区分与 
     expect(sentOk).toBe(false);
     expect(useHarnessStore.getState().pendingAttachments).toEqual([att]);
     expect(useHarnessStore.getState().sessionDrafts[sess.id]?.pendingAttachments).toEqual([att]);
-    expect(useHarnessStore.getState().toastMessage?.text).toContain("Gateway timeout (504)");
+    // 页内已渲染中文 SessionErrorCard 时不再重复弹原始英文 Toast (#637)
+    expect(useHarnessStore.getState().toastMessage).toBeNull();
     expect(useHarnessStore.getState().sessionError).toMatchObject({
       code: "SEND_MESSAGE_ERROR",
       message: "Gateway timeout (504)"
