@@ -394,9 +394,25 @@ describe("过程行与追踪用时合一展示 (#482)", () => {
     expect(standalone.textContent).toBe("1.35s");
     expect(standalone.getAttribute("title")).toBeNull();
     expect(standalone.className).not.toContain("border");
+    expect(standalone.className).toContain("shrink-0");
+    expect(standalone.className).not.toContain("mt-1.5");
     expect(standalone.querySelector("svg")?.getAttribute("class") ?? "").not.toContain(
       "animate-spin"
     );
+
+    // 与复制等操作按钮同一行，且排在最前面常显（不受操作栏 hover 显隐影响）
+    const footer = screen.getByTestId("assistant-message-footer");
+    const actionsBar = within(footer).getByTestId("assistant-message-actions");
+    expect(footer.contains(standalone)).toBe(true);
+    expect(actionsBar.contains(standalone)).toBe(false);
+    expect(actionsBar.className).toContain("opacity-0");
+    expect(actionsBar.className).toContain("pointer-events-none");
+    expect(actionsBar.className).toContain("group-hover:opacity-100");
+    const footerButtons = Array.from(footer.querySelectorAll("button")).map((b) =>
+      b.getAttribute("data-testid")
+    );
+    expect(footerButtons[0]).toBe("msg-trace-summary");
+    expect(footerButtons[1]).toBe("msg-action-copy");
 
     fireEvent.click(standalone);
     await waitFor(() => {

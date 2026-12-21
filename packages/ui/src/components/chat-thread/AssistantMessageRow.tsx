@@ -168,7 +168,7 @@ function MessageTraceSummary({ run, onOpen }: { run: TraceRunSummary; onOpen: ()
       data-trace-placement="standalone"
       aria-label={`执行分析：${duration}`}
       onClick={onOpen}
-      className="mt-1.5 inline-flex cursor-pointer items-center gap-1.5 bg-transparent py-0.5 text-xs text-fg-muted transition-colors hover:text-fg-secondary"
+      className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 bg-transparent py-0.5 text-xs text-fg-muted transition-colors hover:text-fg-secondary"
     >
       <Activity className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <span className="tabular-nums">{duration}</span>
@@ -1089,78 +1089,92 @@ export const AssistantMessageRow: React.FC = () => {
         );
       })()}
 
-      {showAssistantActions && (
-        <div
-          className="mt-2 flex flex-wrap items-center gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
-          data-testid="assistant-message-actions"
-        >
-          <MessageCopyActionButton
-            text={assistantCopyText}
-            title="复制回复内容"
-            toastMessage="已复制回复内容"
-            onToast={showToast}
-          />
-          {isImSession && !storeMsg?.optimistic && !storeMsg?.isNotice && (
-            <>
-              {!isReadOnlySession && (
-                <button
-                  type="button"
-                  data-testid={`msg-action-quote-${message.id}`}
-                  aria-label="引用消息"
-                  onClick={() => triggerQuoteReply()}
-                  className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
-                >
-                  <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  <span>引用</span>
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid={`msg-action-thread-${message.id}`}
-                aria-label="话题回复"
-                onClick={() =>
-                  void useHarnessStore.getState().openThread(storeMsg?.threadRootId || message.id)
-                }
-                className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
-              >
-                <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>话题</span>
-              </button>
-            </>
-          )}
-          {!isImSession && Boolean(turnUserMsgId || resolvedCheckpointId) && actions?.canFork !== false && (
-            <button
-              type="button"
-              data-testid="msg-action-fork"
-              aria-label="从此分叉"
-              title={isActionBusy ? "当前回合运行中，暂不可分叉" : "从此检查点分叉新会话"}
-              disabled={isActionBusy}
-              onClick={() =>
-                actions?.forkFromMessage({
-                  messageId: message.id,
-                  userMessageId: turnUserMsgId,
-                  checkpointId: resolvedCheckpointId
-                })
-              }
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
-            >
-              <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span>从此分叉</span>
-            </button>
-          )}
-        </div>
-      )}
+      {(() => {
+        const standaloneTraceRun =
+          !isImSession &&
+          runTraceSummary &&
+          traceDisplayTarget?.placement === "standalone" &&
+          traceDisplayTarget.messageId === storeMsg?.id
+            ? runTraceSummary
+            : null;
+        if (!standaloneTraceRun && !showAssistantActions) return null;
 
-      {!isImSession &&
-        runTraceSummary &&
-        traceDisplayTarget?.placement === "standalone" &&
-        traceDisplayTarget.messageId === storeMsg?.id && (
-          <MessageTraceSummary
-            key={runTraceSummary.runId}
-            run={runTraceSummary}
-            onOpen={handleOpenTrace}
-          />
-        )}
+        return (
+          <div
+            data-testid="assistant-message-footer"
+            className="mt-2 flex items-center gap-1.5"
+          >
+            {standaloneTraceRun && (
+              <MessageTraceSummary
+                key={standaloneTraceRun.runId}
+                run={standaloneTraceRun}
+                onOpen={handleOpenTrace}
+              />
+            )}
+            {showAssistantActions && (
+              <div
+                className="flex min-w-0 flex-wrap items-center gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto"
+                data-testid="assistant-message-actions"
+              >
+                <MessageCopyActionButton
+                  text={assistantCopyText}
+                  title="复制回复内容"
+                  toastMessage="已复制回复内容"
+                  onToast={showToast}
+                />
+                {isImSession && !storeMsg?.optimistic && !storeMsg?.isNotice && (
+                  <>
+                    {!isReadOnlySession && (
+                      <button
+                        type="button"
+                        data-testid={`msg-action-quote-${message.id}`}
+                        aria-label="引用消息"
+                        onClick={() => triggerQuoteReply()}
+                        className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+                      >
+                        <CornerUpLeft className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>引用</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid={`msg-action-thread-${message.id}`}
+                      aria-label="话题回复"
+                      onClick={() =>
+                        void useHarnessStore.getState().openThread(storeMsg?.threadRootId || message.id)
+                      }
+                      className="inline-flex items-center gap-1 rounded-md bg-transparent px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+                    >
+                      <MessageSquare className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>话题</span>
+                    </button>
+                  </>
+                )}
+                {!isImSession && Boolean(turnUserMsgId || resolvedCheckpointId) && actions?.canFork !== false && (
+                  <button
+                    type="button"
+                    data-testid="msg-action-fork"
+                    aria-label="从此分叉"
+                    title={isActionBusy ? "当前回合运行中，暂不可分叉" : "从此检查点分叉新会话"}
+                    disabled={isActionBusy}
+                    onClick={() =>
+                      actions?.forkFromMessage({
+                        messageId: message.id,
+                        userMessageId: turnUserMsgId,
+                        checkpointId: resolvedCheckpointId
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 text-fg-secondary bg-transparent"
+                  >
+                    <GitBranch className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>从此分叉</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
     </>
   );
