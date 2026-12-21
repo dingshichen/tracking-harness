@@ -26,6 +26,9 @@ export type OutboxChannelDeliverer = (input: {
   question?: string;
 }) => Promise<{ ok: true } | { ok: false; permanent: boolean; reason: string }>;
 
+/** Outbox 投递与同会话保序等待共享的最大重试上限，确保保序等待与 effect 终结一致。 */
+export const OUTBOX_MAX_ATTEMPTS = 5;
+
 export class SuperagentOutboxService {
   constructor(
     private readonly db: ControlPlaneDatabase,
@@ -89,15 +92,29 @@ export class SuperagentOutboxService {
     const row = res.rows[0];
     if (!row || row.status !== "pending") return;
 
-    // 同一 Ticket 同一会话保序：若有更早的 pending 消息且失败次数 < 3，延后等待
+    // 同一 Ticket 同一会话保序：基于单调递增 seq（避免同事务 NOW() 相等致乱序）等待更早且未耗尽重试的 pending 消息 (@author ding.shichen)
     if (row.order_key) {
-      const earlier = await this.db.query<{ id: string }>(
-        `SELECT id FROM sa_outbox
-         WHERE bot_id = $1 AND order_key = $2 AND status = 'pending'
-           AND attempts < 3 AND created_at < $3 AND id <> $4
-         LIMIT 1`,
-        [botId, row.order_key, row.created_at, row.id]
-      );
+      const rowSeq = row.seq !== undefined && row.seq !== null ? Number(row.seq) : null;
+      const earlier =
+        rowSeq !== null && Number.isFinite(rowSeq)
+          ? await this.db.query<{ id: string }>(
+              `SELECT id FROM sa_outbox
+               WHERE bot_id = $1 AND order_key = $2 AND status = 'pending'
+                 AND attempts < $3
+                 AND seq < $4
+                 AND id <> $5
+               LIMIT 1`,
+              [botId, row.order_key, OUTBOX_MAX_ATTEMPTS, rowSeq, row.id]
+            )
+          : await this.db.query<{ id: string }>(
+              `SELECT id FROM sa_outbox
+               WHERE bot_id = $1 AND order_key = $2 AND status = 'pending'
+                 AND attempts < $3
+                 AND created_at < $4
+                 AND id <> $5
+               LIMIT 1`,
+              [botId, row.order_key, OUTBOX_MAX_ATTEMPTS, row.created_at, row.id]
+            );
       if (earlier.rows[0]) {
         throw new LaterError(1_000, "Waiting for earlier outbox message in same conversation");
       }
@@ -141,5 +158,19 @@ export class SuperagentOutboxService {
       [row.id]
     );
     throw new Error(outcome.reason);
+  }
+
+  /**
+   * 当 reply effect 重试次数耗尽时终结 Outbox 记录状态为 dropped，避免消息永久滞留 pending 阻塞后续投递。
+   * @author ding.shichen
+   */
+  async markExhausted(botId: string, outboxId: string, reason: string): Promise<void> {
+    await this.db.query(
+      `UPDATE sa_outbox
+       SET status = 'dropped',
+           dropped_reason = $3
+       WHERE id = $1 AND bot_id = $2 AND status = 'pending'`,
+      [outboxId, botId, (reason || "delivery retries exhausted").slice(0, 300)]
+    );
   }
 }

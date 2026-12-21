@@ -338,8 +338,8 @@ export class SuperagentEffectsQueue {
           cfg.initialBackoffMs * Math.pow(2, Math.max(0, nextAttempts - 1))
         );
         const nextDue = new Date(Date.now() + delayMs).toISOString();
-        await this.db
-          .query(
+        const updateRes = await this.db
+          .query<{ key: string }>(
             `UPDATE sa_effects
              SET attempts = $1,
                  last_error = $2,
@@ -347,12 +347,15 @@ export class SuperagentEffectsQueue {
                  lease_owner = NULL,
                  lease_expires_at = NULL
              WHERE bot_id = $4 AND kind = $5 AND key = $6
-               AND lease_owner = $7 AND generation = $8`,
+               AND lease_owner = $7 AND generation = $8
+             RETURNING key`,
             [nextAttempts, errMsg, nextDue, row.bot_id, kind, row.key, this.instanceId, generation]
           )
-          .catch(() => {});
+          .catch(() => ({ rows: [] as Array<{ key: string }>, rowCount: 0 }));
 
-        if (nextAttempts >= cfg.maxAttempts && cfg.onExhausted) {
+        // 仅当带 lease_owner 与 generation fencing 条件的 UPDATE 实际命中行时才触发 onExhausted，防旧租约误杀新任务 (@author ding.shichen)
+        const updatedCount = updateRes.rowCount ?? updateRes.rows.length;
+        if (updatedCount > 0 && nextAttempts >= cfg.maxAttempts && cfg.onExhausted) {
           await cfg.onExhausted(row.bot_id, row.key, payload, errMsg).catch(() => {});
         }
       } finally {

@@ -347,16 +347,14 @@ export class CloudConnectionService {
     const redirectUri = `${publicBaseUrl.replace(/\/+$/, "")}/api/cloud-connections/github/callback`;
     const existing = await this.findGitHubRow(ctx.activeOrg.id, ctx.user.id);
     const connectionId = existing?.id ?? newId("mcpoa");
-    const clientSecretEncrypted = this.github.clientSecret
-      ? encryptSecret(this.github.clientSecret, this.encryptionKey)
-      : null;
 
+    // 严禁将平台全局 GITHUB_OAUTH_CLIENT_SECRET 落库到用户连接行，兑换令牌时统一使用服务端内存配置 (@author ding.shichen)
     const connRes = await this.db.query<CloudConnectionRow>(
       `INSERT INTO cc_mcp_oauth_connections (
          id, org_id, user_id, mcp_server_id, provider_id, auth_method,
          server_name, server_url, authorization_url, token_url, client_id, client_secret_encrypted,
          scopes_json, status, last_error
-       ) VALUES ($1,$2,$3,$4,$5,'oauth','GitHub',$6,$7,$8,$9,$10,$11::jsonb,$12,NULL)
+       ) VALUES ($1,$2,$3,$4,$5,'oauth','GitHub',$6,$7,$8,$9,NULL,$10::jsonb,$11,NULL)
        ON CONFLICT (org_id, user_id, mcp_server_id)
        DO UPDATE SET
          provider_id = EXCLUDED.provider_id,
@@ -365,7 +363,7 @@ export class CloudConnectionService {
          authorization_url = EXCLUDED.authorization_url,
          token_url = EXCLUDED.token_url,
          client_id = EXCLUDED.client_id,
-         client_secret_encrypted = COALESCE($10, cc_mcp_oauth_connections.client_secret_encrypted),
+         client_secret_encrypted = NULL,
          scopes_json = EXCLUDED.scopes_json,
          status = CASE WHEN cc_mcp_oauth_connections.status = 'connected' THEN 'connected' ELSE 'pending' END,
          last_error = NULL,
@@ -381,7 +379,6 @@ export class CloudConnectionService {
         this.github.authorizeUrl,
         this.github.tokenUrl,
         this.github.clientId,
-        clientSecretEncrypted,
         JSON.stringify(this.github.scopes),
         existing?.status === "connected" ? "connected" : "pending"
       ]
@@ -535,22 +532,21 @@ export class CloudConnectionService {
     }
 
     const codeVerifier = decryptSecret(stateRow.code_verifier_encrypted, this.encryptionKey);
-    const clientSecret = conn.client_secret_encrypted
-      ? decryptSecret(conn.client_secret_encrypted, this.encryptionKey)
-      : this.github.clientSecret || undefined;
+    // 强制使用服务端受信任的固定 GitHub 端点与全局凭据，绝不信任数据库行中的可变字段 (@author ding.shichen)
+    const clientSecret = this.github.clientSecret || undefined;
 
     const form = new URLSearchParams({
       grant_type: "authorization_code",
       code: input.code,
       redirect_uri: stateRow.redirect_uri,
-      client_id: conn.client_id,
+      client_id: this.github.clientId,
       code_verifier: codeVerifier
     });
     if (clientSecret) {
       form.set("client_secret", clientSecret);
     }
 
-    const exchanged = await this.exchangeGitHubToken(conn.token_url, form, clientSecret);
+    const exchanged = await this.exchangeGitHubToken(this.github.tokenUrl, form, clientSecret);
     if (!exchanged.ok) {
       await this.db.query(
         `UPDATE cc_mcp_oauth_connections

@@ -238,6 +238,10 @@ export async function assertSafeBrowserTargetUrlWithDns(
   const records = await dnsLookup(hostname).catch(() => null);
   if (records && records.length > 0) {
     for (const rec of records) {
+      // 跳过透明代理 TUN Fake-IP 段（198.18.0.0/15），避免代理环境误杀所有公网域名 (@author ding.shichen)
+      if (/^198\.1[89]\./.test(rec.address)) {
+        continue;
+      }
       if (isRestrictedBrowserIp(rec.address)) {
         throw new HttpError(
           403,
@@ -747,18 +751,21 @@ export class DockerBrowserPoolManager implements IBrowserPoolManager {
       typeof res.sessionsServed === "number"
         ? res.sessionsServed
         : (cached?.sessionsServed ?? slot.sessionsServed);
-    slot.status = "idle";
+    const reachedMaxSessions = served >= this.maxSessionsPerSlot;
+    const nextStatus: BrowserSlotDescriptor["status"] = reachedMaxSessions ? "draining" : "idle";
+    slot.status = nextStatus;
     slot.activeLeaseId = null;
     slot.sessionsServed = served;
     slot.lastUsedAt = nowIso;
     if (cached) {
-      cached.status = "idle";
+      cached.status = nextStatus;
       cached.activeLeaseId = null;
       cached.sessionsServed = served;
       cached.lastUsedAt = nowIso;
     }
-    if (served >= this.maxSessionsPerSlot) {
-      void this.destroySlot(slot.slotId).catch(() => {});
+    // 达到 maxSessionsPerSlot 时先标记为 draining 并同步销毁容器，防止在 DB 释放租约后被新会话命中继而遭异步 remove 误杀 (@author ding.shichen)
+    if (reachedMaxSessions) {
+      await this.destroySlot(slot.slotId).catch(() => {});
     }
     return res;
   }
@@ -2103,7 +2110,13 @@ export class BrowserPoolService {
 
     const { lease, wasTakeover } = claimed;
     const slot = this.buildSlotDescriptorFromLease(lease);
-    const closed = await this.manager.closeSession(slot, leaseId).catch(() => null);
+    let closed: ClosedSlotSession | null = null;
+    try {
+      closed = await this.manager.closeSession(slot, leaseId);
+    } catch {
+      // closeSession 失败时槽位可能残留未清理页面或 VNC 连接，必须主动销毁故障槽位再释放 DB 租约，严禁放行脏槽位 (@author ding.shichen)
+      await this.manager.destroySlot(slot.slotId).catch(() => {});
+    }
 
     // 未完成人工接管（原状态仍为 takeover）或已标记 skip_profile_save 时，严禁回写未完成的脏 storageState
     if (!lease.skip_profile_save && !wasTakeover && closed?.storageState) {

@@ -713,6 +713,9 @@ export class SuperagentOrchestrator {
       maxAttempts: 5,
       run: async (botId, _key, payload) => {
         await this.outbox.dispatchOutboxItem(botId, payload.outboxId);
+      },
+      onExhausted: async (botId, _key, payload, lastError) => {
+        await this.outbox.markExhausted(botId, payload.outboxId, lastError);
       }
     });
 

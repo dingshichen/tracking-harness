@@ -785,12 +785,14 @@ export class SuperagentAgentHost {
   }
 
   /** 停止指定 Worker 和它的后台作业；旧派工的迟到停止指令不会误伤新任务。 */
-  async stopWorker(req: SandboxWorkerStopRequest): Promise<{ stopped: boolean }> {
+  async stopWorker(
+    req: SandboxWorkerStopRequest
+  ): Promise<{ stopped: boolean; reason?: "not_running" | "assignment_mismatch" }> {
     const state = this.workers.get(req.sessionId);
-    if (!state) return { stopped: false };
+    if (!state) return { stopped: false, reason: "not_running" };
     // 重试场景下若新 Assignment 已启动，禁止迟到的旧 Assignment 停止指令误杀新 Worker (#328)
     if (req.assignmentId && state.assignmentId !== req.assignmentId) {
-      return { stopped: false };
+      return { stopped: false, reason: "assignment_mismatch" };
     }
     this.clearSettleTimer(state);
     state.settling = false;

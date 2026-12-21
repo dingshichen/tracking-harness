@@ -14,7 +14,7 @@ import { decryptSecret } from "../db/crypto.js";
 import { HttpError } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
 import {
-  assertSafeBrowserTargetUrl,
+  assertSafeBrowserTargetUrlWithDns,
   type BrowserLeaseRow,
   type BrowserPoolService
 } from "../services/browser-pool-manager.js";
@@ -225,8 +225,9 @@ export function registerBrowserPoolRoutes(
       scopeId: parsed.data.scopeId
     });
     // 若 Bot Worker 声明了 ticketId，校验该工单确实归属当前 Bot 且尚未结束，防止伪造绑定他人工单
+    // 注意：sa_tickets.ended 为 JSONB（未结束为 NULL，已结束为 { at, by, outcome } 对象），不可使用 `=== true` 比较 (@author ding.shichen)
     if (caller.scopeKind === "bot" && parsed.data.ticketId) {
-      const tktRes = await deps.db.query<{ id: string; ended: boolean | null }>(
+      const tktRes = await deps.db.query<{ id: string; ended: unknown }>(
         `SELECT id, ended FROM sa_tickets WHERE bot_id = $1 AND id = $2 LIMIT 1`,
         [caller.scopeId, parsed.data.ticketId]
       );
@@ -234,7 +235,11 @@ export function registerBrowserPoolRoutes(
       if (!tkt) {
         throw new HttpError(403, "TICKET_NOT_FOUND", "指定的工单不存在或不属于当前 Bot。");
       }
-      if (tkt.ended === true) {
+      const isTicketEnded =
+        tkt.ended !== null &&
+        tkt.ended !== undefined &&
+        tkt.ended !== false;
+      if (isTicketEnded) {
         throw new HttpError(409, "TICKET_NOT_ACTIVE", "指定工单已结束，无法申请浏览器租约。");
       }
     }
@@ -270,7 +275,7 @@ export function registerBrowserPoolRoutes(
     }
     const safeUrl =
       parsed.data.url && parsed.data.url !== "about:blank"
-        ? assertSafeBrowserTargetUrl(parsed.data.url)
+        ? await assertSafeBrowserTargetUrlWithDns(parsed.data.url)
         : "about:blank";
     return deps.browserPoolService.openTakeover({
       leaseId,
@@ -337,7 +342,10 @@ export function registerBrowserPoolRoutes(
         }
       };
 
-      const inspectClientCdpFrame = (data: WebSocket.RawData, isBinary: boolean): string | null => {
+      const inspectClientCdpFrame = async (
+        data: WebSocket.RawData,
+        isBinary: boolean
+      ): Promise<string | null> => {
         if (isBinary) return null;
         try {
           const text = typeof data === "string" ? data : data.toString("utf8");
@@ -349,7 +357,7 @@ export function registerBrowserPoolRoutes(
             typeof msg.params?.url === "string"
           ) {
             try {
-              assertSafeBrowserTargetUrl(msg.params.url);
+              await assertSafeBrowserTargetUrlWithDns(msg.params.url);
             } catch (err) {
               const reason = err instanceof Error ? err.message : "SSRF blocked";
               if (typeof msg.id === "number") {
@@ -367,19 +375,25 @@ export function registerBrowserPoolRoutes(
         return null;
       };
 
+      // 通过串行 Promise 链确保异步 DNS 校验不打乱 CDP 帧顺序 (@author ding.shichen)
+      let inboundChain: Promise<void> = Promise.resolve();
       clientSocket.on("message", (data, isBinary) => {
-        const blockedError = inspectClientCdpFrame(data, isBinary);
-        if (blockedError) {
-          if (clientSocket.readyState === 1) {
-            clientSocket.send(blockedError);
+        inboundChain = inboundChain.then(async () => {
+          if (closed) return;
+          const blockedError = await inspectClientCdpFrame(data, isBinary);
+          if (closed) return;
+          if (blockedError) {
+            if (clientSocket.readyState === 1) {
+              clientSocket.send(blockedError);
+            }
+            return;
           }
-          return;
-        }
-        if (upstream && upstream.readyState === WebSocket.OPEN) {
-          upstream.send(data, { binary: isBinary });
-        } else if (!closed) {
-          pending.push({ data, isBinary });
-        }
+          if (upstream && upstream.readyState === WebSocket.OPEN) {
+            upstream.send(data, { binary: isBinary });
+          } else if (!closed) {
+            pending.push({ data, isBinary });
+          }
+        });
       });
       clientSocket.on("close", cleanup);
       clientSocket.on("error", cleanup);

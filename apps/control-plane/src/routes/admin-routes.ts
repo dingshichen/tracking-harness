@@ -822,8 +822,13 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     if (!deps.sandboxUpgradeService) {
       throw new HttpError(501, "SANDBOX_UPGRADE_UNAVAILABLE", "当前模式未启用沙箱平滑滚动升级。");
     }
+    const body = (req.body ?? {}) as { scope?: string };
+    const globalRollout = body.scope === "all";
+    if (globalRollout && ctx.user.platformRole !== "platform_admin") {
+      throw new HttpError(403, "PLATFORM_ADMIN_REQUIRED", "仅平台管理员允许触发跨组织全局沙箱滚动升级。");
+    }
     return deps.sandboxUpgradeService.triggerRollout({
-      orgId: ctx.activeOrg.id,
+      orgId: globalRollout ? undefined : ctx.activeOrg.id,
       actor: {
         userId: ctx.user.id,
         email: ctx.user.email,

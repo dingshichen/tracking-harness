@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
 import {
   TerminalIdSchema,
   type IHarnessDriver,
@@ -181,9 +183,35 @@ export class PtyManager {
   }
 
   private async resolveCwd(sessionId: string, overrideCwd?: string): Promise<string> {
-    if (overrideCwd?.trim()) return overrideCwd.trim();
     const session = await this.driver.persistence.sessions.get(sessionId).catch(() => null);
-    return session?.workspaceRoot ?? this.driver.fs.getRootPath();
+    const baseRoot = path.resolve(session?.workspaceRoot ?? this.driver.fs.getRootPath());
+    const trimmed = overrideCwd?.trim();
+    if (!trimmed) return baseRoot;
+
+    // 强制校验终端工作目录不得脱离目标会话工作区根目录（含符号链接 realpath 边界校验）(@author ding.shichen)
+    const isWin = process.platform === "win32";
+    const candidate = path.isAbsolute(trimmed)
+      ? path.resolve(trimmed)
+      : path.resolve(baseRoot, trimmed);
+    const isInside = (rootDir: string, targetDir: string): boolean => {
+      const r = isWin ? rootDir.toLowerCase() : rootDir;
+      const t = isWin ? targetDir.toLowerCase() : targetDir;
+      const prefix = r.endsWith(path.sep) ? r : `${r}${path.sep}`;
+      return t === r || t.startsWith(prefix);
+    };
+    if (!isInside(baseRoot, candidate)) {
+      throw new Error(`终端工作目录越界，禁止脱离会话工作区根目录：${overrideCwd}`);
+    }
+    const realRoot = await fs.realpath(baseRoot).catch(() => baseRoot);
+    const realCand = await fs.realpath(candidate).catch(() => null);
+    if (!realCand || !isInside(realRoot, realCand)) {
+      throw new Error(`终端工作目录不存在或越界，禁止脱离会话工作区根目录：${overrideCwd}`);
+    }
+    const st = await fs.stat(realCand).catch(() => null);
+    if (!st?.isDirectory()) {
+      throw new Error(`终端工作目录不是有效目录：${overrideCwd}`);
+    }
+    return realCand;
   }
 
   private getSessionMap(sessionId: string, createIfMissing = false): Map<string, ManagedPtyEntry> | undefined {

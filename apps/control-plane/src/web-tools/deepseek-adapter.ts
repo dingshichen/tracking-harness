@@ -77,11 +77,12 @@ function mapDeepSeekHttpError(
     case 400:
       return new WebToolsUpstreamError(400, "BAD_REQUEST", `DeepSeek 请求参数格式错误${suffix}`, false);
     case 401:
-      return new WebToolsUpstreamError(401, "UPSTREAM_AUTH_ERROR", `DeepSeek API Key 无效或未授权${suffix}`, false);
+      // 单供应商 API Key 失效/未授权时允许故障转移至下一健康备用供应商 (@author ding.shichen)
+      return new WebToolsUpstreamError(401, "UPSTREAM_AUTH_ERROR", `DeepSeek API Key 无效或未授权${suffix}`, true);
     case 402:
-      return new WebToolsUpstreamError(402, "INSUFFICIENT_BALANCE", `DeepSeek 账户余额不足${suffix}`, false);
+      return new WebToolsUpstreamError(402, "INSUFFICIENT_BALANCE", `DeepSeek 账户余额不足${suffix}`, true);
     case 403:
-      return new WebToolsUpstreamError(403, "UPSTREAM_FORBIDDEN", `DeepSeek 安全策略拒绝了此次请求${suffix}`, false);
+      return new WebToolsUpstreamError(403, "UPSTREAM_FORBIDDEN", `DeepSeek 安全策略拒绝了此次请求${suffix}`, true);
     case 422:
       return new WebToolsUpstreamError(422, "INVALID_PARAMETERS", `DeepSeek 参数校验失败${suffix}`, false);
     case 429:

@@ -332,7 +332,8 @@ export async function createControlPlaneServer(
   const orgShareService = new OrgShareService(db, auditService);
   const mcpOAuthService = new McpOAuthService(db, auditService, {
     encryptionKey: options.encryptionKey,
-    fetchImpl: options.fetchImpl
+    fetchImpl: options.fetchImpl,
+    orgUserService
   });
   const cloudConnectionService = new CloudConnectionService(db, auditService, {
     encryptionKey: options.encryptionKey,

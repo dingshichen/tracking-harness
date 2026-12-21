@@ -270,26 +270,31 @@ export class SuperagentSandboxClient {
     }
     this.cancelIdleSleep(bot.runtime_space_id);
     this.markWorkerSlotHeld(bot.id, input.ticketId);
-    const body: SandboxWorkerDeliverRequest = {
-      ...input,
-      botId: bot.id,
-      modelId: models.worker.modelId,
-      ...(models.worker.reasoningEffort ? { reasoningEffort: models.worker.reasoningEffort } : {}),
-      callback: this.buildCallbackConfig(bot)
-    };
-    return this.postToSandbox(
-      bot,
-      billingUserId || bot.owner_user_id,
-      models.worker.modelId,
-      "/internal/superagent/worker/deliver",
-      body,
-      {
-        allowCloudConnections: options?.allowCloudConnections === true,
-        ...(options?.cloudConnectionUserId
-          ? { cloudConnectionUserId: options.cloudConnectionUserId }
-          : {})
-      }
-    );
+    try {
+      const body: SandboxWorkerDeliverRequest = {
+        ...input,
+        botId: bot.id,
+        modelId: models.worker.modelId,
+        ...(models.worker.reasoningEffort ? { reasoningEffort: models.worker.reasoningEffort } : {}),
+        callback: this.buildCallbackConfig(bot)
+      };
+      return await this.postToSandbox(
+        bot,
+        billingUserId || bot.owner_user_id,
+        models.worker.modelId,
+        "/internal/superagent/worker/deliver",
+        body,
+        {
+          allowCloudConnections: options?.allowCloudConnections === true,
+          ...(options?.cloudConnectionUserId
+            ? { cloudConnectionUserId: options.cloudConnectionUserId }
+            : {})
+        }
+      );
+    } catch (err) {
+      this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
+      throw err;
+    }
   }
 
   async stopRouter(
@@ -324,10 +329,9 @@ export class SuperagentSandboxClient {
 
   async stopWorker(bot: BotRow, input: Omit<SandboxWorkerStopRequest, "botId">): Promise<void> {
     const endpoint = await this.deps.sandboxManager.getSandbox?.(bot.runtime_space_id).catch(() => null);
-    if (!endpoint) {
-      if (!input.assignmentId) {
-        this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
-      }
+    if (!endpoint || endpoint.status !== "running") {
+      // 沙箱不存在或已停机时目标 Worker 必然已停止，安全释放槽位防止永久泄漏 (@author ding.shichen)
+      this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
       return;
     }
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -341,14 +345,17 @@ export class SuperagentSandboxClient {
         body: JSON.stringify({ ...input, botId: bot.id }),
         signal: AbortSignal.timeout(10_000)
       });
-      const json = (await res.json().catch(() => null)) as { stopped?: boolean } | null;
-      if (!input.assignmentId || json?.stopped === true) {
+      const json = (await res.json().catch(() => null)) as {
+        stopped?: boolean;
+        reason?: string;
+      } | null;
+      // 仅在沙箱明确回报 assignment_mismatch（说明更新的 assignment 仍在运行）时保留槽位，其余已停止/不存在情况均释放槽位 (@author ding.shichen)
+      if (!input.assignmentId || json?.stopped === true || json?.reason !== "assignment_mismatch") {
         this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
       }
     } catch {
-      if (!input.assignmentId) {
-        this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
-      }
+      // 沙箱不可达时安全释放已占槽位，避免累计占满导致 Bot 饿死 (@author ding.shichen)
+      this.releaseWorkerSlot(bot.id, input.ticketId, bot.runtime_space_id);
     }
   }
 
