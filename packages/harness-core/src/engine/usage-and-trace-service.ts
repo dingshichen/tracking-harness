@@ -362,14 +362,19 @@ export class UsageAndTraceService {
   }
 
   /**
-   * 手动清空全部历史详细追踪大体积载荷（保留所有耗时、次数与瀑布流骨架）。
+   * 手动清空全部历史详细追踪大体积载荷（保留所有耗时、次数与瀑布流骨架），
+   * 并联动清理磁盘滚动追踪日志文件（agent-trace.jsonl*）。
    *
    * @author ding.shichen
    */
   async clearTracePayloads(): Promise<{ clearedSpans: number; freedBytes: number }> {
-    if (!this.driver.persistence.traces) {
-      return { clearedSpans: 0, freedBytes: 0 };
-    }
-    return this.driver.persistence.traces.prunePayloads({ clearAll: true });
+    const dbCleared = this.driver.persistence.traces
+      ? await this.driver.persistence.traces.prunePayloads({ clearAll: true })
+      : { clearedSpans: 0, freedBytes: 0 };
+    const logCleared = await this.traceLogger.clearLogFiles();
+    return {
+      clearedSpans: dbCleared.clearedSpans,
+      freedBytes: dbCleared.freedBytes + logCleared.freedBytes
+    };
   }
 }

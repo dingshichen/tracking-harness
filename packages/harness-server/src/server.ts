@@ -12,6 +12,8 @@ export interface HarnessServerOptions {
   internalToken?: string;
   /** 是否允许在该守护进程内配置并直连本地自定义供应商（云端沙箱必须为 false）。 */
   allowLocalCustomProviders?: boolean;
+  /** 收到受保护的 POST /internal/shutdown 请求时的优雅停机回调（供桌面壳关窗清理临时会话与 WAL）。 */
+  onShutdownRequested?: (options?: { drainTimeoutMs?: number }) => void | Promise<void>;
 }
 
 export interface SandboxDrainOptions {
@@ -207,6 +209,36 @@ export async function createHarnessServer(
   };
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
+  let closePromise: Promise<void> | null = null;
+  const closeServer = async (closeOpts?: { drainTimeoutMs?: number }): Promise<void> => {
+    if (closePromise) {
+      return closePromise;
+    }
+    closePromise = (async () => {
+      draining = true;
+      const drainTimeoutMs = Math.max(0, closeOpts?.drainTimeoutMs ?? 0);
+      if (drainTimeoutMs > 0) {
+        await engine.waitForIdle(drainTimeoutMs);
+      }
+      await engine.disposeBackgroundTasks().catch(() => 0);
+      await engine.getSuperagentHost().shutdownAll(3_000).catch(() => {});
+      ptyManager.closeAll();
+      await engine.purgeEphemeralSessions().catch(() => 0);
+      app.server.closeIdleConnections?.();
+      const forceCloseTimer = setTimeout(() => {
+        app.server.closeAllConnections?.();
+      }, 300);
+      forceCloseTimer.unref?.();
+      try {
+        await app.close();
+      } finally {
+        clearTimeout(forceCloseTimer);
+      }
+      await driver.close();
+    })();
+    return closePromise;
+  };
+
   await registerHarnessApi(app, {
     driver,
     engine,
@@ -219,6 +251,13 @@ export async function createHarnessServer(
       draining = value;
     },
     drainServer,
+    requestShutdown: (shutdownOpts) => {
+      if (options.onShutdownRequested) {
+        void Promise.resolve(options.onShutdownRequested(shutdownOpts)).catch(() => {});
+      } else {
+        void closeServer(shutdownOpts).catch(() => {});
+      }
+    },
     touchServerActivity,
     incrementSseStreams: () => {
       activeSseStreams += 1;
@@ -245,8 +284,6 @@ export async function createHarnessServer(
   // 服务启动时清理上次异常退出遗留的企业合规临时会话
   await engine.purgeEphemeralSessions().catch(() => 0);
 
-  let closePromise: Promise<void> | null = null;
-
   return {
     app,
     engine,
@@ -256,33 +293,6 @@ export async function createHarnessServer(
     listen: async (port = 14310, host = "127.0.0.1") => {
       return app.listen({ port, host });
     },
-    close: async (closeOpts?: { drainTimeoutMs?: number }) => {
-      if (closePromise) {
-        return closePromise;
-      }
-      closePromise = (async () => {
-        draining = true;
-        const drainTimeoutMs = Math.max(0, closeOpts?.drainTimeoutMs ?? 0);
-        if (drainTimeoutMs > 0) {
-          await engine.waitForIdle(drainTimeoutMs);
-        }
-        await engine.disposeBackgroundTasks().catch(() => 0);
-        await engine.getSuperagentHost().shutdownAll(3_000).catch(() => {});
-        ptyManager.closeAll();
-        await engine.purgeEphemeralSessions().catch(() => 0);
-        app.server.closeIdleConnections?.();
-        const forceCloseTimer = setTimeout(() => {
-          app.server.closeAllConnections?.();
-        }, 300);
-        forceCloseTimer.unref?.();
-        try {
-          await app.close();
-        } finally {
-          clearTimeout(forceCloseTimer);
-        }
-        await driver.close();
-      })();
-      return closePromise;
-    }
+    close: closeServer
   };
 }

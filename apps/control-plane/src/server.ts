@@ -6,8 +6,13 @@ import type {
   ControlPlaneLifecycleStatus,
   ManagedRuntimeContext
 } from "@tracking-harness/protocol";
-import { assertOrgRole, requireAuth } from "./auth/auth-middleware.js";
+import {
+  registerServerTrustProxy,
+  requireAuth,
+  type TrustProxySetting
+} from "./auth/auth-middleware.js";
 import { AuthService } from "./auth/auth-service.js";
+import { AuthRateLimiter, type AuthRateLimiterOptions } from "./auth/rate-limiter.js";
 import {
   createConfiguredControlPlaneDatabase,
   runControlPlaneMigrations,
@@ -77,6 +82,9 @@ export interface ControlPlaneOptions {
   encryptionKey?: string;
   portalUrl?: string;
   allowedRedirectOrigins?: string[];
+  nodeEnv?: string;
+  trustProxy?: TrustProxySetting;
+  rateLimit?: AuthRateLimiterOptions;
   wsTicketTtlSec?: number;
   envLookup?: (key: string) => string | undefined;
   fetchImpl?: typeof fetch;
@@ -234,8 +242,10 @@ export async function createControlPlaneServer(
     jwtSecret: options.jwtSecret,
     portalUrl: options.portalUrl,
     allowedRedirectOrigins: options.allowedRedirectOrigins,
+    nodeEnv: options.nodeEnv,
     wsTicketTtlSec: options.wsTicketTtlSec
   });
+  const rateLimiter = new AuthRateLimiter(options.rateLimit);
   const orgUserService = new OrgUserService(db, auditService, authService);
   const workspaceService = new WorkspaceService(
     db,
@@ -390,8 +400,10 @@ export async function createControlPlaneServer(
     userId: string;
     workspaceId: string;
     sessionId?: string;
+    authSessionId?: string;
     allowCloudConnections?: boolean;
     cloudConnectionUserId?: string;
+    rootIat?: number;
   }): Promise<{ llmToken: string; tokenExpiresAt: string }> => {
     const llmToken = await authService.issueLlmExecutionToken(payload, llmTokenTtlSec);
     return {
@@ -590,8 +602,8 @@ export async function createControlPlaneServer(
   );
 
   // 停用用户或吊销会话时，即时断开 WS / PTY / SSE / VNC 长连接并停止该用户沙箱
-  authService.setSessionRevokedHandler(async (userId) => {
-    connections.disconnectUser(userId);
+  authService.setSessionRevokedHandler(async (userId, sessionId) => {
+    connections.disconnectUser(userId, sessionId);
   });
   orgUserService.setUserDisabledHandler(async (userId, context) => {
     const targetOrgId = context.scope === "org" ? context.orgId : undefined;
@@ -619,7 +631,9 @@ export async function createControlPlaneServer(
       try {
         const parsed = JSON.parse(raw) as { type?: string; userId?: string; sessionId?: string };
         if (parsed.type === "session_revoked" && typeof parsed.userId === "string" && parsed.userId) {
-          connections.disconnectUser(parsed.userId);
+          const targetAuthSessionId =
+            typeof parsed.sessionId === "string" && parsed.sessionId ? parsed.sessionId : undefined;
+          connections.disconnectUser(parsed.userId, targetAuthSessionId);
         } else if (
           parsed.type === "session_space_idle_stopped" &&
           typeof parsed.sessionId === "string" &&
@@ -666,6 +680,7 @@ export async function createControlPlaneServer(
   }
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
+  registerServerTrustProxy(app, options.trustProxy);
   await app.register(cors, {
     origin: true,
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
@@ -712,6 +727,14 @@ export async function createControlPlaneServer(
 
   app.setErrorHandler((err, req, reply) => {
     if (err instanceof HttpError) {
+      if (err.statusCode === 429) {
+        const retryAfterSec = Number(
+          (err.details as { retryAfterSec?: unknown } | undefined)?.retryAfterSec
+        );
+        if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+          reply.header("Retry-After", String(Math.ceil(retryAfterSec)));
+        }
+      }
       return reply.status(err.statusCode).send({
         error: err.message,
         code: err.code,
@@ -800,7 +823,31 @@ export async function createControlPlaneServer(
     const authHeader = req.headers.authorization;
     if (typeof authHeader === "string" && authHeader.trim()) {
       const ctx = await requireAuth(req, authService);
-      assertOrgRole(ctx, ["org_admin"]);
+      if (ctx.user.platformRole !== "platform_admin") {
+        await auditService
+          .record({
+            orgId: ctx.activeOrg.id,
+            actorUserId: ctx.user.id,
+            actorEmail: ctx.user.email,
+            action: "ops.access",
+            targetType: "control_plane_ops",
+            targetId: req.url.split("?")[0] ?? req.url,
+            sourceIp: ctx.sourceIp,
+            result: "denied",
+            detail: {
+              reason: "platform_admin_required",
+              method: req.method,
+              orgRole: ctx.orgRole,
+              platformRole: ctx.user.platformRole
+            }
+          })
+          .catch(() => {});
+        throw new HttpError(
+          403,
+          "PLATFORM_ADMIN_REQUIRED",
+          "仅平台管理员或有效运维密钥可访问全局运维接口。"
+        );
+      }
       return;
     }
     throw new HttpError(401, "OPS_UNAUTHORIZED", "Unauthorized: valid ops token or admin credential required.");
@@ -880,7 +927,13 @@ export async function createControlPlaneServer(
     resolvePublicBaseUrl
   });
 
-  registerAuthRoutes(app, { authService, workspaceService, cloudSessionSpaceService });
+  registerAuthRoutes(app, {
+    authService,
+    workspaceService,
+    cloudSessionSpaceService,
+    auditService,
+    rateLimiter
+  });
   registerMeRoutes(app, {
     authService,
     orgUserService,
@@ -892,6 +945,7 @@ export async function createControlPlaneServer(
     webToolsService,
     quotaUsageService,
     auditService,
+    rateLimiter,
     cloudConnectionService,
     resolvePublicLlmGatewayUrl,
     resolvePublicWebToolsGatewayUrl,
@@ -1028,6 +1082,7 @@ export async function createControlPlaneServer(
     webToolsService,
     runtimeDataService,
     auditService,
+    rateLimiter,
     cloudConnectionService,
     mcpOAuthService,
     scheduler,

@@ -88,6 +88,14 @@ export async function hashPassword(password: string): Promise<string> {
   return `scrypt$${N}$${r}$${p}$${salt.toString("base64")}$${derived.toString("base64")}`;
 }
 
+/**
+ * 与 hashPassword 参数完全一致的固定占位 scrypt 哈希，用于在登录账号不存在时执行常量耗时校验，
+ * 消除注册邮箱枚举计时侧信道。
+ * @author ding.shichen
+ */
+export const DUMMY_PASSWORD_HASH =
+  "scrypt$16384$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==";
+
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
   const parts = storedHash.split("$");
   if (parts.length !== 6 || parts[0] !== "scrypt") {

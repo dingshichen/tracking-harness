@@ -44,6 +44,7 @@ export interface HarnessApiContext {
     drained: boolean;
     status: SandboxRuntimeStatus;
   }>;
+  requestShutdown?: (options?: { drainTimeoutMs?: number }) => void;
   touchServerActivity: () => void;
   incrementSseStreams: () => void;
   decrementSseStreams: () => void;

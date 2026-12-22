@@ -48,35 +48,40 @@ async function main() {
           headlessBrowser: process.env.HARNESS_HEADLESS !== "false"
         });
 
-  const server = await createHarnessServer({
-    driver,
-    internalToken,
-    allowLocalCustomProviders: mode !== "sandbox"
-  });
-  const address = await server.listen(port, host);
-  console.log(
-    `[harness-server] Listening at ${address} (driver=${mode}, workspace=${workspaceRoot})`
-  );
-
   const drainTimeoutMs = Math.max(
     0,
     Number(process.env.HARNESS_SHUTDOWN_DRAIN_TIMEOUT_MS ?? 300_000) || 300_000
   );
   let shuttingDown = false;
-  const shutdown = async (signal: string) => {
+  let serverRef: Awaited<ReturnType<typeof createHarnessServer>> | null = null;
+  const shutdown = async (signal: string, overrideDrainTimeoutMs?: number) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    const effectiveDrainTimeoutMs = overrideDrainTimeoutMs ?? drainTimeoutMs;
     console.log(
-      `[harness-server] Received ${signal}, draining active agent work (timeout=${drainTimeoutMs}ms)...`
+      `[harness-server] Received ${signal}, draining active agent work (timeout=${effectiveDrainTimeoutMs}ms)...`
     );
     try {
-      await server.close({ drainTimeoutMs });
+      await serverRef?.close({ drainTimeoutMs: effectiveDrainTimeoutMs });
       process.exit(0);
     } catch (err) {
       console.error("[harness-server] Error during graceful shutdown:", err);
       process.exit(1);
     }
   };
+
+  const server = await createHarnessServer({
+    driver,
+    internalToken,
+    allowLocalCustomProviders: mode !== "sandbox",
+    onShutdownRequested: (opts) => shutdown("HTTP_INTERNAL_SHUTDOWN", opts?.drainTimeoutMs)
+  });
+  serverRef = server;
+  const address = await server.listen(port, host);
+  console.log(
+    `[harness-server] Listening at ${address} (driver=${mode}, workspace=${workspaceRoot})`
+  );
+
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }

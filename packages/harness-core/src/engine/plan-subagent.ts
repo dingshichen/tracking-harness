@@ -70,10 +70,12 @@ Rules:
 - Never dump large raw grep outputs or entire file contents verbatim back to the main conversation.
 - If research fails or no relevant target can be found, return a brief Chinese reason starting with \`调研失败：\`.`;
 
-/** 规划调研守卫额外遵守的权限规则和组织禁用工具。 */
+/** 规划调研守卫额外遵守的权限规则、组织禁用工具与显式技能白名单。 */
 export interface PlanReadOnlyGuardOptions {
   rules?: Partial<ToolPermissionRules> | null;
   orgDeniedTools?: readonly string[] | null;
+  skillAllowedTools?: readonly string[] | null;
+  activeSkillName?: string | null;
 }
 
 /** 组装 plan 子代理所需的文件系统后端、中断配置和附加中间件。 */
@@ -203,7 +205,8 @@ function isPlanToolPermitted(
     toolName,
     "auto",
     options.rules,
-    options.orgDeniedTools
+    options.orgDeniedTools,
+    options.skillAllowedTools
   );
   if (decision.decision === "deny") {
     return {
@@ -211,7 +214,9 @@ function isPlanToolPermitted(
       reason:
         decision.source === "organization"
           ? `调研失败：工具「${toolName}」已被组织安全策略禁用。`
-          : `调研失败：工具「${toolName}」已被工具权限黑名单禁用。`
+          : decision.source === "skill-allowed-tools"
+            ? `调研失败：当前技能「${options.activeSkillName ?? "已选技能"}」未授权调用工具「${toolName}」。`
+            : `调研失败：工具「${toolName}」已被工具权限黑名单禁用。`
     };
   }
   return { allowed: true };
@@ -448,7 +453,9 @@ export function createPlanSubagent(options: CreatePlanSubagentOptions): SubAgent
       }),
       createPlanReadOnlyGuardMiddleware({
         rules: options.rules,
-        orgDeniedTools: options.orgDeniedTools
+        orgDeniedTools: options.orgDeniedTools,
+        skillAllowedTools: options.skillAllowedTools,
+        activeSkillName: options.activeSkillName
       }),
       ...(options.extraMiddleware ?? [])
     ]

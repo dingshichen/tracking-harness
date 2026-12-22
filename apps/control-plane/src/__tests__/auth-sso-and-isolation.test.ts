@@ -592,7 +592,7 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
     expect(adminOverviewAsMember.status).toBe(403);
   }, 15_000);
 
-  it("allows same-host same-protocol web SSO redirect_uri for LAN HTTP portal while blocking different hosts and HTTPS downgrades", async () => {
+  it("enforces exact origin matching for web SSO redirect_uri while blocking port/host mismatches and HTTPS downgrades (#670)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-lan-"));
     const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
     const cpLan = await createControlPlaneServer({
@@ -600,6 +600,15 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
       portalUrl: "http://172.31.128.29:17722"
     });
     const lanBaseUrl = await cpLan.listen(0, "127.0.0.1");
+
+    const tmpDirLanAllowed = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-lan-allow-"));
+    const managerLanAllowed = new LocalProcessSandboxLifecycleManager(tmpDirLanAllowed);
+    const cpLanAllowed = await createControlPlaneServer({
+      sandboxManager: managerLanAllowed,
+      portalUrl: "http://172.31.128.29:17722",
+      allowedRedirectOrigins: ["http://172.31.128.29:17723"]
+    });
+    const lanAllowedBaseUrl = await cpLanAllowed.listen(0, "127.0.0.1");
 
     const tmpDirHttps = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-sso-https-"));
     const managerHttps = new LocalProcessSandboxLifecycleManager(tmpDirHttps);
@@ -611,8 +620,10 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
 
     cleanups.push(async () => {
       await cpLan.close();
+      await cpLanAllowed.close();
       await cpHttps.close();
       await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await fs.rm(tmpDirLanAllowed, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       await fs.rm(tmpDirHttps, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
@@ -634,8 +645,24 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
     const lanToken = await bootstrapAndGetToken(lanBaseUrl, "lan@example.com");
     const challenge = crypto.createHash("sha256").update("verifier_" + "a".repeat(55), "ascii").digest("base64url");
 
-    // 内网 HTTP 门户允许同主机同协议 Web 回调
-    const sameHostHttpRes = await fetch(`${lanBaseUrl}/api/auth/sso/authorize`, {
+    // 仅配置 portalUrl 时必须精确匹配完整 origin（含端口）：同 origin 放行，不同端口拒绝
+    const sameOriginHttpRes = await fetch(`${lanBaseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lanToken}`
+      },
+      body: JSON.stringify({
+        clientType: "web",
+        redirectUri: "http://172.31.128.29:17722/auth/callback",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        state: "state-lan-exact-ok"
+      })
+    });
+    expect(sameOriginHttpRes.status).toBe(200);
+
+    const diffPortHttpRes = await fetch(`${lanBaseUrl}/api/auth/sso/authorize`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -646,10 +673,28 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
         redirectUri: "http://172.31.128.29:17723/auth/callback",
         codeChallenge: challenge,
         codeChallengeMethod: "S256",
-        state: "state-lan-ok"
+        state: "state-lan-diff-port"
       })
     });
-    expect(sameHostHttpRes.status).toBe(200);
+    expect(diffPortHttpRes.status).toBe(400);
+
+    // 显式配置 allowedRedirectOrigins 后放行指定工作台端口
+    const lanAllowedToken = await bootstrapAndGetToken(lanAllowedBaseUrl, "lan-allow@example.com");
+    const allowedPortRes = await fetch(`${lanAllowedBaseUrl}/api/auth/sso/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${lanAllowedToken}`
+      },
+      body: JSON.stringify({
+        clientType: "web",
+        redirectUri: "http://172.31.128.29:17723/auth/callback",
+        codeChallenge: challenge,
+        codeChallengeMethod: "S256",
+        state: "state-lan-allowed-ok"
+      })
+    });
+    expect(allowedPortRes.status).toBe(200);
 
     // 不同内网主机必须拒绝（防 Open Redirect）
     const otherHostRes = await fetch(`${lanBaseUrl}/api/auth/sso/authorize`, {
@@ -660,7 +705,7 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
       },
       body: JSON.stringify({
         clientType: "web",
-        redirectUri: "http://172.31.128.99:17723/auth/callback",
+        redirectUri: "http://172.31.128.99:17722/auth/callback",
         codeChallenge: challenge,
         codeChallengeMethod: "S256",
         state: "state-lan-other"
@@ -668,7 +713,7 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
     });
     expect(otherHostRes.status).toBe(400);
 
-    // HTTPS 门户允许同主机 HTTPS 回调，但拒绝降级为 HTTP
+    // HTTPS 门户允许同源 HTTPS 回调，但拒绝降级为 HTTP 与不同端口
     const httpsToken = await bootstrapAndGetToken(httpsBaseUrl, "https@example.com");
     const sameHostHttpsRes = await fetch(`${httpsBaseUrl}/api/auth/sso/authorize`, {
       method: "POST",
@@ -701,7 +746,7 @@ describe("apps/control-plane auth, SSO PKCE, org isolation & pagination", () => 
       })
     });
     expect(downgradeHttpRes.status).toBe(400);
-  }, 15_000);
+  }, 30_000);
 
   it("isolates /api/me/usage, /api/me/quotas, and /api/auth/sessions across switched organizations and rejects cross-user revocations (#96)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-orgswitch-"));

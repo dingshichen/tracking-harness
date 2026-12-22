@@ -7,10 +7,12 @@ import {
   SsoExchangeRequestSchema,
   WsTicketRequestSchema
 } from "@tracking-harness/protocol";
-import { extractClientIp, requireAuth } from "../auth/auth-middleware.js";
+import { extractClientIp, extractRequestProto, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
+import type { AuthRateLimiter } from "../auth/rate-limiter.js";
 import { hasPaginatedQuery, parsePaginationParams } from "../db/pagination.js";
 import { HttpError } from "../errors.js";
+import type { AuditService } from "../services/audit-service.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 
@@ -18,17 +20,37 @@ export interface AuthRoutesDeps {
   authService: AuthService;
   workspaceService: WorkspaceService;
   cloudSessionSpaceService: CloudSessionSpaceService;
+  auditService?: AuditService;
+  rateLimiter?: AuthRateLimiter;
 }
 
 export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): void {
+  const recordRateLimited = async (
+    action: string,
+    sourceIp: string | undefined,
+    err: HttpError,
+    extra: { actorEmail?: string; detail?: Record<string, unknown> } = {}
+  ): Promise<void> => {
+    await deps.auditService
+      ?.record({
+        actorEmail: extra.actorEmail,
+        action,
+        targetType: "auth",
+        sourceIp,
+        result: "denied",
+        detail: {
+          reason: "rate_limited",
+          ...(err.details as Record<string, unknown> | undefined),
+          ...(extra.detail ?? {})
+        }
+      })
+      .catch(() => {});
+  };
+
   app.get("/api/auth/status", async (req) => {
-    const proto =
-      typeof req.headers["x-forwarded-proto"] === "string"
-        ? req.headers["x-forwarded-proto"]
-        : req.protocol;
     return deps.authService.getStatus({
       host: req.headers.host,
-      proto
+      proto: extractRequestProto(req)
     });
   });
 
@@ -38,23 +60,34 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid SSO authorize payload.", parsed.error.flatten());
     }
-    const proto =
-      typeof req.headers["x-forwarded-proto"] === "string"
-        ? req.headers["x-forwarded-proto"]
-        : req.protocol;
     return deps.authService.createSsoAuthCode(ctx, parsed.data, {
       host: req.headers.host,
-      proto
+      proto: extractRequestProto(req)
     });
   });
 
   app.post("/api/auth/sso/exchange", async (req) => {
+    const sourceIp = extractClientIp(req);
+    if (deps.rateLimiter) {
+      try {
+        deps.rateLimiter.consumeWindow(
+          `sso-exchange:ip:${sourceIp ?? "unknown"}`,
+          deps.rateLimiter.policies.ssoExchangeIp,
+          "SSO 授权码换票过于频繁，请稍后重试。"
+        );
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode === 429) {
+          await recordRateLimited("auth.sso.exchange", sourceIp, err);
+        }
+        throw err;
+      }
+    }
     const parsed = SsoExchangeRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid SSO exchange payload.", parsed.error.flatten());
     }
     const tokens = await deps.authService.exchangeSsoAuthCode(parsed.data, {
-      sourceIp: extractClientIp(req),
+      sourceIp,
       userAgent: req.headers["user-agent"]
     });
     return tokens;
@@ -73,24 +106,76 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
   });
 
   app.post("/api/auth/login", async (req) => {
+    const sourceIp = extractClientIp(req);
     const parsed = AuthLoginRequestSchema.safeParse(req.body);
     if (!parsed.success) {
+      if (deps.rateLimiter) {
+        deps.rateLimiter.consumeWindow(
+          `login:ip:${sourceIp ?? "unknown"}`,
+          deps.rateLimiter.policies.loginIp,
+          "登录请求过于频繁，请稍后重试。"
+        );
+      }
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid login payload.", parsed.error.flatten());
     }
-    const tokens = await deps.authService.login(parsed.data, {
-      sourceIp: extractClientIp(req),
-      userAgent: req.headers["user-agent"]
-    });
-    return tokens;
+    const normalizedEmail = parsed.data.email.trim().toLowerCase();
+    const accountFailKey = `login:acct:${normalizedEmail}`;
+    const ipAccountFailKey = `login:ip-acct:${sourceIp ?? "unknown"}:${normalizedEmail}`;
+    if (deps.rateLimiter) {
+      try {
+        deps.rateLimiter.consumeWindow(
+          `login:ip:${sourceIp ?? "unknown"}`,
+          deps.rateLimiter.policies.loginIp,
+          "登录请求过于频繁，请稍后重试。"
+        );
+        deps.rateLimiter.assertNotLocked(accountFailKey, "登录失败次数过多，账号已临时锁定，请稍后重试。");
+        deps.rateLimiter.assertNotLocked(ipAccountFailKey, "登录失败次数过多，请稍后重试。");
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode === 429) {
+          await recordRateLimited("auth.login", sourceIp, err, { actorEmail: normalizedEmail });
+        }
+        throw err;
+      }
+    }
+    try {
+      const tokens = await deps.authService.login(parsed.data, {
+        sourceIp,
+        userAgent: req.headers["user-agent"]
+      });
+      deps.rateLimiter?.clearFailure(accountFailKey);
+      deps.rateLimiter?.clearFailure(ipAccountFailKey);
+      return tokens;
+    } catch (err) {
+      if (err instanceof HttpError && err.code === "INVALID_CREDENTIALS") {
+        deps.rateLimiter?.recordFailure(accountFailKey, deps.rateLimiter.policies.loginFailure);
+        deps.rateLimiter?.recordFailure(ipAccountFailKey, deps.rateLimiter.policies.loginFailure);
+      }
+      throw err;
+    }
   });
 
   app.post("/api/auth/refresh", async (req) => {
+    const sourceIp = extractClientIp(req);
+    if (deps.rateLimiter) {
+      try {
+        deps.rateLimiter.consumeWindow(
+          `refresh:ip:${sourceIp ?? "unknown"}`,
+          deps.rateLimiter.policies.refreshIp,
+          "会话刷新请求过于频繁，请稍后重试。"
+        );
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode === 429) {
+          await recordRateLimited("auth.refresh", sourceIp, err);
+        }
+        throw err;
+      }
+    }
     const parsed = AuthRefreshRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid refresh payload.", parsed.error.flatten());
     }
     return deps.authService.refresh(parsed.data.refreshToken, parsed.data.orgId, {
-      sourceIp: extractClientIp(req)
+      sourceIp
     });
   });
 

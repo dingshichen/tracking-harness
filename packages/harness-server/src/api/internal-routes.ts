@@ -4,9 +4,22 @@ import type { SandboxDrainOptions } from "../server.js";
 import type { HarnessApiContext } from "./context.js";
 
 export function registerInternalRoutes(app: FastifyInstance, ctx: HarnessApiContext): void {
-  const { engine, getRuntimeStatus, setDraining, drainServer } = ctx;
+  const { engine, getRuntimeStatus, setDraining, drainServer, requestShutdown } = ctx;
 
   app.get("/internal/status", async () => getRuntimeStatus());
+
+  app.post("/internal/shutdown", async (request) => {
+    const body = (request.body ?? {}) as { drainTimeoutMs?: unknown };
+    const drainTimeoutMs =
+      typeof body.drainTimeoutMs === "number" && Number.isFinite(body.drainTimeoutMs)
+        ? Math.min(30_000, Math.max(0, Math.trunc(body.drainTimeoutMs)))
+        : 2_000;
+    setDraining(true);
+    setImmediate(() => {
+      requestShutdown?.({ drainTimeoutMs });
+    });
+    return { ok: true, shuttingDown: true };
+  });
 
   app.post("/internal/drain", async (request) => {
     const body = (request.body ?? {}) as SandboxDrainOptions;

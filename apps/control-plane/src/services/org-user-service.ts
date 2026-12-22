@@ -28,6 +28,51 @@ import { hashPassword } from "../db/crypto.js";
 import { HttpError, newId, toIso, toNullableIso } from "../errors.js";
 import type { AuditService } from "./audit-service.js";
 
+const SANDBOX_IMAGE_REF_RE =
+  /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?::[0-9]{1,5})?(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(?:@sha256:[a-f0-9]{64})?$/;
+
+/**
+ * 校验组织沙箱镜像格式与可选白名单前缀（CONTROL_PLANE_ALLOWED_SANDBOX_IMAGE_PREFIXES），
+ * 防止非法镜像引用或不受信任镜像在 Docker 宿主机运行。
+ * @author ding.shichen
+ */
+export function validateSandboxImage(
+  rawImage: string,
+  allowedPrefixesEnv = process.env.CONTROL_PLANE_ALLOWED_SANDBOX_IMAGE_PREFIXES
+): string {
+  const image = rawImage.trim();
+  if (!image || image.length > 255 || image.startsWith("-") || !SANDBOX_IMAGE_REF_RE.test(image)) {
+    throw new HttpError(
+      400,
+      "INVALID_SANDBOX_IMAGE",
+      "沙箱镜像格式无效，仅允许合法的容器镜像名称、标签或 sha256 摘要。"
+    );
+  }
+  const prefixes = (allowedPrefixesEnv ?? "")
+    .split(",")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (prefixes.length > 0) {
+    const matched = prefixes.some((prefix) => {
+      if (image === prefix) return true;
+      if (prefix.endsWith("/")) return image.startsWith(prefix);
+      return (
+        image.startsWith(`${prefix}/`) ||
+        image.startsWith(`${prefix}:`) ||
+        image.startsWith(`${prefix}@`)
+      );
+    });
+    if (!matched) {
+      throw new HttpError(
+        400,
+        "SANDBOX_IMAGE_NOT_ALLOWED",
+        "沙箱镜像不在平台允许的镜像前缀白名单内。"
+      );
+    }
+  }
+  return image;
+}
+
 interface MemberRow extends Record<string, unknown> {
   id: string;
   org_id: string;
@@ -194,7 +239,8 @@ export class OrgUserService {
     );
     const nextMaxSandboxes = nextMaxRetainedSpaces;
     const nextMaxRunning = nextMaxRunningSpaces;
-    const nextImage = patch.sandboxImage?.trim() || current.sandboxImage;
+    const nextImage =
+      patch.sandboxImage !== undefined ? validateSandboxImage(patch.sandboxImage) : current.sandboxImage;
     const nextPrefix =
       patch.systemInstructionsPrefix !== undefined
         ? patch.systemInstructionsPrefix

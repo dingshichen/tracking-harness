@@ -247,6 +247,8 @@ export async function collectSkillsFromDirectories(
   const seenIds = new Set<string>();
 
   for (const { dir: baseDir, scope } of normalizeScopedDirs(dirs)) {
+    const realBaseDir = await fs.realpath(baseDir).catch(() => null);
+    if (!realBaseDir) continue;
     const entries = (await fs.readdir(baseDir, { withFileTypes: true }).catch(() => [])).sort(
       (a, b) => a.name.localeCompare(b.name)
     );
@@ -260,8 +262,29 @@ export async function collectSkillsFromDirectories(
       );
       if (!validDir) continue;
 
-      const skillMd = path.join(baseDir, entry.name, "SKILL.md");
-      const content = await fs.readFile(skillMd, "utf8").catch(() => null);
+      const candidateRoot = path.join(baseDir, entry.name);
+      const realSkillRoot = await fs.realpath(candidateRoot).catch(() => null);
+      if (
+        !realSkillRoot ||
+        realSkillRoot === realBaseDir ||
+        !isPathInsideRoot(realBaseDir, realSkillRoot)
+      ) {
+        continue;
+      }
+
+      const skillMd = path.join(realSkillRoot, "SKILL.md");
+      const realSkillMd = await fs.realpath(skillMd).catch(() => null);
+      if (
+        !realSkillMd ||
+        !isPathInsideRoot(realSkillRoot, realSkillMd) ||
+        !isPathInsideRoot(realBaseDir, realSkillMd)
+      ) {
+        continue;
+      }
+      const skillMdStat = await fs.stat(realSkillMd).catch(() => null);
+      if (!skillMdStat?.isFile()) continue;
+
+      const content = await fs.readFile(realSkillMd, "utf8").catch(() => null);
       if (!content) continue;
 
       const meta = parseSkillFrontmatter(content);
@@ -314,17 +337,35 @@ async function resolveFirstSkillRoot(
   skillId: string
 ): Promise<{ skillRoot: string; realSkillRoot: string } | null> {
   for (const { dir: baseDir } of normalizeScopedDirs(dirs)) {
+    const realBaseDir = await fs.realpath(baseDir).catch(() => null);
+    if (!realBaseDir) {
+      continue;
+    }
+
     const skillRoot = path.join(baseDir, skillId);
-    const hasSkillMd = await fs.stat(path.join(skillRoot, "SKILL.md")).catch(() => null);
+    const realSkillRoot = await fs.realpath(skillRoot).catch(() => null);
+    if (
+      !realSkillRoot ||
+      realSkillRoot === realBaseDir ||
+      !isPathInsideRoot(realBaseDir, realSkillRoot)
+    ) {
+      continue;
+    }
+
+    const skillMdPath = path.join(realSkillRoot, "SKILL.md");
+    const realSkillMd = await fs.realpath(skillMdPath).catch(() => null);
+    if (
+      !realSkillMd ||
+      !isPathInsideRoot(realSkillRoot, realSkillMd) ||
+      !isPathInsideRoot(realBaseDir, realSkillMd)
+    ) {
+      continue;
+    }
+    const hasSkillMd = await fs.stat(realSkillMd).catch(() => null);
     if (!hasSkillMd?.isFile()) {
       continue;
     }
 
-    const realBaseDir = await fs.realpath(baseDir).catch(() => null);
-    const realSkillRoot = await fs.realpath(skillRoot).catch(() => null);
-    if (!realBaseDir || !realSkillRoot) {
-      return null;
-    }
     return { skillRoot, realSkillRoot };
   }
   return null;

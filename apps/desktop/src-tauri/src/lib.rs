@@ -6,9 +6,58 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
+
+const MAX_PICKED_FILE_BYTES: u64 = 10 * 1024 * 1024;
+#[allow(dead_code)]
+const AUTHORIZED_FILE_READ_TTL: Duration = Duration::from_secs(300);
+
+#[derive(Default)]
+struct AuthorizedFileReadsState(Mutex<HashMap<PathBuf, Instant>>);
+
+impl AuthorizedFileReadsState {
+    #[allow(dead_code)]
+    fn authorize(&self, path: &Path) -> Result<PathBuf, String> {
+        let canonical = std::fs::canonicalize(path)
+            .map_err(|e| format!("无法解析已选文件路径 {}: {e}", path.display()))?;
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| "AuthorizedFileReadsState lock poisoned".to_string())?;
+        let now = Instant::now();
+        guard.retain(|_, exp| *exp > now);
+        guard.insert(canonical.clone(), now + AUTHORIZED_FILE_READ_TTL);
+        Ok(canonical)
+    }
+
+    fn consume(&self, path: &Path) -> Result<PathBuf, String> {
+        let canonical = std::fs::canonicalize(path)
+            .map_err(|_| "拒绝读取未授权或不存在的本地文件路径。".to_string())?;
+        let mut guard = self
+            .0
+            .lock()
+            .map_err(|_| "AuthorizedFileReadsState lock poisoned".to_string())?;
+        let now = Instant::now();
+        guard.retain(|_, exp| *exp > now);
+        if guard.remove(&canonical).is_some() {
+            Ok(canonical)
+        } else {
+            Err("拒绝读取未授权的本地文件路径，请通过原生文件选择器选取文件。".to_string())
+        }
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PickedFilePayload {
+    name: String,
+    path: String,
+    content_base64: String,
+    size_bytes: u64,
+}
 
 struct DaemonManager {
     child: Option<Child>,
@@ -302,7 +351,7 @@ fn send_notification(title: String, body: String) -> Result<(), String> {
                 "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);",
                 "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)"
             );
-            let _ = Command::new("powershell.exe")
+            if let Ok(mut child) = Command::new("powershell.exe")
                 .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script])
                 .env("TH_NOTIF_TITLE", &clean_title)
                 .env("TH_NOTIF_BODY", &clean_body)
@@ -310,11 +359,14 @@ fn send_notification(title: String, body: String) -> Result<(), String> {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .spawn();
+                .spawn()
+            {
+                let _ = child.wait();
+            }
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = Command::new("osascript")
+            if let Ok(mut child) = Command::new("osascript")
                 .args([
                     "-e",
                     "set t to system attribute \"TH_NOTIF_TITLE\"",
@@ -325,13 +377,25 @@ fn send_notification(title: String, body: String) -> Result<(), String> {
                 ])
                 .env("TH_NOTIF_TITLE", &clean_title)
                 .env("TH_NOTIF_BODY", &clean_body)
-                .spawn();
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                let _ = child.wait();
+            }
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let _ = Command::new("notify-send")
-                .args(["--app-name=Tracking Harness", &clean_title, &clean_body])
-                .spawn();
+            if let Ok(mut child) = Command::new("notify-send")
+                .args(["--app-name=Tracking Harness", "--", &clean_title, &clean_body])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+            {
+                let _ = child.wait();
+            }
         }
     });
     Ok(())
@@ -461,37 +525,118 @@ fn get_control_center_portal_url(app: tauri::AppHandle) -> Option<String> {
     None
 }
 
-#[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    let trimmed = url.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+/// 使用 url::Url 严格校验外部链接：仅允许 http/https（大小写不敏感）与合法非空主机，拒绝控制字符与空白。
+/// 作者: ding.shichen
+fn validate_external_http_url(raw: &str) -> Result<String, String> {
+    if raw.chars().any(|c| c.is_control()) {
+        return Err("外部链接包含非法控制字符。".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace()) {
+        return Err("外部链接格式无效。".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else {
+        return Err("仅允许通过外部浏览器打开 http:// 或 https:// 链接。".to_string());
+    };
+    if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+        return Err("外部链接缺少有效主机名。".to_string());
+    }
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "仅允许通过外部浏览器打开合法的 http:// 或 https:// 链接。".to_string())?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
         return Err("仅允许通过外部浏览器打开 http:// 或 https:// 链接。".to_string());
     }
+    match parsed.host_str() {
+        Some(host) if !host.is_empty() => Ok(parsed.as_str().to_string()),
+        _ => Err("外部链接缺少有效主机名。".to_string()),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn open_url_windows_shell_execute(url: &str) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut core::ffi::c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+
+    const SW_SHOWNORMAL: i32 = 1;
+    let operation: Vec<u16> = OsStr::new("open")
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let target: Vec<u16> = OsStr::new(url)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    let result = unsafe {
+        ShellExecuteW(
+            core::ptr::null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            core::ptr::null(),
+            core::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result <= 32 {
+        return Err(format!("在 Windows 上通过 ShellExecuteW 打开浏览器失败（错误码：{result}）。"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let normalized = validate_external_http_url(&url)?;
 
     #[cfg(target_os = "windows")]
     {
-        Command::new("rundll32.exe")
-            .args(["url.dll,FileProtocolHandler", trimmed])
-            .spawn()
-            .map_err(|e| format!("在 Windows 上打开浏览器失败：{e}"))?;
-        return Ok(());
+        return open_url_windows_shell_execute(&normalized);
     }
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
-            .arg(trimmed)
+        let mut child = Command::new("open")
+            .arg(&normalized)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("在 macOS 上打开浏览器失败：{e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         return Ok(());
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        Command::new("xdg-open")
-            .arg(trimmed)
+        let mut child = Command::new("xdg-open")
+            .arg(&normalized)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
             .map_err(|e| format!("在 Linux 上打开浏览器失败：{e}"))?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
         return Ok(());
     }
 }
@@ -1090,10 +1235,82 @@ fn get_daemon_url() -> String {
     format!("http://127.0.0.1:{}", daemon_port())
 }
 
+/// 在读入内存前先通过 fs::metadata 校验普通文件属性与体积上限，避免超大文件导致桌面壳 OOM。
+/// 作者: ding.shichen
+fn read_file_base64_with_limit(path: &Path, max_bytes: u64) -> Result<(String, u64), String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("读取文件元信息失败（{}）：{e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("所选路径不是普通文件：{}", path.display()));
+    }
+    let size = meta.len();
+    if size > max_bytes {
+        let limit_mb = max_bytes / (1024 * 1024);
+        return Err(format!(
+            "文件「{}」体积超过 {} MB 上限，已拦截读取。",
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("未知文件"),
+            limit_mb
+        ));
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("读取文件失败（{}）：{e}", path.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        let limit_mb = max_bytes / (1024 * 1024);
+        return Err(format!("文件体积超过 {} MB 上限，已拦截读取。", limit_mb));
+    }
+    Ok((base64::engine::general_purpose::STANDARD.encode(&bytes), bytes.len() as u64))
+}
+
+fn read_authorized_file_base64(
+    state: &AuthorizedFileReadsState,
+    path: &Path,
+    max_bytes: u64,
+) -> Result<String, String> {
+    let authorized = state.consume(path)?;
+    let (b64, _) = read_file_base64_with_limit(&authorized, max_bytes)?;
+    Ok(b64)
+}
+
 #[tauri::command]
-fn read_file_base64(path: String) -> Result<String, String> {
-    let bytes = std::fs::read(&path).map_err(|e| format!("Failed to read {path}: {e}"))?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+async fn pick_and_read_files(app: tauri::AppHandle) -> Result<Vec<PickedFilePayload>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let selected = app.dialog().file().blocking_pick_files();
+        let Some(files) = selected else {
+            return Ok(Vec::new());
+        };
+        let mut results = Vec::with_capacity(files.len());
+        for fp in files {
+            let path = fp
+                .into_path()
+                .map_err(|e| format!("无法解析所选文件路径：{e}"))?;
+            let (content_base64, size_bytes) =
+                read_file_base64_with_limit(&path, MAX_PICKED_FILE_BYTES)?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_string();
+            results.push(PickedFilePayload {
+                name,
+                path: path.to_string_lossy().into_owned(),
+                content_base64,
+                size_bytes,
+            });
+        }
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("文件选择任务异常：{e}"))?
+}
+
+#[tauri::command]
+fn read_file_base64(
+    state: tauri::State<'_, AuthorizedFileReadsState>,
+    path: String,
+) -> Result<String, String> {
+    read_authorized_file_base64(&state, Path::new(&path), MAX_PICKED_FILE_BYTES)
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1109,6 +1326,72 @@ fn auth_session_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .app_data_dir()
         .map_err(|e| format!("Failed to resolve app data dir: {e}"))?;
     Ok(dir.join("control-center-session.json"))
+}
+
+/// 通过同目录唯一临时文件 + sync_all + 原子重命名写入敏感凭据文件，并在 Unix 上自创建起强制设权 0o600。
+/// 作者: ding.shichen
+fn write_private_file_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "无法确定敏感会话文件的父目录。".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Failed to create app data dir: {e}"))?;
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("session.json");
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{nonce}", std::process::id()));
+
+    let write_res = (|| -> Result<(), String> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|e| format!("Failed to create temp session file: {e}"))?;
+        file.write_all(content)
+            .map_err(|e| format!("Failed to write temp session file: {e}"))?;
+        file.sync_all()
+            .map_err(|e| format!("Failed to flush temp session file: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| format!("Failed to restrict session file permissions: {e}"))?;
+        }
+        drop(file);
+
+        if let Err(rename_err) = std::fs::rename(&tmp_path, path) {
+            #[cfg(target_os = "windows")]
+            {
+                if path.exists() {
+                    let _ = std::fs::remove_file(path);
+                }
+                std::fs::rename(&tmp_path, path)
+                    .map_err(|e| format!("Failed to atomically replace session file: {e}"))?;
+                let _ = rename_err;
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                return Err(format!("Failed to atomically replace session file: {rename_err}"));
+            }
+        }
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 #[tauri::command]
@@ -1138,14 +1421,9 @@ fn save_auth_session(
             Ok(())
         }
         Some(data) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|e| format!("Failed to create app data dir: {e}"))?;
-            }
             let raw = serde_json::to_string(&data)
                 .map_err(|e| format!("Failed to serialize session: {e}"))?;
-            std::fs::write(&path, raw).map_err(|e| format!("Failed to write session: {e}"))?;
-            Ok(())
+            write_private_file_atomic(&path, raw.as_bytes())
         }
     }
 }
@@ -1605,6 +1883,97 @@ async fn ensure_local_daemon(app: tauri::AppHandle) -> EnsureLocalDaemonResult {
     }
 }
 
+/// 通过受控内部 HTTP 端点请求本地守护进程执行优雅停机（确保 SQLite WAL checkpoint 与合规临时会话清理落盘）。
+/// 作者: ding.shichen
+fn request_daemon_http_shutdown(port: u16, token: Option<&str>) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(600)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(600)));
+    let body = "{\"drainTimeoutMs\":1500}";
+    let token_header = match token {
+        Some(t) if !t.trim().is_empty() => format!("X-Harness-Internal-Token: {}\r\n", t.trim()),
+        _ => String::new(),
+    };
+    let req = format!(
+        "POST /internal/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n{}",
+        body.len(),
+        token_header,
+        body
+    );
+    if stream.write_all(req.as_bytes()).is_err() {
+        return false;
+    }
+    let _ = stream.flush();
+    let mut buf = [0u8; 512];
+    match stream.read(&mut buf) {
+        Ok(n) if n > 0 => {
+            let resp = String::from_utf8_lossy(&buf[..n]);
+            resp.lines().next().unwrap_or("").contains(" 200")
+        }
+        _ => false,
+    }
+}
+
+/// 关窗时优先触发本地守护进程优雅退出（超时后再按进程树强制回收，防止 Windows 下 PTY/Shell 孤儿进程泄漏）。
+/// 作者: ding.shichen
+fn shutdown_daemon_gracefully(port: u16, token: Option<&str>, child: Option<Child>) {
+    let Some(mut proc) = child else {
+        return;
+    };
+    if matches!(proc.try_wait(), Ok(Some(_))) {
+        return;
+    }
+
+    let pid = proc.id();
+    let http_sent = request_daemon_http_shutdown(port, token);
+
+    #[cfg(unix)]
+    if !http_sent {
+        if let Ok(mut killer) = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let _ = killer.wait();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = http_sent;
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        match proc.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => break,
+        }
+    }
+
+    // 超时未退出：按进程树强行回收，避免 Windows 残留孤儿 PTY/Shell 子进程
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(mut tk) = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            let _ = tk.wait();
+        }
+    }
+    let _ = proc.kill();
+    let _ = proc.wait();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1618,6 +1987,7 @@ pub fn run() {
         })))
         .manage(UpdaterState::default())
         .manage(SsoLoopbackState(Mutex::new(None)))
+        .manage(AuthorizedFileReadsState::default())
         .manage(PreventSleepState::new())
         .setup(|app| {
             let app_handle = app.handle().clone();
@@ -1643,6 +2013,7 @@ pub fn run() {
             start_sso_loopback,
             await_sso_loopback,
             cancel_sso_loopback,
+            pick_and_read_files,
             read_file_base64,
             load_auth_session,
             save_auth_session
@@ -1652,11 +2023,12 @@ pub fn run() {
                 let sleep_state = window.app_handle().state::<PreventSleepState>();
                 let _ = sleep_state.set_active(false, None);
                 let state = window.app_handle().state::<DaemonState>();
-                if let Ok(mut guard) = state.0.lock() {
-                    if let Some(mut proc) = guard.child.take() {
-                        let _ = proc.kill();
-                    }
+                let (child, token) = if let Ok(mut guard) = state.0.lock() {
+                    (guard.child.take(), guard.daemon_token.clone())
+                } else {
+                    (None, None)
                 };
+                shutdown_daemon_gracefully(daemon_port(), token.as_deref(), child);
             }
         })
         .run(tauri::generate_context!())
@@ -1946,5 +2318,98 @@ mod tests {
         let guard = state.0.lock().unwrap();
         assert!(guard.child.is_none(), "超时后必须清理挂起子进程句柄");
         assert_eq!(guard.last_error.as_deref(), Some(err_msg.as_str()));
+    }
+
+    #[test]
+    fn validates_external_http_urls_strictly_673() {
+        assert_eq!(
+            validate_external_http_url("https://example.com/path?a=1#frag").unwrap(),
+            "https://example.com/path?a=1#frag"
+        );
+        // 大小写不敏感 scheme（如 HTTPS://）合法
+        assert_eq!(
+            validate_external_http_url("HTTPS://Example.COM/docs?q=%20ok#top").unwrap(),
+            "https://example.com/docs?q=%20ok#top"
+        );
+        // 非法协议、缺主机、控制符与内嵌空白均必须拒绝
+        assert!(validate_external_http_url("file:///etc/passwd").is_err());
+        assert!(validate_external_http_url("javascript:alert(1)").is_err());
+        assert!(validate_external_http_url("http:///no-host").is_err());
+        assert!(validate_external_http_url("https://example.com/a\nb").is_err());
+        assert!(validate_external_http_url("https://example.com/a\0b").is_err());
+        assert!(validate_external_http_url("https://example.com/a b").is_err());
+    }
+
+    #[test]
+    fn enforces_authorization_and_size_limit_for_read_file_base64_673() {
+        let base = std::env::temp_dir().join(format!(
+            "th-tauri-read-sec-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let small_file = base.join("small.txt");
+        std::fs::write(&small_file, b"hello-secure").unwrap();
+
+        let big_file = base.join("big.bin");
+        let f = std::fs::File::create(&big_file).unwrap();
+        f.set_len(MAX_PICKED_FILE_BYTES + 1).unwrap();
+        drop(f);
+
+        let state = AuthorizedFileReadsState::default();
+
+        // 1. 未经原生选择器授权的任意路径必须拒绝
+        assert!(read_authorized_file_base64(&state, &small_file, MAX_PICKED_FILE_BYTES).is_err());
+
+        // 2. 授权后读取合法小文件成功，且一次性令牌消费后不可重放
+        state.authorize(&small_file).unwrap();
+        let b64 = read_authorized_file_base64(&state, &small_file, MAX_PICKED_FILE_BYTES).unwrap();
+        assert_eq!(b64, base64::engine::general_purpose::STANDARD.encode(b"hello-secure"));
+        assert!(read_authorized_file_base64(&state, &small_file, MAX_PICKED_FILE_BYTES).is_err());
+
+        // 3. 超出 10 MB 上限在 metadata 阶段即被拦截
+        state.authorize(&big_file).unwrap();
+        let big_err = read_authorized_file_base64(&state, &big_file, MAX_PICKED_FILE_BYTES).unwrap_err();
+        assert!(big_err.contains("10 MB"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn writes_auth_session_atomically_with_private_permissions_673() {
+        let base = std::env::temp_dir().join(format!(
+            "th-tauri-atomic-session-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let session_file = base.join("control-center-session.json");
+
+        write_private_file_atomic(&session_file, br#"{"refreshToken":"v1"}"#).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&session_file).unwrap(),
+            r#"{"refreshToken":"v1"}"#
+        );
+
+        // 二次覆盖原子替换且无 .tmp 残留
+        write_private_file_atomic(&session_file, br#"{"refreshToken":"v2"}"#).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&session_file).unwrap(),
+            r#"{"refreshToken":"v2"}"#
+        );
+        let entries: Vec<_> = std::fs::read_dir(&base)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(entries.len(), 1);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&session_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
