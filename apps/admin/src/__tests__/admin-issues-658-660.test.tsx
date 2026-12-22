@@ -906,14 +906,14 @@ describe("Issue #660: QuotasUsageView range race guard, byUser/byModel rankings 
     expect(disabledRow.className).toContain("bg-sidebar/40");
     expect(within(disabledRow).getByText("已停用")).toBeTruthy();
 
-    // 4. 配额编辑弹窗使用 Input 原语（含统一 border-subtle / focus:border-accent 样式）
+    // 4. 配额编辑弹窗使用 Input 原语（含统一 border-strong / focus:border-accent 样式，#683）
     fireEvent.click(screen.getByTestId("admin-quotas-add-btn"));
     const modal = screen.getByTestId("quota-editor-modal");
     const costInput = within(modal).getByLabelText("费用上限 (USD)");
     const tokensInput = within(modal).getByLabelText("Token 上限");
-    expect(costInput.className).toContain("border-subtle");
+    expect(costInput.className).toContain("border-strong");
     expect(costInput.className).toContain("focus:border-accent");
-    expect(tokensInput.className).toContain("border-subtle");
+    expect(tokensInput.className).toContain("border-strong");
     expect(tokensInput.className).toContain("focus:border-accent");
   });
 });

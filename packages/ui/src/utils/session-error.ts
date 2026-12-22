@@ -5,10 +5,13 @@
  *
  * @author ding.shichen
  */
+export type SessionErrorPrimaryAction = "retry" | "compact" | "settings";
+
 export interface FormattedSessionError {
   title: string;
   summary: string;
   guidance: string;
+  primaryAction: SessionErrorPrimaryAction;
   detailCode: string | null;
   detailMessage: string;
   hasDetail: boolean;
@@ -96,9 +99,10 @@ export function formatSessionErrorDisplay(sessionError: {
     .join(" ");
 
   let summary: string | null = null;
+  let primaryAction: SessionErrorPrimaryAction = "retry";
   let guidance = isSendFailure
     ? "请检查网关连接或模型设置后重新发送。"
-    : "请核对供应商凭据或模型设置，或直接发送消息重试。";
+    : "可点击下方重试，或核对供应商凭据与模型设置。";
 
   if (
     combinedCode === "MISSING_UPSTREAM_KEY" ||
@@ -106,6 +110,7 @@ export function formatSessionErrorDisplay(sessionError: {
   ) {
     summary = "模型供应商未配置 API Key";
     guidance = "请在设置中补充供应商 API Key，或切换至其他可用模型后重试。";
+    primaryAction = "settings";
   } else if (
     combinedCode === "QUOTA_EXCEEDED" ||
     parsed.httpStatus === 402 ||
@@ -113,6 +118,7 @@ export function formatSessionErrorDisplay(sessionError: {
   ) {
     summary = "已超出当前模型配额上限";
     guidance = "请查看用量与配额限制，或联系管理员调整配额后重试。";
+    primaryAction = "settings";
   } else if (
     combinedCode === "INVALID_API_KEY" ||
     combinedCode === "AUTHENTICATION_ERROR" ||
@@ -124,6 +130,7 @@ export function formatSessionErrorDisplay(sessionError: {
   ) {
     summary = "模型鉴权失败，请检查 API Key 或访问权限";
     guidance = "请在设置中确认 API Key 有效且具备所选模型的访问权限。";
+    primaryAction = "settings";
   } else if (
     combinedCode === "RATE_LIMIT_EXCEEDED" ||
     parsed.httpStatus === 429 ||
@@ -131,12 +138,14 @@ export function formatSessionErrorDisplay(sessionError: {
   ) {
     summary = "模型服务请求过于频繁，请稍后重试";
     guidance = "当前请求触发频率限制，可稍等片刻后重新发送消息。";
+    primaryAction = "retry";
   } else if (
     combinedCode === "CONTEXT_LENGTH_EXCEEDED" ||
     /context[_\s-]?length|maximum context|too many tokens|prompt is too long/i.test(searchSource)
   ) {
     summary = "对话内容超出模型上下文长度限制";
     guidance = "建议执行上下文压缩或开启新对话后重试。";
+    primaryAction = "compact";
   } else if (
     combinedCode === "MODEL_NOT_FOUND" ||
     (parsed.httpStatus === 404 && /model/i.test(searchSource)) ||
@@ -144,6 +153,7 @@ export function formatSessionErrorDisplay(sessionError: {
   ) {
     summary = "所选模型不可用或不存在";
     guidance = "请在设置或模型选择器中确认模型标识是否正确后重试。";
+    primaryAction = "settings";
   } else if (
     parsed.httpStatus === 408 ||
     parsed.httpStatus === 504 ||
@@ -151,6 +161,7 @@ export function formatSessionErrorDisplay(sessionError: {
   ) {
     summary = "模型服务响应超时，请稍后重试";
     guidance = "上游模型响应时间过长，请稍后重新发送消息。";
+    primaryAction = "retry";
   } else if (
     /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|fetch failed|network error|failed to fetch|connection refused|socket hang up/i.test(
       searchSource
@@ -158,6 +169,7 @@ export function formatSessionErrorDisplay(sessionError: {
   ) {
     summary = "无法连接到模型服务，请检查网络或服务地址";
     guidance = "请检查网关连接状态、Base URL 与网络代理配置后重试。";
+    primaryAction = "retry";
   } else if (
     parsed.httpStatus === 500 ||
     parsed.httpStatus === 502 ||
@@ -166,12 +178,15 @@ export function formatSessionErrorDisplay(sessionError: {
   ) {
     summary = "模型服务暂时不可用，请稍后重试";
     guidance = "上游模型服务返回异常，可稍后重试或切换备用模型。";
+    primaryAction = "retry";
   } else if (isReadableChineseMessage(parsed.nestedMessage || rawMessage)) {
     summary = (parsed.nestedMessage || rawMessage).trim();
+    primaryAction = "retry";
   } else {
     summary = isSendFailure
       ? "消息发送失败，请检查连接后重试"
       : "模型调用失败，请检查模型配置或稍后重试";
+    primaryAction = "retry";
   }
 
   const detailCode = parsed.nestedCode && rawCode && parsed.nestedCode !== rawCode
@@ -185,6 +200,7 @@ export function formatSessionErrorDisplay(sessionError: {
     title,
     summary,
     guidance,
+    primaryAction,
     detailCode,
     detailMessage: rawMessage,
     hasDetail

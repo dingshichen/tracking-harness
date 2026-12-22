@@ -1,4 +1,7 @@
 import type {
+  WorkbenchToastTone
+} from "../utils/toast-format.js";
+import type {
   ActiveCloudSessionItem,
   ArtifactRecord,
   AssetScope,
@@ -713,7 +716,7 @@ export interface HarnessUiState {
   planRecords: UiPlanRecord[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
-  toastMessage: { id: number; text: string } | null;
+  toastMessage: { id: number; text: string; tone?: WorkbenchToastTone } | null;
   todos: TodoItem[];
   diffs: FileDiffRecord[];
   artifacts: ArtifactRecord[];
@@ -1039,7 +1042,13 @@ export interface HarnessUiState {
   clearPendingComposerInsertion: () => void;
   setComposerTextDraft: (text: string) => void;
   setComposerReplyTarget: (target: MessageReplyPreview | null) => void;
-  showToast: (text: string) => void;
+  showToast: (
+    text: string,
+    options?: { tone?: WorkbenchToastTone; durationMs?: number }
+  ) => void;
+  dismissToast: () => void;
+  pauseToastTimer: () => void;
+  resumeToastTimer: () => void;
   navigateBack: () => Promise<void>;
   navigateForward: () => Promise<void>;
 

@@ -519,8 +519,9 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
     expect(ring.getAttribute("aria-label")).toContain("点击展开上下文检视");
     expect(ring.textContent).toContain("点击展开上下文检视");
 
-    // 1. 点击顶栏 Expand right inspector 应单次点击关闭 Side Chat 并立即展示 RightInspector
-    fireEvent.click(screen.getByRole("button", { name: "展开右侧检查器" }));
+    // 1. #686: Side Chat 展开时主顶栏收敛重复的「展开右侧检查器」，点击底部 ContextRingGauge 单次切回 RightInspector
+    expect(screen.queryByRole("button", { name: "展开右侧检查器" })).toBeNull();
+    fireEvent.click(ring);
     expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
     expect(screen.getByLabelText("右侧检查器")).toBeTruthy();
     expect(useHarnessStore.getState().sideChatOpen).toBe(false);
@@ -534,7 +535,7 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
     expect(screen.queryByLabelText("右侧检查器")).toBeNull();
     expect(ring.getAttribute("aria-label")).toContain("点击展开上下文检视");
     expect(ring.textContent).toContain("点击展开上下文检视");
-    expect(screen.getByRole("button", { name: "展开右侧检查器" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "展开右侧检查器" })).toBeNull();
 
     // 2. 点击底部 ContextRingGauge 应单次点击关闭 Side Chat 并立即展示 RightInspector
     fireEvent.click(ring);
@@ -598,10 +599,11 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
         expect(screen.queryByLabelText("右侧检查器")).toBeNull();
       });
 
-      // 打开 Side Chat，再直接点击 Expand right inspector -> 立即切换为 RightInspector 固定覆盖抽屉
+      // 打开 Side Chat 时收敛主顶栏重复检查器按钮，经 ContextRingGauge 立即切换为 RightInspector 固定覆盖抽屉
       fireEvent.click(screen.getByTitle("侧边对话"));
       expect(screen.getByLabelText("侧边对话抽屉")).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "展开右侧检查器" }));
+      expect(screen.queryByRole("button", { name: "展开右侧检查器" })).toBeNull();
+      fireEvent.click(screen.getByTestId("context-ring-gauge"));
       expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
 
       const inspector = screen.getByLabelText("右侧检查器");
@@ -616,9 +618,9 @@ describe("packages/ui Side Chat 与右侧检查器互斥同步及 1024px 紧凑�
       expect(backdrop.className).toContain("inset-0");
       expect(backdrop.className).toContain("z-40");
 
-      // 主对话列与 Artifacts 分屏保留，桌面窗口控件唯一留在 RightInspector 顶栏
+      // 主对话列保障 >= 520px 且与 Artifacts 分屏保留，桌面窗口控件唯一留在 RightInspector 顶栏 (#688)
       expect(screen.getByLabelText("产物预览")).toBeTruthy();
-      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[min(420px,100%)]");
+      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[min(520px,100%)]");
       const controlsInInspector = screen.getAllByTestId("desktop-window-controls");
       expect(controlsInInspector).toHaveLength(1);
       expect(inspector.contains(controlsInInspector[0]!)).toBe(true);

@@ -524,7 +524,7 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       >
         {isLoadingSessionDetail ? (
           showThreadSkeleton ? (
-            <ChatThreadSkeleton />
+            <ChatThreadSkeleton variant={isLoadingListCold && !loadingSessionId ? "cold" : "thread"} />
           ) : (
             <div
               role="status"

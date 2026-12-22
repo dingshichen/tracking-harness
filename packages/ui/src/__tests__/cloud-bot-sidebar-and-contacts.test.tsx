@@ -861,8 +861,8 @@ describe("cloud bot sidebar, sections, context menus & contacts UI", () => {
       expect(within(menu).getByText("新建分组")).toBeTruthy();
       fireEvent.keyDown(window, { key: "Escape" });
 
-      // 4) #383: 切到普通 direct 会话时，云端顶栏「新建对话」旁不渲染临时会话/预设按钮，右键侧栏空白处也不再出现这两项全局操作
-      expect(within(aside).queryByTestId("sidebar-new-ephemeral-session-btn")).toBeNull();
+      // 4) #691: Web 云端顶栏「新建对话」旁提供清晰可见的「新建临时会话」入口，同时仍隐藏环境预设按钮
+      expect(within(aside).getByTestId("sidebar-new-ephemeral-session-btn")).toBeTruthy();
       expect(within(aside).queryByRole("button", { name: "从环境预设新建对话" })).toBeNull();
       const directChat383: SessionSummary = {
         id: "sess_383_direct",
@@ -1127,8 +1127,9 @@ describe("cloud bot sidebar, sections, context menus & contacts UI", () => {
       );
       expect(rowIds(directImSection)).toEqual([userYu.id]);
       expect(rowIds(botsSection)).toEqual([botUi.id, botUx.id]);
-      expect(within(botsSection).getByTestId(`sidebar-bot-badge-${botUi.id}`).textContent).toBe("Bot");
-      expect(within(botsSection).getByTestId(`sidebar-bot-badge-${botUx.id}`).textContent).toBe("Bot");
+      // #689: Bots 独立分区内不再重复堆砌 [Bot] 徽章，顶栏仍保留 Bot 身份标签
+      expect(within(botsSection).queryByTestId(`sidebar-bot-badge-${botUi.id}`)).toBeNull();
+      expect(within(botsSection).queryByTestId(`sidebar-bot-badge-${botUx.id}`)).toBeNull();
       expect(within(directImSection).queryByTestId(`sidebar-bot-badge-${userYu.id}`)).toBeNull();
       expect(screen.getByTestId("header-im-bot-badge").textContent).toBe("Bot");
 

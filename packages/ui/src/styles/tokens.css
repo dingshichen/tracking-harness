@@ -16,6 +16,7 @@
   --color-fg-muted: var(--text-muted);
   --color-subtle: var(--border-subtle);
   --color-strong: var(--border-strong);
+  --color-switch-off: var(--switch-track-off);
   --color-accent: var(--accent);
   --color-accent-hover: var(--accent-hover);
   --color-accent-soft: var(--accent-soft);
@@ -62,14 +63,17 @@
   --bg-elevated: #ffffff;
   --bg-composer: #f6f4ed;
   --bg-terminal: #f3f1ea;
-  --bg-hover: #eae6dc;
-  --bg-active: #e4dfd2;
+  --bg-hover: #ece8df;
+  --bg-active: #ddd7c8;
   --bg-scrim: rgba(24, 22, 18, 0.42);
   --text-primary: #1f1e1d;
   --text-secondary: #68635c;
   --text-muted: #989288;
   --border-subtle: rgba(31, 30, 29, 0.08);
   --border-strong: rgba(31, 30, 29, 0.14);
+  --switch-track-off: #8e887e;
+  --skeleton-base: #dfd9cc;
+  --skeleton-elevated: #d8d1c2;
   --accent: #c96442;
   --accent-hover: #b85635;
   --accent-soft: rgba(201, 100, 66, 0.12);
@@ -177,16 +181,19 @@
   --bg-canvas: #1c1b19;
   --bg-sidebar: #161513;
   --bg-elevated: #242320;
-  --bg-composer: #262522;
+  --bg-composer: #1a1917;
   --bg-terminal: #161513;
-  --bg-hover: #2d2c28;
-  --bg-active: #34322d;
+  --bg-hover: #2a2926;
+  --bg-active: #3a3731;
   --bg-scrim: rgba(0, 0, 0, 0.58);
   --text-primary: #eceae4;
-  --text-secondary: #a8a399;
-  --text-muted: #78736a;
-  --border-subtle: rgba(236, 234, 228, 0.08);
-  --border-strong: rgba(236, 234, 228, 0.15);
+  --text-secondary: #b5b0a6;
+  --text-muted: #9a958b;
+  --border-subtle: rgba(236, 234, 228, 0.1);
+  --border-strong: rgba(236, 234, 228, 0.22);
+  --switch-track-off: #757067;
+  --skeleton-base: #2e2c28;
+  --skeleton-elevated: #36342f;
   --accent: #d97757;
   --accent-hover: #e48464;
   --accent-soft: rgba(217, 119, 87, 0.16);
@@ -277,6 +284,11 @@
   --desk-lamp-bg: #b88b58;
   --desk-smoke: rgba(180, 175, 168, 0.42);
   --desk-steam: rgba(214, 211, 204, 0.48);
+}
+
+/* 深色模式下卡片（bg-elevated）内嵌套 bg-sidebar 区块时自动抬升为温和内凹层，避免形成比画布更黑的内陷坑（Issue #683） */
+.dark .bg-elevated {
+  --bg-sidebar: #1e1d1a;
 }
 
 .bot-avatar-tone-terracotta {
@@ -624,10 +636,10 @@ select option {
 @keyframes harness-skeleton-pulse {
   0%,
   100% {
-    opacity: 0.42;
+    opacity: 0.55;
   }
   50% {
-    opacity: 0.88;
+    opacity: 0.95;
   }
 }
 
@@ -641,12 +653,12 @@ select option {
 }
 
 .skeleton-block {
-  background-color: var(--bg-hover);
+  background-color: var(--skeleton-base);
   animation: harness-skeleton-pulse 1.4s ease-in-out infinite;
 }
 
 .skeleton-block-composer {
-  background-color: var(--bg-composer);
+  background-color: var(--skeleton-elevated);
   animation: harness-skeleton-pulse 1.4s ease-in-out infinite;
 }
 
@@ -765,6 +777,6 @@ select option {
 
   .skeleton-block,
   .skeleton-block-composer {
-    opacity: 0.6;
+    opacity: 0.78;
   }
 }

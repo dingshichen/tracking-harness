@@ -189,7 +189,7 @@ describe("Issue #185: 精简工作台常驻控件 tooltip 与重复 Toast", () =
           }
         });
       });
-      expect(screen.getByTestId("close-ephemeral-session-btn").getAttribute("title")).toBe("结束临时会话");
+      expect(screen.getByTestId("close-ephemeral-session-btn").getAttribute("title")).toBe("退出临时会话");
     } finally {
       useHarnessStore.setState(realActions);
     }
@@ -278,12 +278,14 @@ describe("Issue #186: 精简空会话欢迎区、临时会话横幅与设置说�
         });
       });
 
-      const banner = screen.getByTestId("ephemeral-session-welcome-banner");
-      expect(banner.textContent).toContain("临时会话");
-      expect(within(banner).getByTestId("switch-to-normal-session-btn").textContent).toBe("切回普通对话");
-      expect(banner.textContent).not.toContain("不会写入历史记录");
-      expect(banner.textContent).not.toContain("全文索引");
-      expect(banner.textContent).not.toContain("配额与审计管控");
+      // #691: 移除欢迎区重复的宽大临时会话横幅，顶栏保留唯一语义标识与一致的「退出临时会话」按钮
+      expect(screen.queryByTestId("ephemeral-session-welcome-banner")).toBeNull();
+      expect(screen.getByTestId("ephemeral-session-badge").textContent).toBe("临时会话");
+      expect(screen.getByTestId("close-ephemeral-session-btn").textContent).toBe("退出临时会话");
+      expect(screen.queryByTestId("workbench-header-title")).toBeNull();
+      expect(welcome.textContent).not.toContain("不会写入历史记录");
+      expect(welcome.textContent).not.toContain("全文索引");
+      expect(welcome.textContent).not.toContain("配额与审计管控");
 
       cleanup();
       render(<InstructionsAndMemoryPanel modalOpen={true} />);

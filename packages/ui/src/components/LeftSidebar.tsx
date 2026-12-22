@@ -12,14 +12,16 @@ import {
   Clock,
   Cloud,
   ExternalLink,
-  EyeOff,
   FileText,
   Folder,
+  Ghost,
   GitBranch,
   Laptop,
   LogOut,
   MoreHorizontal,
   PanelLeftClose,
+  PanelRight,
+  PanelRightOpen,
   Pin,
   Plus,
   RefreshCw,
@@ -218,6 +220,7 @@ export const LeftSidebar: React.FC = () => {
   const {
     leftSidebarOpen,
     toggleLeftSidebar,
+    rightInspectorOpen,
     sessions,
     localSessions,
     cloudSessions,
@@ -888,7 +891,10 @@ export const LeftSidebar: React.FC = () => {
     ];
   };
 
-  const renderSessionRow = (item: SessionSummary) => {
+  const renderSessionRow = (
+    item: SessionSummary,
+    options?: { hideBotBadge?: boolean }
+  ) => {
     const active = item.id === effectiveSelectedSessionId;
     const isRenaming =
       renamingSessionId === item.id && item.kind !== "bot_dm" && item.kind !== "user_dm";
@@ -1147,7 +1153,7 @@ export const LeftSidebar: React.FC = () => {
         }
       >
         <span className="min-w-0 flex-1 flex flex-col">
-          {item.kind === "bot_dm" ? (
+          {item.kind === "bot_dm" && !options?.hideBotBadge ? (
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate">{displayTitle}</span>
               <BotIdentityTag testId={`sidebar-bot-badge-${item.id}`} />
@@ -1339,7 +1345,7 @@ export const LeftSidebar: React.FC = () => {
 
         {!isCollapsed && groupItems.length > 0 && (
           <div className={inCloudChatSection ? "space-y-0.5 pl-2" : "space-y-0.5"}>
-            {groupItems.map(renderSessionRow)}
+            {groupItems.map((item) => renderSessionRow(item))}
           </div>
         )}
       </div>
@@ -1363,7 +1369,8 @@ export const LeftSidebar: React.FC = () => {
     expandButtonIndentClass,
     hasTopDivider,
     addAction,
-    childrenBeforeItems
+    childrenBeforeItems,
+    hideBotBadge = false
   }: {
     testId: string;
     groupKey: string;
@@ -1386,6 +1393,7 @@ export const LeftSidebar: React.FC = () => {
       onClick: () => void;
     };
     childrenBeforeItems?: React.ReactNode;
+    hideBotBadge?: boolean;
   }) => {
     const isCollapsed = collapsedGroups[groupKey] ?? false;
     const hasOverflow = items.length > previewLimit;
@@ -1434,7 +1442,7 @@ export const LeftSidebar: React.FC = () => {
         {!isCollapsed && hasBody && (
           <div className="space-y-0.5">
             {childrenBeforeItems}
-            {visibleItems.map(renderSessionRow)}
+            {visibleItems.map((item) => renderSessionRow(item, { hideBotBadge }))}
             {hasOverflow && (
               <button
                 type="button"
@@ -1474,7 +1482,9 @@ export const LeftSidebar: React.FC = () => {
                   />
                 </SidebarListRow>
                 {!archivedCollapsed && (
-                  <div className="space-y-0.5">{archivedItems.map(renderSessionRow)}</div>
+                  <div className="space-y-0.5">
+                    {archivedItems.map((item) => renderSessionRow(item, { hideBotBadge }))}
+                  </div>
                 )}
               </div>
             )}
@@ -1645,11 +1655,16 @@ export const LeftSidebar: React.FC = () => {
           <Button
             variant="ghost"
             size="icon"
+            data-icon={rightInspectorOpen ? "panel-right" : "panel-right-open"}
             title={isCloudImActive ? "打开/关闭右侧栏" : "打开/关闭右侧检查器"}
             aria-label={isCloudImActive ? "打开/关闭右侧栏" : "打开/关闭右侧检查器"}
             onClick={toggleRightInspector}
           >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
+            {rightInspectorOpen ? (
+              <PanelRight className="h-4 w-4" aria-hidden="true" />
+            ) : (
+              <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
+            )}
           </Button>
           <Button
             variant="ghost"
@@ -1701,64 +1716,62 @@ export const LeftSidebar: React.FC = () => {
           }}
           leading={<Plus className="h-4 w-4 shrink-0 text-accent" />}
           actions={
-            !isPureCloudGroupedMode ? (
-              <>
+            <>
+              <SidebarRowActionButton
+                tone="secondary"
+                data-testid="sidebar-new-ephemeral-session-btn"
+                aria-label="新建临时会话"
+                title="新建临时会话"
+                onClick={() => {
+                  setNewPresetMenuOpen(false);
+                  void createNewSession({ isEphemeral: true });
+                }}
+              >
+                <Ghost className="h-3.5 w-3.5" aria-hidden="true" />
+              </SidebarRowActionButton>
+              {!isPureCloudGroupedMode && sidebarPresets.length > 0 && (
+                <DropdownButton
+                  aria-label="从环境预设新建对话"
+                  menuAriaLabel="新建对话预设列表"
+                  title="从预设新建"
+                  variant="rowAction"
+                  size="iconXs"
+                  hideChevron
+                  open={newPresetMenuOpen}
+                  onOpenChange={setNewPresetMenuOpen}
+                  placement="bottom-end"
+                  triggerClassName="shrink-0"
+                  menuClassName="w-60"
+                  icon={<ChevronDown className="h-3.5 w-3.5" />}
+                  groups={[
+                    {
+                      id: "presets",
+                      label: "选择预设发起对话",
+                      items: sidebarPresets.map((preset) => ({
+                        id: preset.id,
+                        label: preset.name,
+                        ariaLabel: `使用预设 ${preset.name} 新建对话`,
+                        onSelect: () => startSessionWithPreset(preset.id)
+                      }))
+                    }
+                  ]}
+                />
+              )}
+              {!isPureCloudGroupedMode && canUseWorktree && (
                 <SidebarRowActionButton
-                  tone="secondary"
-                  data-testid="sidebar-new-ephemeral-session-btn"
-                  aria-label="新建临时会话"
-                  title="新建临时会话"
+                  tone="accent"
+                  data-testid="sidebar-new-worktree-session-btn"
+                  aria-label="新建 Worktree 对话"
+                  title="新建 Worktree 对话"
                   onClick={() => {
                     setNewPresetMenuOpen(false);
-                    void createNewSession({ isEphemeral: true });
+                    void createNewSession({ useWorktree: true });
                   }}
                 >
-                  <EyeOff className="h-3.5 w-3.5" />
+                  <GitBranch className="h-3.5 w-3.5" />
                 </SidebarRowActionButton>
-                {sidebarPresets.length > 0 && (
-                  <DropdownButton
-                    aria-label="从环境预设新建对话"
-                    menuAriaLabel="新建对话预设列表"
-                    title="从预设新建"
-                    variant="rowAction"
-                    size="iconXs"
-                    hideChevron
-                    open={newPresetMenuOpen}
-                    onOpenChange={setNewPresetMenuOpen}
-                    placement="bottom-end"
-                    triggerClassName="shrink-0"
-                    menuClassName="w-60"
-                    icon={<ChevronDown className="h-3.5 w-3.5" />}
-                    groups={[
-                      {
-                        id: "presets",
-                        label: "选择预设发起对话",
-                        items: sidebarPresets.map((preset) => ({
-                          id: preset.id,
-                          label: preset.name,
-                          ariaLabel: `使用预设 ${preset.name} 新建对话`,
-                          onSelect: () => startSessionWithPreset(preset.id)
-                        }))
-                      }
-                    ]}
-                  />
-                )}
-                {canUseWorktree && (
-                  <SidebarRowActionButton
-                    tone="accent"
-                    data-testid="sidebar-new-worktree-session-btn"
-                    aria-label="新建 Worktree 对话"
-                    title="新建 Worktree 对话"
-                    onClick={() => {
-                      setNewPresetMenuOpen(false);
-                      void createNewSession({ useWorktree: true });
-                    }}
-                  >
-                    <GitBranch className="h-3.5 w-3.5" />
-                  </SidebarRowActionButton>
-                )}
-              </>
-            ) : undefined
+              )}
+            </>
           }
         >
           <span className="truncate">新建对话</span>
@@ -1871,7 +1884,15 @@ export const LeftSidebar: React.FC = () => {
       <div className="slim-scroll mt-3 flex-1 overflow-y-auto px-2.5 pb-3">
         {isListLoading &&
           (showListSkeleton ? (
-            <SessionListSkeleton />
+            <SessionListSkeleton
+              sections={
+                showCloudImSections
+                  ? isPureCloudGroupedMode
+                    ? ["Bots", "群聊", "聊天"]
+                    : ["Bots", "群聊", "对话"]
+                  : undefined
+              }
+            />
           ) : (
             <div
               role="status"
@@ -1908,7 +1929,9 @@ export const LeftSidebar: React.FC = () => {
               />
             </SidebarListRow>
             {!collapsedGroups.__pinned__ && (
-              <div className="space-y-0.5">{pinnedSessions.map(renderSessionRow)}</div>
+              <div className="space-y-0.5">
+                {pinnedSessions.map((item) => renderSessionRow(item))}
+              </div>
             )}
           </div>
         )}
@@ -1929,7 +1952,7 @@ export const LeftSidebar: React.FC = () => {
                         !isUnifiedDesktop && pinnedSessions.length > 0 ? "pt-2.5 border-t border-subtle" : ""
                       }`}
                     >
-                      {visibleDirectIm.map(renderSessionRow)}
+                      {visibleDirectIm.map((item) => renderSessionRow(item))}
                       {hasOverflow && (
                         <button
                           type="button"
@@ -1969,7 +1992,7 @@ export const LeftSidebar: React.FC = () => {
                           </SidebarListRow>
                           {!(collapsedGroups.__cloud_user_dm_archived__ ?? true) && (
                             <div className="space-y-0.5">
-                              {cloudUserDmArchivedSessions.map(renderSessionRow)}
+                              {cloudUserDmArchivedSessions.map((item) => renderSessionRow(item))}
                             </div>
                           )}
                         </div>
@@ -1996,6 +2019,7 @@ export const LeftSidebar: React.FC = () => {
                   hasTopDivider:
                     (!isUnifiedDesktop && pinnedSessions.length > 0) ||
                     cloudUserDmSessions.length > 0,
+                  hideBotBadge: true,
                   addAction: {
                     testId: "sidebar-bots-section-add-btn",
                     ariaLabel: "新建 Bot",
@@ -2083,7 +2107,9 @@ export const LeftSidebar: React.FC = () => {
                       />
                     </SidebarListRow>
                     {!collapsedGroups.__pinned__ && (
-                      <div className="space-y-0.5">{pinnedSessions.map(renderSessionRow)}</div>
+                      <div className="space-y-0.5">
+                        {pinnedSessions.map((item) => renderSessionRow(item))}
+                      </div>
                     )}
                   </div>
                 )}
@@ -2115,7 +2141,9 @@ export const LeftSidebar: React.FC = () => {
                       </SidebarListRow>
 
                       {!isCollapsed && (
-                        <div className="space-y-0.5">{group.items.map(renderSessionRow)}</div>
+                        <div className="space-y-0.5">
+                          {group.items.map((item) => renderSessionRow(item))}
+                        </div>
                       )}
                     </div>
                   );
@@ -2156,7 +2184,9 @@ export const LeftSidebar: React.FC = () => {
               />
             </SidebarListRow>
             {!collapsedGroups.__archived__ && (
-              <div className="space-y-0.5">{archivedSessions.map(renderSessionRow)}</div>
+              <div className="space-y-0.5">
+                {archivedSessions.map((item) => renderSessionRow(item))}
+              </div>
             )}
           </div>
         )}

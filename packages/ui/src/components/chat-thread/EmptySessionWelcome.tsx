@@ -3,7 +3,6 @@ import {
   useShallow
 } from "zustand/react/shallow";
 import {
-  EyeOff,
   SlidersHorizontal,
   Sparkles
 } from "lucide-react";
@@ -35,7 +34,6 @@ export const EmptySessionWelcome: React.FC = () => {
   const activeSessionId = useHarnessStore((s) => s.activeSessionId);
   const pendingSessionIsEphemeral = useHarnessStore((s) => s.pendingSessionIsEphemeral);
   const activeEphemeralSession = useHarnessStore((s) => s.activeEphemeralSession);
-  const createNewSession = useHarnessStore((s) => s.createNewSession);
   const pendingSessionGroupId = useHarnessStore((s) => s.pendingSessionGroupId);
   const sessionGroups = useHarnessStore((s) => s.sessionGroups);
   const bots = useHarnessStore((s) => s.bots);
@@ -180,26 +178,6 @@ export const EmptySessionWelcome: React.FC = () => {
       >
         今天想一起完成什么？
       </h1>
-
-      {isEphemeralMode && (
-        <div
-          data-testid="ephemeral-session-welcome-banner"
-          className="mt-4 flex w-full flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3 text-left bg-accent-soft border border-accent"
-        >
-          <div className="flex min-w-0 items-center gap-2.5">
-            <EyeOff className="h-4 w-4 shrink-0 text-accent" />
-            <span className="text-[12.5px] font-semibold text-fg">临时会话</span>
-          </div>
-          <button
-            type="button"
-            data-testid="switch-to-normal-session-btn"
-            onClick={() => void createNewSession({ isEphemeral: false })}
-            className="shrink-0 rounded-xl px-3 py-1.5 text-xs font-medium transition hover:bg-hover bg-elevated border border-subtle text-fg"
-          >
-            切回普通对话
-          </button>
-        </div>
-      )}
 
       {pendingGroup && (
         <div

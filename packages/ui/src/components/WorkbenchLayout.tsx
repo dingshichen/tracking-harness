@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSta
 import { filterFinalArtifacts } from "@tracking-harness/protocol";
 import { AssistantRuntimeProvider } from "@assistant-ui/react";
 import {
+  AlertCircle,
   AlertTriangle,
+  CheckCircle2,
   Download,
-  EyeOff,
+  Ghost,
+  Info,
   Layers,
   Loader2,
   MessageSquareDashed,
@@ -38,6 +41,11 @@ import {
   type WorkspaceAttachmentSource
 } from "../utils/attachment-upload.js";
 import { formatSessionTitleForDisplay, formatViewDensityLabel } from "../utils/labels.js";
+import {
+  formatToastMessageWithFilename,
+  inferWorkbenchToastTone,
+  type WorkbenchToastTone
+} from "../utils/toast-format.js";
 import { ArtifactsPane } from "./ArtifactsPane.js";
 import { BackgroundTaskInspectorPane } from "./BackgroundTaskInspectorPane.js";
 import {
@@ -88,8 +96,10 @@ export const WORKBENCH_LAYOUT_WIDTHS = {
   rightInspector: 308,
   threadWide: 340,
   sideChatWide: 360,
+  sideChatCompact: 280,
   fileTree: 288,
   minConversation: 420,
+  minCompactConversation: 520,
   minRightSplit: 260
 } as const;
 
@@ -109,13 +119,14 @@ export interface WorkspacePaneLayoutResult {
   renderLeftSidebarInline: boolean;
   renderRightInspectorInline: boolean;
   renderFilesPane: boolean;
+  renderRightSplit: boolean;
   availableMainWidthPx: number;
 }
 
 /**
  * 协调多面板并发时的水平宽度预算：
- * 优先保障主对话列（>= 420px）与右侧主分屏面板（Artifact / Diff / Browser >= 260px）的可用宽度，
- * 在空间不足时依次按优先级自动收敛 FileTreePane 与非紧凑屏左侧栏，避免压窄 Diff 顶栏折字或标题消失。
+ * 优先保障主对话列（常规屏 >= 420px，紧凑屏 <= 1200px 下 >= 520px）与右侧主分屏面板（>= 260px）的可用宽度；
+ * 紧凑屏下文件树与右侧主分屏互斥，且开启侧边对话覆盖抽屉时自动避让底层右分屏与文件树，避免压窄或残缺露边。
  *
  * @author ding.shichen
  */
@@ -139,21 +150,47 @@ export function resolveWorkspacePaneLayout(
       renderLeftSidebarInline,
       renderRightInspectorInline: false,
       renderFilesPane: false,
+      renderRightSplit: hasRightSplit,
       availableMainWidthPx:
         viewportWidth - (renderLeftSidebarInline ? WORKBENCH_LAYOUT_WIDTHS.leftSidebar : 0)
     };
   }
 
-  let renderLeftSidebarInline = !compactWorkspace && leftSidebarOpen;
-  const renderRightInspectorInline =
-    !compactWorkspace && !sideChatOpen && rightInspectorOpen;
+  if (compactWorkspace) {
+    if (sideChatOpen) {
+      return {
+        renderLeftSidebarInline: false,
+        renderRightInspectorInline: false,
+        renderFilesPane: false,
+        renderRightSplit: false,
+        availableMainWidthPx: Math.max(0, viewportWidth - WORKBENCH_LAYOUT_WIDTHS.sideChatCompact)
+      };
+    }
+    const renderRightSplit =
+      hasRightSplit &&
+      viewportWidth >=
+        WORKBENCH_LAYOUT_WIDTHS.minCompactConversation + WORKBENCH_LAYOUT_WIDTHS.minRightSplit;
+    const renderFilesPane =
+      showFiles &&
+      !renderRightSplit &&
+      viewportWidth >=
+        WORKBENCH_LAYOUT_WIDTHS.minCompactConversation + WORKBENCH_LAYOUT_WIDTHS.fileTree;
+    return {
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: false,
+      renderFilesPane,
+      renderRightSplit,
+      availableMainWidthPx: viewportWidth
+    };
+  }
 
-  const sideChatWidth = !compactWorkspace && sideChatOpen ? WORKBENCH_LAYOUT_WIDTHS.sideChatWide : 0;
+  let renderLeftSidebarInline = leftSidebarOpen;
+  const renderRightInspectorInline = !sideChatOpen && rightInspectorOpen;
+
+  const sideChatWidth = sideChatOpen ? WORKBENCH_LAYOUT_WIDTHS.sideChatWide : 0;
 
   const threadWidth =
-    !compactWorkspace && !sideChatOpen && input.threadOpen
-      ? WORKBENCH_LAYOUT_WIDTHS.threadWide
-      : 0;
+    !sideChatOpen && input.threadOpen ? WORKBENCH_LAYOUT_WIDTHS.threadWide : 0;
 
   const computeMainWidth = (leftInline: boolean) =>
     viewportWidth -
@@ -187,6 +224,7 @@ export function resolveWorkspacePaneLayout(
     renderLeftSidebarInline,
     renderRightInspectorInline,
     renderFilesPane,
+    renderRightSplit: hasRightSplit,
     availableMainWidthPx
   };
 }
@@ -238,6 +276,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeEphemeralSession,
     pendingSessionIsEphemeral,
     activeSessionId,
+    loadingSessionId,
     artifacts,
     imLibraryPreviewArtifactId,
     imLibraryPreviewFile,
@@ -255,6 +294,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     sendSideChat,
     toastMessage,
     showToast,
+    dismissToast,
+    pauseToastTimer,
+    resumeToastTimer,
     deepLinkError,
     clearDeepLinkError,
     cloudSyncStatus,
@@ -619,34 +661,51 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     disableWorkbenchPanels: isImSession,
     activeArtifactFile
   });
-  const isEphemeralActive = Boolean(
-    activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral
-  );
+  const isSwitchingSession = Boolean(loadingSessionId && loadingSessionId !== activeSessionId);
+  const loadingTargetSession = isSwitchingSession
+    ? (sessions.find((item) => item.id === loadingSessionId) ?? null)
+    : null;
+  const headerSession = isSwitchingSession ? loadingTargetSession : activeSession;
+  const isHeaderLoading = Boolean(loadingSessionId);
+  const isEphemeralActive =
+    !isSwitchingSession &&
+    Boolean(activeEphemeralSession || pendingSessionIsEphemeral || activeSession?.isEphemeral);
   const headerPeerUser =
-    activeSession?.kind === "user_dm"
-      ? activeSession.participants?.find((p) => p.type === "user" && p.id !== currentUser?.id)
+    headerSession?.kind === "user_dm"
+      ? headerSession.participants?.find((p) => p.type === "user" && p.id !== currentUser?.id)
       : undefined;
   const headerPeerMember = headerPeerUser
     ? orgMembers.find((m) => m.userId === headerPeerUser.id)
     : undefined;
-  const resolvedSessionTitle = activeSession
-    ? activeSession.kind === "bot_dm" && activeSession.botId
-      ? (bots.find((b) => b.id === activeSession.botId)?.name || activeSession.title)
-      : activeSession.kind === "user_dm"
-        ? (headerPeerMember?.displayName || headerPeerUser?.name || activeSession.title)
-        : activeSession.title
+  const resolvedSessionTitle = headerSession
+    ? headerSession.kind === "bot_dm" && headerSession.botId
+      ? (bots.find((b) => b.id === headerSession.botId)?.name || headerSession.title)
+      : headerSession.kind === "user_dm"
+        ? (headerPeerMember?.displayName || headerPeerUser?.name || headerSession.title)
+        : headerSession.title
     : "";
-  const headerTitle =
-    isEphemeralActive && !activeSession
+  const headerTitle = isSwitchingSession
+    ? headerSession
+      ? formatSessionTitleForDisplay(resolvedSessionTitle)
+      : "加载中…"
+    : isEphemeralActive && !headerSession
       ? "临时会话"
-      : activeSession
+      : headerSession
         ? formatSessionTitleForDisplay(resolvedSessionTitle)
         : "新对话";
+  const showSeparateEphemeralTitle =
+    !isEphemeralActive ||
+    Boolean(
+      headerSession &&
+        resolvedSessionTitle.trim() &&
+        resolvedSessionTitle.trim() !== "临时会话" &&
+        resolvedSessionTitle.trim() !== "新对话"
+    );
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
 
   useEffect(() => {
     setExportMenuOpen(false);
-  }, [activeSessionId]);
+  }, [activeSessionId, loadingSessionId]);
 
   const workspaceRef = useRef<HTMLDivElement>(null);
   const conversationColumnRef = useRef<HTMLDivElement>(null);
@@ -654,10 +713,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const dragDepthRef = useRef(0);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
-  const [toastAnchorStyle, setToastAnchorStyle] = useState<{
-    left: number;
-    maxWidth: number;
-  } | null>(null);
 
   useEffect(() => {
     const updateWidth = () => setViewportWidth(window.innerWidth);
@@ -759,17 +814,18 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     wasCompactSideChatOpen.current = compactSideChatOpen;
   }, [compactSideChatOpen]);
 
-  const { renderLeftSidebarInline, renderFilesPane } = resolveWorkspacePaneLayout({
-    viewportWidth,
-    compactWorkspace,
-    leftSidebarOpen,
-    rightInspectorOpen: effectiveRightInspectorOpen,
-    sideChatOpen: effectiveSideChatOpen,
-    threadOpen: effectiveThreadOpen,
-    showFiles,
-    hasRightSplit,
-    hasExpandedPane: isAnyPaneExpanded
-  });
+  const { renderLeftSidebarInline, renderFilesPane, renderRightSplit } =
+    resolveWorkspacePaneLayout({
+      viewportWidth,
+      compactWorkspace,
+      leftSidebarOpen,
+      rightInspectorOpen: effectiveRightInspectorOpen,
+      sideChatOpen: effectiveSideChatOpen,
+      threadOpen: effectiveThreadOpen,
+      showFiles,
+      hasRightSplit,
+      hasExpandedPane: isAnyPaneExpanded
+    });
 
   useEffect(() => {
     if (expandedWorkbenchPane !== null && effectiveExpandedPane === null) {
@@ -893,85 +949,6 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     }
     lastAutoTakeoverKeyRef.current = null;
   }, [activeSessionId, activeSessionStatus, isImSession, openBrowserPanel, pendingInterrupt]);
-
-  useLayoutEffect(() => {
-    if (!toastMessage || hasOpenModal) {
-      setToastAnchorStyle(null);
-      return;
-    }
-    const updateToastAnchor = () => {
-      const col = conversationColumnRef.current;
-      if (!col) {
-        setToastAnchorStyle(null);
-        return;
-      }
-      const rect = col.getBoundingClientRect();
-      if (rect.width <= 0) {
-        setToastAnchorStyle(null);
-        return;
-      }
-      let leftBound = Math.max(8, rect.left);
-      let rightBound = Math.min(window.innerWidth - 8, rect.right);
-
-      if (!renderLeftSidebarInline && leftSidebarVisibleAnywhere) {
-        const leftDrawer = document.querySelector('aside[aria-label="左侧导航栏"]');
-        const leftRect = leftDrawer?.getBoundingClientRect();
-        if (leftRect && leftRect.width > 0) {
-          leftBound = Math.max(leftBound, leftRect.right + 8);
-        }
-      }
-      if (compactWorkspace && (effectiveSideChatOpen || effectiveRightInspectorOpen || effectiveThreadOpen)) {
-        const rightDrawer = document.querySelector(
-          'aside[aria-label="侧边对话抽屉"], aside[aria-label="右侧检查器"], aside[aria-label="对话右侧栏"], aside[aria-label="话题回复"]'
-        );
-        const rightRect = rightDrawer?.getBoundingClientRect();
-        if (rightRect && rightRect.width > 0) {
-          rightBound = Math.min(rightBound, rightRect.left - 8);
-        }
-      }
-
-      const hasSafeSpan = rightBound - leftBound >= 140;
-      const effectiveLeft = hasSafeSpan ? leftBound : Math.max(8, rect.left);
-      const effectiveRight = hasSafeSpan ? rightBound : Math.min(window.innerWidth - 8, rect.right);
-      const effectiveSpan = Math.max(120, effectiveRight - effectiveLeft);
-      const maxWidth = Math.max(120, Math.min(Math.floor(effectiveSpan - 16), 512));
-      const rawCenter = Math.round(effectiveLeft + effectiveSpan / 2);
-      const halfLimit = Math.ceil(maxWidth / 2) + 8;
-      const clampedLeft =
-        effectiveSpan >= maxWidth + 16
-          ? rawCenter
-          : window.innerWidth > halfLimit * 2
-            ? Math.max(halfLimit, Math.min(rawCenter, window.innerWidth - halfLimit))
-            : Math.round(window.innerWidth / 2);
-      setToastAnchorStyle({ left: clampedLeft, maxWidth });
-    };
-    updateToastAnchor();
-    window.addEventListener("resize", updateToastAnchor);
-    return () => window.removeEventListener("resize", updateToastAnchor);
-  }, [
-    toastMessage,
-    hasOpenModal,
-    showArtifact,
-    activeArtifactId,
-    activeArtifactFile,
-    showDiff,
-    showBrowser,
-    showTrace,
-    showSubagent,
-    showBackground,
-    showPlan,
-    renderLeftSidebarInline,
-    leftSidebarVisibleAnywhere,
-    leftSidebarOpen,
-    deferredLeftOverlayOpen,
-    compactWorkspace,
-    rightInspectorVisible,
-    effectiveRightInspectorOpen,
-    effectiveSideChatOpen,
-    effectiveThreadOpen,
-    renderFilesPane,
-    viewportWidth
-  ]);
 
   useEffect(() => {
     if (previousCompactWorkspace.current === compactWorkspace) return;
@@ -1333,36 +1310,44 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 )}
               </button>
             ) : (
-              <span
-                data-testid="workbench-header-title"
-                className="max-w-[280px] truncate font-medium text-fg-secondary sm:max-w-[420px]"
-                title={headerTitle}
-              >
-                {headerTitle}
-              </span>
+              showSeparateEphemeralTitle && (
+                <span
+                  data-testid="workbench-header-title"
+                  className="max-w-[280px] truncate font-medium text-fg-secondary sm:max-w-[420px]"
+                  title={headerTitle}
+                >
+                  {headerTitle}
+                </span>
+              )
             )}
             {isEphemeralActive && (
-              <span
-                data-testid="ephemeral-session-badge"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium bg-accent-soft text-accent"
-              >
-                <EyeOff className="h-3 w-3" />
-                <span>临时会话</span>
-              </span>
-            )}
-            {activeEphemeralSession && (
-              <Button
-                variant="secondary"
-                size="xs"
-                pill
-                data-testid="close-ephemeral-session-btn"
-                title="结束临时会话"
-                onClick={() => void closeEphemeralSession()}
-                className="shrink-0 gap-1 px-2 py-0.5 text-fg-secondary"
-              >
-                <X className="h-3 w-3" />
-                <span>结束临时会话</span>
-              </Button>
+              <>
+                <span
+                  data-testid="ephemeral-session-badge"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent"
+                >
+                  <Ghost className="h-3 w-3" aria-hidden="true" />
+                  <span>临时会话</span>
+                </span>
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  pill
+                  data-testid="close-ephemeral-session-btn"
+                  title="退出临时会话"
+                  onClick={() => {
+                    if (activeEphemeralSession) {
+                      void closeEphemeralSession();
+                    } else {
+                      void createNewSession({ isEphemeral: false });
+                    }
+                  }}
+                  className="shrink-0 gap-1 px-2 py-0.5 text-fg-secondary"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                  <span>退出临时会话</span>
+                </Button>
+              </>
             )}
             {!connected && connectionError && (
               <span className="flex items-center gap-1 rounded-full bg-danger/15 py-0.5 pl-2 pr-1 text-[11px] text-danger">
@@ -1460,6 +1445,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 size="xs"
                 pill
                 hideChevron
+                disabled={isHeaderLoading}
                 open={exportMenuOpen}
                 onOpenChange={setExportMenuOpen}
                 placement="bottom-end"
@@ -1487,6 +1473,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 variant="ghost"
                 size="xs"
                 pill
+                disabled={isHeaderLoading}
                 data-testid="header-share-session-btn"
                 title="分享"
                 onClick={() => openShareModal("session")}
@@ -1563,7 +1550,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               </Button>
             )}
 
-            {!isImSession && !rightInspectorVisible && (
+            {!isImSession && !rightInspectorVisible && !effectiveSideChatOpen && (
               <Button
                 variant="ghost"
                 size="icon"
@@ -1579,13 +1566,10 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               !effectiveRightInspectorOpen &&
               !effectiveThreadOpen &&
               platformBridge.isDesktop && (
-              <>
-                <span
-                  aria-hidden="true"
-                  className="mx-0.5 h-3.5 w-px bg-subtle"
-                />
-                <DesktopWindowControls platformBridge={platformBridge} />
-              </>
+              <DesktopWindowControls
+                platformBridge={platformBridge}
+                className="ml-2 border-l border-strong pl-2"
+              />
             )}
           </div>
         </header>
@@ -1654,7 +1638,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 className={
                   isMainAreaExpanded
                     ? "hidden"
-                    : "relative flex min-w-[min(420px,100%)] flex-1 flex-col overflow-hidden"
+                    : `relative flex ${
+                        compactWorkspace ? "min-w-[min(520px,100%)]" : "min-w-[min(420px,100%)]"
+                      } flex-1 flex-col overflow-hidden`
                 }
               >
                 {isFileDragOver && (
@@ -1820,13 +1806,15 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 />
               </div>
 
-              {!isImSession && showArtifact && <ArtifactsPane />}
-              {showDiff && <DiffReviewerPane />}
-              {showBrowser && <BuiltInBrowserPane platformBridge={platformBridge} />}
-              {showTrace && <TraceInspectorPane />}
-              {showSubagent && <SubagentInspectorPane />}
-              {showBackground && <BackgroundTaskInspectorPane />}
-              {showPlan && <PlanPreviewPane />}
+              {renderRightSplit && !isImSession && showArtifact && <ArtifactsPane />}
+              {renderRightSplit && showDiff && <DiffReviewerPane />}
+              {renderRightSplit && showBrowser && (
+                <BuiltInBrowserPane platformBridge={platformBridge} />
+              )}
+              {renderRightSplit && showTrace && <TraceInspectorPane />}
+              {renderRightSplit && showSubagent && <SubagentInspectorPane />}
+              {renderRightSplit && showBackground && <BackgroundTaskInspectorPane />}
+              {renderRightSplit && showPlan && <PlanPreviewPane />}
             </div>
 
             {showTerminal && (
@@ -1973,34 +1961,71 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
         />
       )}
 
-      {toastMessage && (
-        <div
-          role="status"
-          aria-live="polite"
-          data-testid="workbench-toast"
-          data-toast-placement={hasOpenModal ? "modal-top" : "workbench"}
-          data-toast-anchor={!hasOpenModal && toastAnchorStyle ? "conversation-column" : undefined}
-          className={`pointer-events-none fixed ${
-            hasOpenModal
-              ? "top-2.5"
-              : !isMainAreaExpanded && (deepLinkError || activeSession?.isArchived)
-                ? "top-24"
-                : "top-14"
-          } ${
-            !hasOpenModal && toastAnchorStyle ? "" : "left-1/2"
-          } z-[100] max-w-[min(25rem,calc(100vw-2rem))] -translate-x-1/2 truncate rounded-full px-4 py-1.5 text-center text-xs font-medium xl:max-w-[min(32rem,calc(100vw-2rem))] bg-elevated border border-strong shadow-popover text-fg`}
-          style={
-            !hasOpenModal && toastAnchorStyle
-              ? {
-                  left: `${toastAnchorStyle.left}px`,
-                  maxWidth: `${toastAnchorStyle.maxWidth}px`
-                }
-              : undefined
-          }
-        >
-          {toastMessage.text}
-        </div>
-      )}
+      {toastMessage && (() => {
+        const toastTone: WorkbenchToastTone =
+          toastMessage.tone ?? inferWorkbenchToastTone(toastMessage.text);
+        const isErrorToast = toastTone === "error";
+        const toastIconClass =
+          toastTone === "success"
+            ? "text-status-success-fg"
+            : toastTone === "warn"
+              ? "text-status-warn-fg"
+              : toastTone === "error"
+                ? "text-danger"
+                : "text-accent";
+        const toastBorderClass = isErrorToast ? "border-danger/40" : "border-strong";
+        const toastBottomClass = hasOpenModal
+          ? "bottom-4"
+          : effectiveSideChatOpen
+            ? "bottom-16"
+            : rightInspectorVisible && !compactWorkspace
+              ? "bottom-4"
+              : "bottom-24";
+        const formattedToastText = formatToastMessageWithFilename(toastMessage.text);
+        const ToastIcon =
+          toastTone === "success"
+            ? CheckCircle2
+            : toastTone === "warn"
+              ? AlertTriangle
+              : toastTone === "error"
+                ? AlertCircle
+                : Info;
+        return (
+          <div
+            role={isErrorToast ? "alert" : "status"}
+            aria-live={isErrorToast ? "assertive" : "polite"}
+            data-testid="workbench-toast"
+            data-toast-tone={toastTone}
+            data-toast-placement={hasOpenModal ? "modal-bottom-right" : "workbench-bottom-right"}
+            onMouseEnter={pauseToastTimer}
+            onMouseLeave={resumeToastTimer}
+            onFocus={pauseToastTimer}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                resumeToastTimer();
+              }
+            }}
+            className={`pointer-events-auto fixed ${toastBottomClass} right-4 z-[110] flex w-[min(24rem,calc(100vw-2rem))] items-start gap-2.5 rounded-2xl border bg-elevated px-3.5 py-2.5 text-xs text-fg shadow-popover ${toastBorderClass}`}
+          >
+            <ToastIcon className={`mt-0.5 h-4 w-4 shrink-0 ${toastIconClass}`} aria-hidden="true" />
+            <span
+              className="min-w-0 flex-1 leading-relaxed break-words line-clamp-2"
+              title={toastMessage.text}
+            >
+              {formattedToastText}
+            </span>
+            <button
+              type="button"
+              data-testid="workbench-toast-close"
+              aria-label="关闭通知"
+              onClick={dismissToast}
+              className="shrink-0 rounded-lg p-0.5 text-fg-muted outline-none transition hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        );
+      })()}
     </div>
   );
 };

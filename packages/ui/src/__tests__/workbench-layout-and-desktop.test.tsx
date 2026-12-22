@@ -1160,6 +1160,11 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       const sideDrawerCompact = screen.getByLabelText("侧边对话抽屉");
       expect(sideDrawerCompact.querySelector("textarea")?.className).toContain("min-w-0");
 
+      // #688: 1024px 紧凑屏开启侧边对话覆盖抽屉时自动避让底层右分屏，消除残缺露边；收起侧边对话后恢复产物预览
+      expect(screen.queryByLabelText("产物预览")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "收起侧边对话" }));
+      expect(screen.queryByLabelText("侧边对话抽屉")).toBeNull();
+
       const artifactPane = screen.getByLabelText("产物预览");
       expect(artifactPane.className).toContain("@container");
       expect(artifactPane.className).toContain("min-w-0");
@@ -1176,8 +1181,8 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
       expect(previewBody.querySelector("article")?.className).toContain("break-words");
       expect(previewBody.textContent).toContain("Prompt: [artifact] Produce architecture overview artifact");
 
-      // 主对话列保持 420px 最小可用宽度且与同屏辅助面板互不挤压
-      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[min(420px,100%)]");
+      // 1024px 紧凑屏主对话列保持 520px 最小可用宽度且与同屏辅助面板互不挤压 (#688)
+      expect(screen.getByTestId("main-conversation-column").className).toContain("min-w-[min(520px,100%)]");
 
       // 同屏切到 Diff Reviewer / Built-in Browser 时同样允许收缩而不强制溢出
       act(() => {
@@ -1564,22 +1569,20 @@ describe("Issue #115: 全局 Toast 安全区定位与非遮挡回归", () => {
       const toast = await screen.findByTestId("workbench-toast");
       expect(toast.getAttribute("role")).toBe("status");
       expect(toast.getAttribute("aria-live")).toBe("polite");
-      expect(toast.textContent).toBe("上下文已压缩：487 → 339 tokens");
+      expect(toast.textContent).toContain("上下文已压缩：487 → 339 tokens");
 
-      // 定位在顶部 h-11 顶栏下方的安全区（top-14），而非遮挡底部 Composer 的 bottom-5
+      // #687: 迁移至右下角安全角区，不压盖消息首行与顶部代码块，支持显式关闭与交互暂停
       expect(toast.className).toContain("fixed");
-      expect(toast.className).toContain("top-14");
-      expect(toast.className).toContain("left-1/2");
-      expect(toast.className).toContain("-translate-x-1/2");
-      expect(toast.className).toContain("z-[100]");
-      expect(toast.className).toContain("pointer-events-none");
-      expect(toast.className).toContain("truncate");
-      expect(toast.className).toContain("max-w-[min(25rem,calc(100vw-2rem))]");
-      expect(toast.className).not.toContain("bottom-5");
+      expect(toast.className).toContain("right-4");
+      expect(toast.className).toContain("bottom-4");
+      expect(toast.className).toContain("z-[110]");
+      expect(toast.className).toContain("pointer-events-auto");
+      expect(toast.className).not.toContain("top-14");
       expect(toast.classList).toContain("bg-elevated");
       expect(toast.classList).toContain("border-strong");
       expect(toast.classList).toContain("text-fg");
       expect(toast.style.backgroundColor).toBe("");
+      expect(within(toast).getByTestId("workbench-toast-close")).toBeTruthy();
 
       const header = document.querySelector("main > header") as HTMLElement;
       const composerDock = screen.getByTestId("composer-dock");
@@ -2028,13 +2031,14 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
       const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
       render(<WorkbenchLayout platformBridge={bridge} />);
 
-      // 1. 无弹窗时显示后台 Toast 位于 top-14 安全区；打开 Settings 弹窗自动清理残留 Toast
+      // 1. #687: 无弹窗时 Toast 位于右下角安全角区；打开 Settings 弹窗自动清理残留 Toast
       act(() => {
         useHarnessStore.getState().showToast("Mounted folder: /tmp/ws");
       });
       const workbenchToast = await screen.findByTestId("workbench-toast");
-      expect(workbenchToast.className).toContain("top-14");
-      expect(workbenchToast.getAttribute("data-toast-placement")).toBe("workbench");
+      expect(workbenchToast.className).toContain("right-4");
+      expect(workbenchToast.getAttribute("data-toast-placement")).toBe("workbench-bottom-right");
+      expect(workbenchToast.className).not.toContain("top-14");
 
       act(() => {
         useHarnessStore.getState().setModalOpen("settings", true);
@@ -2042,30 +2046,30 @@ describe("packages/ui LeftSidebar 双行底栏与 RightInspector 云端沙箱边
       expect(screen.getByRole("dialog", { name: "设置" })).toBeTruthy();
       expect(screen.queryByTestId("workbench-toast")).toBeNull();
 
-      // 2. 弹窗打开期间新触发的 Toast 定位在 top-2.5（modal-top）高于弹窗顶边，关闭弹窗后恢复 top-14
+      // 2. 弹窗打开期间新触发的 Toast 定位在右下角（modal-bottom-right），关闭弹窗后恢复 workbench-bottom-right
       act(() => {
         useHarnessStore.getState().showToast("已复制到剪贴板");
       });
       const modalToast = await screen.findByTestId("workbench-toast");
-      expect(modalToast.getAttribute("data-toast-placement")).toBe("modal-top");
-      expect(modalToast.className).toContain("top-2.5");
-      expect(modalToast.className).not.toContain("top-14");
+      expect(modalToast.getAttribute("data-toast-placement")).toBe("modal-bottom-right");
+      expect(modalToast.className).toContain("bottom-4");
+      expect(modalToast.className).toContain("right-4");
 
       act(() => {
         useHarnessStore.getState().setModalOpen("settings", false);
       });
       const restoredToast = await screen.findByTestId("workbench-toast");
-      expect(restoredToast.getAttribute("data-toast-placement")).toBe("workbench");
-      expect(restoredToast.className).toContain("top-14");
+      expect(restoredToast.getAttribute("data-toast-placement")).toBe("workbench-bottom-right");
+      expect(restoredToast.className).toContain("right-4");
 
-      // 切到常规屏打开 Side Chat 校验完整标题与新关闭图标
+      // 切到常规屏打开 Side Chat 校验完整标题与标准关闭图标 (#686)
       act(() => {
         useHarnessStore.getState().setModalOpen("sideChat", true);
       });
       const desktopSideTitle = screen.getByTestId("side-chat-title");
       expect(desktopSideTitle.textContent).toBe("侧边对话");
       const desktopSideClose = screen.getByRole("button", { name: "收起侧边对话" });
-      expect(desktopSideClose.getAttribute("data-icon")).toBe("panel-right-close");
+      expect(desktopSideClose.getAttribute("data-icon")).toBe("close");
 
       // 3. 切到 1024px 紧凑屏：检查侧边对话标题和三类抽屉的遮罩
       act(() => {

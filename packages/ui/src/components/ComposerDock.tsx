@@ -378,7 +378,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             ? "当前网络已离线，恢复连接后可继续发送..."
             : isAwaitingInterrupt
               ? "请先处理上方的待确认提示..."
-              : "输入消息...";
+              : isEphemeralMode
+                ? "输入临时会话消息（不保存至历史记录）..."
+                : "输入消息...";
 
   const modelGroups = useMemo(
     () => buildModelGroups(enabledModels, settings?.providers),

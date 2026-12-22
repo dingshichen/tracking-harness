@@ -698,8 +698,10 @@ export const RightInspector: React.FC<{
             >
               <PanelRightClose className="h-3.5 w-3.5" />
             </button>
-            <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
-            <DesktopWindowControls platformBridge={platformBridge} />
+            <DesktopWindowControls
+              platformBridge={platformBridge}
+              className="ml-2 border-l border-strong pl-2"
+            />
           </div>
           <div className="flex h-9 items-center justify-between px-2.5">
             {panelQuickBar}

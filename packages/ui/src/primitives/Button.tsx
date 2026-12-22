@@ -91,7 +91,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         type={type}
         disabled={disabled || loading}
         aria-busy={loading || undefined}
-        className={`inline-flex items-center justify-center gap-1.5 font-medium ${disableTransition ? "" : "transition "}cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${fullWidth ? "w-full " : ""}${variantCls} ${radiusCls} ${SIZE_PADDING_CLASSES[size]} ${className}`.trim()}
+        className={`inline-flex items-center justify-center gap-1.5 font-medium outline-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 ${disableTransition ? "" : "transition "}cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${fullWidth ? "w-full " : ""}${variantCls} ${radiusCls} ${SIZE_PADDING_CLASSES[size]} ${className}`.trim()}
         {...rest}
       >
         {children}
