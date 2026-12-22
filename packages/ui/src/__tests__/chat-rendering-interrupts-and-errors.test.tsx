@@ -360,14 +360,32 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
     expect(dot1.disabled).toBe(false);
   });
 
-  it("非最后一题在自由文本按 Enter 前进到下一题且不触发提交，只读态最后一题按 Enter 拦截提交", () => {
+  it("非最后一题在自由文本按 Enter 前进到下一题且不触发提交，只读态全局禁用并拦截翻页与提交", () => {
     const submitClarification = vi.fn(async () => {});
+    const questions = [
+      {
+        id: "q1",
+        question: "First question",
+        multiSelect: false,
+        allowFreeText: true,
+        options: [{ id: "a", label: "Option A" }]
+      },
+      {
+        id: "q2",
+        question: "Second question",
+        multiSelect: false,
+        allowFreeText: true,
+        options: [{ id: "b", label: "Option B" }]
+      }
+    ];
+
+    // 1. 控制端（非只读态）：第 1 题自由文本按 Enter 前进到第 2 题且不提交
     useHarnessStore.setState({
       activeSessionId: "sess-clarify-enter",
       activeSessionStatus: "awaiting_clarification",
       activeSessionControl: {
-        controllerClientId: "other-client",
-        controllerDeviceLabel: "Other",
+        controllerClientId: "self-client",
+        controllerDeviceLabel: "Self",
         controlledAt: "2026-12-07T00:00:00.000Z",
         controlEpoch: 1,
         allowRemoteControl: true
@@ -377,41 +395,50 @@ describe("packages/ui PendingInterruptCard 校验、无障碍语义、状态重�
         kind: "clarification",
         interruptId: "int-clarify-enter",
         title: "Enter Behavior",
-        questions: [
-          {
-            id: "q1",
-            question: "First question",
-            multiSelect: false,
-            allowFreeText: true,
-            options: [{ id: "a", label: "Option A" }]
-          },
-          {
-            id: "q2",
-            question: "Second question",
-            multiSelect: false,
-            allowFreeText: true,
-            options: [{ id: "b", label: "Option B" }]
-          }
-        ]
+        questions
       },
       submitClarification
     });
 
-    render(<PendingInterruptCard platformBridge={bridge} />);
-
-    // 第 1 题自由文本按 Enter 前进到第 2 题且不提交
-    const input1 = screen.getByPlaceholderText("或输入自定义偏好...");
+    const { unmount } = render(<PendingInterruptCard platformBridge={bridge} />);
+    const input1 = screen.getByPlaceholderText("或输入自定义偏好...") as HTMLInputElement;
+    expect(input1.disabled).toBe(false);
     fireEvent.change(input1, { target: { value: "Custom A" } });
     fireEvent.keyDown(input1, { key: "Enter" });
 
     expect(submitClarification).not.toHaveBeenCalled();
     expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 2/2 题");
     expect(screen.getByText("Second question")).toBeTruthy();
+    unmount();
 
-    // 只读态下最后一题自由文本按 Enter 必须拦截提交
-    const input2 = screen.getByPlaceholderText("或输入自定义偏好...");
-    fireEvent.change(input2, { target: { value: "Custom B" } });
-    fireEvent.keyDown(input2, { key: "Enter" });
+    // 2. 远端只读态（#657）：全局禁用选项、自由输入框、步骤点与翻页/提交按钮，按 Enter 拦截
+    useHarnessStore.setState({
+      activeSessionControl: {
+        controllerClientId: "other-client",
+        controllerDeviceLabel: "Other",
+        controlledAt: "2026-12-07T00:00:00.000Z",
+        controlEpoch: 2,
+        allowRemoteControl: true
+      },
+      pendingInterrupt: {
+        kind: "clarification",
+        interruptId: "int-clarify-enter-readonly",
+        title: "Enter Behavior Readonly",
+        questions
+      }
+    });
+
+    render(<PendingInterruptCard platformBridge={bridge} />);
+    const roRadio = screen.getByRole("radio", { name: "Option A" }) as HTMLButtonElement;
+    const roInput = screen.getByPlaceholderText("或输入自定义偏好...") as HTMLInputElement;
+    const roNext = screen.getByTestId("clarification-next-btn") as HTMLButtonElement;
+    expect(roRadio.disabled).toBe(true);
+    expect(roInput.disabled).toBe(true);
+    expect(roNext.disabled).toBe(true);
+
+    fireEvent.change(roInput, { target: { value: "Custom Readonly" } });
+    fireEvent.keyDown(roInput, { key: "Enter" });
+    expect(screen.getByTestId("clarification-step-counter").textContent).toBe("第 1/2 题");
     expect(submitClarification).not.toHaveBeenCalled();
   });
 
@@ -1095,7 +1122,7 @@ describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑�
     expect(pres[1]!.textContent).toContain(LONG_LINE_TAIL);
   });
 
-  it("审批卡片参数 <pre> 同样保留可见横滑", () => {
+  it("审批卡片参数 <pre> 展开后同样保留可见横滑", () => {
     useHarnessStore.setState({
       init: vi.fn(async () => {}),
       viewDensity: "normal",
@@ -1110,6 +1137,10 @@ describe("packages/ui 对话代码块与 Verbose 工具参数长行可见横滑�
     });
     const bridge = createBrowserPlatformBridge({ isDesktop: true, platform: "windows" });
     render(<PendingInterruptCard platformBridge={bridge} />);
+    // #657：原始 JSON 默认折叠，优先展示可读动作摘要，点击「查看原始参数」展开后 <pre> 保留可见横滑
+    expect(document.querySelector("pre")).toBeNull();
+    expect(screen.getByTestId("approval-readable-summary").textContent).toContain("执行命令");
+    fireEvent.click(screen.getByTestId("approval-raw-args-toggle"));
     const pre = document.querySelector("pre");
     expect(pre).toBeTruthy();
     expect(pre!.className).toContain("slim-scroll");

@@ -1,5 +1,14 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { MessageSquare, MessageSquarePlus, Send, Trash2, X } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowUpRight,
+  FileDiff,
+  Loader2,
+  MessageSquare,
+  MessageSquarePlus,
+  Send,
+  Trash2,
+  X
+} from "lucide-react";
 import type { InlineDiffComment } from "@tracking-harness/protocol";
 import { Button, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
@@ -7,7 +16,10 @@ import { formatDiffSideLabel } from "../utils/labels.js";
 import {
   buildSplitRows,
   parseUnifiedDiff,
-  type ParsedDiffLine
+  resolveDiffCommentTarget,
+  type DiffCommentTarget,
+  type ParsedDiffLine,
+  type SplitDiffRow
 } from "../utils/unified-diff.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import {
@@ -19,16 +31,13 @@ import {
 
 type DiffViewMode = "inline" | "split";
 
-interface CommentTarget {
-  line: number;
-  side: "before" | "after";
-}
+const EOF_NO_NEWLINE_LABEL = "文件末尾无换行符";
 
-function getLineCommentTarget(line: ParsedDiffLine): CommentTarget | null {
-  if (line.kind === "del") {
-    return line.oldLine !== null ? { line: line.oldLine, side: "before" } : null;
+function formatDiffNotice(notice: string): string {
+  if (/^Binary files .* differ$/i.test(notice) || /^GIT binary patch$/i.test(notice)) {
+    return "二进制文件变更，暂不支持逐行预览";
   }
-  return line.newLine !== null ? { line: line.newLine, side: "after" } : null;
+  return notice;
 }
 
 function getLineColors(kind: ParsedDiffLine["kind"]): {
@@ -57,12 +66,58 @@ function getLineColors(kind: ParsedDiffLine["kind"]): {
   };
 }
 
-function isSameTarget(a: CommentTarget | null, b: CommentTarget | null): boolean {
+function isSameTarget(a: DiffCommentTarget | null, b: DiffCommentTarget | null): boolean {
   return Boolean(a && b && a.line === b.line && a.side === b.side);
 }
 
+interface SplitRowSegmentItem {
+  row: SplitDiffRow;
+  rowIdx: number;
+  leftTarget: DiffCommentTarget | null;
+  rightTarget: DiffCommentTarget | null;
+}
+
+interface SplitRowSegment {
+  rows: SplitRowSegmentItem[];
+  editorTarget: DiffCommentTarget | null;
+}
+
+/**
+ * 按当前展开的行内批注编辑器位置拆分并排行段，
+ * 使同一段内的左右两栏各自以整栏横向滚动并保持逐行高度严格对齐，同时编辑器横跨双栏全宽展示。
+ *
+ * @author ding.shichen
+ */
+function partitionSplitRowsIntoSegments(
+  splitRows: SplitDiffRow[],
+  commentTarget: DiffCommentTarget | null
+): SplitRowSegment[] {
+  const segments: SplitRowSegment[] = [];
+  let currentRows: SplitRowSegmentItem[] = [];
+
+  for (let rowIdx = 0; rowIdx < splitRows.length; rowIdx += 1) {
+    const row = splitRows[rowIdx]!;
+    const leftTarget = row.left ? resolveDiffCommentTarget(row.left, "left") : null;
+    const rightTarget = row.right ? resolveDiffCommentTarget(row.right, "right") : null;
+    currentRows.push({ row, rowIdx, leftTarget, rightTarget });
+
+    const matchesEditor =
+      commentTarget !== null &&
+      (isSameTarget(commentTarget, leftTarget) || isSameTarget(commentTarget, rightTarget));
+    if (matchesEditor) {
+      segments.push({ rows: currentRows, editorTarget: commentTarget });
+      currentRows = [];
+    }
+  }
+
+  if (currentRows.length > 0) {
+    segments.push({ rows: currentRows, editorTarget: null });
+  }
+  return segments;
+}
+
 const InlineCommentEditor: React.FC<{
-  target: CommentTarget;
+  target: DiffCommentTarget;
   commentText: string;
   onChange: (value: string) => void;
   onSubmit: () => void;
@@ -74,9 +129,7 @@ const InlineCommentEditor: React.FC<{
       sticky ? "sticky left-2 my-1 w-[min(360px,calc(100%-16px))]" : "mx-2 my-1.5"
     } flex items-center gap-2 rounded-lg p-2 bg-sidebar border border-strong`}
   >
-    <span
-      className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-hover text-fg-secondary"
-    >
+    <span className="font-code shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-hover text-fg-secondary">
       L{target.line} · {formatDiffSideLabel(target.side)}
     </span>
     <input
@@ -140,8 +193,12 @@ export const DiffReviewerPane: React.FC = () => {
 
   const ctxMenu = useOptionalContextMenu();
   const [viewMode, setViewMode] = useState<DiffViewMode>("inline");
-  const [commentTarget, setCommentTarget] = useState<CommentTarget | null>(null);
+  const [commentTarget, setCommentTarget] = useState<DiffCommentTarget | null>(null);
   const [commentText, setCommentText] = useState("");
+  const [submittingComments, setSubmittingComments] = useState(false);
+  const submittingCommentsRef = useRef(false);
+  const splitScrollPanesRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const syncingScrollRef = useRef(false);
   const { isExpanded } = useExpandedPane("diff");
 
   const active =
@@ -162,14 +219,22 @@ export const DiffReviewerPane: React.FC = () => {
     [active, inlineComments]
   );
 
-  const countCommentsAt = (target: CommentTarget | null): number => {
+  const diffIdByFilePath = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of diffs) {
+      map.set(d.filePath, d.diffId);
+    }
+    return map;
+  }, [diffs]);
+
+  const countCommentsAt = (target: DiffCommentTarget | null): number => {
     if (!target) return 0;
     return fileComments.filter(
       (c) => c.line === target.line && c.side === target.side
     ).length;
   };
 
-  const toggleCommentForLine = (target: CommentTarget | null) => {
+  const toggleCommentForLine = (target: DiffCommentTarget | null) => {
     if (!target) return;
     setCommentTarget((prev) => (isSameTarget(prev, target) ? null : target));
     setCommentText("");
@@ -194,6 +259,42 @@ export const DiffReviewerPane: React.FC = () => {
     setCommentTarget(null);
   };
 
+  const handleSubmitAllComments = async () => {
+    if (submittingCommentsRef.current || activeSessionStatus !== "idle") return;
+    submittingCommentsRef.current = true;
+    setSubmittingComments(true);
+    try {
+      await submitInlineComments();
+    } finally {
+      submittingCommentsRef.current = false;
+      setSubmittingComments(false);
+    }
+  };
+
+  const registerSplitPane = useCallback((key: string, el: HTMLDivElement | null) => {
+    if (el) {
+      splitScrollPanesRef.current.set(key, el);
+    } else {
+      splitScrollPanesRef.current.delete(key);
+    }
+  }, []);
+
+  const syncSplitScroll = useCallback((hunkPrefix: string, sourceKey: string, scrollLeft: number) => {
+    if (syncingScrollRef.current) return;
+    syncingScrollRef.current = true;
+    try {
+      for (const [key, paneEl] of splitScrollPanesRef.current.entries()) {
+        if (key !== sourceKey && key.startsWith(hunkPrefix)) {
+          if (paneEl.scrollLeft !== scrollLeft) {
+            paneEl.scrollLeft = scrollLeft;
+          }
+        }
+      }
+    } finally {
+      syncingScrollRef.current = false;
+    }
+  }, []);
+
   const commentsByFile = useMemo(() => {
     const groups = new Map<string, typeof inlineComments>();
     for (const comment of inlineComments) {
@@ -216,7 +317,7 @@ export const DiffReviewerPane: React.FC = () => {
   const openLineContextMenu = (
     e: React.MouseEvent,
     line: ParsedDiffLine,
-    target: CommentTarget | null
+    target: DiffCommentTarget | null
   ) => {
     if (!ctxMenu || !active) return;
     ctxMenu.openContextMenu(e, [
@@ -342,21 +443,30 @@ export const DiffReviewerPane: React.FC = () => {
               <Button
                 variant="primary"
                 size="xs"
-                disabled={activeSessionStatus !== "idle"}
+                disabled={activeSessionStatus !== "idle" || submittingComments}
+                loading={submittingComments}
                 data-testid="submit-inline-comments"
                 title={
-                  activeSessionStatus !== "idle"
-                    ? "请等待当前回合结束后再提交批注"
-                    : `提交 ${inlineComments.length} 条批注`
+                  submittingComments
+                    ? "正在提交批注"
+                    : activeSessionStatus !== "idle"
+                      ? "请等待当前回合结束后再提交批注"
+                      : `提交 ${inlineComments.length} 条批注`
                 }
-                onClick={() => void submitInlineComments()}
+                onClick={() => void handleSubmitAllComments()}
                 className="shrink-0 gap-1 whitespace-nowrap px-2.5"
               >
-                <Send className="h-3 w-3 shrink-0" />
+                {submittingComments ? (
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Send className="h-3 w-3 shrink-0" aria-hidden="true" />
+                )}
                 <span>
-                  {activeSessionStatus !== "idle"
-                    ? "回合结束后可提交"
-                    : `提交 ${inlineComments.length} 条批注`}
+                  {submittingComments
+                    ? "提交中..."
+                    : activeSessionStatus !== "idle"
+                      ? "回合结束后可提交"
+                      : `提交 ${inlineComments.length} 条批注`}
                 </span>
               </Button>
             )}
@@ -399,12 +509,32 @@ export const DiffReviewerPane: React.FC = () => {
       </header>
 
       <div className="slim-scroll min-h-0 flex-1 overflow-y-auto p-3">
-        {!active ? null : parsed.hunks.length === 0 ? (
+        {!active ? (
+          <div
+            data-testid="diff-empty-state"
+            className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 text-center text-xs text-fg-muted"
+          >
+            <FileDiff className="h-6 w-6 opacity-50" aria-hidden="true" />
+            <span>暂无代码变更</span>
+          </div>
+        ) : parsed.hunks.length === 0 ? (
           parsed.notice ? (
-            <div className="py-10 text-center text-xs text-fg-muted">
-              {parsed.notice}
+            <div
+              data-testid="diff-notice-state"
+              className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 py-10 text-center text-xs text-fg-muted"
+            >
+              <FileDiff className="h-6 w-6 opacity-50" aria-hidden="true" />
+              <span>{formatDiffNotice(parsed.notice)}</span>
             </div>
-          ) : null
+          ) : (
+            <div
+              data-testid="diff-empty-state"
+              className="flex h-full min-h-[200px] flex-col items-center justify-center gap-2 text-center text-xs text-fg-muted"
+            >
+              <FileDiff className="h-6 w-6 opacity-50" aria-hidden="true" />
+              <span>该文件无行级差异</span>
+            </div>
+          )
         ) : viewMode === "inline" ? (
           <div
             data-diff-view="inline"
@@ -428,7 +558,7 @@ export const DiffReviewerPane: React.FC = () => {
                   </div>
 
                   {hunk.lines.map((line, lineIdx) => {
-                    const target = getLineCommentTarget(line);
+                    const target = resolveDiffCommentTarget(line);
                     const colors = getLineColors(line.kind);
                     const commenting = isSameTarget(commentTarget, target);
                     const savedCount = countCommentsAt(target);
@@ -494,9 +624,7 @@ export const DiffReviewerPane: React.FC = () => {
                           </span>
                           <span className="flex w-7 shrink-0 items-center justify-end pr-2">
                             {savedCount > 0 ? (
-                              <span
-                                className="inline-flex items-center gap-0.5 rounded px-1 text-[10px] bg-accent-soft text-accent"
-                              >
+                              <span className="inline-flex items-center gap-0.5 rounded px-1 text-[10px] bg-accent-soft text-accent">
                                 <MessageSquare className="h-2.5 w-2.5" />
                                 {savedCount}
                               </span>
@@ -508,10 +636,11 @@ export const DiffReviewerPane: React.FC = () => {
 
                         {line.noNewlineAtEof && (
                           <div
+                            data-diff-eof-notice="inline"
                             className="select-none py-0.5 text-[11px] italic bg-sidebar text-fg-muted"
                           >
                             <span className="sticky left-0 inline-block px-3">
-                              \ No newline at end of file
+                              {EOF_NO_NEWLINE_LABEL}
                             </span>
                           </div>
                         )}
@@ -541,6 +670,9 @@ export const DiffReviewerPane: React.FC = () => {
             <div className="font-code text-[12px] leading-5">
               {parsed.hunks.map((hunk, hunkIdx) => {
                 const splitRows = buildSplitRows(hunk.lines);
+                const segments = partitionSplitRowsIntoSegments(splitRows, commentTarget);
+                const hunkPrefix = `h${hunkIdx}:`;
+
                 return (
                   <div key={`split-hunk-${hunkIdx}`}>
                     <div
@@ -552,60 +684,127 @@ export const DiffReviewerPane: React.FC = () => {
                       <span className="font-code whitespace-pre">{hunk.header}</span>
                     </div>
 
-                    {splitRows.map((row, rowIdx) => {
-                      const leftTarget = row.left ? getLineCommentTarget(row.left) : null;
-                      const rightTarget = row.right ? getLineCommentTarget(row.right) : null;
-                      const showEditor =
-                        isSameTarget(commentTarget, leftTarget) ||
-                        isSameTarget(commentTarget, rightTarget);
+                    {segments.map((seg, segIdx) => {
+                      const leftKey = `${hunkPrefix}s${segIdx}:left`;
+                      const rightKey = `${hunkPrefix}s${segIdx}:right`;
 
                       return (
-                        <React.Fragment key={`split-row-${hunkIdx}-${rowIdx}`}>
+                        <React.Fragment key={`split-seg-${hunkIdx}-${segIdx}`}>
                           <div className="grid grid-cols-2">
-                            {row.left ? (
-                              <SplitSideCell
-                                side="left"
-                                line={row.left}
-                                target={leftTarget}
-                                lineNum={row.left.oldLine}
-                                savedCount={countCommentsAt(leftTarget)}
-                                onClick={() => toggleCommentForLine(leftTarget)}
-                                onContextMenu={(e) =>
-                                  openLineContextMenu(e, row.left!, leftTarget)
-                                }
-                              />
-                            ) : (
-                              <div
-                                aria-hidden="true"
-                                className="min-h-[20px] bg-sidebar border-r border-subtle"
-                                style={{ opacity: 0.45 }}
-                              />
-                            )}
+                            <div
+                              ref={(el) => registerSplitPane(leftKey, el)}
+                              data-split-pane="left"
+                              onScroll={(e) =>
+                                syncSplitScroll(hunkPrefix, leftKey, e.currentTarget.scrollLeft)
+                              }
+                              className="slim-scroll min-w-0 overflow-x-auto border-r border-subtle"
+                            >
+                              <div className="min-w-full w-max">
+                                {seg.rows.map(({ row, rowIdx, leftTarget }) => {
+                                  const hasEofRow = Boolean(
+                                    row.left?.noNewlineAtEof || row.right?.noNewlineAtEof
+                                  );
+                                  return (
+                                    <React.Fragment key={`split-l-${hunkIdx}-${rowIdx}`}>
+                                      {row.left ? (
+                                        <SplitSideCell
+                                          side="left"
+                                          line={row.left}
+                                          target={leftTarget}
+                                          lineNum={row.left.oldLine}
+                                          savedCount={countCommentsAt(leftTarget)}
+                                          onClick={() => toggleCommentForLine(leftTarget)}
+                                          onContextMenu={(e) =>
+                                            openLineContextMenu(e, row.left!, leftTarget)
+                                          }
+                                        />
+                                      ) : (
+                                        <div
+                                          aria-hidden="true"
+                                          className="h-5 min-h-[20px] bg-sidebar opacity-45"
+                                        />
+                                      )}
+                                      {hasEofRow &&
+                                        (row.left?.noNewlineAtEof ? (
+                                          <div
+                                            data-diff-eof-notice="left"
+                                            className="flex h-5 min-h-[20px] select-none items-center text-[11px] italic bg-sidebar text-fg-muted"
+                                          >
+                                            <span className="sticky left-0 inline-block whitespace-nowrap px-3">
+                                              {EOF_NO_NEWLINE_LABEL}
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <div
+                                            aria-hidden="true"
+                                            className="h-5 min-h-[20px] bg-sidebar opacity-45"
+                                          />
+                                        ))}
+                                    </React.Fragment>
+                                  );
+                                })}
+                              </div>
+                            </div>
 
-                            {row.right ? (
-                              <SplitSideCell
-                                side="right"
-                                line={row.right}
-                                target={rightTarget}
-                                lineNum={row.right.newLine}
-                                savedCount={countCommentsAt(rightTarget)}
-                                onClick={() => toggleCommentForLine(rightTarget)}
-                                onContextMenu={(e) =>
-                                  openLineContextMenu(e, row.right!, rightTarget)
-                                }
-                              />
-                            ) : (
-                              <div
-                                aria-hidden="true"
-                                className="min-h-[20px] bg-sidebar"
-                                style={{ opacity: 0.45 }}
-                              />
-                            )}
+                            <div
+                              ref={(el) => registerSplitPane(rightKey, el)}
+                              data-split-pane="right"
+                              onScroll={(e) =>
+                                syncSplitScroll(hunkPrefix, rightKey, e.currentTarget.scrollLeft)
+                              }
+                              className="slim-scroll min-w-0 overflow-x-auto"
+                            >
+                              <div className="min-w-full w-max">
+                                {seg.rows.map(({ row, rowIdx, rightTarget }) => {
+                                  const hasEofRow = Boolean(
+                                    row.left?.noNewlineAtEof || row.right?.noNewlineAtEof
+                                  );
+                                  return (
+                                    <React.Fragment key={`split-r-${hunkIdx}-${rowIdx}`}>
+                                      {row.right ? (
+                                        <SplitSideCell
+                                          side="right"
+                                          line={row.right}
+                                          target={rightTarget}
+                                          lineNum={row.right.newLine}
+                                          savedCount={countCommentsAt(rightTarget)}
+                                          onClick={() => toggleCommentForLine(rightTarget)}
+                                          onContextMenu={(e) =>
+                                            openLineContextMenu(e, row.right!, rightTarget)
+                                          }
+                                        />
+                                      ) : (
+                                        <div
+                                          aria-hidden="true"
+                                          className="h-5 min-h-[20px] bg-sidebar opacity-45"
+                                        />
+                                      )}
+                                      {hasEofRow &&
+                                        (row.right?.noNewlineAtEof ? (
+                                          <div
+                                            data-diff-eof-notice="right"
+                                            className="flex h-5 min-h-[20px] select-none items-center text-[11px] italic bg-sidebar text-fg-muted"
+                                          >
+                                            <span className="sticky left-0 inline-block whitespace-nowrap px-3">
+                                              {EOF_NO_NEWLINE_LABEL}
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <div
+                                            aria-hidden="true"
+                                            className="h-5 min-h-[20px] bg-sidebar opacity-45"
+                                          />
+                                        ))}
+                                    </React.Fragment>
+                                  );
+                                })}
+                              </div>
+                            </div>
                           </div>
 
-                          {showEditor && commentTarget && (
+                          {seg.editorTarget && (
                             <InlineCommentEditor
-                              target={commentTarget}
+                              target={seg.editorTarget}
                               commentText={commentText}
                               onChange={setCommentText}
                               onSubmit={handleSubmitLineComment}
@@ -630,6 +829,9 @@ export const DiffReviewerPane: React.FC = () => {
         >
           {commentsByFile.map(([filePath, comments]) => {
             const isActiveFile = active?.filePath === filePath;
+            const targetDiffId = diffIdByFilePath.get(filePath);
+            const canSwitchToFile = Boolean(targetDiffId && !isActiveFile);
+
             return (
               <div
                 key={filePath}
@@ -638,19 +840,44 @@ export const DiffReviewerPane: React.FC = () => {
                 data-comment-group-active={isActiveFile ? "true" : "false"}
                 className="space-y-1"
               >
-                <div
-                  className={`flex items-center gap-1.5 text-[10px] font-semibold ${isActiveFile ? "text-accent" : "text-fg-muted"}`}
-                >
-                  <span className="font-code truncate" title={filePath}>
-                    {filePath}
-                  </span>
-                  <span
-                    className={`shrink-0 rounded px-1 tabular-nums bg-hover ${isActiveFile ? "text-accent" : "text-fg-muted"}`}
+                {canSwitchToFile ? (
+                  <button
+                    type="button"
+                    data-testid="comment-group-switch-file"
+                    aria-label={`切换到 ${filePath}`}
+                    title={`点击切换到 ${filePath}`}
+                    onClick={() => openDiff(targetDiffId!)}
+                    className="group flex w-full cursor-pointer items-center gap-1.5 rounded px-1 py-0.5 text-left text-[10px] font-semibold text-fg-secondary transition hover:bg-hover hover:text-accent"
                   >
-                    {comments.length}
-                  </span>
-                  {isActiveFile && <span className="shrink-0 font-normal">当前文件</span>}
-                </div>
+                    <span className="font-code min-w-0 truncate">{filePath}</span>
+                    <span className="shrink-0 rounded px-1 tabular-nums bg-hover text-fg-muted">
+                      {comments.length}
+                    </span>
+                    <span className="ml-auto inline-flex shrink-0 items-center gap-0.5 font-normal text-accent opacity-80 group-hover:opacity-100">
+                      <span>查看</span>
+                      <ArrowUpRight className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                  </button>
+                ) : (
+                  <div
+                    className={`flex items-center gap-1.5 px-1 text-[10px] font-semibold ${
+                      isActiveFile ? "text-accent" : "text-fg-muted"
+                    }`}
+                  >
+                    <span className="font-code truncate" title={filePath}>
+                      {filePath}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1 tabular-nums bg-hover ${
+                        isActiveFile ? "text-accent" : "text-fg-muted"
+                      }`}
+                    >
+                      {comments.length}
+                    </span>
+                    {isActiveFile && <span className="shrink-0 font-normal">当前文件</span>}
+                  </div>
+                )}
+
                 {comments.map((c) => (
                   <div
                     key={c.id}
@@ -662,13 +889,23 @@ export const DiffReviewerPane: React.FC = () => {
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] leading-4">
-                        <code
-                          className="font-code min-w-0 max-w-full break-words font-medium text-fg-secondary"
-                          style={{ overflowWrap: "anywhere" }}
-                          title={`${c.filePath}:${c.line}`}
-                        >
-                          {c.filePath}:{c.line}
-                        </code>
+                        {canSwitchToFile ? (
+                          <button
+                            type="button"
+                            onClick={() => openDiff(targetDiffId!)}
+                            title={`${c.filePath}:${c.line}`}
+                            className="font-code cursor-pointer rounded bg-hover px-1 font-medium text-accent transition hover:underline"
+                          >
+                            L{c.line}
+                          </button>
+                        ) : (
+                          <code
+                            className="font-code rounded bg-elevated px-1 font-medium text-fg-secondary"
+                            title={`${c.filePath}:${c.line}`}
+                          >
+                            L{c.line}
+                          </code>
+                        )}
                         <span className="shrink-0 text-[10px] text-fg-muted">
                           （{formatDiffSideLabel(c.side)}）
                         </span>
@@ -705,19 +942,14 @@ export const DiffReviewerPane: React.FC = () => {
 const SplitSideCell: React.FC<{
   side: "left" | "right";
   line: ParsedDiffLine;
-  target: CommentTarget | null;
+  target: DiffCommentTarget | null;
   lineNum: number | null;
   savedCount: number;
   onClick: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
 }> = ({ side, line, target, lineNum, savedCount, onClick, onContextMenu }) => {
-  // 在 Split 右侧展示上下文行时使用中性背景；在左侧删除行或右侧新增行保留对应语义色
-  const effectiveKind =
-    side === "left" && line.kind === "context"
-      ? "context"
-      : side === "right" && line.kind === "context"
-        ? "context"
-        : line.kind;
+  // 在 Split 两侧展示上下文行时使用中性背景；在左侧删除行或右侧新增行保留对应语义色
+  const effectiveKind = line.kind === "context" ? "context" : line.kind;
   const colors = getLineColors(effectiveKind);
 
   return (
@@ -743,25 +975,53 @@ const SplitSideCell: React.FC<{
         }
       }}
       onContextMenu={onContextMenu}
-      className={`group flex min-h-[20px] min-w-0 cursor-pointer items-stretch hover:brightness-95 ${
+      className={`group flex h-5 min-h-[20px] min-w-full cursor-pointer items-stretch hover:brightness-95 ${
         colors.rowClass
-      } ${savedCount > 0 ? "shadow-[inset_2px_0_0_var(--accent)]" : ""} ${
-        side === "left" ? "border-r border-subtle" : ""
-      }`}
+      } ${savedCount > 0 ? "shadow-[inset_2px_0_0_var(--accent)]" : ""}`}
     >
       <span
-        className="w-9 shrink-0 select-none pr-1.5 text-right text-[11px] tabular-nums text-fg-muted border-r border-subtle"
+        data-diff-gutter=""
+        className="sticky left-0 z-10 flex shrink-0 items-stretch bg-elevated"
       >
-        {lineNum ?? ""}
-      </span>
-      <span className="w-4 shrink-0 select-none text-center font-semibold">
-        {colors.sigil}
+        <span
+          className={`flex shrink-0 items-stretch ${colors.gutterClass} ${
+            savedCount > 0 ? "shadow-[inset_2px_0_0_var(--accent)]" : ""
+          }`}
+        >
+          <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[11px] tabular-nums text-fg-muted border-r border-subtle">
+            {lineNum ?? ""}
+          </span>
+          <span className="w-4 shrink-0 select-none text-center font-semibold">
+            {colors.sigil}
+          </span>
+        </span>
       </span>
       <span
         data-diff-code=""
-        className="slim-scroll min-w-0 flex-1 overflow-x-auto whitespace-pre pr-2"
+        className="min-w-max flex-1 whitespace-pre pr-2"
       >
         {line.content}
+      </span>
+      <span className="sticky right-0 z-10 flex shrink-0 items-stretch bg-elevated">
+        <span
+          className={`flex w-7 shrink-0 items-center justify-end pr-1.5 ${colors.gutterClass}`}
+        >
+          {savedCount > 0 ? (
+            <span
+              data-split-comment-count={savedCount}
+              className="inline-flex items-center gap-0.5 rounded px-1 text-[10px] bg-accent-soft text-accent"
+            >
+              <MessageSquare className="h-2.5 w-2.5" aria-hidden="true" />
+              {savedCount}
+            </span>
+          ) : (
+            <MessageSquarePlus
+              data-split-comment-add=""
+              className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-75 group-focus-visible:opacity-75"
+              aria-hidden="true"
+            />
+          )}
+        </span>
       </span>
     </div>
   );

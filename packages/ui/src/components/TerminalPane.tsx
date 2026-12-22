@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Eraser, GripHorizontal, Plus, RotateCw, X } from "lucide-react";
+import { AlertTriangle, Eraser, GripHorizontal, Plus, RotateCw, X } from "lucide-react";
 import type { ITheme } from "@xterm/xterm";
+import { Button } from "../primitives/Button.js";
 import {
   useHarnessStore,
   type TerminalConnectionStatus,
@@ -17,7 +18,7 @@ import { clearTerminal } from "../utils/terminal-clear.js";
 
 export { clearTerminal };
 
-const TERMINAL_THEMES: Record<"light" | "dark", ITheme> = {
+export const TERMINAL_THEMES: Record<"light" | "dark", ITheme> = {
   light: {
     background: "#f3f1ea",
     foreground: "#1f1e1d",
@@ -31,7 +32,7 @@ const TERMINAL_THEMES: Record<"light" | "dark", ITheme> = {
     blue: "#245da8",
     magenta: "#87479b",
     cyan: "#16737a",
-    white: "#f3f1ea",
+    white: "#4e4a44",
     brightBlack: "#68635c",
     brightRed: "#c7352a",
     brightGreen: "#258a43",
@@ -47,10 +48,39 @@ const TERMINAL_THEMES: Record<"light" | "dark", ITheme> = {
     cursor: "#d97757",
     cursorAccent: "#161513",
     selectionBackground: "#34322d",
+    black: "#2d2c28",
+    red: "#f87171",
+    green: "#7ee787",
+    yellow: "#e5b567",
+    blue: "#7aa2f7",
+    magenta: "#c792ea",
+    cyan: "#67c7c4",
+    white: "#d1cdc4",
     brightBlack: "#a8a399",
+    brightRed: "#ffa198",
+    brightGreen: "#9ef0a6",
+    brightYellow: "#fcd34d",
+    brightBlue: "#93c5fd",
+    brightMagenta: "#d8b4fe",
+    brightCyan: "#8be0dd",
     brightWhite: "#eceae4"
   }
 };
+
+export type TerminalDisconnectReason = "idle_sleep" | "reconnect_exhausted";
+
+const DISCONNECT_REASON_TEXT: Record<TerminalDisconnectReason, string> = {
+  idle_sleep: "会话空间已休眠，终端连接已断开",
+  reconnect_exhausted: "自动重连已达 5 次上限，终端连接已断开"
+};
+
+type PendingTerminalClose =
+  | { kind: "single"; sessionId: string; tabId: string; title: string }
+  | { kind: "others"; sessionId: string; keepTabId: string; totalCount: number; activeCount: number };
+
+function isTerminalTabActive(tab: TerminalTabItem): boolean {
+  return tab.status !== "disconnected";
+}
 
 const MIN_TERMINAL_HEIGHT = 160;
 const MAX_TERMINAL_HEIGHT = 640;
@@ -99,6 +129,7 @@ interface TerminalTabViewportProps {
   autoFocusOnActivate: boolean;
   onRegisterHandle: (terminalId: string, handle: TerminalRuntimeHandle | null) => void;
   onStatusChange: (sessionId: string, terminalId: string, status: TerminalConnectionStatus) => void;
+  onDisconnectReasonChange: (terminalId: string, reason: TerminalDisconnectReason | null) => void;
 }
 
 /**
@@ -116,7 +147,8 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
   height,
   autoFocusOnActivate,
   onRegisterHandle,
-  onStatusChange
+  onStatusChange,
+  onDisconnectReasonChange
 }) => {
   const client = useHarnessStore((s) => s.client);
   const theme = useHarnessStore((s) => s.theme);
@@ -145,6 +177,7 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
     let term: import("@xterm/xterm").Terminal | null = null;
     let ws: WebSocket | null = null;
     let lastSentSize = "";
+    onDisconnectReasonChange(tab.id, null);
     onStatusChange(sessionId, tab.id, "connecting");
 
     const publishHandle = () => {
@@ -208,10 +241,15 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
         }
 
         let reconnectAttempt = 0;
+        let hasConnectedOnce = false;
         const maxAutoReconnects = 5;
 
         const connectTerminalWs = async (isRetry = false) => {
           if (disposed) return;
+          if (isRetry) {
+            onDisconnectReasonChange(tab.id, null);
+            onStatusChange(sessionId, tab.id, "connecting");
+          }
           try {
             const wsUrl = client.resolveTerminalWsUrl
               ? await client.resolveTerminalWsUrl(sessionId, tab.id)
@@ -227,20 +265,21 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
             nextWs.onopen = () => {
               if (disposed || ws !== nextWs) return;
               opened = true;
+              hasConnectedOnce = true;
               reconnectAttempt = 0;
               lastSentSize = "";
+              onDisconnectReasonChange(tab.id, null);
               onStatusChange(sessionId, tab.id, "connected");
               fitAndSync();
             };
             nextWs.onclose = (ev) => {
               if (disposed || ws !== nextWs) return;
-              onStatusChange(sessionId, tab.id, "disconnected");
               const code = ev?.code;
               // 服务端平滑重启(1012)或短暂网络中断(1006)时自动静默重连复用沙箱内持久 PTY；
               // 4408 表示会话空间已因闲置停机，切勿自动重连唤醒容器，等待用户手动重连。
               const shouldAutoReconnect =
                 code === 1012 ||
-                (opened &&
+                ((opened || hasConnectedOnce || isRetry) &&
                   typeof code === "number" &&
                   code !== 1000 &&
                   code !== 4404 &&
@@ -252,10 +291,23 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
                     ? 400 + Math.floor(Math.random() * 500)
                     : Math.min(4_000, 600 * Math.pow(2, reconnectAttempt));
                 reconnectAttempt += 1;
+                onDisconnectReasonChange(tab.id, null);
+                onStatusChange(sessionId, tab.id, "connecting");
                 reconnectTimer = setTimeout(() => {
                   reconnectTimer = null;
                   void connectTerminalWs(true);
                 }, delayMs);
+                return;
+              }
+              onStatusChange(sessionId, tab.id, "disconnected");
+              if (code === 4408) {
+                onDisconnectReasonChange(tab.id, "idle_sleep");
+                term?.writeln("\r\n[终端已断开：会话空间已休眠，请点击「重新连接」恢复终端]");
+              } else if (shouldAutoReconnect && reconnectAttempt >= maxAutoReconnects) {
+                onDisconnectReasonChange(tab.id, "reconnect_exhausted");
+                term?.writeln(
+                  `\r\n[终端已断开：自动重连 ${maxAutoReconnects} 次均未成功，请点击「重新连接」重试]`
+                );
               }
             };
             nextWs.onmessage = (ev) => {
@@ -265,22 +317,29 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
             };
             nextWs.onerror = () => {
               if (disposed || ws !== nextWs) return;
-              onStatusChange(sessionId, tab.id, "disconnected");
               if (!isRetry && reconnectAttempt === 0) {
+                onStatusChange(sessionId, tab.id, "disconnected");
                 term?.writeln("\r\n[终端 WebSocket 连接不可用]");
               }
             };
           } catch {
             if (disposed) return;
-            onStatusChange(sessionId, tab.id, "disconnected");
-            if (reconnectAttempt < maxAutoReconnects && isRetry) {
+            if (isRetry && reconnectAttempt < maxAutoReconnects) {
               const delayMs = Math.min(4_000, 600 * Math.pow(2, reconnectAttempt));
               reconnectAttempt += 1;
+              onStatusChange(sessionId, tab.id, "connecting");
               reconnectTimer = setTimeout(() => {
                 reconnectTimer = null;
                 void connectTerminalWs(true);
               }, delayMs);
-            } else if (!isRetry) {
+            } else if (isRetry && reconnectAttempt >= maxAutoReconnects) {
+              onStatusChange(sessionId, tab.id, "disconnected");
+              onDisconnectReasonChange(tab.id, "reconnect_exhausted");
+              term?.writeln(
+                `\r\n[终端已断开：自动重连 ${maxAutoReconnects} 次均未成功，请点击「重新连接」重试]`
+              );
+            } else {
+              onStatusChange(sessionId, tab.id, "disconnected");
               term?.writeln("\r\n[终端不可用]");
             }
           }
@@ -313,10 +372,11 @@ const TerminalTabViewport: React.FC<TerminalTabViewportProps> = ({
       termRef.current = null;
       wsRef.current = null;
       onRegisterHandle(tab.id, null);
+      onDisconnectReasonChange(tab.id, null);
       ws?.close();
       term?.dispose();
     };
-  }, [sessionId, tab.id, tab.reconnectNonce, client, onRegisterHandle, onStatusChange]);
+  }, [sessionId, tab.id, tab.reconnectNonce, client, onRegisterHandle, onStatusChange, onDisconnectReasonChange]);
 
   useEffect(() => {
     if (termRef.current) {
@@ -365,10 +425,15 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
   const handlesRef = useRef<Map<string, TerminalRuntimeHandle>>(new Map());
   const syncedSessionRef = useRef<string | null>(null);
   const heightRef = useRef(240);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const [height, setHeight] = useState(readTerminalHeight);
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
   const [focusOnTabActivate, setFocusOnTabActivate] = useState(false);
+  const [pendingClose, setPendingClose] = useState<PendingTerminalClose | null>(null);
+  const [disconnectReasonsByTab, setDisconnectReasonsByTab] = useState<
+    Record<string, TerminalDisconnectReason>
+  >({});
   const editInputRef = useRef<HTMLInputElement>(null);
   const activeRenameIdRef = useRef<string | null>(null);
   const ctxMenu = useOptionalContextMenu();
@@ -380,6 +445,10 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? null;
   const connectionStatus: TerminalConnectionStatus | null =
     activeSessionId && activeTab ? activeTab.status : null;
+  const activeDisconnectReason: TerminalDisconnectReason | null =
+    activeTab && connectionStatus === "disconnected"
+      ? (disconnectReasonsByTab[activeTab.id] ?? null)
+      : null;
   const showHeaderConnectionStatus =
     connectionStatus === "connecting" || connectionStatus === "disconnected";
 
@@ -388,8 +457,22 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
   }, [height]);
 
   useEffect(() => {
+    if (isExpanded || hidden) {
+      resizeCleanupRef.current?.();
+    }
+  }, [isExpanded, hidden]);
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!activeSessionId) {
       syncedSessionRef.current = null;
+      setPendingClose(null);
+      setDisconnectReasonsByTab({});
       return;
     }
     if (syncedSessionRef.current === activeSessionId) return;
@@ -397,8 +480,40 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
     activeRenameIdRef.current = null;
     setEditingTabId(null);
     setFocusOnTabActivate(false);
+    setPendingClose(null);
+    setDisconnectReasonsByTab({});
     void syncSessionTerminals(activeSessionId);
   }, [activeSessionId, syncSessionTerminals]);
+
+  useEffect(() => {
+    if (!pendingClose) return;
+    if (pendingClose.sessionId !== activeSessionId) {
+      setPendingClose(null);
+      return;
+    }
+    if (pendingClose.kind === "single" && !tabs.some((t) => t.id === pendingClose.tabId)) {
+      setPendingClose(null);
+      return;
+    }
+    if (
+      pendingClose.kind === "others" &&
+      tabs.filter((t) => t.id !== pendingClose.keepTabId).length === 0
+    ) {
+      setPendingClose(null);
+    }
+  }, [pendingClose, activeSessionId, tabs]);
+
+  useEffect(() => {
+    if (!pendingClose) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setPendingClose(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pendingClose]);
 
   useEffect(() => {
     if (editingTabId) {
@@ -417,6 +532,68 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
     },
     []
   );
+
+  const handleDisconnectReasonChange = useCallback(
+    (terminalId: string, reason: TerminalDisconnectReason | null) => {
+      setDisconnectReasonsByTab((prev) => {
+        if (!reason) {
+          if (!(terminalId in prev)) return prev;
+          const next = { ...prev };
+          delete next[terminalId];
+          return next;
+        }
+        if (prev[terminalId] === reason) return prev;
+        return { ...prev, [terminalId]: reason };
+      });
+    },
+    []
+  );
+
+  const requestCloseTab = (sessionId: string, tab: TerminalTabItem) => {
+    if (editingTabId === tab.id) setEditingTabId(null);
+    if (!isTerminalTabActive(tab)) {
+      setPendingClose((prev) =>
+        prev?.kind === "single" && prev.tabId === tab.id ? null : prev
+      );
+      void closeTerminalTab(sessionId, tab.id);
+      return;
+    }
+    setPendingClose({
+      kind: "single",
+      sessionId,
+      tabId: tab.id,
+      title: tab.title
+    });
+  };
+
+  const requestCloseOtherTabs = (sessionId: string, keepTabId: string) => {
+    const others = tabs.filter((t) => t.id !== keepTabId);
+    if (others.length === 0) return;
+    const activeOthers = others.filter(isTerminalTabActive);
+    if (activeOthers.length === 0) {
+      setPendingClose(null);
+      void closeOtherTerminalTabs(sessionId, keepTabId);
+      return;
+    }
+    setPendingClose({
+      kind: "others",
+      sessionId,
+      keepTabId,
+      totalCount: others.length,
+      activeCount: activeOthers.length
+    });
+  };
+
+  const confirmPendingClose = () => {
+    if (!pendingClose) return;
+    const target = pendingClose;
+    setPendingClose(null);
+    if (target.kind === "single") {
+      void closeTerminalTab(target.sessionId, target.tabId);
+    } else {
+      void closeOtherTerminalTabs(target.sessionId, target.keepTabId);
+    }
+  };
 
   const getActiveHandle = (): TerminalRuntimeHandle | undefined =>
     activeTab ? handlesRef.current.get(activeTab.id) : undefined;
@@ -477,6 +654,7 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
   const startResize = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    resizeCleanupRef.current?.();
     event.currentTarget.focus();
     const startY = event.clientY;
     const startHeight = heightRef.current;
@@ -489,24 +667,38 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
     const onMove = (moveEvent: PointerEvent) => {
       resizeHeight(startHeight + startY - moveEvent.clientY);
     };
-    const stop = () => {
+    let cleaned = false;
+    const stop = (persist: boolean) => {
+      if (cleaned) return;
+      cleaned = true;
+      if (resizeCleanupRef.current === abortResize) {
+        resizeCleanupRef.current = null;
+      }
       handle.removeEventListener("pointermove", onMove);
-      handle.removeEventListener("pointerup", stop);
-      handle.removeEventListener("pointercancel", stop);
-      handle.removeEventListener("lostpointercapture", stop);
+      handle.removeEventListener("pointerup", handleStop);
+      handle.removeEventListener("pointercancel", handleStop);
+      handle.removeEventListener("lostpointercapture", handleStop);
+      window.removeEventListener("blur", abortResize);
       if (handle.hasPointerCapture?.(pointerId)) handle.releasePointerCapture(pointerId);
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
-      try {
-        globalThis.localStorage?.setItem(TERMINAL_HEIGHT_KEY, String(heightRef.current));
-      } catch {
-        // 禁用存储时仍保留当前会话中的终端高度。
+      if (persist) {
+        try {
+          globalThis.localStorage?.setItem(TERMINAL_HEIGHT_KEY, String(heightRef.current));
+        } catch {
+          // 禁用存储时仍保留当前会话中的终端高度。
+        }
       }
     };
+    const handleStop = () => stop(true);
+    const abortResize = () => stop(false);
+
+    resizeCleanupRef.current = abortResize;
     handle.addEventListener("pointermove", onMove);
-    handle.addEventListener("pointerup", stop);
-    handle.addEventListener("pointercancel", stop);
-    handle.addEventListener("lostpointercapture", stop);
+    handle.addEventListener("pointerup", handleStop);
+    handle.addEventListener("pointercancel", handleStop);
+    handle.addEventListener("lostpointercapture", handleStop);
+    window.addEventListener("blur", abortResize);
   };
 
   return (
@@ -579,7 +771,7 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
                   id: "term-close-tab",
                   label: "关闭当前终端",
                   onSelect: () => {
-                    void closeTerminalTab(activeSessionId, activeTab.id);
+                    requestCloseTab(activeSessionId, activeTab);
                   }
                 }
               ]
@@ -681,7 +873,7 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
                         id: `tab-close-${tab.id}`,
                         label: "关闭此终端",
                         onSelect: () => {
-                          void closeTerminalTab(activeSessionId, tab.id);
+                          requestCloseTab(activeSessionId, tab);
                         }
                       },
                       {
@@ -689,7 +881,7 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
                         label: "关闭其他终端",
                         disabled: tabs.length <= 1,
                         onSelect: () => {
-                          void closeOtherTerminalTabs(activeSessionId, tab.id);
+                          requestCloseOtherTabs(activeSessionId, tab.id);
                         }
                       }
                     ]);
@@ -769,8 +961,7 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
                       aria-label={`关闭 ${tab.title}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (editingTabId === tab.id) setEditingTabId(null);
-                        void closeTerminalTab(activeSessionId, tab.id);
+                        requestCloseTab(activeSessionId, tab);
                       }}
                       className={`rounded p-0.5 transition-colors hover:bg-hover hover:text-fg ${
                         isActive ? "opacity-75 hover:opacity-100" : "opacity-50 group-hover/tab:opacity-100"
@@ -831,7 +1022,8 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
             type="button"
             title="清空终端"
             aria-label="清空终端"
-            className="rounded p-1 transition-colors hover:bg-hover hover:text-fg"
+            disabled={!activeTab}
+            className="rounded p-1 transition-colors hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-secondary"
             onClick={() => {
               void clearActiveTerminal();
             }}
@@ -852,6 +1044,58 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
         </div>
       </div>
 
+      {pendingClose && (
+        <div
+          role="alertdialog"
+          aria-label="确认关闭终端"
+          data-testid="terminal-close-confirm"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-status-warn-bg px-3 py-1.5 text-xs text-fg"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" aria-hidden="true" />
+            <span className="truncate">
+              {pendingClose.kind === "single"
+                ? `确定关闭运行中的「${pendingClose.title}」？关闭后将终止当前进程。`
+                : pendingClose.activeCount === pendingClose.totalCount
+                  ? `确定关闭其余 ${pendingClose.totalCount} 个运行中的终端？关闭后将终止对应进程。`
+                  : `确定关闭其余 ${pendingClose.totalCount} 个终端（含 ${pendingClose.activeCount} 个运行中）？关闭后将终止运行中进程。`}
+            </span>
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button size="xs" variant="ghost" onClick={() => setPendingClose(null)}>
+              取消
+            </Button>
+            <Button size="xs" variant="dangerSolid" onClick={confirmPendingClose}>
+              确认关闭
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {activeSessionId && activeTab && activeDisconnectReason && (
+        <div
+          role="alert"
+          data-testid="terminal-disconnect-banner"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar px-3 py-1.5 text-xs text-fg-secondary"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-warn" aria-hidden="true" />
+            <span className="truncate">{DISCONNECT_REASON_TEXT[activeDisconnectReason]}</span>
+          </span>
+          <Button
+            size="xs"
+            variant="secondary"
+            onClick={() => {
+              setFocusOnTabActivate(true);
+              reconnectTerminalTab(activeSessionId, activeTab.id);
+            }}
+          >
+            <RotateCw className="h-3 w-3" aria-hidden="true" />
+            <span>重新连接</span>
+          </Button>
+        </div>
+      )}
+
       {activeSessionId && tabs.length > 0 ? (
         tabs.map((tab) => (
           <TerminalTabViewport
@@ -865,6 +1109,7 @@ export const TerminalPane: React.FC<{ hidden?: boolean }> = ({ hidden = false })
             autoFocusOnActivate={focusOnTabActivate}
             onRegisterHandle={registerHandle}
             onStatusChange={setTerminalTabStatus}
+            onDisconnectReasonChange={handleDisconnectReasonChange}
           />
         ))
       ) : (

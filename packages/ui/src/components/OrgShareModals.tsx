@@ -32,15 +32,105 @@ const EXPIRY_OPTIONS: Array<{ value: string; label: string; hours: number | null
   { value: "never", label: "永久有效（直至手动撤销）", hours: null }
 ];
 
-function buildShareLink(shareId: string): string {
-  if (typeof window === "undefined") {
-    return `?share=${encodeURIComponent(shareId)}`;
+function isHttpProtocol(protocol: string): boolean {
+  return protocol === "http:" || protocol === "https:";
+}
+
+function isTauriInternalHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === "tauri.localhost" || lower.endsWith(".tauri.localhost");
+}
+
+function deriveWorkbenchShareOrigin(candidate: string | null | undefined): string | null {
+  const trimmed = candidate?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (!isHttpProtocol(parsed.protocol) || isTauriInternalHostname(parsed.hostname)) {
+      return null;
+    }
+    if (parsed.port === "17721" || parsed.port === "17722") {
+      return `${parsed.protocol}//${parsed.hostname}:17723/`;
+    }
+    return `${parsed.origin}/`;
+  } catch {
+    return null;
   }
-  const url = new URL(window.location.href);
-  url.search = "";
-  url.hash = "";
-  url.searchParams.set("share", shareId);
-  return url.toString();
+}
+
+/**
+ * 构建组织内只读分享链接：
+ * - Web 端沿用当前可访问的 http(s) 地址；
+ * - 桌面端或非 http(s) / tauri.localhost 场景优先基于中控/Web 门户可访问基地址生成，避免产生 `tauri://` 死链。
+ * @author ding.shichen
+ */
+export function buildShareLink(
+  shareId: string,
+  options?: {
+    isDesktop?: boolean;
+    controlCenterUrl?: string | null;
+    controlCenterPortalUrl?: string | null;
+    currentHref?: string | null;
+  }
+): string {
+  const href =
+    options?.currentHref !== undefined
+      ? options.currentHref
+      : typeof window !== "undefined"
+        ? window.location.href
+        : null;
+
+  let currentWebUrl: URL | null = null;
+  if (href) {
+    try {
+      const parsed = new URL(href);
+      if (isHttpProtocol(parsed.protocol) && !isTauriInternalHostname(parsed.hostname)) {
+        currentWebUrl = parsed;
+      }
+    } catch {
+      currentWebUrl = null;
+    }
+  }
+
+  if (!options?.isDesktop && currentWebUrl) {
+    currentWebUrl.search = "";
+    currentWebUrl.hash = "";
+    currentWebUrl.searchParams.set("share", shareId);
+    return currentWebUrl.toString();
+  }
+
+  const resolvedBase =
+    deriveWorkbenchShareOrigin(options?.controlCenterPortalUrl) ??
+    deriveWorkbenchShareOrigin(options?.controlCenterUrl) ??
+    (currentWebUrl ? `${currentWebUrl.origin}${currentWebUrl.pathname}` : null);
+
+  if (resolvedBase) {
+    const url = new URL(resolvedBase);
+    url.search = "";
+    url.hash = "";
+    url.searchParams.set("share", shareId);
+    return url.toString();
+  }
+
+  return `?share=${encodeURIComponent(shareId)}`;
+}
+
+/**
+ * 判断当前用户是否具备撤销该分享链接的权限（仅有效链接的创建者、组织管理员或平台管理员可撤销）。
+ * @author ding.shichen
+ */
+export function canRevokeOrgShare(
+  item: Pick<OrgShareSummary, "status" | "creatorUserId">,
+  currentUser: { id: string; platformRole?: string } | null | undefined,
+  orgRole: string | null | undefined
+): boolean {
+  if (item.status !== "active" || !currentUser) {
+    return false;
+  }
+  if (item.creatorUserId === currentUser.id) {
+    return true;
+  }
+  return currentUser.platformRole === "platform_admin" || orgRole === "org_admin";
 }
 
 function summarizeToolResult(result: unknown): string | undefined {
@@ -99,6 +189,11 @@ function renderArtifactPreviewBody(artifact: ArtifactRecord, theme: "light" | "d
  */
 export const OrgShareModal: React.FC = () => {
   const {
+    platformBridge,
+    controlCenterUrl,
+    controlCenterPortalUrl,
+    currentUser,
+    orgRole,
     shareModalOpen,
     shareModalKind,
     shareTargetArtifactId,
@@ -127,6 +222,7 @@ export const OrgShareModal: React.FC = () => {
   const [latestCreatedId, setLatestCreatedId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [pendingRevokeShare, setPendingRevokeShare] = useState<OrgShareSummary | null>(null);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -145,6 +241,7 @@ export const OrgShareModal: React.FC = () => {
     if (!shareModalOpen) return;
     setErrorText(null);
     setLatestCreatedId(null);
+    setPendingRevokeShare(null);
     const defaultTitle =
       shareModalKind === "artifact"
         ? targetArtifact?.title ?? "未命名产物"
@@ -154,10 +251,19 @@ export const OrgShareModal: React.FC = () => {
 
   useEffect(() => {
     if (!shareModalOpen) return;
+    setPendingRevokeShare(null);
     void loadOrgShares(scope);
   }, [shareModalOpen, scope]);
 
   if (!shareModalOpen) return null;
+
+  const resolveShareLink = (shareId: string) =>
+    buildShareLink(shareId, {
+      isDesktop: platformBridge?.isDesktop,
+      controlCenterUrl: controlCenterUrl || platformBridge?.defaultControlCenterUrl,
+      controlCenterPortalUrl:
+        controlCenterPortalUrl || platformBridge?.defaultControlCenterPortalUrl
+    });
 
   const canCreate =
     shareModalKind === "artifact"
@@ -165,7 +271,7 @@ export const OrgShareModal: React.FC = () => {
       : Boolean(activeSessionId && messages.length > 0);
 
   const handleCopyLink = async (shareId: string) => {
-    const ok = await copyTextToClipboard(buildShareLink(shareId));
+    const ok = await copyTextToClipboard(resolveShareLink(shareId));
     if (ok) {
       setCopiedId(shareId);
       showToast("分享链接已复制到剪贴板");
@@ -239,6 +345,7 @@ export const OrgShareModal: React.FC = () => {
     setErrorText(null);
     try {
       await revokeOrgShare(shareId);
+      setPendingRevokeShare(null);
       showToast("分享链接已撤销");
     } catch (err) {
       setErrorText(err instanceof Error ? err.message : "撤销分享失败。");
@@ -248,6 +355,7 @@ export const OrgShareModal: React.FC = () => {
   };
 
   return (
+    <>
     <ModalBackdrop
       title={shareModalKind === "artifact" ? "组织内分享产物（只读）" : "组织内分享会话（只读）"}
       onClose={closeShareModal}
@@ -338,7 +446,7 @@ export const OrgShareModal: React.FC = () => {
               data-testid="created-org-share-banner"
               className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs bg-sidebar border border-subtle"
             >
-              <span className="font-code min-w-0 truncate">{buildShareLink(latestCreatedId)}</span>
+              <span className="font-code min-w-0 truncate">{resolveShareLink(latestCreatedId)}</span>
               <div className="flex shrink-0 items-center gap-1">
                 <Button
                   variant="ghost"
@@ -453,13 +561,14 @@ export const OrgShareModal: React.FC = () => {
                           <Copy className="h-3.5 w-3.5" />
                         )}
                       </button>
-                      {item.status === "active" && (
+                      {canRevokeOrgShare(item, currentUser, orgRole) && (
                         <button
                           type="button"
                           title="撤销分享链接"
                           aria-label={`撤销分享 ${item.title}`}
+                          data-testid={`revoke-org-share-${item.id}`}
                           disabled={revokingId === item.id}
-                          onClick={() => void handleRevoke(item.id)}
+                          onClick={() => setPendingRevokeShare(item)}
                           className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-50"
                         >
                           {revokingId === item.id ? (
@@ -478,6 +587,46 @@ export const OrgShareModal: React.FC = () => {
         </div>
       </div>
     </ModalBackdrop>
+
+    {pendingRevokeShare && (
+      <ModalBackdrop
+        title="确认撤销分享链接"
+        onClose={() => {
+          if (!revokingId) setPendingRevokeShare(null);
+        }}
+        maxWidthClass="max-w-md"
+      >
+        <div data-testid="org-share-revoke-confirm-dialog" className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-lg border border-danger/25 bg-danger/10 p-3 text-xs leading-relaxed text-danger">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              确定撤销分享「{pendingRevokeShare.title}」吗？撤销后，已分发的链接将立即失效，组织成员将无法继续查看。
+            </span>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={Boolean(revokingId)}
+              data-testid="org-share-revoke-cancel-btn"
+              onClick={() => setPendingRevokeShare(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="dangerSolid"
+              size="sm"
+              disabled={Boolean(revokingId)}
+              data-testid="org-share-revoke-confirm-btn"
+              onClick={() => void handleRevoke(pendingRevokeShare.id)}
+            >
+              {revokingId === pendingRevokeShare.id ? "正在撤销..." : "确认撤销"}
+            </Button>
+          </div>
+        </div>
+      </ModalBackdrop>
+    )}
+    </>
   );
 };
 

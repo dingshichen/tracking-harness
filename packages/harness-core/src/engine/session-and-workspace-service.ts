@@ -213,15 +213,30 @@ export class SessionAndWorkspaceService {
    */
   async purgeEphemeralSessions(): Promise<number> {
     const all = await this.driver.persistence.sessions.list();
-    const ephemeralIds = all.filter((s) => s.isEphemeral).map((s) => s.id);
-    for (const sid of ephemeralIds) {
+    const ephemeralSessions = all.filter((s) => s.isEphemeral);
+    for (const session of ephemeralSessions) {
+      const sid = session.id;
       this.runtimeState.deletedSessionIds.add(sid);
-      this.runtimeState.clearSessionCaches(sid);
+      if (
+        (this.controlManager.getPendingInterrupt(sid)?.kind === "takeover" ||
+          session.status === "awaiting_takeover") &&
+        this.driver.browser?.isTakeoverActive?.()
+      ) {
+        await this.driver.browser.endTakeover?.("aborted").catch(() => {});
+      }
+      this.runtimeState.clearSessionCaches(sid, {
+        abortIfRunning: true,
+        stopBackgroundTasks: true,
+        clearRoutineRunId: true,
+        clearActiveTracer: true
+      });
+      await this.runtimeState.flushEmits(sid);
+      this.runtimeState.emitQueues.delete(sid);
       await this.runtimeState.deleteCheckpointerThread(sid);
       await this.driver.persistence.sessions.delete(sid).catch(() => false);
     }
     const repoPurged = (await this.driver.persistence.sessions.purgeEphemeral?.()) ?? 0;
-    return Math.max(ephemeralIds.length, repoPurged);
+    return Math.max(ephemeralSessions.length, repoPurged);
   }
 
   /** 列出可见会话，先应用自动归档，再补上实时控制和中断状态。 */
@@ -443,12 +458,18 @@ export class SessionAndWorkspaceService {
 
     this.runtimeState.deletedSessionIds.add(sessionId);
     if (
-      this.controlManager.getPendingInterrupt(sessionId)?.kind === "takeover" &&
+      (this.controlManager.getPendingInterrupt(sessionId)?.kind === "takeover" ||
+        existing?.status === "awaiting_takeover") &&
       this.driver.browser?.isTakeoverActive?.()
     ) {
       await this.driver.browser.endTakeover?.("aborted").catch(() => {});
     }
-    this.runtimeState.clearSessionCaches(sessionId, { abortIfRunning: true });
+    this.runtimeState.clearSessionCaches(sessionId, {
+      abortIfRunning: true,
+      stopBackgroundTasks: true,
+      clearRoutineRunId: true,
+      clearActiveTracer: true
+    });
     await this.runtimeState.flushEmits(sessionId);
     this.runtimeState.emitQueues.delete(sessionId);
 

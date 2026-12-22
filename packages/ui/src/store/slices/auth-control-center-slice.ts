@@ -422,7 +422,18 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
       });
 
       try {
-        await bridge.openExternalUrl(authorizeUrl);
+        try {
+          await bridge.openExternalUrl(authorizeUrl);
+        } catch {
+          // 外部浏览器拉起失败时必须保留本地回环监听与 ssoAuthorizeUrl，供用户在 LoginView 手动复制链接完成授权
+          if (flowSeq !== storeRuntime.activeSsoFlowSeq) return;
+          set({
+            ssoFlowState: "waiting_browser",
+            ssoAuthorizeUrl: authorizeUrl,
+            authError: "无法自动打开系统浏览器，请复制下方链接在浏览器中手动打开完成登录。"
+          });
+        }
+
         const cb = await bridge.awaitSsoLoopback(state, 300_000);
         if (flowSeq !== storeRuntime.activeSsoFlowSeq) return;
 
@@ -443,7 +454,7 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
           return;
         }
 
-        set({ ssoFlowState: "exchanging" });
+        set({ ssoFlowState: "exchanging", authError: null });
         await get().completeSsoExchange({
           code: cb.code,
           codeVerifier,

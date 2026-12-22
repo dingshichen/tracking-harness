@@ -34,6 +34,35 @@ export interface SplitDiffRow {
   right: ParsedDiffLine | null;
 }
 
+export interface DiffCommentTarget {
+  line: number;
+  side: "before" | "after";
+}
+
+/**
+ * 解析代码行的批注目标（行号与变更前后侧）：
+ * - 并排视图左侧严格绑定 `oldLine` + `"before"`；
+ * - 并排视图右侧严格绑定 `newLine` + `"after"`；
+ * - 内联视图删除行绑定 `oldLine` + `"before"`，其余绑定 `newLine` + `"after"`。
+ *
+ * @author ding.shichen
+ */
+export function resolveDiffCommentTarget(
+  line: ParsedDiffLine,
+  viewSide?: "left" | "right"
+): DiffCommentTarget | null {
+  if (viewSide === "left") {
+    return line.oldLine !== null ? { line: line.oldLine, side: "before" } : null;
+  }
+  if (viewSide === "right") {
+    return line.newLine !== null ? { line: line.newLine, side: "after" } : null;
+  }
+  if (line.kind === "del") {
+    return line.oldLine !== null ? { line: line.oldLine, side: "before" } : null;
+  }
+  return line.newLine !== null ? { line: line.newLine, side: "after" } : null;
+}
+
 const HUNK_HEADER_RE = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$/;
 
 function isPatchMetadataLine(line: string): boolean {

@@ -13,7 +13,7 @@ import {
   it,
   vi
 } from "vitest";
-import { TerminalPane } from "../components/TerminalPane.js";
+import { TERMINAL_THEMES, TerminalPane } from "../components/TerminalPane.js";
 import { ContextMenuProvider } from "../components/ContextMenu.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { registerUiWorkbenchHooks } from "./helpers/ui-test-helpers.js";
@@ -26,6 +26,7 @@ const terminalMocks = vi.hoisted(() => ({
     clear: ReturnType<typeof vi.fn>;
     scrollToBottom: ReturnType<typeof vi.fn>;
     write: ReturnType<typeof vi.fn>;
+    writeln: ReturnType<typeof vi.fn>;
     buffer?: unknown;
     resize: (cols: number, rows: number) => void;
     onResizeCallback?: (size: { cols: number; rows: number }) => void;
@@ -96,6 +97,7 @@ registerUiWorkbenchHooks();
 describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
   const realClient = useHarnessStore.getState().client;
   const realTogglePanel = useHarnessStore.getState().togglePanel;
+  const realSyncSessionTerminals = useHarnessStore.getState().syncSessionTerminals;
   const realWebSocket = globalThis.WebSocket;
   const realResizeObserver = globalThis.ResizeObserver;
   const realRequestAnimationFrame = globalThis.requestAnimationFrame;
@@ -106,7 +108,7 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     send: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
     onopen: (() => void) | null;
-    onclose: (() => void) | null;
+    onclose: ((ev?: { code?: number }) => void) | null;
     onerror: (() => void) | null;
     onmessage: ((event: { data: string }) => void) | null;
   }> = [];
@@ -124,12 +126,15 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       client: realClient,
       theme: "light",
       togglePanel: realTogglePanel,
+      syncSessionTerminals: realSyncSessionTerminals,
       terminalTabsBySession: {},
       activeTerminalIdBySession: {},
-      openPanels: []
+      openPanels: [],
+      expandedWorkbenchPane: null
     });
     document.body.style.cursor = "";
     document.body.style.userSelect = "";
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -450,8 +455,11 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
       )
     ).toBe(true);
 
-    // 关闭重命名后的终端标签 -> 触发 terminal.close 销毁后端 PTY
+    // 关闭运行中（已连接）的重命名终端标签 -> 弹出轻量确认，确认后触发 terminal.close 销毁后端 PTY
     fireEvent.click(screen.getByRole("button", { name: "关闭 Dev Server" }));
+    expect(screen.getByTestId("terminal-close-confirm")).toBeTruthy();
+    expect(rpcCalls.some((c) => c.method === "terminal.close")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "确认关闭" }));
     await waitFor(() =>
       expect(rpcCalls.some((c) => c.method === "terminal.close")).toBe(true)
     );
@@ -471,6 +479,7 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByText("已断开")).toBeNull();
     expect(screen.queryByRole("button", { name: "重连终端" })).toBeNull();
+    expect((screen.getByRole("button", { name: "清空终端" }) as HTMLButtonElement).disabled).toBe(true);
 
     // 已有会话但终端标签尚未同步出来（空列表）
     useHarnessStore.setState({
@@ -485,5 +494,316 @@ describe("packages/ui TerminalPane 尺寸同步、主题与工具栏", () => {
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByText("已断开")).toBeNull();
     expect(screen.queryByRole("button", { name: "重连终端" })).toBeNull();
+    expect((screen.getByRole("button", { name: "清空终端" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("拖拽调高过程中组件卸载、展开最大化或隐藏时均自动清理 body 光标与选区锁定 (#655)", async () => {
+    sockets = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      url: string;
+      readyState = 0;
+      send = vi.fn();
+      close = vi.fn();
+      onopen: (() => void) | null = null;
+      onclose: ((ev?: { code?: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+    }
+    class MockResizeObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+    globalThis.cancelAnimationFrame = vi.fn();
+    useHarnessStore.setState({
+      activeSessionId: "sess-resize-cleanup",
+      client: { getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/sess-resize-cleanup" } as never
+    });
+
+    // 1. 拖拽中组件卸载
+    const view1 = render(<TerminalPane />);
+    const sep1 = screen.getByRole("separator", { name: "调整终端高度" });
+    fireEvent.pointerDown(sep1, { button: 0, clientY: 300, pointerId: 1 });
+    expect(document.body.style.cursor).toBe("row-resize");
+    expect(document.body.style.userSelect).toBe("none");
+    view1.unmount();
+    expect(document.body.style.cursor).toBe("");
+    expect(document.body.style.userSelect).toBe("");
+
+    // 2. 拖拽中切换展开最大化（handle DOM 被销毁）
+    const view2 = render(<TerminalPane />);
+    const sep2 = screen.getByRole("separator", { name: "调整终端高度" });
+    fireEvent.pointerDown(sep2, { button: 0, clientY: 300, pointerId: 2 });
+    expect(document.body.style.cursor).toBe("row-resize");
+    expect(document.body.style.userSelect).toBe("none");
+    act(() => {
+      useHarnessStore.setState({ expandedWorkbenchPane: "terminal" });
+    });
+    expect(document.body.style.cursor).toBe("");
+    expect(document.body.style.userSelect).toBe("");
+
+    // 恢复非展开态再测隐藏清理
+    act(() => {
+      useHarnessStore.setState({ expandedWorkbenchPane: null });
+    });
+    const sep3 = screen.getByRole("separator", { name: "调整终端高度" });
+    fireEvent.pointerDown(sep3, { button: 0, clientY: 300, pointerId: 3 });
+    expect(document.body.style.cursor).toBe("row-resize");
+    expect(document.body.style.userSelect).toBe("none");
+    view2.rerender(<TerminalPane hidden />);
+    expect(document.body.style.cursor).toBe("");
+    expect(document.body.style.userSelect).toBe("");
+    view2.unmount();
+  });
+
+  it("活跃终端关闭与「关闭其他终端」需轻量确认，已断开终端可直接关闭 (#655)", async () => {
+    sockets = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      url: string;
+      readyState = 0;
+      send = vi.fn();
+      close = vi.fn();
+      onopen: (() => void) | null = null;
+      onclose: ((ev?: { code?: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+    }
+    class MockResizeObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+    globalThis.cancelAnimationFrame = vi.fn();
+
+    const closedIds: string[] = [];
+    const confirmSpy = vi.spyOn(window, "confirm");
+    useHarnessStore.setState({
+      activeSessionId: "sess-close-confirm",
+      openPanels: ["terminal"],
+      terminalTabsBySession: {
+        "sess-close-confirm": [
+          { id: "t-active", title: "活跃终端", status: "connected", reconnectNonce: 0 },
+          { id: "t-idle", title: "断开终端", status: "disconnected", reconnectNonce: 0 },
+          { id: "t-active-2", title: "构建终端", status: "connected", reconnectNonce: 0 }
+        ]
+      },
+      activeTerminalIdBySession: { "sess-close-confirm": "t-active" },
+      client: {
+        getTerminalWsUrl: (_s: string, tid?: string) => `ws://127.0.0.1:14310/ws/terminal/sess/${tid}`,
+        call: vi.fn(async (method: string, params: { terminalId?: string }) => {
+          if (method === "terminal.close" && params.terminalId) closedIds.push(params.terminalId);
+          return { closed: true };
+        })
+      } as never
+    });
+
+    render(
+      <ContextMenuProvider>
+        <TerminalPane />
+      </ContextMenuProvider>
+    );
+    await waitFor(() => expect(sockets).toHaveLength(3));
+    act(() => {
+      sockets[0]!.readyState = MockWebSocket.OPEN;
+      sockets[0]!.onopen?.();
+      sockets[1]!.readyState = 3;
+      sockets[1]!.onclose?.({ code: 1000 });
+      sockets[2]!.readyState = MockWebSocket.OPEN;
+      sockets[2]!.onopen?.();
+    });
+
+    // 1. 已断开终端可直接关闭，不弹确认
+    fireEvent.click(screen.getByRole("button", { name: "关闭 断开终端" }));
+    expect(screen.queryByTestId("terminal-close-confirm")).toBeNull();
+    await waitFor(() => expect(closedIds).toContain("t-idle"));
+
+    // 2. 活跃终端通过右键「关闭当前终端」触发轻量确认，取消或 Esc 均不关闭
+    fireEvent.contextMenu(screen.getByRole("region", { name: "终端" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "关闭当前终端" }));
+    expect(screen.getByTestId("terminal-close-confirm")).toBeTruthy();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("terminal-close-confirm")).toBeNull();
+    expect(closedIds).not.toContain("t-active");
+
+    // 3. 标签右键「关闭其他终端」（含运行中终端）弹出确认，确认后关闭其他终端
+    fireEvent.contextMenu(screen.getByTestId("terminal-tab-item-t-active"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "关闭其他终端" }));
+    const confirmBar = screen.getByTestId("terminal-close-confirm");
+    expect(confirmBar.textContent).toContain("1");
+    expect(closedIds).not.toContain("t-active-2");
+    fireEvent.click(screen.getByRole("button", { name: "确认关闭" }));
+    await waitFor(() => expect(closedIds).toContain("t-active-2"));
+    expect(screen.queryByRole("tab", { name: /构建终端/ })).toBeNull();
+    expect(screen.getByRole("tab", { name: /活跃终端/ })).toBeTruthy();
+    expect(confirmSpy).not.toHaveBeenCalled();
+  });
+
+  it("浅色主题 ANSI white 满足可读对比度、深色主题补齐 8 色，自动重连切连接中且休眠/耗尽输出中文提示与重连入口 (#655)", async () => {
+    // 1. 主题调色板与对比度校验
+    const relativeLuminance = (hex: string) => {
+      const clean = hex.replace("#", "");
+      const [r, g, b] = [0, 2, 4].map((offset) => {
+        const channel = parseInt(clean.slice(offset, offset + 2), 16) / 255;
+        return channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const contrastRatio = (c1: string, c2: string) => {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    expect(TERMINAL_THEMES.light.white).toBeDefined();
+    expect(TERMINAL_THEMES.light.white).not.toBe(TERMINAL_THEMES.light.background);
+    expect(
+      contrastRatio(TERMINAL_THEMES.light.white!, TERMINAL_THEMES.light.background!)
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const ansi8Keys = [
+      "black",
+      "red",
+      "green",
+      "yellow",
+      "blue",
+      "magenta",
+      "cyan",
+      "white"
+    ] as const;
+    for (const key of ansi8Keys) {
+      expect(TERMINAL_THEMES.dark[key]).toMatch(/^#[0-9a-fA-F]{6}$/);
+    }
+
+    // 2. 自动重连状态与 5 次重试耗尽提示 + 一键重连
+    sockets = [];
+    class MockWebSocket {
+      static OPEN = 1;
+      url: string;
+      readyState = 0;
+      send = vi.fn();
+      close = vi.fn();
+      onopen: (() => void) | null = null;
+      onclose: ((ev?: { code?: number }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      constructor(url: string) {
+        this.url = url;
+        sockets.push(this);
+      }
+    }
+    class MockResizeObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    globalThis.WebSocket = MockWebSocket as unknown as typeof WebSocket;
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    globalThis.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    };
+    globalThis.cancelAnimationFrame = vi.fn();
+
+    useHarnessStore.setState({
+      activeSessionId: "sess-reconnect",
+      client: { getTerminalWsUrl: () => "ws://127.0.0.1:14310/ws/terminal/sess-reconnect" } as never
+    });
+
+    render(<TerminalPane />);
+    await waitFor(() => expect(sockets).toHaveLength(1));
+
+    // 建立初始连接
+    act(() => {
+      sockets[0]!.readyState = MockWebSocket.OPEN;
+      sockets[0]!.onopen?.();
+    });
+    expect(screen.queryByRole("status")).toBeNull();
+
+    // 触发短暂断连（1006），应自动进入「连接中」态并执行 5 次重试
+    vi.useFakeTimers();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const currentWs = sockets[sockets.length - 1]!;
+      act(() => {
+        currentWs.readyState = 3;
+        currentWs.onclose?.({ code: 1006 });
+      });
+      expect(screen.getByRole("status", { name: "终端连接：连接中" })).toBeTruthy();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(sockets).toHaveLength(attempt + 2);
+    }
+
+    // 第 5 次重连仍失败后，状态变为已断开并输出中文提示 + 一键重连按钮
+    act(() => {
+      const lastWs = sockets[sockets.length - 1]!;
+      lastWs.readyState = 3;
+      lastWs.onclose?.({ code: 1006 });
+    });
+    expect(screen.getByRole("status", { name: "终端连接：已断开" })).toBeTruthy();
+    const exhaustedBanner = screen.getByTestId("terminal-disconnect-banner");
+    expect(exhaustedBanner.textContent).toContain("自动重连");
+    expect(
+      terminalMocks.terminals[0]!.writeln.mock.calls.some((args) =>
+        String(args[0]).includes("自动重连 5 次")
+      )
+    ).toBe(true);
+
+    // 点击一键「重新连接」恢复连接
+    vi.useRealTimers();
+    const prevSocketCount = sockets.length;
+    fireEvent.click(screen.getByRole("button", { name: "重新连接" }));
+    await waitFor(() => expect(sockets.length).toBe(prevSocketCount + 1));
+    expect(screen.queryByTestId("terminal-disconnect-banner")).toBeNull();
+    act(() => {
+      sockets[sockets.length - 1]!.readyState = MockWebSocket.OPEN;
+      sockets[sockets.length - 1]!.onopen?.();
+    });
+
+    // 3. 空间休眠（4408）：不自动重连，输出中文休眠提示并提供一键重连入口
+    vi.useFakeTimers();
+    const sleepSocketCount = sockets.length;
+    act(() => {
+      sockets[sockets.length - 1]!.readyState = 3;
+      sockets[sockets.length - 1]!.onclose?.({ code: 4408 });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+    });
+    expect(sockets.length).toBe(sleepSocketCount);
+    expect(screen.getByRole("status", { name: "终端连接：已断开" })).toBeTruthy();
+    const sleepBanner = screen.getByTestId("terminal-disconnect-banner");
+    expect(sleepBanner.textContent).toContain("休眠");
+    expect(
+      terminalMocks.terminals[terminalMocks.terminals.length - 1]!.writeln.mock.calls.some((args) =>
+        String(args[0]).includes("会话空间已休眠")
+      )
+    ).toBe(true);
+
+    // 点击一键重连触发新连接
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "重新连接" }));
+    await waitFor(() => expect(sockets.length).toBe(sleepSocketCount + 1));
   });
 });

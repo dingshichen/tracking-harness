@@ -168,6 +168,36 @@ export const BotActivityTimelinePanel: React.FC<{
     [tickets]
   );
 
+  const extraEntries = useMemo<TimelineEntry[]>(() => {
+    const entries: TimelineEntry[] = [];
+    for (const r of routines) {
+      if (!r.lastRunAt) continue;
+      entries.push({
+        kind: "routine",
+        id: `routine:${r.id}`,
+        at: r.lastRunAt,
+        routine: r
+      });
+    }
+
+    // 仅融入无 ticketId 或独立发送的重要汇报，避免与工单卡片重复刷屏
+    const ticketIds = new Set(tickets.map((t) => t.ticketId));
+    for (const item of outbox.slice(0, 20)) {
+      if (item.status !== "sent") continue;
+      if (item.kind === "acknowledgement") continue;
+      if (item.ticketId && ticketIds.has(item.ticketId)) continue;
+      entries.push({
+        kind: "report",
+        id: `outbox:${item.id}`,
+        at: item.sentAt || item.createdAt,
+        outbox: item
+      });
+    }
+    return entries;
+  }, [routines, outbox, tickets]);
+
+  const allTimelineCount = includeExtras ? tickets.length + extraEntries.length : tickets.length;
+
   const timelineEntries = useMemo(() => {
     const entries: TimelineEntry[] = [];
 
@@ -182,34 +212,12 @@ export const BotActivityTimelinePanel: React.FC<{
     }
 
     if (includeExtras && filter === "all") {
-      for (const r of routines) {
-        if (!r.lastRunAt) continue;
-        entries.push({
-          kind: "routine",
-          id: `routine:${r.id}`,
-          at: r.lastRunAt,
-          routine: r
-        });
-      }
-
-      // 仅融入无 ticketId 或独立发送的重要汇报，避免与工单卡片重复刷屏
-      const ticketIds = new Set(tickets.map((t) => t.ticketId));
-      for (const item of outbox.slice(0, 20)) {
-        if (item.status !== "sent") continue;
-        if (item.kind === "acknowledgement") continue;
-        if (item.ticketId && ticketIds.has(item.ticketId)) continue;
-        entries.push({
-          kind: "report",
-          id: `outbox:${item.id}`,
-          at: item.sentAt || item.createdAt,
-          outbox: item
-        });
-      }
+      entries.push(...extraEntries);
     }
 
     entries.sort((a, b) => b.at.localeCompare(a.at));
     return entries;
-  }, [tickets, routines, outbox, filter, includeExtras]);
+  }, [tickets, extraEntries, filter, includeExtras]);
 
   const totalPages = Math.max(1, Math.ceil(timelineEntries.length / ACTIVITY_PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -239,11 +247,14 @@ export const BotActivityTimelinePanel: React.FC<{
   }, [pagedEntries]);
 
   const filterButtons: Array<{ id: ActivityFilterGroup; label: string; count: number }> = [
-    { id: "all", label: "全部工作记录", count: tickets.length },
+    { id: "all", label: "全部工作记录", count: allTimelineCount },
     { id: "completed", label: "已完成事项", count: completedTickets.length },
     { id: "active", label: "进行中", count: activeCount },
     { id: "attention_error", label: "待处理与异常", count: attentionErrorCount }
   ];
+
+  const hasFilterOrHiddenExtras =
+    filter !== "all" || (!includeExtras && extraEntries.length > 0);
 
   return (
     <div className="space-y-4" data-testid="admin-bot-activity-tab">
@@ -286,7 +297,26 @@ export const BotActivityTimelinePanel: React.FC<{
         </div>
 
         {groupedTimeline.length === 0 ? (
-          <div data-testid="bot-activity-empty" className="py-2" />
+          <div
+            data-testid="bot-activity-empty"
+            className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-fg-muted"
+          >
+            <span>{hasFilterOrHiddenExtras ? "当前筛选下暂无工作记录" : "暂无工作记录"}</span>
+            {hasFilterOrHiddenExtras && (
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="bot-activity-reset-filter"
+                onClick={() => {
+                  if (filter !== "all") onFilterChange("all");
+                  if (!includeExtras && extraEntries.length > 0) setIncludeExtras(true);
+                }}
+                className="font-normal"
+              >
+                重置筛选
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="space-y-5">
             {groupedTimeline.map((group) => (

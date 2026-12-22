@@ -406,30 +406,38 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
       })
     );
 
-    // 4. 默认进入 Tab 1「工作动态与完成事项」（停止运行中任务 + 重试失败任务）
+    // 4. 默认进入 Tab 1「工作动态与完成事项」（停止运行中任务需两步确认 + 重试失败任务）
     const detailView = await screen.findByTestId("admin-bot-detail-view");
     expect(within(detailView).getByTestId("bot-detail-hero")).toBeTruthy();
     const runRow = await screen.findByTestId("bot-detail-ticket-row-tkt-run-1");
     fireEvent.click(within(runRow).getByRole("button", { name: "停止任务 排查线上 502 告警" }));
+    expect(stopTicketSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(await screen.findByTestId("bot-action-confirm-modal")).getByTestId("bot-action-confirm-submit"));
     await waitFor(() => expect(stopTicketSpy).toHaveBeenCalledWith("bot-ops-1", "tkt-run-1"));
     const failedRow = screen.getByTestId("bot-detail-ticket-row-tkt-err-1");
     fireEvent.click(within(failedRow).getByRole("button", { name: "重试任务 夜间构建任务失败" }));
     await waitFor(() => expect(retryTicketSpy).toHaveBeenCalledWith("bot-ops-1", "tkt-err-1"));
 
-    // 5. Tab 3：档案与配置（操作分层收纳：重启沙箱 + 更多操作菜单，#566）
+    // 5. Tab 3：档案与配置（操作分层收纳：重启沙箱 + 更多操作菜单，均需两步确认 #566 #658）
     fireEvent.click(within(detailView).getByTestId("bot-detail-tab-profile"));
     expect(within(detailView).getByTestId("admin-bot-profile-memory").textContent).toContain(
       "优先核对中控配额"
     );
     fireEvent.click(within(detailView).getByRole("button", { name: "重启沙箱 发布巡检官" }));
+    expect(restartSandboxSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(await screen.findByTestId("bot-action-confirm-modal")).getByTestId("bot-action-confirm-submit"));
     await waitFor(() => expect(restartSandboxSpy).toHaveBeenCalledWith("bot-ops-1"));
 
     fireEvent.click(within(detailView).getByTestId("bot-detail-more-actions"));
     fireEvent.click(screen.getByRole("menuitem", { name: "中止 Router 发布巡检官" }));
+    expect(stopRouterSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(await screen.findByTestId("bot-action-confirm-modal")).getByTestId("bot-action-confirm-submit"));
     await waitFor(() => expect(stopRouterSpy).toHaveBeenCalledWith("bot-ops-1"));
 
     fireEvent.click(within(detailView).getByTestId("bot-detail-more-actions"));
     fireEvent.click(screen.getByRole("menuitem", { name: "停止沙箱 发布巡检官" }));
+    expect(stopSandboxSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(await screen.findByTestId("bot-action-confirm-modal")).getByTestId("bot-action-confirm-submit"));
     await waitFor(() => expect(stopSandboxSpy).toHaveBeenCalledWith("bot-ops-1"));
 
     // 6. Tab 4：运行与排障（合并队列、发件箱、决策与沙箱/模型诊断）
@@ -440,6 +448,8 @@ describe("apps/admin Bot runtime monitoring & troubleshooting (#462)", () => {
     fireEvent.click(within(effRow).getByRole("button", { name: "重试队列项 tkt-err-1" }));
     await waitFor(() => expect(retryEffectSpy).toHaveBeenCalledWith("bot-ops-1", "delivery", "tkt-err-1"));
     fireEvent.click(within(effRow).getByRole("button", { name: "丢弃队列项 tkt-err-1" }));
+    expect(discardEffectSpy).not.toHaveBeenCalled();
+    fireEvent.click(within(await screen.findByTestId("bot-action-confirm-modal")).getByTestId("bot-action-confirm-submit"));
     await waitFor(() => expect(discardEffectSpy).toHaveBeenCalledWith("bot-ops-1", "delivery", "tkt-err-1"));
     expect(within(opsTab).getByText("夜间构建失败，请检查依赖配置")).toBeTruthy();
     expect(within(opsTab).getByText("受理夜间构建任务")).toBeTruthy();

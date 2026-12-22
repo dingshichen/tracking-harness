@@ -506,6 +506,44 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
         appUpdateStatus: "ready",
         appUpdateError: msg || "安装更新失败，请重试。"
       });
+
+      // 更新安装前壳层已停止本地守护进程；安装失败后同步触发守护进程恢复与本机连接重建
+      const latest = get();
+      const latestBridge = latest.platformBridge;
+      if (latestBridge?.isDesktop) {
+        try {
+          if (isUnifiedDesktopMode(latest)) {
+            await latest.retryLocalDaemonConnection();
+          } else {
+            const localUrl = (
+              latestBridge.localDaemonUrl ||
+              latestBridge.defaultServerUrl ||
+              "http://127.0.0.1:14310"
+            )
+              .trim()
+              .replace(/\/+$/, "");
+            if (latestBridge.ensureLocalDaemon) {
+              const daemonCheck = await latestBridge.ensureLocalDaemon();
+              if (!daemonCheck.ok) {
+                return;
+              }
+            }
+            if (
+              latest.authStatus === "authenticated" &&
+              latest.executionMode === "local-daemon" &&
+              localUrl
+            ) {
+              await get().syncLocalDaemonRuntimeContext();
+              await get().init(localUrl, {
+                preserveCachedState: true,
+                skipEnsureLocalDaemon: true
+              });
+            }
+          }
+        } catch {
+          // 忽略后台恢复异常，保留安装失败提示供用户重试
+        }
+      }
     }
   },
 

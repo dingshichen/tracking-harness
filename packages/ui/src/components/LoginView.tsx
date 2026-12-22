@@ -175,11 +175,16 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
     try {
       if (platformBridge.openExternalUrl) {
         await platformBridge.openExternalUrl(ssoAuthorizeUrl);
+        if (authError) {
+          useHarnessStore.setState({ authError: null });
+        }
       } else if (typeof window !== "undefined") {
         const popup = window.open(ssoAuthorizeUrl, "tracking-harness-sso", "popup=yes,width=520,height=740");
         if (!popup) {
           setBrowserOpenError("无法打开浏览器窗口，请复制链接手动打开。");
           setShowManualUrl(true);
+        } else if (authError) {
+          useHarnessStore.setState({ authError: null });
         }
       }
     } catch {
@@ -205,6 +210,8 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   };
 
   const displayError = localError || authError || statusError;
+  const waitingBrowserError = browserOpenError || authError;
+  const shouldShowManualUrl = showManualUrl || Boolean(waitingBrowserError);
 
   return renderShell(
     <div
@@ -233,13 +240,17 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
               <span className="font-semibold">在浏览器中完成登录</span>
             </div>
 
-            {browserOpenError && (
-              <div role="alert" className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-xs text-danger">
-                {browserOpenError}
+            {waitingBrowserError && (
+              <div
+                role="alert"
+                data-testid="sso-browser-open-error"
+                className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-xs text-danger"
+              >
+                {waitingBrowserError}
               </div>
             )}
 
-            {showManualUrl && ssoAuthorizeUrl && (
+            {shouldShowManualUrl && ssoAuthorizeUrl && (
               <div
                 data-testid="sso-manual-url-box"
                 className="font-code break-all rounded-lg bg-elevated px-2.5 py-2 text-[11px] text-fg-secondary border border-subtle select-all"

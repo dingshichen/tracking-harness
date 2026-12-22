@@ -127,27 +127,36 @@ describe("apps/admin web tools, runtime & overview", () => {
       )
     ).toBeTruthy();
 
-    // 2) 已归档会话不再重复显示「归档」按钮
-    const activeRow = screen.getByText("Active Work").closest("div.flex.flex-wrap.items-center.justify-between") as HTMLElement;
-    const archivedRow = screen.getByText("Archived Work").closest("div.flex.flex-wrap.items-center.justify-between") as HTMLElement;
-    expect(within(activeRow).getByRole("button", { name: /归档/ })).toBeTruthy();
-    expect(within(archivedRow).queryByRole("button", { name: /归档/ })).toBeNull();
+    // 2) 会话行操作收敛进「更多」菜单，已归档会话不再重复显示「归档会话」(#246 #659)
+    const activeRow = screen.getByTestId("runtime-session-row-sess-active-1");
+    const archivedRow = screen.getByTestId("runtime-session-row-sess-archived-2");
+    fireEvent.click(within(activeRow).getByTestId("runtime-session-more-sess-active-1"));
+    expect(await screen.findByRole("menuitem", { name: "归档会话 Active Work" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
 
-    // 3) 删除会话必须经过内联二次确认
-    fireEvent.click(within(activeRow).getByRole("button", { name: "删除会话 Active Work" }));
+    fireEvent.click(within(archivedRow).getByTestId("runtime-session-more-sess-archived-2"));
+    expect(screen.queryByRole("menuitem", { name: /归档会话/ })).toBeNull();
+    fireEvent.keyDown(window, { key: "Escape" });
+
+    // 3) 删除会话必须经过明确二次确认弹窗，并传入行级 sessionId (#246 #659)
+    fireEvent.click(within(activeRow).getByTestId("runtime-session-more-sess-active-1"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除会话 Active Work" }));
     expect(cloudSessionActionSpy).not.toHaveBeenCalled();
-    expect(screen.getByTestId("delete-confirm-sess-active-1")).toBeTruthy();
+    const confirmModal = await screen.findByTestId("runtime-confirm-modal");
+    expect(confirmModal).toBeTruthy();
 
-    // 取消后退回普通态，不执行删除
-    fireEvent.click(within(activeRow).getByRole("button", { name: "取消" }));
-    expect(screen.queryByTestId("delete-confirm-sess-active-1")).toBeNull();
+    // 取消后关闭弹窗，不执行删除
+    fireEvent.click(within(confirmModal).getByRole("button", { name: "取消" }));
+    expect(screen.queryByTestId("runtime-confirm-modal")).toBeNull();
     expect(cloudSessionActionSpy).not.toHaveBeenCalled();
 
-    // 再次点击删除并点击确认删除，才发起删除请求
-    fireEvent.click(within(activeRow).getByRole("button", { name: "删除会话 Active Work" }));
-    fireEvent.click(within(activeRow).getByRole("button", { name: "确认删除会话 Active Work" }));
+    // 再次点击删除并确认，才发起删除请求（传入行级 sess-active-1）
+    fireEvent.click(within(activeRow).getByTestId("runtime-session-more-sess-active-1"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除会话 Active Work" }));
+    const confirmModal2 = await screen.findByTestId("runtime-confirm-modal");
+    fireEvent.click(within(confirmModal2).getByRole("button", { name: "确认删除会话 Active Work" }));
     await waitFor(() => {
-      expect(cloudSessionActionSpy).toHaveBeenCalledWith("sess-space-local-1", "delete");
+      expect(cloudSessionActionSpy).toHaveBeenCalledWith("sess-active-1", "delete");
     });
   });
 

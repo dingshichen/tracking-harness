@@ -110,6 +110,66 @@ export const BotBadgeIcon: React.FC<{ avatar?: BotAvatar | null }> = ({ avatar }
   );
 };
 
+export interface BotDangerConfirmState {
+  kind: "stop_ticket" | "discard_effect" | "restart_sandbox" | "stop_sandbox" | "stop_router";
+  title: string;
+  description: string;
+  confirmLabel: string;
+  busyKey: string;
+  onConfirm: () => Promise<void>;
+}
+
+/**
+ * Bot 高危运行控制与破坏性操作两步确认弹窗（强停任务、丢弃队列项、停/重启沙箱、中止 Router）。
+ * @author ding.shichen
+ */
+export const BotActionConfirmModal: React.FC<{
+  confirm: BotDangerConfirmState | null;
+  busy: boolean;
+  onClose: () => void;
+}> = ({ confirm, busy, onClose }) => (
+  <AdminModal
+    open={Boolean(confirm)}
+    data-testid="bot-action-confirm-modal"
+    maxWidthClass="max-w-md"
+    title={confirm?.title ?? "确认操作"}
+    onClose={() => {
+      if (!busy) onClose();
+    }}
+  >
+    {confirm && (
+      <div className="space-y-4 text-xs">
+        <p className="leading-relaxed text-fg-secondary">{confirm.description}</p>
+        <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={onClose}
+            className="whitespace-nowrap font-normal"
+          >
+            取消
+          </Button>
+          <Button
+            variant="dangerSolid"
+            size="sm"
+            disabled={busy}
+            data-testid="bot-action-confirm-submit"
+            onClick={() => {
+              void confirm.onConfirm().finally(() => {
+                onClose();
+              });
+            }}
+            className="whitespace-nowrap"
+          >
+            {busy ? "执行中..." : confirm.confirmLabel}
+          </Button>
+        </div>
+      </div>
+    )}
+  </AdminModal>
+);
+
 export interface InlineBotConfirmBarProps {
   bot: Pick<AdminBotSummary, "id" | "name" | "ownerDisplayName">;
   action: "disable" | "delete";
@@ -419,13 +479,13 @@ export const BotTicketDetailPanel: React.FC<{
                         )}
                       </div>
                       {canWrite && onRetryEffect && onDiscardEffect && (
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                           <Button
                             variant="secondary"
                             size="xs"
                             disabled={busy}
                             onClick={() => onRetryEffect(eff)}
-                            className="font-normal"
+                            className="whitespace-nowrap font-normal"
                           >
                             重试
                           </Button>
@@ -434,7 +494,7 @@ export const BotTicketDetailPanel: React.FC<{
                             size="xs"
                             disabled={busy}
                             onClick={() => onDiscardEffect(eff)}
-                            className="font-normal"
+                            className="whitespace-nowrap border border-danger/30 font-normal"
                           >
                             丢弃
                           </Button>
@@ -542,6 +602,7 @@ export const BotDetailView: React.FC<{
   const [selectedTicketDetail, setSelectedTicketDetail] = useState<AdminBotTicketDetail | null>(null);
   const [ticketDetailLoading, setTicketDetailLoading] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<"disable" | "delete" | null>(null);
+  const [dangerConfirm, setDangerConfirm] = useState<BotDangerConfirmState | null>(null);
   const [orgModels, setOrgModels] = useState<ControlModelSummary[]>([]);
   const [copiedSpaceId, setCopiedSpaceId] = useState(false);
 
@@ -595,6 +656,7 @@ export const BotDetailView: React.FC<{
   useEffect(() => {
     setSelectedTicketDetail(null);
     setPendingConfirm(null);
+    setDangerConfirm(null);
     setPendingDeliverablePreviewId(null);
     setActivityFilter("all");
     setEffectsPage(1);
@@ -617,12 +679,12 @@ export const BotDetailView: React.FC<{
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = window.setInterval(() => {
-      if (pendingConfirm || busy.isKeyBusyLive(botId) || busy.hasAnyBusyLive()) return;
+      if (pendingConfirm || dangerConfirm || busy.isKeyBusyLive(botId) || busy.hasAnyBusyLive()) return;
       void loadDetail(true, true);
     }, AUTO_REFRESH_INTERVAL_MS);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoRefresh, botId, pendingConfirm]);
+  }, [autoRefresh, botId, pendingConfirm, dangerConfirm]);
 
   useEffect(() => {
     if (!pendingConfirm) return;
@@ -743,6 +805,66 @@ export const BotDetailView: React.FC<{
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       }
+    });
+  };
+
+  const requestStopTicketConfirm = (ticket: Pick<AdminBotTicketItem, "ticketId" | "title">) => {
+    if (!canWrite) return;
+    setDangerConfirm({
+      kind: "stop_ticket",
+      title: "确认停止任务",
+      description: `确定要强制停止任务「${ticket.title}」吗？停止后当前执行轮次将立即中断。`,
+      confirmLabel: "确认停止",
+      busyKey: `ticket:${ticket.ticketId}`,
+      onConfirm: () => handleStopTicket(ticket)
+    });
+  };
+
+  const requestDiscardEffectConfirm = (eff: AdminBotEffectItem) => {
+    if (!canWrite) return;
+    setDangerConfirm({
+      kind: "discard_effect",
+      title: "确认丢弃队列项",
+      description: `确定要永久丢弃队列项「${formatBotEffectKindLabel(eff.kind)} · ${eff.key}」吗？丢弃后不可恢复，相关投递或调度将不再重试。`,
+      confirmLabel: "确认丢弃",
+      busyKey: `effect:${eff.kind}:${eff.key}`,
+      onConfirm: () => handleDiscardEffect(eff)
+    });
+  };
+
+  const requestRestartSandboxConfirm = () => {
+    if (!canWrite || !detail) return;
+    setDangerConfirm({
+      kind: "restart_sandbox",
+      title: "确认重启沙箱",
+      description: `确定要重启「${detail.profile.name}」的沙箱实例吗？重启期间运行中的会话与任务将被中断。`,
+      confirmLabel: "确认重启",
+      busyKey: "sandbox:restart",
+      onConfirm: handleRestartSandbox
+    });
+  };
+
+  const requestStopSandboxConfirm = () => {
+    if (!canWrite || !detail) return;
+    setDangerConfirm({
+      kind: "stop_sandbox",
+      title: "确认停止沙箱",
+      description: `确定要停止「${detail.profile.name}」的沙箱实例吗？停止后当前在线会话与后台任务将立即终止。`,
+      confirmLabel: "确认停止",
+      busyKey: "sandbox:stop",
+      onConfirm: handleStopSandbox
+    });
+  };
+
+  const requestStopRouterConfirm = () => {
+    if (!canWrite || !detail) return;
+    setDangerConfirm({
+      kind: "stop_router",
+      title: "确认中止 Router",
+      description: `确定要中止「${detail.profile.name}」正在运行的 Router 会话吗？当前正在进行的调度思考将被中断。`,
+      confirmLabel: "确认中止",
+      busyKey: "router:stop",
+      onConfirm: handleStopRouter
     });
   };
 
@@ -1001,31 +1123,64 @@ export const BotDetailView: React.FC<{
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActivityFilter("active");
-                      setActiveTab("activity");
-                    }}
-                    className="group flex h-full cursor-pointer flex-col px-3.5 py-2.5 text-left transition hover:bg-hover"
-                  >
-                    <div className="flex items-center justify-between gap-1 text-[11px] text-fg-muted">
-                      <span>进行中任务</span>
-                      <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:text-fg" />
-                    </div>
-                    <div
-                      className={`font-code mt-1 text-xl font-semibold ${
-                        activeTaskCount > 0 ? "text-status-accent-fg" : "text-fg"
-                      }`}
-                    >
-                      {activeTaskCount}
-                    </div>
-                    {detail.runtime.attentionTicketCount > 0 && (
-                      <div className="mt-0.5 text-[10px] text-fg-muted">
+                  {detail.runtime.attentionTicketCount > 0 ? (
+                    <div className="flex h-full flex-col justify-between text-left">
+                      <button
+                        type="button"
+                        data-testid="bot-detail-active-metric"
+                        onClick={() => {
+                          setActivityFilter(activeTaskCount > 0 ? "active" : "attention_error");
+                          setActiveTab("activity");
+                        }}
+                        className="group flex flex-1 cursor-pointer flex-col px-3.5 pt-2.5 pb-1 text-left transition hover:bg-hover"
+                      >
+                        <div className="flex items-center justify-between gap-1 text-[11px] text-fg-muted">
+                          <span>进行中任务</span>
+                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:text-fg" />
+                        </div>
+                        <div
+                          className={`font-code mt-1 text-xl font-semibold ${
+                            activeTaskCount > 0 ? "text-status-accent-fg" : "text-fg"
+                          }`}
+                        >
+                          {activeTaskCount}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="bot-detail-attention-metric"
+                        onClick={() => {
+                          setActivityFilter("attention_error");
+                          setActiveTab("activity");
+                        }}
+                        className="cursor-pointer px-3.5 pt-0.5 pb-2.5 text-left text-[10px] font-medium text-status-warn-fg transition hover:bg-hover hover:underline"
+                      >
                         待你确认 {detail.runtime.attentionTicketCount}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="bot-detail-active-metric"
+                      onClick={() => {
+                        setActivityFilter("active");
+                        setActiveTab("activity");
+                      }}
+                      className="group flex h-full cursor-pointer flex-col px-3.5 py-2.5 text-left transition hover:bg-hover"
+                    >
+                      <div className="flex items-center justify-between gap-1 text-[11px] text-fg-muted">
+                        <span>进行中任务</span>
+                        <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:text-fg" />
                       </div>
-                    )}
-                  </button>
+                      <div
+                        className={`font-code mt-1 text-xl font-semibold ${
+                          activeTaskCount > 0 ? "text-status-accent-fg" : "text-fg"
+                        }`}
+                      >
+                        {activeTaskCount}
+                      </div>
+                    </button>
+                  )}
 
                   {alertCount > 0 ? (
                     <button
@@ -1125,7 +1280,7 @@ export const BotDetailView: React.FC<{
                 filter={activityFilter}
                 onFilterChange={setActivityFilter}
                 onInspectTicket={(ticketId) => void openTicketDetail(ticketId)}
-                onStopTicket={(t) => void handleStopTicket(t)}
+                onStopTicket={(t) => requestStopTicketConfirm(t)}
                 onRetryTicket={(t) => void handleRetryTicket(t)}
                 onOpenDeliverable={handleOpenDeliverableFromTimeline}
               />
@@ -1139,6 +1294,7 @@ export const BotDetailView: React.FC<{
                 deliverables={deliverables}
                 sandboxStatus={detail.runtime.sandboxStatus}
                 initialPreviewItemId={pendingDeliverablePreviewId}
+                onInitialPreviewConsumed={() => setPendingDeliverablePreviewId(null)}
                 onInspectTicket={(ticketId) => void openTicketDetail(ticketId)}
               />
             )}
@@ -1160,16 +1316,41 @@ export const BotDetailView: React.FC<{
               const workerModel = resolveModelLabel(detail.runtimeConfig.workerModelId);
 
               const handleCopySpaceId = async () => {
-                try {
-                  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                let copied = false;
+                if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+                  try {
                     await navigator.clipboard.writeText(detail.runtimeSpaceId);
+                    copied = true;
+                  } catch {
+                    // 降级尝试 execCommand
                   }
-                  setCopiedSpaceId(true);
-                  toast.success("已复制运行空间 ID");
-                  window.setTimeout(() => setCopiedSpaceId(false), 1800);
-                } catch {
-                  toast.error("复制失败，请手动选中复制");
                 }
+                if (!copied && typeof document !== "undefined" && typeof document.execCommand === "function") {
+                  const textarea = document.createElement("textarea");
+                  textarea.value = detail.runtimeSpaceId;
+                  textarea.setAttribute("readonly", "");
+                  textarea.style.position = "fixed";
+                  textarea.style.top = "-9999px";
+                  textarea.style.left = "-9999px";
+                  textarea.style.opacity = "0";
+                  document.body.appendChild(textarea);
+                  try {
+                    textarea.focus();
+                    textarea.select();
+                    copied = document.execCommand("copy");
+                  } catch {
+                    copied = false;
+                  } finally {
+                    textarea.remove();
+                  }
+                }
+                if (!copied) {
+                  toast.error("复制失败，请手动选中复制");
+                  return;
+                }
+                setCopiedSpaceId(true);
+                toast.success("已复制运行空间 ID");
+                window.setTimeout(() => setCopiedSpaceId(false), 1800);
               };
 
               return (
@@ -1185,7 +1366,7 @@ export const BotDetailView: React.FC<{
                             size="xs"
                             disabled={busy.isBusy("sandbox:restart")}
                             aria-label={`重启沙箱 ${detail.profile.name}`}
-                            onClick={() => void handleRestartSandbox()}
+                            onClick={requestRestartSandboxConfirm}
                             className="gap-1 whitespace-nowrap font-normal"
                           >
                             <RotateCcw className="h-3 w-3" />
@@ -1215,7 +1396,7 @@ export const BotDetailView: React.FC<{
                                   ariaLabel: `中止 Router ${detail.profile.name}`,
                                   icon: <Square className="h-3.5 w-3.5" />,
                                   disabled: busy.isBusy("router:stop"),
-                                  onSelect: () => void handleStopRouter()
+                                  onSelect: requestStopRouterConfirm
                                 },
                                 {
                                   id: "stop-sandbox",
@@ -1223,7 +1404,7 @@ export const BotDetailView: React.FC<{
                                   ariaLabel: `停止沙箱 ${detail.profile.name}`,
                                   icon: <StopCircle className="h-3.5 w-3.5" />,
                                   disabled: busy.isBusy("sandbox:stop"),
-                                  onSelect: () => void handleStopSandbox()
+                                  onSelect: requestStopSandboxConfirm
                                 }
                               ]
                             },
@@ -1469,15 +1650,15 @@ export const BotDetailView: React.FC<{
                                   {formatDateTime(eff.dueAt)}
                                 </td>
                                 {canWrite && (
-                                  <td className="py-2">
-                                    <div className="flex items-center gap-1.5">
+                                  <td className="py-2 whitespace-nowrap">
+                                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
                                       <Button
                                         variant="secondary"
                                         size="xs"
                                         disabled={effBusy || detail.profile.status === "disabled"}
                                         aria-label={`重试队列项 ${eff.key}`}
                                         onClick={() => void handleRetryEffect(eff)}
-                                        className="font-normal"
+                                        className="whitespace-nowrap font-normal"
                                       >
                                         重试
                                       </Button>
@@ -1486,8 +1667,8 @@ export const BotDetailView: React.FC<{
                                         size="xs"
                                         disabled={effBusy}
                                         aria-label={`丢弃队列项 ${eff.key}`}
-                                        onClick={() => void handleDiscardEffect(eff)}
-                                        className="font-normal"
+                                        onClick={() => requestDiscardEffectConfirm(eff)}
+                                        className="whitespace-nowrap border border-danger/30 font-normal"
                                       >
                                         丢弃
                                       </Button>
@@ -1900,11 +2081,19 @@ export const BotDetailView: React.FC<{
                   ? busy.isBusy(`ticket:${selectedTicketDetail.ticketId}`)
                   : false
               }
-              onClose={() => setSelectedTicketDetail(null)}
-              onStop={(t) => void handleStopTicket(t)}
+              onClose={() => {
+                if (!dangerConfirm) setSelectedTicketDetail(null);
+              }}
+              onStop={(t) => requestStopTicketConfirm(t)}
               onRetry={(t) => void handleRetryTicket(t)}
               onRetryEffect={(e) => void handleRetryEffect(e)}
-              onDiscardEffect={(e) => void handleDiscardEffect(e)}
+              onDiscardEffect={(e) => requestDiscardEffectConfirm(e)}
+            />
+
+            <BotActionConfirmModal
+              confirm={dangerConfirm}
+              busy={dangerConfirm ? busy.isBusy(dangerConfirm.busyKey) : false}
+              onClose={() => setDangerConfirm(null)}
             />
           </>
         )

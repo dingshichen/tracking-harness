@@ -17,12 +17,91 @@ import type { SessionRuntimeState } from "./session-runtime-state.js";
 import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
 
 /**
+ * 持久化在 `kvStore` 中的挂起中断元数据，确保进程重启后可无损还原审批来源、多工具并行中断 ID 列表与 HITL 工具计数。
+ *
+ * @author ding.shichen
+ */
+interface PersistedPendingInterruptMeta {
+  interruptId: string;
+  interruptIds?: string[];
+  kind: PendingInterruptInfo["kind"];
+  approvalKind?: PendingInterruptInfo["approvalKind"];
+  approvalSource?: PendingInterruptInfo["approvalSource"];
+  toolName?: string;
+  hitlToolCount?: number;
+  hitlToolNames?: string[];
+  traceRunId?: string;
+  activeSkillId?: string;
+  assistantMessageId?: string;
+  emittedAiMessageIds?: string[];
+}
+
+function parsePersistedPendingInterruptMeta(raw: unknown): PersistedPendingInterruptMeta | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  const interruptId = typeof rec.interruptId === "string" ? rec.interruptId : "";
+  const kind =
+    rec.kind === "approval" || rec.kind === "clarification" || rec.kind === "takeover"
+      ? rec.kind
+      : undefined;
+  if (!interruptId || !kind) return null;
+
+  const interruptIds = Array.isArray(rec.interruptIds)
+    ? rec.interruptIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : undefined;
+  const approvalKind =
+    rec.approvalKind === "tool" || rec.approvalKind === "plan" ? rec.approvalKind : undefined;
+  const approvalSource =
+    rec.approvalSource === "custom" || rec.approvalSource === "hitl"
+      ? rec.approvalSource
+      : undefined;
+  const toolName = typeof rec.toolName === "string" && rec.toolName ? rec.toolName : undefined;
+  const hitlToolCount =
+    typeof rec.hitlToolCount === "number" &&
+    Number.isFinite(rec.hitlToolCount) &&
+    rec.hitlToolCount >= 1
+      ? Math.floor(rec.hitlToolCount)
+      : undefined;
+  const hitlToolNames = Array.isArray(rec.hitlToolNames)
+    ? rec.hitlToolNames.filter((name): name is string => typeof name === "string" && name.length > 0)
+    : undefined;
+  const traceRunId =
+    typeof rec.traceRunId === "string" && rec.traceRunId ? rec.traceRunId : undefined;
+  const activeSkillId =
+    typeof rec.activeSkillId === "string" && rec.activeSkillId ? rec.activeSkillId : undefined;
+  const assistantMessageId =
+    typeof rec.assistantMessageId === "string" && rec.assistantMessageId
+      ? rec.assistantMessageId
+      : undefined;
+  const emittedAiMessageIds = Array.isArray(rec.emittedAiMessageIds)
+    ? rec.emittedAiMessageIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : undefined;
+
+  return {
+    interruptId,
+    ...(interruptIds?.length ? { interruptIds } : {}),
+    kind,
+    ...(approvalKind ? { approvalKind } : {}),
+    ...(approvalSource ? { approvalSource } : {}),
+    ...(toolName ? { toolName } : {}),
+    ...(hitlToolCount !== undefined ? { hitlToolCount } : {}),
+    ...(hitlToolNames?.length ? { hitlToolNames } : {}),
+    ...(traceRunId ? { traceRunId } : {}),
+    ...(activeSkillId ? { activeSkillId } : {}),
+    ...(assistantMessageId ? { assistantMessageId } : {}),
+    ...(emittedAiMessageIds?.length ? { emittedAiMessageIds } : {})
+  };
+}
+
+/**
  * 封装多设备会话远程控制权（Remote Control）的恢复、认领、接管与释放，
  * 以及挂起中断状态（审批 / 澄清 / 接管）的持久化逆向恢复与分发。
  *
  * @author ding.shichen
  */
 export class SessionControlAndInterruptManager {
+  private static readonly PENDING_INTERRUPT_KV_NS = ["engine", "pending_interrupt_v1"];
+
   private readonly driver: IHarnessDriver;
   private readonly runtimeState: SessionRuntimeState;
   private readonly settingsService: SettingsAndPolicyService;
@@ -50,12 +129,58 @@ export class SessionControlAndInterruptManager {
     return this.pendingInterrupts.get(sessionId);
   }
 
+  private async savePendingInterrupt(
+    sessionId: string,
+    info: PendingInterruptInfo
+  ): Promise<void> {
+    this.pendingInterrupts.set(sessionId, info);
+    const payload: Record<string, unknown> = {
+      interruptId: info.interruptId,
+      ...(info.interruptIds?.length ? { interruptIds: info.interruptIds } : {}),
+      kind: info.kind,
+      ...(info.approvalKind ? { approvalKind: info.approvalKind } : {}),
+      ...(info.approvalSource ? { approvalSource: info.approvalSource } : {}),
+      ...(info.toolName ? { toolName: info.toolName } : {}),
+      ...(info.hitlToolCount !== undefined ? { hitlToolCount: info.hitlToolCount } : {}),
+      ...(info.hitlToolNames?.length ? { hitlToolNames: info.hitlToolNames } : {}),
+      ...(info.traceRunId ? { traceRunId: info.traceRunId } : {}),
+      ...(info.activeSkillId ? { activeSkillId: info.activeSkillId } : {}),
+      ...(info.assistantMessageId ? { assistantMessageId: info.assistantMessageId } : {}),
+      ...(info.emittedAiMessageIds?.length
+        ? { emittedAiMessageIds: info.emittedAiMessageIds }
+        : {})
+    };
+    await this.driver.persistence.kvStore
+      .put(SessionControlAndInterruptManager.PENDING_INTERRUPT_KV_NS, sessionId, payload)
+      .catch(() => {});
+  }
+
+  private async readPersistedPendingInterrupt(
+    sessionId: string
+  ): Promise<PersistedPendingInterruptMeta | null> {
+    const entry = await this.driver.persistence.kvStore
+      .get(SessionControlAndInterruptManager.PENDING_INTERRUPT_KV_NS, sessionId)
+      .catch(() => null);
+    return parsePersistedPendingInterruptMeta(entry?.value);
+  }
+
   deletePendingInterrupt(sessionId: string): void {
     this.pendingInterrupts.delete(sessionId);
+    void this.driver.persistence.kvStore
+      .delete(SessionControlAndInterruptManager.PENDING_INTERRUPT_KV_NS, sessionId)
+      .catch(() => {});
+  }
+
+  /** 清理内存及持久化层中的挂起中断元数据。 */
+  async clearPendingInterrupt(sessionId: string): Promise<void> {
+    this.pendingInterrupts.delete(sessionId);
+    await this.driver.persistence.kvStore
+      .delete(SessionControlAndInterruptManager.PENDING_INTERRUPT_KV_NS, sessionId)
+      .catch(() => {});
   }
 
   clearControlStateForSession(sessionId: string): void {
-    this.pendingInterrupts.delete(sessionId);
+    this.deletePendingInterrupt(sessionId);
     this.sessionControllers.delete(sessionId);
     this.resolvedControlLookups.delete(sessionId);
   }
@@ -220,18 +345,27 @@ export class SessionControlAndInterruptManager {
     throw new Error("当前会话正由其他设备控制，请先接管此会话后再操作。");
   }
 
-  /** 找到要恢复的中断；进程重启后会从事件日志把审批或澄清重新拼回来。 */
+  /** 找到要恢复的中断；进程重启后会结合事件日志与持久化中断元数据无损拼回审批、澄清或接管状态。 */
   async ensurePendingInterrupt(
     sessionId: string,
-    expectedKind: PendingInterruptInfo["kind"],
-    interruptId: string
+    expectedKind?: PendingInterruptInfo["kind"],
+    interruptId?: string
   ): Promise<PendingInterruptInfo> {
     const existing = this.pendingInterrupts.get(sessionId);
-    if (existing && existing.interruptId === interruptId && existing.kind === expectedKind) {
+    if (
+      existing &&
+      (!expectedKind || existing.kind === expectedKind) &&
+      (!interruptId ||
+        existing.interruptId === interruptId ||
+        existing.interruptIds?.includes(interruptId))
+    ) {
       return existing;
     }
 
-    const events = await this.driver.persistence.events.readAfter(sessionId, 0);
+    const [events, persisted] = await Promise.all([
+      this.driver.persistence.events.readAfter(sessionId, 0),
+      this.readPersistedPendingInterrupt(sessionId)
+    ]);
     const effectiveEvents = resolveEffectiveEvents(events);
     let restoredSkillId: string | undefined;
     for (let k = effectiveEvents.length - 1; k >= 0; k -= 1) {
@@ -252,53 +386,102 @@ export class SessionControlAndInterruptManager {
       ) {
         break;
       }
-      if (
-        expectedKind === "approval" &&
-        ev.type === "approval.requested" &&
-        ev.interruptId === interruptId
-      ) {
+      if ((!expectedKind || expectedKind === "approval") && ev.type === "approval.requested") {
+        const matchedPersisted =
+          persisted && persisted.kind === "approval" && persisted.interruptId === ev.interruptId
+            ? persisted
+            : undefined;
+        const matchesId =
+          !interruptId ||
+          ev.interruptId === interruptId ||
+          Boolean(matchedPersisted?.interruptIds?.includes(interruptId));
+        if (!matchesId) continue;
+
+        const approvalSource = matchedPersisted?.approvalSource ?? "custom";
+        const interruptIds =
+          matchedPersisted?.interruptIds && matchedPersisted.interruptIds.length > 0
+            ? matchedPersisted.interruptIds
+            : [ev.interruptId];
+        const hitlToolNames =
+          matchedPersisted?.hitlToolNames && matchedPersisted.hitlToolNames.length > 0
+            ? matchedPersisted.hitlToolNames
+            : [ev.toolName];
+        const hitlToolCount =
+          matchedPersisted?.hitlToolCount !== undefined
+            ? Math.max(1, matchedPersisted.hitlToolCount)
+            : approvalSource === "hitl"
+              ? Math.max(1, hitlToolNames.length)
+              : 1;
+        const assistantMessageId =
+          matchedPersisted?.assistantMessageId ?? restoredTurn?.assistantMessageId;
+        const activeSkillId = matchedPersisted?.activeSkillId ?? restoredSkillId;
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
-          interruptIds: [ev.interruptId],
+          interruptIds,
           kind: "approval",
-          approvalKind: ev.kind ?? "tool",
-          approvalSource: "custom",
-          toolName: ev.toolName,
-          hitlToolCount: 1,
-          hitlToolNames: [ev.toolName],
-          traceRunId: env.runId,
-          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
-          ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
+          approvalKind: matchedPersisted?.approvalKind ?? ev.kind ?? "tool",
+          approvalSource,
+          toolName: matchedPersisted?.toolName ?? ev.toolName,
+          hitlToolCount,
+          hitlToolNames,
+          traceRunId: matchedPersisted?.traceRunId ?? env.runId,
+          ...(assistantMessageId ? { assistantMessageId } : {}),
+          ...(activeSkillId ? { activeSkillId } : {}),
+          ...(matchedPersisted?.emittedAiMessageIds?.length
+            ? { emittedAiMessageIds: matchedPersisted.emittedAiMessageIds }
+            : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
         return restored;
       }
       if (
-        expectedKind === "clarification" &&
+        (!expectedKind || expectedKind === "clarification") &&
         ev.type === "clarification.requested" &&
-        ev.interruptId === interruptId
+        (!interruptId || ev.interruptId === interruptId)
       ) {
+        const matchedPersisted =
+          persisted &&
+          persisted.kind === "clarification" &&
+          persisted.interruptId === ev.interruptId
+            ? persisted
+            : undefined;
+        const assistantMessageId =
+          matchedPersisted?.assistantMessageId ?? restoredTurn?.assistantMessageId;
+        const activeSkillId = matchedPersisted?.activeSkillId ?? restoredSkillId;
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
           kind: "clarification",
-          traceRunId: env.runId,
-          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
-          ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
+          traceRunId: matchedPersisted?.traceRunId ?? env.runId,
+          ...(assistantMessageId ? { assistantMessageId } : {}),
+          ...(activeSkillId ? { activeSkillId } : {}),
+          ...(matchedPersisted?.emittedAiMessageIds?.length
+            ? { emittedAiMessageIds: matchedPersisted.emittedAiMessageIds }
+            : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
         return restored;
       }
       if (
-        expectedKind === "takeover" &&
+        (!expectedKind || expectedKind === "takeover") &&
         ev.type === "takeover.requested" &&
-        ev.interruptId === interruptId
+        (!interruptId || ev.interruptId === interruptId)
       ) {
+        const matchedPersisted =
+          persisted && persisted.kind === "takeover" && persisted.interruptId === ev.interruptId
+            ? persisted
+            : undefined;
+        const assistantMessageId =
+          matchedPersisted?.assistantMessageId ?? restoredTurn?.assistantMessageId;
+        const activeSkillId = matchedPersisted?.activeSkillId ?? restoredSkillId;
         const restored: PendingInterruptInfo = {
           interruptId: ev.interruptId,
           kind: "takeover",
-          traceRunId: env.runId,
-          ...(restoredTurn ? { assistantMessageId: restoredTurn.assistantMessageId } : {}),
-          ...(restoredSkillId ? { activeSkillId: restoredSkillId } : {})
+          traceRunId: matchedPersisted?.traceRunId ?? env.runId,
+          ...(assistantMessageId ? { assistantMessageId } : {}),
+          ...(activeSkillId ? { activeSkillId } : {}),
+          ...(matchedPersisted?.emittedAiMessageIds?.length
+            ? { emittedAiMessageIds: matchedPersisted.emittedAiMessageIds }
+            : {})
         };
         this.pendingInterrupts.set(sessionId, restored);
         return restored;
@@ -306,12 +489,17 @@ export class SessionControlAndInterruptManager {
     }
 
     if (expectedKind === "approval") {
-      throw new Error(`No matching approval interrupt ${interruptId} for session ${sessionId}`);
+      throw new Error(
+        `No matching approval interrupt ${interruptId ?? "<any>"} for session ${sessionId}`
+      );
     }
     if (expectedKind === "clarification") {
-      throw new Error(`No matching clarification interrupt ${interruptId}`);
+      throw new Error(`No matching clarification interrupt ${interruptId ?? "<any>"}`);
     }
-    throw new Error(`No matching takeover interrupt ${interruptId}`);
+    if (expectedKind === "takeover") {
+      throw new Error(`No matching takeover interrupt ${interruptId ?? "<any>"}`);
+    }
+    throw new Error(`No matching pending interrupt for session ${sessionId}`);
   }
 
   /**
@@ -481,7 +669,7 @@ export class SessionControlAndInterruptManager {
 
     if (val && val.kind === "clarification") {
       const payload = val as unknown as ClarificationInterruptPayload;
-      this.pendingInterrupts.set(sessionId, {
+      await this.savePendingInterrupt(sessionId, {
         interruptId,
         kind: "clarification",
         traceRunId,
@@ -506,7 +694,7 @@ export class SessionControlAndInterruptManager {
 
     if (val && val.kind === "takeover") {
       const payload = val as unknown as TakeoverInterruptPayload;
-      this.pendingInterrupts.set(sessionId, {
+      await this.savePendingInterrupt(sessionId, {
         interruptId,
         kind: "takeover",
         traceRunId,
@@ -537,7 +725,7 @@ export class SessionControlAndInterruptManager {
       const allIds = items
         .map((item) => (item as { id?: string } | undefined)?.id)
         .filter((id): id is string => Boolean(id));
-      this.pendingInterrupts.set(sessionId, {
+      await this.savePendingInterrupt(sessionId, {
         interruptId,
         interruptIds: allIds.length > 0 ? allIds : [interruptId],
         kind: "approval",
@@ -577,7 +765,7 @@ export class SessionControlAndInterruptManager {
       const allIds = items
         .map((item) => (item as { id?: string } | undefined)?.id)
         .filter((id): id is string => Boolean(id));
-      this.pendingInterrupts.set(sessionId, {
+      await this.savePendingInterrupt(sessionId, {
         interruptId,
         interruptIds: allIds.length > 0 ? allIds : [interruptId],
         kind: "approval",
@@ -612,13 +800,17 @@ export class SessionControlAndInterruptManager {
 
     // 标准的 LangChain HumanInTheLoopMiddleware HITLRequest（兼容兜底）
     const hitl = val as unknown as HITLRequest | undefined;
+    const allIds = items
+      .map((item) => (item as { id?: string } | undefined)?.id)
+      .filter((id): id is string => Boolean(id));
     const firstAction = hitl?.actionRequests?.[0];
     const hitlCount = hitl?.actionRequests?.length ?? 1;
     const hitlToolNames = hitl?.actionRequests
       ?.map((a) => a.name)
       .filter((n): n is string => Boolean(n));
-    this.pendingInterrupts.set(sessionId, {
+    await this.savePendingInterrupt(sessionId, {
       interruptId,
+      interruptIds: allIds.length > 0 ? allIds : [interruptId],
       kind: "approval",
       approvalKind: "tool",
       approvalSource: "hitl",

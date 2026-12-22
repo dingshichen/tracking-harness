@@ -46,6 +46,7 @@ import {
 } from "../utils/stream-extractors.js";
 import { extractTextContent, TurnUsageTracker } from "../utils/tokens.js";
 import type { SessionAgentBuilder } from "./agent-builder.js";
+import type { PendingInterruptInfo } from "./engine-types.js";
 import {
   classifyToolCategory,
   findLastUserMessageId,
@@ -242,13 +243,13 @@ export class AgentRunExecutor {
     return { steerId, queued: true };
   }
 
-  /** 中止正在跑的回合，收尾追踪并把会话标成已暂停。 */
+  /** 中止正在跑的回合或等待中的中断（审批 / 澄清 / 接管，含重启后恢复态），收尾追踪并恢复可用状态。 */
   async abortRun(
     sessionId: string,
     options?: { clientId?: string; deviceLabel?: string }
   ): Promise<{ aborted: boolean }> {
+    const session = await this.driver.persistence.sessions.get(sessionId);
     if (options?.clientId) {
-      const session = await this.driver.persistence.sessions.get(sessionId);
       if (!session) {
         return { aborted: false };
       }
@@ -261,23 +262,61 @@ export class AgentRunExecutor {
     }
     const controller = this.runtimeState.activeAbortControllers.get(sessionId);
     this.clearBackgroundWakeupTimer(sessionId);
-    const pendingInterrupt = this.controlManager.getPendingInterrupt(sessionId);
+    let pendingInterrupt = this.controlManager.getPendingInterrupt(sessionId);
     if (!controller) {
-      if (pendingInterrupt?.kind === "takeover") {
-        this.controlManager.deletePendingInterrupt(sessionId);
+      const statusExpectedKind: PendingInterruptInfo["kind"] | undefined =
+        session?.status === "awaiting_approval"
+          ? "approval"
+          : session?.status === "awaiting_clarification"
+            ? "clarification"
+            : session?.status === "awaiting_takeover"
+              ? "takeover"
+              : undefined;
+
+      if (!pendingInterrupt && statusExpectedKind) {
+        pendingInterrupt = await this.controlManager
+          .ensurePendingInterrupt(sessionId, statusExpectedKind)
+          .catch(() => undefined);
+      }
+
+      if (!pendingInterrupt && !statusExpectedKind) {
+        return { aborted: false };
+      }
+
+      const isTakeover =
+        pendingInterrupt?.kind === "takeover" || session?.status === "awaiting_takeover";
+      const interruptId = pendingInterrupt?.interruptId;
+      const activeTracer = this.runtimeState.activeRunTracers.get(sessionId);
+      const runId = pendingInterrupt?.traceRunId ?? activeTracer?.runId ?? "abort";
+
+      await this.controlManager.clearPendingInterrupt(sessionId);
+      if (isTakeover) {
         if (this.driver.browser?.isTakeoverActive?.()) {
           await this.driver.browser.endTakeover?.("aborted").catch(() => {});
         }
-        await this.runtimeState.transitionStatus(sessionId, "abort", "paused", "Aborted by user");
-        return { aborted: true };
+        if (interruptId) {
+          await this.runtimeState.emitEvent(sessionId, runId, {
+            type: "takeover.resolved",
+            interruptId,
+            resolution: "aborted",
+            note: "Aborted by user"
+          });
+        }
       }
-      return { aborted: false };
+      if (activeTracer) {
+        this.runtimeState.activeRunTracers.delete(sessionId);
+        await activeTracer.finish("aborted", { errorMessage: "Aborted by user" }).catch(() => {});
+      }
+      await this.runtimeState.transitionStatus(sessionId, runId, "idle", "Aborted by user");
+      await this.runtimeState.flushEmits(sessionId);
+      this.runtimeState.notifyIdleWaitersIfIdle();
+      return { aborted: true };
     }
     controller.abort();
     this.runtimeState.activeAbortControllers.delete(sessionId);
-    if (pendingInterrupt?.kind === "takeover") {
-      this.controlManager.deletePendingInterrupt(sessionId);
-      if (this.driver.browser?.isTakeoverActive?.()) {
+    if (pendingInterrupt) {
+      await this.controlManager.clearPendingInterrupt(sessionId);
+      if (pendingInterrupt.kind === "takeover" && this.driver.browser?.isTakeoverActive?.()) {
         await this.driver.browser.endTakeover?.("aborted").catch(() => {});
       }
     }
@@ -324,7 +363,7 @@ export class AgentRunExecutor {
         { allowAutoClaimWhenIdle: false }
       );
     }
-    this.controlManager.deletePendingInterrupt(input.sessionId);
+    await this.controlManager.clearPendingInterrupt(input.sessionId);
     const existingTracer = this.runtimeState.activeRunTracers.get(input.sessionId);
     existingTracer?.markInterruptResolved();
     const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
@@ -400,7 +439,7 @@ export class AgentRunExecutor {
         { allowAutoClaimWhenIdle: false }
       );
     }
-    this.controlManager.deletePendingInterrupt(input.sessionId);
+    await this.controlManager.clearPendingInterrupt(input.sessionId);
     const existingTracer = this.runtimeState.activeRunTracers.get(input.sessionId);
     existingTracer?.markInterruptResolved();
     const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
@@ -450,7 +489,7 @@ export class AgentRunExecutor {
         }
       );
     }
-    this.controlManager.deletePendingInterrupt(input.sessionId);
+    await this.controlManager.clearPendingInterrupt(input.sessionId);
     const existingTracer = this.runtimeState.activeRunTracers.get(input.sessionId);
     existingTracer?.markInterruptResolved();
     const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");

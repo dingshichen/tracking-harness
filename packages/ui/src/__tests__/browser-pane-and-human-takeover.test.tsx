@@ -909,9 +909,26 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
       );
     });
 
-    // 设备 B（虽非初始 controllerClientId）可直接点击「我已完成，交还 Agent」完成接管
+    // #657：设备 B 在未接管控制权前调用 submitTakeover 会被远端只读守卫拦截；取得控制权后可正常交还
     const completeBtn = screen.getByTestId("takeover-complete-btn") as HTMLButtonElement;
-    expect(completeBtn.disabled).toBe(false);
+    await act(async () => {
+      fireEvent.click(completeBtn);
+    });
+    expect(call).not.toHaveBeenCalledWith("session.resumeTakeover", expect.anything());
+    expect(useHarnessStore.getState().toastMessage?.text).toContain("当前会话正由其他设备控制");
+
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionControl: {
+          controllerClientId: "client-device-b",
+          controllerDeviceLabel: "设备 B",
+          controlledAt: now,
+          controlEpoch: 2,
+          allowRemoteControl: true
+        }
+      });
+    });
+
     fireEvent.click(completeBtn);
     await waitFor(() => {
       expect(call).toHaveBeenCalledWith("session.resumeTakeover", {
@@ -1345,13 +1362,25 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
       expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
     });
 
+    // #657：allowRemoteControl=false 时非控制端设备 B 不得绕过控制权提交 resumeTakeover，应由控制端提交
     const completeBtn = screen.getByTestId("takeover-complete-btn") as HTMLButtonElement;
     const cancelBtn = screen.getByTestId("takeover-cancel-btn") as HTMLButtonElement;
     expect(completeBtn.textContent).toContain("交还继续");
     expect(completeBtn.textContent).not.toContain("Agent");
     expect(cancelBtn.textContent).toContain("取消接管");
-    expect(completeBtn.disabled).toBe(false);
-    expect(cancelBtn.disabled).toBe(false);
+
+    await act(async () => {
+      fireEvent.click(completeBtn);
+    });
+    expect(call).not.toHaveBeenCalledWith("session.resumeTakeover", expect.anything());
+    expect(useHarnessStore.getState().toastMessage?.text).toBe(
+      "该会话未开启远程接管，无法从其他窗口接手。"
+    );
+
+    // 切换为控制端（设备 A）后可正常点击「交还继续」提交 resumed
+    act(() => {
+      useHarnessStore.setState({ clientId: "client-device-a", deviceLabel: "设备 A" });
+    });
 
     fireEvent.click(completeBtn);
     await waitFor(() => {
@@ -1365,7 +1394,7 @@ describe("#171 跨设备云端沙箱 Human Takeover、VNC 票据重签与 Deskto
       expect(screen.queryByTestId("browser-takeover-pane")).toBeNull();
     });
 
-    // 3. 另一中断下直接点击「取消接管」(aborted) 同样提交成功并收起面板
+    // 3. 另一中断下控制端点击「取消接管」(aborted) 同样提交成功并收起面板
     act(() => {
       useHarnessStore.setState({
         activeSessionStatus: "awaiting_takeover",
@@ -1755,7 +1784,18 @@ describe("Issue #174: Human Takeover 一次性 VNC 票据失效重签、仅关�
     render(<WorkbenchLayout platformBridge={desktopBridge} />);
     expect(screen.getByTestId("browser-takeover-pane")).toBeTruthy();
 
-    // 5) 最终点击「我已完成，交还 Agent」-> resolution: "resumed"，状态切为 running 且清理票据
+    // 5) 最终取得控制权后点击「交还继续」-> resolution: "resumed"，状态切为 running 且清理票据
+    act(() => {
+      useHarnessStore.setState({
+        activeSessionControl: {
+          controllerClientId: "desktop-client-174",
+          controllerDeviceLabel: "桌面端",
+          controlledAt: now,
+          controlEpoch: 2,
+          allowRemoteControl: true
+        }
+      });
+    });
     fireEvent.click(screen.getByTestId("takeover-complete-btn"));
     await waitFor(() => {
       expect(fullCall).toHaveBeenCalledWith(

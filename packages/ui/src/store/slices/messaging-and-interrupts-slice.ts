@@ -85,6 +85,8 @@ type MessagingAndInterruptsSliceKeys =
   | "removeInlineComment"
   | "submitInlineComments";
 
+const inFlightInlineCommentSubmits = new Set<string>();
+
 export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndInterruptsSliceKeys> = (set, get) => ({
   sideChatOpen: false,
 
@@ -1077,6 +1079,8 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
   },
 
   submitTakeover: async (resolution) => {
+    const state = get();
+    if (!assertControllerForAction(state)) return;
     await submitInterruptAction(get, set, "takeover", (client, sessionId, interruptId) =>
       client.call("session.resumeTakeover", { sessionId, interruptId, resolution })
     );
@@ -1195,6 +1199,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
       return;
     }
     const targetSessionId = activeSessionId;
+    if (inFlightInlineCommentSubmits.has(targetSessionId)) {
+      return;
+    }
+    inFlightInlineCommentSubmits.add(targetSessionId);
+    const submittedCount = inlineComments.length;
     const submittedIds = new Set(inlineComments.map((c) => c.id));
     try {
       await client.call("session.submitDiffComments", {
@@ -1227,8 +1236,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           })
         };
       });
+      showToast(`已提交 ${submittedCount} 条批注`);
     } catch (error) {
       showToast(`批注提交失败：${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      inFlightInlineCommentSubmits.delete(targetSessionId);
     }
   }
 });

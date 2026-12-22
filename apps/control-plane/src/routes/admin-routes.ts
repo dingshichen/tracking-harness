@@ -1438,29 +1438,51 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     const q = (req.query ?? {}) as {
       actorUserId?: string;
       action?: string;
+      actions?: string;
       actionPrefixes?: string;
+      query?: string;
       targetType?: string;
-      result?: "success" | "denied" | "failed";
+      result?: string;
       from?: string;
       to?: string;
       limit?: string;
       offset?: string;
     };
+    const actions = q.actions
+      ? q.actions
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : undefined;
     const actionPrefixes = q.actionPrefixes
       ? q.actionPrefixes
           .split(",")
           .map((item) => item.trim())
           .filter(Boolean)
       : undefined;
+    const result =
+      q.result === "success" || q.result === "denied" || q.result === "failed"
+        ? q.result
+        : undefined;
+    const from = q.from?.trim() || undefined;
+    const to = q.to?.trim() || undefined;
+    if (from && Number.isNaN(Date.parse(from))) {
+      throw new HttpError(400, "INVALID_TIME_RANGE", "开始时间格式无效。");
+    }
+    if (to && Number.isNaN(Date.parse(to))) {
+      throw new HttpError(400, "INVALID_TIME_RANGE", "结束时间格式无效。");
+    }
     return deps.auditService.list({
       orgId: ctx.activeOrg.id,
       actorUserId: q.actorUserId,
       action: q.action,
+      actions,
       actionPrefixes,
+      query: q.query,
       targetType: q.targetType,
-      result: q.result,
-      from: q.from,
-      to: q.to,
+      result,
+      from,
+      to,
       limit: q.limit ? Number(q.limit) : undefined,
       offset: q.offset ? Number(q.offset) : undefined
     });

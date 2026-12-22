@@ -6,7 +6,7 @@
  * @author ding.shichen
  */
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, ImageOff } from "lucide-react";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 
@@ -109,7 +109,9 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
       <div
         className="flex items-center justify-between px-3 py-1.5 text-[11px] border-b border-subtle text-fg-muted"
       >
-        <span className="font-code lowercase">{language || "code"}</span>
+        <span className={language ? "font-code lowercase" : "font-ui text-fg-muted"}>
+          {language || "代码"}
+        </span>
         <button
           type="button"
           aria-label={copied ? "已复制代码" : "复制代码"}
@@ -138,10 +140,15 @@ function isWordChar(ch: string | undefined): boolean {
   return Boolean(ch && /[A-Za-z0-9]/.test(ch));
 }
 
-function sanitizeHref(rawUrl: string): string | null {
+export function sanitizeHref(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
-  if (trimmed.startsWith("/") || trimmed.startsWith("#")) return trimmed;
+  if (trimmed.startsWith("#")) return trimmed;
+  if (trimmed.startsWith("/")) {
+    // 显式拒绝 `//evil.com` 与 `/\evil.com` 协议相对外链，仅允许站内单斜杠路径
+    if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return null;
+    return trimmed;
+  }
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === "http:" || parsed.protocol === "https:" || parsed.protocol === "mailto:") {
@@ -151,6 +158,48 @@ function sanitizeHref(rawUrl: string): string | null {
     return null;
   }
   return null;
+}
+
+export function sanitizeImageSrc(rawUrl: string): string | null {
+  const safeHref = sanitizeHref(rawUrl);
+  if (!safeHref) return null;
+  if (safeHref.startsWith("/")) return safeHref;
+  if (/^https?:\/\//i.test(safeHref)) return safeHref;
+  return null;
+}
+
+function InlineImage({ src, alt }: { src: string; alt: string }) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return (
+      <span
+        role="img"
+        aria-label={alt || "图片加载失败"}
+        data-testid="markdown-image-fallback"
+        className="inline-flex items-center gap-1.5 rounded-md border border-subtle bg-sidebar px-2 py-0.5 align-middle text-xs text-fg-secondary"
+      >
+        <ImageOff className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+        <span>{alt || "图片加载失败"}</span>
+      </span>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="my-1 inline-block max-h-[420px] max-w-full rounded-lg border border-subtle bg-sidebar object-contain align-middle"
+    />
+  );
 }
 
 const WEBSITE_START_RE = /https?:\/\/|www\./gi;
@@ -371,6 +420,34 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
       continue;
     }
 
+    // Image ![alt](url)
+    if (ch === "!" && text[i + 1] === "[") {
+      const image = parseLinkAt(text, i + 1);
+      if (image) {
+        const safeSrc = sanitizeImageSrc(image.url);
+        flushPlain();
+        const k = `${keyPrefix}-img-${nodeKey++}`;
+        if (safeSrc) {
+          out.push(<InlineImage key={k} src={safeSrc} alt={image.label} />);
+        } else if (image.label) {
+          out.push(
+            <span
+              key={k}
+              role="img"
+              aria-label={image.label}
+              data-testid="markdown-image-fallback"
+              className="inline-flex items-center gap-1.5 rounded-md border border-subtle bg-sidebar px-2 py-0.5 align-middle text-xs text-fg-secondary"
+            >
+              <ImageOff className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+              <span>{image.label}</span>
+            </span>
+          );
+        }
+        i = image.endIdx;
+        continue;
+      }
+    }
+
     // Link [label](url)
     if (allowLinks && ch === "[") {
       const link = parseLinkAt(text, i);
@@ -535,11 +612,80 @@ function isListLine(line: string): boolean {
   return UL_RE.test(line) || OL_RE.test(line);
 }
 
-function splitTableCells(line: string): string[] {
+function hasUnescapedTrailingPipe(line: string): boolean {
+  if (!line.endsWith("|")) return false;
+  let backslashes = 0;
+  for (let i = line.length - 2; i >= 0 && line[i] === "\\"; i -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 0;
+}
+
+export function splitTableCells(line: string): string[] {
   let trimmed = line.trim();
   if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
-  if (trimmed.endsWith("|")) trimmed = trimmed.slice(0, -1);
-  return trimmed.split("|").map((c) => c.trim());
+  if (hasUnescapedTrailingPipe(trimmed)) trimmed = trimmed.slice(0, -1);
+
+  const cells: string[] = [];
+  let current = "";
+  let i = 0;
+
+  while (i < trimmed.length) {
+    const ch = trimmed[i]!;
+
+    // 跳过反引号行内代码段（支持单反引号与多反引号），保护其中的 `|` 不拆列，
+    // 同时按 GFM 表格约定把代码段内的转义 `\|` 还原为 `|`。
+    if (ch === "`") {
+      let tickCount = 0;
+      while (trimmed[i + tickCount] === "`") tickCount += 1;
+      const closeIdx = findClosingBackticks(trimmed, i + tickCount, tickCount);
+      if (closeIdx >= 0) {
+        const spanEnd = closeIdx + tickCount;
+        current += trimmed.slice(i, i + tickCount);
+        let j = i + tickCount;
+        while (j < closeIdx) {
+          if (trimmed[j] === "\\" && trimmed[j + 1] === "|") {
+            current += "|";
+            j += 2;
+          } else {
+            current += trimmed[j];
+            j += 1;
+          }
+        }
+        current += trimmed.slice(closeIdx, spanEnd);
+        i = spanEnd;
+        continue;
+      }
+      current += trimmed.slice(i, i + tickCount);
+      i += tickCount;
+      continue;
+    }
+
+    // 处理反斜杠转义：`\|` 还原为 `|` 不拆列；`\\` 保留供后续 inline 渲染，避免 `\\|` 误吞列分隔符。
+    if (ch === "\\" && i + 1 < trimmed.length) {
+      const next = trimmed[i + 1]!;
+      if (next === "|") {
+        current += "|";
+      } else {
+        current += ch + next;
+      }
+      i += 2;
+      continue;
+    }
+
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      i += 1;
+      continue;
+    }
+
+    current += ch;
+    i += 1;
+  }
+
+  cells.push(current.trim());
+  return cells;
 }
 
 function parseTableAlignments(sepLine: string): Array<"left" | "center" | "right"> {
@@ -839,16 +985,22 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
               return (
                 <li key={itemKey} className={item.checked !== undefined ? "list-none -ml-4" : undefined}>
                   {item.checked !== undefined ? (
-                    <span className="inline-flex items-baseline gap-2">
-                      <input
-                        type="checkbox"
-                        checked={item.checked}
-                        readOnly
-                        tabIndex={-1}
+                    <span className="inline-flex items-start gap-2">
+                      <span
+                        role="img"
                         aria-label={item.checked ? "已完成任务" : "未完成任务"}
-                        className="h-3.5 w-3.5 translate-y-[2px] accent-accent"
-                      />
-                      <span>{renderInline(item.text, itemKey)}</span>
+                        data-task-checked={item.checked ? "true" : "false"}
+                        className={`mt-[0.3em] inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors ${
+                          item.checked
+                            ? "border-accent bg-accent text-on-solid"
+                            : "border-strong bg-elevated text-transparent"
+                        }`}
+                      >
+                        {item.checked && <Check className="h-2.5 w-2.5 stroke-[3]" aria-hidden="true" />}
+                      </span>
+                      <span className={item.checked ? "text-fg-secondary" : undefined}>
+                        {renderInline(item.text, itemKey)}
+                      </span>
                     </span>
                   ) : (
                     renderInline(item.text, itemKey)
@@ -868,7 +1020,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
         return (
           <div
             key={k}
-            className="overflow-x-auto rounded-xl border border-subtle"
+            className="slim-scroll overflow-x-auto rounded-xl border border-subtle"
           >
             <table
               className="font-ui w-full border-collapse text-left"
