@@ -489,6 +489,8 @@ export class SessionAndWorkspaceService {
     }
 
     await this.runtimeState.deleteCheckpointerThread(sessionId);
+    this.runtimeState.sessionMemoryPlanFiles?.delete(sessionId);
+    await this.driver.env.deleteSessionPlans?.(sessionId).catch(() => {});
     const deleted = await this.driver.persistence.sessions.delete(sessionId);
     return {
       deleted,

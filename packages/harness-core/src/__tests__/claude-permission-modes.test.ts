@@ -493,13 +493,16 @@ describe("Claude Desktop 5 permission modes runtime (#414)", () => {
     await engine.sendMessage({ sessionId: session.id, content: "先制定认证重构计划" });
     await waitForStatus(engine, session.id, "awaiting_approval");
 
-    // plan 模式下：exit_plan_mode 可见，browser_navigate 被隐藏；/plans/auth.md 写入成功，/src/auth.ts 被拒绝
+    // plan 模式下：exit_plan_mode 可见，browser_navigate 被隐藏；/plans/auth.md 写入会话隔离计划目录而不污染工作区，/src/auth.ts 被拒绝
     expect(observedToolLists[0]).toContain("exit_plan_mode");
     expect(observedToolLists[0]).not.toContain("browser_navigate");
-    expect(driver.files.get("/plans/auth.md")).toContain("认证重构计划");
+    expect(driver.files.has("/plans/auth.md")).toBe(false);
     expect(driver.files.has("/src/auth.ts")).toBe(false);
 
     const detail1 = await engine.getSessionDetail(session.id);
+    // 写入 /plans/auth.md 不应污染工作区代码 Diff 或产出文件列表
+    expect(detail1.events.some((e) => e.event.type === "diff.recorded")).toBe(false);
+    expect(detail1.events.some((e) => e.event.type === "file.produced")).toBe(false);
     const planEv1 = detail1.events.find((e) => e.event.type === "approval.requested");
     expect(planEv1?.event.type).toBe("approval.requested");
     if (planEv1?.event.type === "approval.requested") {

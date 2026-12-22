@@ -31,6 +31,8 @@ export class SessionRuntimeState {
   readonly activeAgents = new Map<string, DeepAgent>();
   /** 记录本会话已经读过的文件版本，避免模型按过期行号去改文件。 */
   readonly sessionReadTrackers = new Map<string, FileReadStateTracker>();
+  /** 纯内存驱动或测试模式下的会话隔离 Plan 文件存储，避免污染工作区。 */
+  readonly sessionMemoryPlanFiles = new Map<string, Map<string, string>>();
   /** 用户在本会话里记住的允许工具，后续同类调用不再重复询问。 */
   readonly sessionAllowedTools = new Map<string, Set<string>>();
   /** 尚未结束的工具审批请求，按会话暂存，恢复时按中断编号取回。 */
@@ -109,6 +111,16 @@ export class SessionRuntimeState {
     return tracker;
   }
 
+  /** 获取当前会话专属的纯内存 Plan 文件表（仅在驱动无持久化数据目录时作为降级存储）。 */
+  getSessionMemoryPlanFiles(sessionId: string): Map<string, string> {
+    let files = this.sessionMemoryPlanFiles.get(sessionId);
+    if (!files) {
+      files = new Map<string, string>();
+      this.sessionMemoryPlanFiles.set(sessionId, files);
+    }
+    return files;
+  }
+
   /** 显式停止指定会话下的全部活跃后台任务及唤醒定时器。 */
   stopSessionBackgroundTasks(sessionId: string): void {
     this.onStopSessionBackgroundTasks?.(sessionId);
@@ -158,6 +170,9 @@ export class SessionRuntimeState {
     }
     if (options?.clearActiveTracer) {
       this.activeRunTracers.delete(sessionId);
+    }
+    if (options?.clearEmitQueue) {
+      this.sessionMemoryPlanFiles.delete(sessionId);
     }
     if (options?.abortIfRunning || options?.stopBackgroundTasks) {
       this.notifyIdleWaitersIfIdle();

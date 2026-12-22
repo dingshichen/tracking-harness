@@ -4,7 +4,9 @@ import {
   checkoutGitBranch as checkoutLocalGitBranch,
   collectMemoryFilesFromCandidates,
   collectSkillsFromDirectories,
+  createDiskSessionPlanStorage,
   createGitWorktree as createLocalGitWorktree,
+  deleteDiskSessionPlans,
   deleteMemoryFileFromCandidates,
   deleteSkillFromScopedDirectories,
   detectGitContext,
@@ -33,6 +35,7 @@ import type {
   MemoryFileSummary,
   RemoveGitWorktreeOptions,
   RemoveGitWorktreeResult,
+  SessionPlanStorageHandle,
   SessionWorktreeInfo,
   SessionWorktreeStatus,
   SkillSummary,
@@ -194,6 +197,26 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
       return undefined;
     }
     return this.dataDir ? path.resolve(this.dataDir) : undefined;
+  }
+
+  getSessionPlanStorage(
+    sessionId: string,
+    workspaceRoot?: string
+  ): SessionPlanStorageHandle | undefined {
+    const resolvedData = this.getDataDir();
+    if (!resolvedData) return undefined;
+    return createDiskSessionPlanStorage({
+      dataDir: resolvedData,
+      sessionId,
+      homeDir: this.homeDir,
+      workspaceRoot
+    });
+  }
+
+  async deleteSessionPlans(sessionId: string): Promise<boolean> {
+    const resolvedData = this.getDataDir();
+    if (!resolvedData) return false;
+    return deleteDiskSessionPlans(resolvedData, sessionId);
   }
 
   /**

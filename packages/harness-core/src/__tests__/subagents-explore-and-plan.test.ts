@@ -1283,10 +1283,19 @@ describe("HarnessEngine read-only explore & plan subagents", () => {
       await engine.sendMessage({ sessionId: sPlanRules.id, content: "写入计划并尝试执行命令" });
       await waitForStatus(engine, sPlanRules.id, "awaiting_approval");
 
-      expect(driver.files.get("/plans/quota-plan.md")).toContain("# 配额重构计划");
+      // /plans/quota-plan.md 写入工作区外隔离 Plan 存储（不污染工作区），/src/unauthorized.ts 被权限拦截
+      expect(driver.files.has("/plans/quota-plan.md")).toBe(false);
       expect(driver.files.has("/src/unauthorized.ts")).toBe(false);
 
       const dRules = await engine.getSessionDetail(sPlanRules.id, 0);
+      const planWriteOkEvent = dRules.events.find(
+        (e) =>
+          e.event.type === "tool.completed" &&
+          e.event.toolName === "write_file" &&
+          !e.event.isError &&
+          e.event.result.includes("/plans/quota-plan.md")
+      );
+      expect(planWriteOkEvent).toBeDefined();
       const srcDenyEvent = dRules.events.find(
         (e) =>
           e.event.type === "tool.completed" &&

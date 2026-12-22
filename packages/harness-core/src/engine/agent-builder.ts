@@ -38,6 +38,8 @@ import { createMiddleware } from "langchain";
 import { z } from "zod";
 import {
   createHarnessCompositeBackend,
+  InMemoryPlanFileSystemDriver,
+  PlanVirtualBackend,
   type MemoriesBackendSource,
   type SkillsBackendSource
 } from "../backends/driver-backend-adapter.js";
@@ -634,12 +636,22 @@ export class SessionAgentBuilder {
       : "";
     const finalSessionSystemPrompt = `${systemPrompt}${sessionGitHubPromptBlock}`;
 
+    const diskPlanStorage = this.driver.env.getSessionPlanStorage?.(session.id, workspaceRoot);
+    const sessionPlanFs =
+      diskPlanStorage?.fs ??
+      new InMemoryPlanFileSystemDriver(
+        this.runtimeState.getSessionMemoryPlanFiles?.(session.id) ?? new Map<string, string>()
+      );
+    const plansBackend = new PlanVirtualBackend(sessionPlanFs);
+
     const compositeBackend = createHarnessCompositeBackend(
       sessionFs,
       effectiveShellDriver,
       this.storeAdapter,
       skillsSource,
-      memoriesSource
+      memoriesSource,
+      undefined,
+      plansBackend
     );
 
     const getSessionApprovalCache = (): Map<string, ToolApprovalInterruptPayload> => {
@@ -682,18 +694,31 @@ export class SessionAgentBuilder {
         readPlanFile: async (planPath) => {
           const cleaned = planPath.replaceAll("\\", "/").replace(/^\/+/, "");
           if (!cleaned || cleaned.includes("..")) return null;
-          const virtualPath = `/${cleaned}`;
-          for (const candidate of [virtualPath, cleaned]) {
-            try {
-              const raw = await sessionFs.readRaw(candidate);
-              if (Array.isArray(raw.content)) {
-                return raw.content.join("\n");
-              }
-            } catch {
-              // 尝试下一种路径格式
+          const relPlanPath =
+            cleaned === "plans"
+              ? ""
+              : cleaned.startsWith("plans/")
+                ? cleaned.slice("plans/".length)
+                : cleaned;
+          const relTrimmed = relPlanPath.replace(/^\/+/, "");
+          if (!relTrimmed) return null;
+          try {
+            const raw = await sessionPlanFs.readRaw(`/${relTrimmed}`);
+            if (Array.isArray(raw.content)) {
+              return raw.content.join("\n");
             }
+          } catch {
+            // 计划文件尚未落盘或读取失败时回退使用参数中的 summary 正文
           }
           return null;
+        },
+        formatPlanFilePath: (planPath) => {
+          if (diskPlanStorage) {
+            return diskPlanStorage.formatDisplayPath(planPath);
+          }
+          const cleaned = planPath.replaceAll("\\", "/").replace(/^\/+/, "");
+          if (!cleaned) return planPath;
+          return cleaned.startsWith("plans/") ? `/${cleaned}` : `/plans/${cleaned}`;
         },
         onPlanApproved: async (targetMode) => {
           await applyLiveModeSwitch(
@@ -745,7 +770,14 @@ export class SessionAgentBuilder {
           : {}),
         onFileWritten: (info) => {
           const norm = normalizeLibraryFilePath(info.path);
-          if (!norm || isExcludedLibraryFilePath(norm)) return;
+          if (
+            !norm ||
+            norm === "/plans" ||
+            norm.startsWith("/plans/") ||
+            isExcludedLibraryFilePath(norm)
+          ) {
+            return;
+          }
           const name = norm.split("/").pop() || norm;
           const mimeType = inferMimeTypeFromFilename(name);
           emitForRun({
@@ -798,7 +830,9 @@ export class SessionAgentBuilder {
                   bgShellDriver,
                   this.storeAdapter,
                   skillsSource,
-                  memoriesSource
+                  memoriesSource,
+                  undefined,
+                  plansBackend
                 );
                 const bgPrompt =
                   subagentType === "explore"

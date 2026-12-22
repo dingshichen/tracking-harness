@@ -49,11 +49,12 @@ export interface PlanApprovalResumePayload {
   note?: string;
 }
 
-/** 规划中间件读取当前模式、读取计划文件，以及批准后切换模式的回调。 */
+/** 规划中间件读取当前模式、读取计划文件、格式化展示路径，以及批准后切换模式的回调。 */
 export interface PlanModeMiddlewareOptions {
   getPermissionMode: () => PermissionMode;
   getAllowedPermissionModes?: () => readonly PermissionMode[] | undefined;
   readPlanFile?: (planFilePath: string) => Promise<string | null>;
+  formatPlanFilePath?: (planFilePath: string) => string;
   onPlanApproved?: (targetMode: PermissionMode) => Promise<void> | void;
 }
 
@@ -119,6 +120,10 @@ export function createPlanModeMiddleware(options: PlanModeMiddlewareOptions) {
 
       let planContent = input.summary;
       const planFilePath = input.plan_file_path?.trim() || undefined;
+      const displayPlanFilePath =
+        planFilePath && options.formatPlanFilePath
+          ? options.formatPlanFilePath(planFilePath)
+          : planFilePath;
       if (planFilePath && options.readPlanFile) {
         try {
           const loaded = await options.readPlanFile(planFilePath);
@@ -140,7 +145,7 @@ export function createPlanModeMiddleware(options: PlanModeMiddlewareOptions) {
         },
         description: `请审阅实施计划「${input.title}」，批准后将切换执行模式并开始实施。`,
         planTitle: input.title,
-        ...(planFilePath ? { planFilePath } : {}),
+        ...(displayPlanFilePath ? { planFilePath: displayPlanFilePath } : {}),
         planContent,
         suggestSwitchMode,
         availableTargetModes

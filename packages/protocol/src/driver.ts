@@ -709,6 +709,17 @@ export interface WriteSkillFileInput {
 }
 
 /**
+ * 会话级 Plan 方案文件存储句柄（隔离在用户工作区外，默认落在 `~/.tracking-harness/plans/<sessionId>/` 或沙箱 `/data/plans/<sessionId>/`）。
+ * @author ding.shichen
+ */
+export interface SessionPlanStorageHandle {
+  /** 绑定到当前会话 Plan 目录的隔离文件系统驱动（支持惰性建目录与防符号链接逃逸） */
+  readonly fs: IFileSystemDriver;
+  /** 将虚拟计划路径（如 `/plans/auth.md`）格式化为脱敏后的实际存储展示路径 */
+  formatDisplayPath(virtualPlanPath: string): string;
+}
+
+/**
  * 运行环境元数据驱动接口，提供工作区信息、技能与记忆文件发现及存储统计。
  * @author ding.shichen
  */
@@ -753,6 +764,13 @@ export interface IEnvMetadataDriver {
   loadWorkspaceMcpConfig?(workspaceRoot: string): Promise<WorkspaceMcpLoadResult>;
   /** 获取驱动私有的持久化数据目录（如 ~/.tracking-harness 或 /data），纯内存模式返回 undefined */
   getDataDir?(): string | undefined;
+  /** 获取指定会话的 Plan 方案存储句柄；纯内存模式返回 undefined（由引擎使用会话隔离内存存储） */
+  getSessionPlanStorage?(
+    sessionId: string,
+    workspaceRoot?: string
+  ): SessionPlanStorageHandle | undefined;
+  /** 安全删除指定会话在磁盘上的 Plan 目录（用于会话删除时同步清理） */
+  deleteSessionPlans?(sessionId: string): Promise<boolean>;
 }
 
 /**

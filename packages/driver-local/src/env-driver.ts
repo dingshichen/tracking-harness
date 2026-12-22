@@ -10,6 +10,7 @@ import type {
   MemoryFileSummary,
   RemoveGitWorktreeOptions,
   RemoveGitWorktreeResult,
+  SessionPlanStorageHandle,
   SessionWorktreeInfo,
   SessionWorktreeStatus,
   SkillSummary,
@@ -33,6 +34,10 @@ import {
   writeMemoryFileToCandidates,
   type MemoryFileCandidate
 } from "./memory-loader.js";
+import {
+  createDiskSessionPlanStorage,
+  deleteDiskSessionPlans
+} from "./session-plan-storage.js";
 import {
   collectSkillsFromDirectories,
   deleteSkillFromScopedDirectories,
@@ -229,6 +234,26 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
       return path.dirname(path.resolve(this.dbPath));
     }
     return path.join(path.resolve(this.homeDir), ".tracking-harness");
+  }
+
+  getSessionPlanStorage(
+    sessionId: string,
+    workspaceRoot?: string
+  ): SessionPlanStorageHandle | undefined {
+    const resolvedData = this.getDataDir();
+    if (!resolvedData) return undefined;
+    return createDiskSessionPlanStorage({
+      dataDir: resolvedData,
+      sessionId,
+      homeDir: this.homeDir,
+      workspaceRoot
+    });
+  }
+
+  async deleteSessionPlans(sessionId: string): Promise<boolean> {
+    const resolvedData = this.getDataDir();
+    if (!resolvedData) return false;
+    return deleteDiskSessionPlans(resolvedData, sessionId);
   }
 
   private resolveEffectiveDataDir(): string {
