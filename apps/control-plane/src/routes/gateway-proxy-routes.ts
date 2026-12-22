@@ -61,7 +61,9 @@ import type { WebToolsService } from "../services/web-tools-service.js";
 import type { WorkspaceService } from "../services/workspace-service.js";
 import type { SuperagentOrchestrator } from "../superagent/orchestrator.js";
 
-const MAX_UPLOAD_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_UPLOAD_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+/** 单文件 100 MB 经 Base64 编码后约 133.3 MB，加上 JSON 包装后控制在 140 MB 请求体上限内。 */
+const MAX_UPLOAD_BODY_LIMIT_BYTES = 140 * 1024 * 1024;
 
 /** 专用 WebSocket 关闭码：云端会话空间已因闲置或管理员操作停止，前端应静默待机、切勿自动重连唤醒容器。 */
 export const WS_CLOSE_CODE_SPACE_IDLE_STOPPED = 4408;
@@ -2558,7 +2560,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     return reply.status(upstreamStatus).type("application/json").send(rewritten);
   });
 
-  app.post("/upload", async (req, reply) => {
+  app.post("/upload", { bodyLimit: MAX_UPLOAD_BODY_LIMIT_BYTES }, async (req, reply) => {
     const ctx = await requireAuth(req, deps.authService);
     const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
     const bodyObj = (req.body ?? {}) as { sessionId?: string };
@@ -2616,7 +2618,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       throw new HttpError(400, "INVALID_UPLOAD", "附件内容不能为空。");
     }
     if (decodedBytes > MAX_UPLOAD_ATTACHMENT_BYTES) {
-      throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 10 MB 上限。");
+      throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 100 MB 上限。");
     }
 
     const endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);

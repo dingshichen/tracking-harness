@@ -11,7 +11,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_updater::UpdaterExt;
 
-const MAX_PICKED_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_PICKED_FILE_BYTES: u64 = 100 * 1024 * 1024;
 #[allow(dead_code)]
 const AUTHORIZED_FILE_READ_TTL: Duration = Duration::from_secs(300);
 
@@ -2368,10 +2368,10 @@ mod tests {
         assert_eq!(b64, base64::engine::general_purpose::STANDARD.encode(b"hello-secure"));
         assert!(read_authorized_file_base64(&state, &small_file, MAX_PICKED_FILE_BYTES).is_err());
 
-        // 3. 超出 10 MB 上限在 metadata 阶段即被拦截
+        // 3. 超出 100 MB 上限在 metadata 阶段即被拦截
         state.authorize(&big_file).unwrap();
         let big_err = read_authorized_file_base64(&state, &big_file, MAX_PICKED_FILE_BYTES).unwrap_err();
-        assert!(big_err.contains("10 MB"));
+        assert!(big_err.contains("100 MB"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

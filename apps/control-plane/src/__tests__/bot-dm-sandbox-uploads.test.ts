@@ -63,6 +63,74 @@ describe("Bot DM sandbox upload persistence across restart, blue-green slot swit
     }
   }, 30_000);
 
+  it("applies 0043_increase_attachment_upload_limit.sql statically and expands byte_size CHECK to 100 MB", async () => {
+    const migrationsDir = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../migrations"
+    );
+    const files = (await fs.readdir(migrationsDir)).filter((f) => f.endsWith(".sql")).sort();
+    expect(files).toContain("0043_increase_attachment_upload_limit.sql");
+
+    const sql43 = await fs.readFile(
+      path.join(migrationsDir, "0043_increase_attachment_upload_limit.sql"),
+      "utf8"
+    );
+    expect(sql43).toContain("ding.shichen");
+    expect(sql43).toContain("104857600");
+    expect(sql43).not.toMatch(/\bPREPARE\b/i);
+    expect(sql43).not.toMatch(/\bEXECUTE\b/i);
+    expect(sql43).not.toMatch(/\bDO\s+\$\$/i);
+
+    const db = await createPgliteDatabase();
+    try {
+      const before0043 = files.filter((f) => f < "0043_increase_attachment_upload_limit.sql");
+      for (const file of before0043) {
+        const sql = await fs.readFile(path.join(migrationsDir, file), "utf8");
+        await db.exec!(sql);
+      }
+      // 幂等执行 0043 两次
+      await db.exec!(sql43);
+      await db.exec!(sql43);
+
+      // 构造最小外键行以验证 100 MB 边界与 >100 MB 拒绝
+      await db.query(
+        "INSERT INTO cc_organizations (id, name, slug) VALUES ('org_43', 'Org 43', 'org-43')"
+      );
+      await db.query(
+        "INSERT INTO cc_users (id, email, display_name, password_hash) VALUES ('usr_43', 'u43@test.local', 'U43', 'hash')"
+      );
+      await db.query(
+        "INSERT INTO cc_cloud_sessions (id, org_id, owner_user_id, kind, title) VALUES ('sess_43', 'org_43', 'usr_43', 'group', 'S43')"
+      );
+
+      // 允许恰好 100 MB (104857600)
+      await db.query(
+        `INSERT INTO cc_chat_attachments (id, org_id, session_id, uploader_user_id, name, mime_type, kind, byte_size, data_base64)
+         VALUES ('att_ok_100m', 'org_43', 'sess_43', 'usr_43', 'ok.bin', 'application/octet-stream', 'file', 104857600, 'AA==')`
+      );
+      await db.query(
+        `INSERT INTO cc_bot_dm_sandbox_uploads (id, org_id, session_id, uploader_user_id, name, path, mime_type, kind, byte_size)
+         VALUES ('att_sb_100m', 'org_43', 'sess_43', 'usr_43', 'ok.bin', '/.tracking-harness/uploads/ok.bin', 'application/octet-stream', 'file', 104857600)`
+      );
+
+      // 拒绝 100 MB + 1 B (104857601)
+      await expect(
+        db.query(
+          `INSERT INTO cc_chat_attachments (id, org_id, session_id, uploader_user_id, name, mime_type, kind, byte_size, data_base64)
+           VALUES ('att_over_100m', 'org_43', 'sess_43', 'usr_43', 'over.bin', 'application/octet-stream', 'file', 104857601, 'AA==')`
+        )
+      ).rejects.toThrow();
+      await expect(
+        db.query(
+          `INSERT INTO cc_bot_dm_sandbox_uploads (id, org_id, session_id, uploader_user_id, name, path, mime_type, kind, byte_size)
+           VALUES ('att_sb_over_100m', 'org_43', 'sess_43', 'usr_43', 'over.bin', '/.tracking-harness/uploads/over.bin', 'application/octet-stream', 'file', 104857601)`
+        )
+      ).rejects.toThrow();
+    } finally {
+      await db.close();
+    }
+  }, 30_000);
+
   it("persists bot_dm sandbox upload records across blue-green slot switch, restart, and >2000 uploads while enforcing session/uploader isolation (#503)", async () => {
     const { cp, baseUrl, db, org, sandboxManager, alice, bob } = await setupSuperagentCluster();
 

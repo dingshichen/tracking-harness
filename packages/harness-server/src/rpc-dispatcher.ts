@@ -29,7 +29,7 @@ const DEFAULT_TEXT_PREVIEW_MAX_BYTES = 256 * 1024;
 const MAX_TEXT_PREVIEW_MAX_BYTES = 1024 * 1024;
 const MAX_TEXT_SOURCE_BYTES = 20 * 1024 * 1024;
 const DEFAULT_TEXT_PREVIEW_MAX_LINES = 400;
-const MAX_WORKSPACE_BINARY_READ_BYTES = 10 * 1024 * 1024;
+const MAX_WORKSPACE_BINARY_READ_BYTES = 100 * 1024 * 1024;
 
 function getFsErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== "object" || !("code" in err)) return undefined;
@@ -460,7 +460,7 @@ async function readWorkspaceFileBinary(
       throw new Error("暂不支持将文件夹直接添加为附件。");
     }
     if (st.size > MAX_WORKSPACE_BINARY_READ_BYTES) {
-      throw new Error("文件体积超过 10 MB 上限，无法添加为附件。");
+      throw new Error("文件体积超过 100 MB 上限，无法添加为附件。");
     }
   }
 
@@ -477,7 +477,7 @@ async function readWorkspaceFileBinary(
   }
 
   if (bytes.byteLength > MAX_WORKSPACE_BINARY_READ_BYTES) {
-    throw new Error("文件体积超过 10 MB 上限，无法添加为附件。");
+    throw new Error("文件体积超过 100 MB 上限，无法添加为附件。");
   }
 
   const resolvedPath = st?.path ?? normalizePreviewDisplayPath(cleanPath);

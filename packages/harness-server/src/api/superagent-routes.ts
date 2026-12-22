@@ -10,11 +10,15 @@ import {
   SandboxWorkerTakeoverResolveRequestSchema
 } from "@tracking-harness/superagent-core";
 import { parseRuntimeContextHeader, type HarnessApiContext } from "./context.js";
+import { MAX_UPLOAD_BODY_LIMIT_BYTES } from "./upload-routes.js";
 
 export function registerSuperagentRoutes(app: FastifyInstance, ctx: HarnessApiContext): void {
   const { driver, engine, expectedInternalToken, isDraining, trackBotHttpRequest } = ctx;
 
-  app.post("/internal/superagent/router/deliver", async (request, reply) => {
+  app.post(
+    "/internal/superagent/router/deliver",
+    { bodyLimit: MAX_UPLOAD_BODY_LIMIT_BYTES },
+    async (request, reply) => {
     if (isDraining()) {
       return reply.status(503).send({
         error: "沙箱正在平滑升级，请稍候。",
@@ -43,7 +47,10 @@ export function registerSuperagentRoutes(app: FastifyInstance, ctx: HarnessApiCo
     return engine.getSuperagentHost().stopRouter(parsed.data);
   });
 
-  app.post("/internal/superagent/worker/launch", async (request, reply) => {
+  app.post(
+    "/internal/superagent/worker/launch",
+    { bodyLimit: MAX_UPLOAD_BODY_LIMIT_BYTES },
+    async (request, reply) => {
     if (isDraining()) {
       return reply.status(503).send({
         error: "沙箱正在平滑升级，请稍候。",
@@ -62,7 +69,10 @@ export function registerSuperagentRoutes(app: FastifyInstance, ctx: HarnessApiCo
     );
   });
 
-  app.post("/internal/superagent/worker/deliver", async (request, reply) => {
+  app.post(
+    "/internal/superagent/worker/deliver",
+    { bodyLimit: MAX_UPLOAD_BODY_LIMIT_BYTES },
+    async (request, reply) => {
     if (isDraining()) {
       return reply.status(503).send({
         error: "沙箱正在平滑升级，请稍候。",

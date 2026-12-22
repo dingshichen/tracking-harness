@@ -660,7 +660,7 @@ describe("apps/control-plane gateway WS/PTY, FTS5 search & session spaces", () =
     expect(notFoundUpload.status).toBe(404);
     expect(((await notFoundUpload.json()) as { error: string }).error).toContain("未找到目标会话");
 
-    // 云端工作区会话同样前置拒绝空文件、>10MB 以及超过 Fastify bodyLimit 的上传，且不写入 sessB 沙箱
+    // 云端工作区会话同样前置拒绝空文件、>100MB 以及超过 Fastify bodyLimit 的上传，且不写入 sessB 沙箱
     const emptySessUpload = await fetch(`${baseUrl}/upload`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.accessToken}` },
@@ -683,13 +683,13 @@ describe("apps/control-plane gateway WS/PTY, FTS5 search & session spaces", () =
         name: "too-large.bin",
         mimeType: "application/octet-stream",
         sessionId: sessB,
-        contentBase64: Buffer.alloc(10 * 1024 * 1024 + 1, 0x42).toString("base64")
+        contentBase64: "B".repeat(Math.ceil((100 * 1024 * 1024 + 1) / 3) * 4)
       })
     });
     expect(tooLargeSessUpload.status).toBe(413);
     const tooLargeJson = (await tooLargeSessUpload.json()) as { code?: string; error?: string };
     expect(tooLargeJson.code).toBe("ATTACHMENT_TOO_LARGE");
-    expect(tooLargeJson.error).toContain("10 MB");
+    expect(tooLargeJson.error).toContain("100 MB");
 
     const bodyLimitUpload = await cp.app.inject({
       method: "POST",
@@ -699,18 +699,34 @@ describe("apps/control-plane gateway WS/PTY, FTS5 search & session spaces", () =
         name: "body-limit.bin",
         mimeType: "application/octet-stream",
         sessionId: sessB,
-        contentBase64: Buffer.alloc(13 * 1024 * 1024, 0x43).toString("base64")
+        contentBase64: "C".repeat(140 * 1024 * 1024 + 1024)
       })
     });
     expect(bodyLimitUpload.statusCode).toBe(413);
     const bodyLimitJson = bodyLimitUpload.json() as { code?: string; error?: string };
     expect(bodyLimitJson.code).toBe("ATTACHMENT_TOO_LARGE");
-    expect(bodyLimitJson.error).toContain("10 MB");
+    expect(bodyLimitJson.error).toContain("100 MB");
 
     await expect(
       fs.access(path.join(tmpDir, "sandboxes", `csp_${sessB}`, ".tracking-harness", "uploads"))
     ).rejects.toThrow();
-  }, 25_000);
+
+    // 大于原 10MB 上限（例如 12MB）在 100MB 范围内可正常透传至云端会话空间落盘
+    const large12Mb = Buffer.alloc(12 * 1024 * 1024, 0x45);
+    const large12MbUpload = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.accessToken}` },
+      body: JSON.stringify({
+        name: "large-12mb.bin",
+        mimeType: "application/octet-stream",
+        sessionId: sessB,
+        contentBase64: large12Mb.toString("base64")
+      })
+    });
+    expect(large12MbUpload.status).toBe(200);
+    const large12MbAtt = (await large12MbUpload.json()) as { path: string; sizeBytes?: number };
+    expect(large12MbAtt.sizeBytes).toBe(large12Mb.byteLength);
+  }, 45_000);
 
   it("#246 enforces session space org limits, retention purging, and rejects workspace quotas", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-limits-246-"));

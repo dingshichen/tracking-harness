@@ -950,7 +950,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
     expect(groupWithExtra.libraryFiles?.some((f) => f.name === "q4-final-report.md")).toBe(true);
   }, 45_000);
 
-  it("rejects empty and >10MB attachments across bot_dm sandbox, fallback table, group, and user_dm (#406)", async () => {
+  it("rejects empty and >100MB attachments across bot_dm sandbox, fallback table, group, and user_dm (#406)", async () => {
     const { baseUrl, db, sandboxManager, tempDir, alice, bob } = await setupSuperagentCluster();
     const botA = (
       await rpcCall<{ bot: BotDetail }>(baseUrl, alice.accessToken, "bot.create", {
@@ -993,9 +993,9 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
         body: JSON.stringify({ sessionId, name, mimeType, contentBase64 })
       });
 
-    const overLimitBase64 = Buffer.alloc(10 * 1024 * 1024 + 1, 0x61).toString("base64");
+    const overLimitBase64 = "A".repeat(Math.ceil((100 * 1024 * 1024 + 1) / 3) * 4);
 
-    // 1. 先向 Bot A 发送合法附件确认走通沙箱成功路径，记录 uploads 既有文件列表
+    // 1. 先向 Bot A 发送合法附件（含 >10MB 的 12MB 附件）确认走通沙箱成功路径与 0043 迁移约束
     const seedRes = await uploadPost(
       botA.dmSessionId,
       "seed.txt",
@@ -1005,11 +1005,21 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
     const seedAtt = (await seedRes.json()) as AttachmentRef;
     expect(seedAtt.path).toContain("/.tracking-harness/uploads/");
 
+    const over10MbRes = await uploadPost(
+      botA.dmSessionId,
+      "large-12mb.bin",
+      Buffer.alloc(12 * 1024 * 1024, 0x62).toString("base64"),
+      "application/octet-stream"
+    );
+    expect(over10MbRes.status).toBe(200);
+    const over10MbAtt = (await over10MbRes.json()) as AttachmentRef;
+    expect(over10MbAtt.sizeBytes).toBe(12 * 1024 * 1024);
+
     const uploadsDirA = path.join(tempDir, "sandboxes", spaceA, ".tracking-harness", "uploads");
     const filesBeforeA = await fs.readdir(uploadsDirA);
-    expect(filesBeforeA).toHaveLength(1);
+    expect(filesBeforeA).toHaveLength(2);
 
-    // 2. Bot A（沙箱已运行，走沙箱路径）拒绝空文件、空白 base64 与 >10MB 附件，且不写入磁盘或库表
+    // 2. Bot A（沙箱已运行，走沙箱路径）拒绝空文件、空白 base64 与 >100MB 附件，且不写入磁盘或库表
     for (const badEmpty of ["", "   "]) {
       const emptyRes = await uploadPost(botA.dmSessionId, "empty.txt", badEmpty);
       expect(emptyRes.status).toBe(400);
@@ -1022,7 +1032,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
     expect(bigResA.status).toBe(413);
     const bigJsonA = (await bigResA.json()) as { code?: string; error?: string };
     expect(bigJsonA.code).toBe("ATTACHMENT_TOO_LARGE");
-    expect(bigJsonA.error).toContain("10 MB");
+    expect(bigJsonA.error).toContain("100 MB");
 
     expect(await fs.readdir(uploadsDirA)).toEqual(filesBeforeA);
 
@@ -1042,7 +1052,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
       ensureSpy.mockRestore();
     }
 
-    // 4. Bot 私聊沙箱不可达回退路径同样拦截空文件与 >10MB，合法附件仍可写入库表
+    // 4. Bot 私聊沙箱不可达回退路径同样拦截空文件与 >100MB，>10MB 合法附件可写入库表
     const failEnsureSpy = vi
       .spyOn(sandboxManager, "ensureSandbox")
       .mockRejectedValue(new Error("sandbox unreachable"));
@@ -1057,17 +1067,19 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
 
       const fbOkRes = await uploadPost(
         botA.dmSessionId,
-        "fb-ok.txt",
-        Buffer.from("fallback-ok-406", "utf8").toString("base64")
+        "fb-ok-12mb.bin",
+        Buffer.alloc(12 * 1024 * 1024, 0x63).toString("base64"),
+        "application/octet-stream"
       );
       expect(fbOkRes.status).toBe(200);
       const fbOkAtt = (await fbOkRes.json()) as AttachmentRef;
       expect(fbOkAtt.path).toMatch(/^\/chat-attachments\/att_/);
+      expect(fbOkAtt.sizeBytes).toBe(12 * 1024 * 1024);
     } finally {
       failEnsureSpy.mockRestore();
     }
 
-    // 5. 群聊与人与人私聊同样拒绝空文件与 >10MB
+    // 5. 群聊与人与人私聊同样拒绝空文件与 >100MB
     for (const sid of [group.id, userDm.id]) {
       const eRes = await uploadPost(sid, "chat-empty.txt", "");
       expect(eRes.status).toBe(400);
@@ -1082,7 +1094,7 @@ describe("Super-agent Cloud Bot attachments, deliverables & GitHub worker inject
       "SELECT COUNT(*)::int AS cnt FROM cc_chat_attachments"
     );
     expect(Number(attCountRes.rows[0]?.cnt ?? -1)).toBe(1);
-  }, 45_000);
+  }, 60_000);
 
   it("rejects forged attachment references on session.send and never probes running group bot sandboxes on preview/read (#408)", async () => {
     const { cp, baseUrl, adminAuth, db, sandboxManager, tempDir, alice, bob } =

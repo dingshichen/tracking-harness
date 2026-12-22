@@ -3,13 +3,13 @@ import type { HarnessRpcClient } from "../client/harness-client.js";
 import { arrayBufferToBase64 } from "./file-encoding.js";
 
 /**
- * 浏览器端单文件上传原始字节上限（10 MB；经 Base64 编码后约 13.3 MB，稳妥低于服务端的 16 MB JSON 体积限制）。
+ * 浏览器端单文件上传原始字节上限（100 MB；经 Base64 编码后约 133.3 MB，稳妥低于服务端的 140 MB 上传请求体体积限制）。
  *
  * @author ding.shichen
  */
-export const MAX_ATTACHMENT_UPLOAD_BYTES = 10 * 1024 * 1024;
+export const MAX_ATTACHMENT_UPLOAD_BYTES = 100 * 1024 * 1024;
 const ATTACHMENT_EMPTY_ERROR = "附件内容不能为空";
-const ATTACHMENT_TOO_LARGE_ERROR = "文件体积超过 10 MB 上限";
+const ATTACHMENT_TOO_LARGE_ERROR = "文件体积超过 100 MB 上限";
 
 function estimateBase64ByteLength(contentBase64: string): number {
   const cleaned = contentBase64.replace(/\s+/g, "");
@@ -287,7 +287,7 @@ export async function prepareBrowserFileForUpload(
 }
 
 /**
- * 校验桌面端原生文件选择器返回的 Base64 附件（空文件与 10 MB 上限），与 Web 端保持一致。
+ * 校验桌面端原生文件选择器返回的 Base64 附件（空文件与 100 MB 上限），与 Web 端保持一致。
  *
  * @author ding.shichen
  */

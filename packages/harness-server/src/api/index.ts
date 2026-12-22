@@ -89,7 +89,7 @@ export async function registerHarnessApi(
       (request.url.split("?")[0] ?? "") === "/upload"
     ) {
       return reply.status(413).send({
-        error: "文件体积超过 10 MB 上限。",
+        error: "文件体积超过 100 MB 上限。",
         code: "ATTACHMENT_TOO_LARGE"
       });
     }

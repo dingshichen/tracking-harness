@@ -6,12 +6,12 @@
 export function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   if (bytes.length === 0) return "";
-  // 16KB 分块远低于 V8 / JavaScriptCore / SpiderMonkey 的函数参数栈上限
-  const chunkSize = 0x4000;
+  // 按 3 字节倍数（12KB）逐块编码并直接 btoa，既避免展开运算符栈溢出，也避免为 100MB 大文件拼接整段中间二进制字符串
+  const chunkSize = 0x3000;
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += chunkSize) {
     const end = Math.min(offset + chunkSize, bytes.length);
-    chunks.push(String.fromCharCode(...bytes.subarray(offset, end)));
+    chunks.push(btoa(String.fromCharCode(...bytes.subarray(offset, end))));
   }
-  return btoa(chunks.join(""));
+  return chunks.join("");
 }

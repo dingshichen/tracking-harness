@@ -7,12 +7,14 @@ import {
 import { createId } from "@tracking-harness/harness-core";
 import type { HarnessApiContext } from "./context.js";
 
-export const MAX_UPLOAD_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_UPLOAD_ATTACHMENT_BYTES = 100 * 1024 * 1024;
+/** 单文件 100 MB 经 Base64 编码后约 133.3 MB，加上 JSON 包装后控制在 140 MB 请求体上限内。 */
+export const MAX_UPLOAD_BODY_LIMIT_BYTES = 140 * 1024 * 1024;
 
 export function registerUploadRoutes(app: FastifyInstance, ctx: HarnessApiContext): void {
   const { driver, touchServerActivity } = ctx;
 
-  app.post("/upload", async (request, reply) => {
+  app.post("/upload", { bodyLimit: MAX_UPLOAD_BODY_LIMIT_BYTES }, async (request, reply) => {
     touchServerActivity();
     const body = request.body as
       | { name?: string; contentBase64?: string; mimeType?: string; sessionId?: string }
@@ -56,7 +58,7 @@ export function registerUploadRoutes(app: FastifyInstance, ctx: HarnessApiContex
     }
     if (decoded.byteLength > MAX_UPLOAD_ATTACHMENT_BYTES) {
       return reply.status(413).send({
-        error: "文件体积超过 10 MB 上限。",
+        error: "文件体积超过 100 MB 上限。",
         code: "ATTACHMENT_TOO_LARGE"
       });
     }

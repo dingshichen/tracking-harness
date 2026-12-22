@@ -889,10 +889,10 @@ describe("工作台粘贴与拖放附件上传 (#178)", () => {
     Object.defineProperty(oversizedFile, "size", { value: MAX_ATTACHMENT_UPLOAD_BYTES + 1 });
     const readSpy = vi.fn(async () => new ArrayBuffer(1));
     Object.defineProperty(oversizedFile, "arrayBuffer", { value: readSpy });
-    await expect(prepareBrowserFileForUpload(oversizedFile)).rejects.toThrow("文件体积超过 10 MB 上限");
+    await expect(prepareBrowserFileForUpload(oversizedFile)).rejects.toThrow("文件体积超过 100 MB 上限");
     expect(readSpy).not.toHaveBeenCalled();
 
-    // 工作区文件与桌面原生 pickFiles 同样校验 0 字节与 10 MB 上限
+    // 工作区文件与桌面原生 pickFiles 同样校验 0 字节与 100 MB 上限
     await expect(
       prepareWorkspaceFileForUpload(
         {
@@ -909,12 +909,20 @@ describe("工作台粘贴与拖放附件上传 (#178)", () => {
     expect(() =>
       preparePickedLocalFileForUpload({ name: "empty.txt", contentBase64: "" })
     ).toThrow("附件内容不能为空");
+    const over100MbBase64 = "A".repeat(Math.ceil((MAX_ATTACHMENT_UPLOAD_BYTES + 1) / 3) * 4);
     expect(() =>
       preparePickedLocalFileForUpload({
         name: "too-big.bin",
-        contentBase64: Buffer.alloc(MAX_ATTACHMENT_UPLOAD_BYTES + 1, 0x41).toString("base64")
+        contentBase64: over100MbBase64
       })
-    ).toThrow("文件体积超过 10 MB 上限");
+    ).toThrow("文件体积超过 100 MB 上限");
+    const within100MbBase64 = "A".repeat(Math.ceil((12 * 1024 * 1024) / 3) * 4);
+    expect(
+      preparePickedLocalFileForUpload({
+        name: "large-12mb.bin",
+        contentBase64: within100MbBase64
+      }).name
+    ).toBe("large-12mb.bin");
 
     // NotReadableError 转换为中文提示，普通异常消息保留
     const notReadable = new File([new Uint8Array([1])], "locked.png", { type: "image/png" });
@@ -1327,7 +1335,7 @@ describe("工作台粘贴与拖放附件上传 (#178)", () => {
     expect(errAlert.textContent).toContain("docs-folder");
     expect(errAlert.textContent).toContain("暂不支持拖放文件夹作为附件");
     expect(errAlert.textContent).toContain("huge-video.bin");
-    expect(errAlert.textContent).toContain("文件体积超过 10 MB 上限");
+    expect(errAlert.textContent).toContain("文件体积超过 100 MB 上限");
     expect(errAlert.textContent).toContain("server-fail.png");
     expect(errAlert.textContent).toContain("Payload Too Large");
 

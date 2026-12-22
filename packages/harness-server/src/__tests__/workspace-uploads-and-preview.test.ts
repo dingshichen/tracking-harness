@@ -971,13 +971,13 @@ describe("harness-server workspace files, uploads & preview", () => {
     });
     expect(dirRes.error?.message).toContain("暂不支持将文件夹直接添加为附件");
 
-    await wtFs.writeBinary!("/assets/too-large-209.bin", Buffer.alloc(10 * 1024 * 1024 + 1, 0x41));
+    await wtFs.writeBinary!("/assets/too-large-209.bin", Buffer.alloc(100 * 1024 * 1024 + 1, 0x41));
     const tooLargeRes = await rpc("workspace.readFile", {
       sessionId: wtSession.id,
       path: "/assets/too-large-209.bin",
       encoding: "base64"
     });
-    expect(tooLargeRes.error?.message).toContain("10 MB 上限");
+    expect(tooLargeRes.error?.message).toContain("100 MB 上限");
 
     const traversalRes = await rpc("workspace.readFile", {
       sessionId: wtSession.id,
@@ -1232,7 +1232,7 @@ describe("harness-server workspace files, uploads & preview", () => {
     expect(recordedDiffPaths).toEqual(["/large-notes.txt", "/large-notes.txt", "/strict-edit.ts"]);
   }, 30_000);
 
-  it("rejects empty and >10MB payloads on POST /upload before writing to disk (#406)", async () => {
+  it("rejects empty and >100MB payloads on POST /upload before writing to disk (#406)", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-srv-upload-406-"));
     const driver = createLocalDriver({
       workspaceRoot: tmpDir,
@@ -1261,6 +1261,8 @@ describe("harness-server workspace files, uploads & preview", () => {
         body: JSON.stringify(payload)
       });
 
+    const over100MbBase64 = "A".repeat(Math.ceil((100 * 1024 * 1024 + 1) / 3) * 4);
+
     // 1. 拒绝 0 字节与空白 base64（默认工作区与指定 sessionId 均拦截）
     for (const targetSession of [undefined, sess.id]) {
       for (const contentBase64 of ["", "   "]) {
@@ -1275,20 +1277,20 @@ describe("harness-server workspace files, uploads & preview", () => {
         expect(emptyJson.error).toContain("附件内容不能为空");
       }
 
-      // 2. 拒绝 10MB + 1B（绕过前端且在 16MB bodyLimit 内）
+      // 2. 拒绝 >100MB（绕过前端且在 140MB 上传路由 bodyLimit 内）
       const overRes = await postUpload({
-        name: "over-10mb.bin",
+        name: "over-100mb.bin",
         mimeType: "application/octet-stream",
-        contentBase64: Buffer.alloc(10 * 1024 * 1024 + 1, 0x41).toString("base64"),
+        contentBase64: over100MbBase64,
         ...(targetSession ? { sessionId: targetSession } : {})
       });
       expect(overRes.status).toBe(413);
       const overJson = (await overRes.json()) as { code?: string; error?: string };
       expect(overJson.code).toBe("ATTACHMENT_TOO_LARGE");
-      expect(overJson.error).toContain("10 MB");
+      expect(overJson.error).toContain("100 MB");
     }
 
-    // 3. 超过 Fastify 16MB bodyLimit 亦返回规范 413 中文提示
+    // 3. 超过 Fastify 140MB bodyLimit 亦返回规范 413 中文提示
     const bodyLimitRes = await server.app.inject({
       method: "POST",
       url: "/upload",
@@ -1296,29 +1298,29 @@ describe("harness-server workspace files, uploads & preview", () => {
       payload: JSON.stringify({
         name: "over-body-limit.bin",
         mimeType: "application/octet-stream",
-        contentBase64: Buffer.alloc(13 * 1024 * 1024, 0x42).toString("base64")
+        contentBase64: "B".repeat(140 * 1024 * 1024 + 1024)
       })
     });
     expect(bodyLimitRes.statusCode).toBe(413);
     const bodyLimitJson = bodyLimitRes.json() as { code?: string; error?: string };
     expect(bodyLimitJson.code).toBe("ATTACHMENT_TOO_LARGE");
-    expect(bodyLimitJson.error).toContain("10 MB");
+    expect(bodyLimitJson.error).toContain("100 MB");
 
     // 4. 以上拦截均发生在写入磁盘之前
     await expect(fs.access(path.join(tmpDir, ".tracking-harness", "uploads"))).rejects.toThrow();
 
-    // 5. 恰好 10MB 边界允许成功落盘
-    const exact10Mb = Buffer.alloc(10 * 1024 * 1024, 0x44);
+    // 5. 恰好 100MB 边界允许成功落盘
+    const exact100Mb = Buffer.alloc(100 * 1024 * 1024, 0x44);
     const exactRes = await postUpload({
-      name: "exact-10mb.bin",
+      name: "exact-100mb.bin",
       mimeType: "application/octet-stream",
-      contentBase64: exact10Mb.toString("base64"),
+      contentBase64: exact100Mb.toString("base64"),
       sessionId: sess.id
     });
     expect(exactRes.status).toBe(200);
     const exactAtt = (await exactRes.json()) as { path: string; sizeBytes?: number };
-    expect(exactAtt.sizeBytes).toBe(exact10Mb.byteLength);
+    expect(exactAtt.sizeBytes).toBe(exact100Mb.byteLength);
     const diskBuf = await fs.readFile(path.join(tmpDir, exactAtt.path.replace(/^\/+/, "")));
-    expect(diskBuf.byteLength).toBe(exact10Mb.byteLength);
-  }, 25_000);
+    expect(diskBuf.byteLength).toBe(exact100Mb.byteLength);
+  }, 45_000);
 });

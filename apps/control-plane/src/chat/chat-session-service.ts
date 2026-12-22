@@ -53,7 +53,7 @@ import {
   type ChatSessionRow
 } from "./types.js";
 
-const CHAT_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+const CHAT_ATTACHMENT_MAX_BYTES = 100 * 1024 * 1024;
 export const CHAT_ATTACHMENT_PATH_RE = /^\/chat-attachments\/(att_[a-zA-Z0-9_-]+)\//;
 const TEXT_PREVIEW_EXT_RE =
   /\.(?:txt|md|markdown|mdx|json|jsonl|yaml|yml|toml|ini|env|csv|tsv|xml|html|htm|css|scss|less|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|kt|c|cc|cpp|h|hpp|sh|bash|zsh|ps1|sql|log|svg)$/i;
@@ -1536,7 +1536,7 @@ export class ChatSessionService {
       throw new HttpError(400, "INVALID_UPLOAD", "附件内容不能为空。");
     }
     if (buffer.length > CHAT_ATTACHMENT_MAX_BYTES) {
-      throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 10 MB 上限。");
+      throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 100 MB 上限。");
     }
 
     let targetBot: BotRow | null = null;
@@ -1565,7 +1565,7 @@ export class ChatSessionService {
             contentBase64: input.contentBase64,
             mimeType: meta.mimeType
           }),
-          signal: AbortSignal.timeout(20_000)
+          signal: AbortSignal.timeout(120_000)
         });
         if (uploadRes.ok) {
           const uploaded = (await uploadRes.json()) as AttachmentRef;
@@ -2327,7 +2327,7 @@ export class ChatSessionService {
         clearedBeforeSeq
       );
       if (att.byte_size > CHAT_ATTACHMENT_MAX_BYTES) {
-        throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 10MB 上限，无法读取。");
+        throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 100 MB 上限，无法读取。");
       }
       if (input.encoding === "utf8") {
         return {

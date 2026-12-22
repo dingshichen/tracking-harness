@@ -673,9 +673,14 @@ export async function runAttachmentsAndFilePreviewScenarios(ctx) {
             const emptyFile = new File([], "empty-note.txt", {
               type: "text/plain"
             });
-            const hugeFile = new File([new Uint8Array(10 * 1024 * 1024 + 64)], "huge-video.bin", {
-              type: "application/octet-stream"
-            });
+            const oneMbChunk = new Uint8Array(1024 * 1024);
+            const hugeFile = new File(
+              [...Array(100).fill(oneMbChunk), new Uint8Array(64)],
+              "huge-video.bin",
+              {
+                type: "application/octet-stream"
+              }
+            );
             const validFile = new File([new TextEncoder().encode("valid note 178")], "valid-note.txt", {
               type: "text/plain"
             });
@@ -730,7 +735,7 @@ export async function runAttachmentsAndFilePreviewScenarios(ctx) {
           !errText.includes("empty-note.txt") ||
           !errText.includes("附件内容不能为空") ||
           !errText.includes("huge-video.bin") ||
-          !errText.includes("文件体积超过 10 MB 上限")
+          !errText.includes("文件体积超过 100 MB 上限")
         ) {
           throw new Error(`21 混合批次失败提示未包含预期中文说明: ${errText}`);
         }
