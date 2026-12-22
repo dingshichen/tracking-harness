@@ -27,6 +27,9 @@ services:
       SANDBOX_DB_PATH: /data/harness.db
       SANDBOX_VNC_WS_URL: ws://127.0.0.1:6080
       HARNESS_INTERNAL_TOKEN: ${HARNESS_INTERNAL_TOKEN:-}
+      SANDBOX_NPM_REGISTRY: ${SANDBOX_NPM_REGISTRY:-}
+      SANDBOX_PIP_INDEX_URL: ${SANDBOX_PIP_INDEX_URL:-}
+      SANDBOX_MAVEN_MIRROR_URL: ${SANDBOX_MAVEN_MIRROR_URL:-}
     networks:
       - th_sandbox_internal
     volumes:

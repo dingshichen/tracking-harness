@@ -484,6 +484,8 @@ EOF
   local build_args=()
   [ -n "${APT_MIRROR:-}" ] && build_args+=(--build-arg "APT_MIRROR=${APT_MIRROR}")
   [ -n "${NPM_REGISTRY:-}" ] && build_args+=(--build-arg "NPM_REGISTRY=${NPM_REGISTRY}")
+  [ -n "${PIP_INDEX_URL:-}" ] && build_args+=(--build-arg "PIP_INDEX_URL=${PIP_INDEX_URL}")
+  [ -n "${MAVEN_MIRROR_URL:-}" ] && build_args+=(--build-arg "MAVEN_MIRROR_URL=${MAVEN_MIRROR_URL}")
   [ -n "${PLAYWRIGHT_DOWNLOAD_HOST:-}" ] && build_args+=(--build-arg "PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}")
   docker build -f "${SRC_DIR}/infra/sandbox-image/base.Dockerfile" \
     "${build_args[@]}" \
@@ -519,6 +521,8 @@ deploy_sandbox() {
   local build_args=(--build-arg "SANDBOX_BUILD_VERSION=${tag}")
   [ -n "${APT_MIRROR:-}" ] && build_args+=(--build-arg "APT_MIRROR=${APT_MIRROR}")
   [ -n "${NPM_REGISTRY:-}" ] && build_args+=(--build-arg "NPM_REGISTRY=${NPM_REGISTRY}")
+  [ -n "${PIP_INDEX_URL:-}" ] && build_args+=(--build-arg "PIP_INDEX_URL=${PIP_INDEX_URL}")
+  [ -n "${MAVEN_MIRROR_URL:-}" ] && build_args+=(--build-arg "MAVEN_MIRROR_URL=${MAVEN_MIRROR_URL}")
   [ -n "${PLAYWRIGHT_DOWNLOAD_HOST:-}" ] && build_args+=(--build-arg "PLAYWRIGHT_DOWNLOAD_HOST=${PLAYWRIGHT_DOWNLOAD_HOST}")
 
   if [ "${BROWSER_POOL_ENABLED:-false}" = "true" ]; then

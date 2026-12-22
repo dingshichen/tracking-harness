@@ -37,6 +37,12 @@ if [ ! -w "$WORKSPACE_DIR" ] || [ ! -w "$DATA_DIR" ]; then
   exit 1
 fi
 
+# 按需应用运行态包管理镜像源覆盖（SANDBOX_NPM_REGISTRY / SANDBOX_PIP_INDEX_URL / SANDBOX_MAVEN_MIRROR_URL）
+if [ -x /usr/local/bin/configure-mirrors.sh ] \
+  && { [ -n "${SANDBOX_NPM_REGISTRY:-}" ] || [ -n "${SANDBOX_PIP_INDEX_URL:-}" ] || [ -n "${SANDBOX_MAVEN_MIRROR_URL:-}" ]; }; then
+  /usr/local/bin/configure-mirrors.sh --user || true
+fi
+
 mkdir -p "$WORKSPACE_DIR" "$(dirname "$DB_PATH")" "$DATA_DIR/memories" "$DATA_DIR/skills"
 
 if [ ! -f "$DATA_DIR/memories/AGENTS.md" ]; then

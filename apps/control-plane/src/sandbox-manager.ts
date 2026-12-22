@@ -72,6 +72,15 @@ export interface ISandboxLifecycleManager {
   close(): Promise<void>;
 }
 
+export interface SandboxMirrorConfig {
+  /** 运行态 npm/pnpm/yarn 镜像源覆写（可选；留空沿用镜像内置国内源，设为 off/none 回退官方源）。 */
+  npmRegistry?: string;
+  /** 运行态 pip/uv 镜像源覆写（可选；留空沿用镜像内置国内源，设为 off/none 回退官方源）。 */
+  pipIndexUrl?: string;
+  /** 运行态 Maven 中央仓镜像源覆写（可选；留空沿用镜像内置国内源，设为 off/none 回退官方源）。 */
+  mavenMirrorUrl?: string;
+}
+
 export interface DockerSandboxOptions {
   image?: string;
   networkName?: string;
@@ -85,6 +94,8 @@ export interface DockerSandboxOptions {
   browserPoolControlUrl?: string;
   /** 存量卷属主迁移 helper 容器最大等待毫秒数（默认 60000ms）。 */
   chownTimeoutMs?: number;
+  /** 可选包管理镜像源运行态覆写配置（未传时读取 SANDBOX_NPM_REGISTRY / SANDBOX_PIP_INDEX_URL / SANDBOX_MAVEN_MIRROR_URL）。 */
+  mirrorConfig?: SandboxMirrorConfig;
 }
 
 /**
@@ -104,6 +115,7 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
   private readonly browserPoolControlUrl?: string;
   private readonly autoChownVolumes: boolean;
   private readonly chownTimeoutMs: number;
+  private readonly mirrorConfig: Required<SandboxMirrorConfig>;
   private readonly tokenByWorkspace = new Map<string, string>();
   private readonly inFlightEnsure = new Map<string, Promise<SandboxEndpointInfo>>();
 
@@ -128,6 +140,15 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
       5_000,
       options.chownTimeoutMs ?? Number(process.env.SANDBOX_CHOWN_TIMEOUT_MS ?? 60_000)
     );
+    this.mirrorConfig = {
+      npmRegistry: (options.mirrorConfig?.npmRegistry ?? process.env.SANDBOX_NPM_REGISTRY ?? "").trim(),
+      pipIndexUrl: (options.mirrorConfig?.pipIndexUrl ?? process.env.SANDBOX_PIP_INDEX_URL ?? "").trim(),
+      mavenMirrorUrl: (
+        options.mirrorConfig?.mavenMirrorUrl ??
+        process.env.SANDBOX_MAVEN_MIRROR_URL ??
+        ""
+      ).trim()
+    };
     // 保持默认 2GB 内存上限，避免沙箱内执行 pnpm install / 编译构建时发生 OOM（可通过 SANDBOX_MEMORY_BYTES 按需调优）
     this.defaultLimits = {
       memoryBytes:
@@ -307,7 +328,16 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
       ...(desired.browserPoolControlUrl
         ? [`BROWSER_POOL_CONTROL_URL=${desired.browserPoolControlUrl}`]
         : []),
-      ...(desired.enableDesktop ? ["DISPLAY=:99"] : [])
+      ...(desired.enableDesktop ? ["DISPLAY=:99"] : []),
+      ...(this.mirrorConfig.npmRegistry
+        ? [`SANDBOX_NPM_REGISTRY=${this.mirrorConfig.npmRegistry}`]
+        : []),
+      ...(this.mirrorConfig.pipIndexUrl
+        ? [`SANDBOX_PIP_INDEX_URL=${this.mirrorConfig.pipIndexUrl}`]
+        : []),
+      ...(this.mirrorConfig.mavenMirrorUrl
+        ? [`SANDBOX_MAVEN_MIRROR_URL=${this.mirrorConfig.mavenMirrorUrl}`]
+        : [])
     ];
     const container = await this.docker.createContainer({
       name,
@@ -420,11 +450,20 @@ export class DockerSandboxLifecycleManager implements ISandboxLifecycleManager {
       const existingScopeId =
         this.extractEnvValue(preInspect.Config?.Env, "SANDBOX_SCOPE_ID") ?? "";
       const existingDesktopFlag = envDesktop ?? "";
+      const existingNpmRegistry =
+        this.extractEnvValue(preInspect.Config?.Env, "SANDBOX_NPM_REGISTRY") ?? "";
+      const existingPipIndexUrl =
+        this.extractEnvValue(preInspect.Config?.Env, "SANDBOX_PIP_INDEX_URL") ?? "";
+      const existingMavenMirrorUrl =
+        this.extractEnvValue(preInspect.Config?.Env, "SANDBOX_MAVEN_MIRROR_URL") ?? "";
       const envOutdated =
         existingBrowserMode !== desired.browserMode ||
         existingControlUrl !== desired.browserPoolControlUrl ||
         existingScopeId !== workspaceId ||
-        existingDesktopFlag !== (desired.enableDesktop ? "true" : "false");
+        existingDesktopFlag !== (desired.enableDesktop ? "true" : "false") ||
+        existingNpmRegistry !== this.mirrorConfig.npmRegistry ||
+        existingPipIndexUrl !== this.mirrorConfig.pipIndexUrl ||
+        existingMavenMirrorUrl !== this.mirrorConfig.mavenMirrorUrl;
 
       if (match.State !== "running" && autoUpgradeStopped && (imageOutdated || envOutdated)) {
         // 已停止容器镜像版本或浏览器池环境开关落后时，保留数据卷无缝删壳并重建

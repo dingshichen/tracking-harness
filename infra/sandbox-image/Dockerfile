@@ -6,7 +6,7 @@ ARG RUNTIME_BASE=node:22-bookworm-slim
 FROM node:22-bookworm-slim AS base
 
 ARG APT_MIRROR=""
-ARG NPM_REGISTRY=""
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
@@ -14,7 +14,7 @@ RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; th
       sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
     fi \
  && corepack enable \
- && if [ -n "$NPM_REGISTRY" ]; then npm config set registry "$NPM_REGISTRY"; fi
+ && if [ -n "$NPM_REGISTRY" ] && [ "$NPM_REGISTRY" != "none" ] && [ "$NPM_REGISTRY" != "off" ] && [ "$NPM_REGISTRY" != "false" ]; then npm config set registry "$NPM_REGISTRY"; fi
 
 FROM base AS builder
 WORKDIR /app
@@ -57,6 +57,9 @@ RUN node /tmp/link-deployed-deps.mjs /app /prod/harness-server
 FROM ${RUNTIME_BASE} AS runtime-desktop
 
 ARG APT_MIRROR=""
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
 ARG SANDBOX_BUILD_VERSION=dev
 LABEL org.opencontainers.image.revision="$SANDBOX_BUILD_VERSION"
@@ -96,8 +99,11 @@ COPY --from=builder /prod/harness-server /app/packages/harness-server
 RUN mkdir -p /workspace /data/memories /data/skills /data/browser-profile /var/log/supervisor /ms-playwright \
  && node -e 'const fs=require("fs"),path=require("path"),{createRequire}=require("module"),{execFileSync}=require("child_process"); const dir=path.dirname(createRequire("/app/packages/harness-server/node_modules/@tracking-harness/driver-sandbox/package.json").resolve("playwright/package.json")); const bin=path.join(dir,"cli.js"); if(!fs.existsSync(require(dir).chromium.executablePath())) execFileSync(process.execPath,[bin,"install","chromium"],{stdio:"inherit"}); if(!fs.existsSync(require(dir).chromium.executablePath())){console.error("Missing Chromium:",require(dir).chromium.executablePath());process.exit(1);}'
 COPY infra/sandbox-image/supervisord.conf /etc/supervisor/conf.d/tracking-harness.conf
+COPY infra/sandbox-image/configure-mirrors.sh /usr/local/bin/configure-mirrors.sh
 COPY infra/sandbox-image/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh /usr/local/bin/configure-mirrors.sh \
+ && NPM_REGISTRY="$NPM_REGISTRY" PIP_INDEX_URL="$PIP_INDEX_URL" MAVEN_MIRROR_URL="$MAVEN_MIRROR_URL" \
+    /usr/local/bin/configure-mirrors.sh --system
 
 EXPOSE 14310 5900 6080
 VOLUME ["/workspace", "/data"]
@@ -109,10 +115,12 @@ ENTRYPOINT ["/entrypoint.sh"]
 FROM node:22-bookworm-slim AS runtime
 
 ARG APT_MIRROR=""
+ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ARG MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
 ARG SANDBOX_BUILD_VERSION=dev
 LABEL org.opencontainers.image.revision="$SANDBOX_BUILD_VERSION"
-LABEL org.opencontainers.image.variant="sandbox-desktop"
 LABEL org.opencontainers.image.variant="sandbox-lite"
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -142,8 +150,11 @@ RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; th
 
 WORKDIR /app
 COPY --from=builder /prod/harness-server /app/packages/harness-server
+COPY infra/sandbox-image/configure-mirrors.sh /usr/local/bin/configure-mirrors.sh
 COPY infra/sandbox-image/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh \
+RUN chmod +x /entrypoint.sh /usr/local/bin/configure-mirrors.sh \
+ && NPM_REGISTRY="$NPM_REGISTRY" PIP_INDEX_URL="$PIP_INDEX_URL" MAVEN_MIRROR_URL="$MAVEN_MIRROR_URL" \
+    /usr/local/bin/configure-mirrors.sh --system \
  && mkdir -p /workspace /data/memories /data/skills /data/browser-profile \
  && chown -R harness:harness /app /workspace /data
 
