@@ -933,10 +933,13 @@ describe("无边框桌面窗口控制按钮常驻与跨壳拖拽区 (#37)", () =
         expect(closeWindow).toHaveBeenCalledTimes(clickIndex);
       };
 
-      // 1. 默认展开状态：控件位于 RightInspector 顶栏
+      // 1. 默认展开状态：控件位于 RightInspector 独立顶栏拖拽行，不与面板快捷工具栏同行争抢宽度
       const rightInspector = screen.getByLabelText("右侧检查器");
-      expect(rightInspector.querySelector("[data-tauri-drag-region]")).toBeTruthy();
-      assertSingleControlsAndClick(rightInspector, 1);
+      const inspectorDragBar = rightInspector.querySelector("[data-tauri-drag-region]") as HTMLElement;
+      expect(inspectorDragBar).toBeTruthy();
+      expect(inspectorDragBar.contains(screen.getByTitle("收起右侧检查器"))).toBe(true);
+      expect(inspectorDragBar.contains(screen.getByTitle("打开/关闭终端 (Ctrl+`)"))).toBe(false);
+      assertSingleControlsAndClick(inspectorDragBar, 1);
 
       // 2. 折叠右侧检查器：控件迁移至主工作区顶栏
       fireEvent.click(screen.getByTitle("收起右侧检查器"));
