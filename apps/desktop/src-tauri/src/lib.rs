@@ -64,6 +64,7 @@ struct DaemonManager {
     log_path: Option<PathBuf>,
     last_error: Option<String>,
     daemon_token: Option<String>,
+    active_port: u16,
 }
 
 struct DaemonState(Mutex<DaemonManager>);
@@ -178,7 +179,11 @@ fn generate_daemon_token() -> String {
 
 #[tauri::command]
 fn get_daemon_token(state: tauri::State<'_, DaemonState>) -> Option<String> {
-    state.0.lock().ok().and_then(|g| g.daemon_token.clone())
+    state.0.lock().ok().map(|mut g| {
+        g.daemon_token
+            .get_or_insert_with(generate_daemon_token)
+            .clone()
+    })
 }
 
 struct PreventSleepState {
@@ -1143,6 +1148,22 @@ fn terminate_managed_daemon_child(state: &DaemonState) {
         .ok()
         .and_then(|mut guard| guard.child.take());
     if let Some(mut proc) = child {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let pid = proc.id();
+            if let Ok(mut tk) = Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                let _ = tk.wait();
+            }
+        }
         let _ = proc.kill();
         let _ = proc.wait();
     }
@@ -1153,15 +1174,28 @@ fn stop_local_daemon_for_update(app: &tauri::AppHandle) {
     let _ = sleep_state.set_active(false, None);
 
     let daemon_state = app.state::<DaemonState>();
-    terminate_managed_daemon_child(&daemon_state);
+    let (child, token, port) = if let Ok(mut guard) = daemon_state.0.lock() {
+        (
+            guard.child.take(),
+            guard.daemon_token.clone(),
+            guard.active_port,
+        )
+    } else {
+        (None, None, daemon_port())
+    };
+    if child.is_some() {
+        shutdown_daemon_gracefully(port, token.as_deref(), child);
+    } else if probe_daemon_status(port, token.as_deref()) == DaemonProbeStatus::Unauthorized {
+        let _ = reclaim_stale_unauthorized_daemon(port, token.as_deref());
+    }
 }
 
 /// 桌面更新安装失败后恢复拉起本地守护进程并等待健康就绪，避免本机模式失联。
 /// @author ding.shichen
 fn recover_local_daemon_after_update_failure(app: &tauri::AppHandle) -> Result<(), String> {
-    let port = daemon_port();
     let daemon_state = app.state::<DaemonState>();
-    wait_for_daemon_ready(app, &daemon_state, port, Duration::from_secs(15))
+    let _ = wait_for_daemon_ready(app, &daemon_state, Duration::from_secs(15))?;
+    Ok(())
 }
 
 /// 执行更新安装并在失败时触发恢复回调，同时始终保留原始安装失败错误信息。
@@ -1231,8 +1265,14 @@ async fn install_app_update(
 }
 
 #[tauri::command]
-fn get_daemon_url() -> String {
-    format!("http://127.0.0.1:{}", daemon_port())
+fn get_daemon_url(state: tauri::State<'_, DaemonState>) -> String {
+    let port = state
+        .0
+        .lock()
+        .ok()
+        .map(|g| g.active_port)
+        .unwrap_or_else(daemon_port);
+    format!("http://127.0.0.1:{port}")
 }
 
 /// 在读入内存前先通过 fs::metadata 校验普通文件属性与体积上限，避免超大文件导致桌面壳 OOM。
@@ -1428,30 +1468,57 @@ fn save_auth_session(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DaemonProbeStatus {
+    /// /health 返回 200 ok:true，且 /internal/status 携带当前 token 返回 200（可安全复用）
+    Ready,
+    /// /health 返回 200 ok:true，但 /internal/status 返回 401/403（端口残留持有旧/未知 token 的守护进程）
+    Unauthorized,
+    /// 端口可连通但响应并非健康的 harness-server（可能被本机其他软件占用）
+    OccupiedByOther,
+    /// 端口未监听或无法连接
+    Unreachable,
+}
+
+fn parse_http_status_code(raw: &str) -> Option<u16> {
+    let status_line = raw.lines().next()?.trim();
+    let mut parts = status_line.split_whitespace();
+    let proto = parts.next()?;
+    if !proto.starts_with("HTTP/") {
+        return None;
+    }
+    parts.next()?.parse::<u16>().ok()
+}
+
 fn parse_health_http_response(raw: &str) -> bool {
     let mut parts = raw.splitn(2, "\r\n\r\n");
     let header_block = parts.next().unwrap_or("");
     let body_block = parts.next().unwrap_or(raw);
-    let status_line = header_block.lines().next().unwrap_or("");
-    if !status_line.contains(" 200") {
+    if parse_http_status_code(header_block) != Some(200) {
         return false;
     }
     let compact_body: String = body_block.chars().filter(|c| !c.is_whitespace()).collect();
     compact_body.contains("\"ok\":true")
 }
 
-fn is_daemon_healthy(port: u16) -> bool {
+/// 向本地回环端口发起轻量 HTTP GET 探针；返回 Ok(Some(resp)) 表示收到响应，Ok(None) 表示端口连上但未读到响应，Err 表示 TCP 连接失败。
+/// @author ding.shichen
+fn send_local_http_probe(port: u16, path: &str, token: Option<&str>) -> Result<Option<String>, ()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) else {
-        return false;
+        return Err(());
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(450)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(450)));
+    let token_header = match token {
+        Some(t) if !t.trim().is_empty() => format!("X-Harness-Internal-Token: {}\r\n", t.trim()),
+        _ => String::new(),
+    };
     let req = format!(
-        "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{token_header}Connection: close\r\n\r\n"
     );
     if stream.write_all(req.as_bytes()).is_err() {
-        return false;
+        return Ok(None);
     }
     let _ = stream.flush();
     let mut buf = [0u8; 4096];
@@ -1464,10 +1531,233 @@ fn is_daemon_healthy(port: u16) -> bool {
         }
     }
     if total == 0 {
+        return Ok(None);
+    }
+    Ok(Some(String::from_utf8_lossy(&buf[..total]).into_owned()))
+}
+
+#[cfg(test)]
+fn is_daemon_healthy(port: u16) -> bool {
+    matches!(
+        send_local_http_probe(port, "/health", None),
+        Ok(Some(raw)) if parse_health_http_response(&raw)
+    )
+}
+
+/// 同时校验 /health 与受保护端点 /internal/status，避免复用更新/崩溃后残留且 token 不匹配的旧守护进程。
+/// @author ding.shichen
+fn probe_daemon_status(port: u16, token: Option<&str>) -> DaemonProbeStatus {
+    let health_resp = match send_local_http_probe(port, "/health", None) {
+        Err(()) => return DaemonProbeStatus::Unreachable,
+        Ok(None) => return DaemonProbeStatus::Unreachable,
+        Ok(Some(raw)) => raw,
+    };
+    if !parse_health_http_response(&health_resp) {
+        return DaemonProbeStatus::OccupiedByOther;
+    }
+
+    match send_local_http_probe(port, "/internal/status", token) {
+        Ok(Some(status_raw)) => match parse_http_status_code(&status_raw) {
+            Some(200) => DaemonProbeStatus::Ready,
+            Some(401 | 403) => DaemonProbeStatus::Unauthorized,
+            _ => DaemonProbeStatus::Unreachable,
+        },
+        _ => DaemonProbeStatus::Unreachable,
+    }
+}
+
+fn is_harness_daemon_command_line(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    let has_node = lower.contains("node");
+    let has_daemon = lower.contains("daemon.js") || lower.contains("harness-server");
+    has_node && has_daemon
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_netstat_listening_pids(output: &str, port: u16) -> Vec<u32> {
+    let suffixes = [
+        format!("127.0.0.1:{port}"),
+        format!("0.0.0.0:{port}"),
+        format!("[::1]:{port}"),
+        format!("[::]:{port}"),
+    ];
+    let mut pids = Vec::new();
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 5 {
+            continue;
+        }
+        if !cols[0].eq_ignore_ascii_case("TCP") {
+            continue;
+        }
+        let local_addr = cols[1];
+        let foreign_addr = cols[2];
+        let state = cols[3];
+        let is_listening = state.eq_ignore_ascii_case("LISTENING")
+            || foreign_addr == "0.0.0.0:0"
+            || foreign_addr == "[::]:0";
+        if !is_listening {
+            continue;
+        }
+        if !suffixes.iter().any(|s| local_addr.eq_ignore_ascii_case(s)) {
+            continue;
+        }
+        if let Ok(pid) = cols[4].parse::<u32>() {
+            if pid > 0 && pid != std::process::id() && !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+fn allocate_ephemeral_local_port() -> Option<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
+    listener.local_addr().ok().map(|addr| addr.port())
+}
+
+/// 精准查找并终止监听在指定本地端口且命令行确认为 harness-server daemon.js 的残留孤儿进程。
+/// 绝不终止非 harness-server 的其他本地服务。
+/// @author ding.shichen
+fn reclaim_stale_unauthorized_daemon(port: u16, token: Option<&str>) -> bool {
+    let mut terminated_any = false;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        if let Ok(out) = Command::new("netstat")
+            .args(["-ano", "-p", "TCP"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for pid in parse_windows_netstat_listening_pids(&text, port) {
+                let ps_cmd = format!(
+                    "(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
+                );
+                let cmd_line = Command::new("powershell.exe")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
+
+                if !is_harness_daemon_command_line(&cmd_line) {
+                    continue;
+                }
+
+                if let Ok(mut tk) = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    let _ = tk.wait();
+                    terminated_any = true;
+                }
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(out) = Command::new("lsof")
+            .args([
+                "-nP",
+                &format!("-iTCP:{port}"),
+                "-sTCP:LISTEN",
+                "-t",
+            ])
+            .stdin(Stdio::null())
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                let Ok(pid) = line.trim().parse::<u32>() else {
+                    continue;
+                };
+                if pid == 0 || pid == std::process::id() {
+                    continue;
+                }
+                let cmd_line = Command::new("ps")
+                    .args(["-p", &pid.to_string(), "-o", "command="])
+                    .stdin(Stdio::null())
+                    .output()
+                    .ok()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_default();
+                if !is_harness_daemon_command_line(&cmd_line) {
+                    continue;
+                }
+                if let Ok(mut killer) = Command::new("kill")
+                    .args(["-TERM", &pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                {
+                    let _ = killer.wait();
+                    terminated_any = true;
+                }
+            }
+        }
+    }
+
+    if !terminated_any {
         return false;
     }
-    let raw = String::from_utf8_lossy(&buf[..total]);
-    parse_health_http_response(&raw)
+
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < deadline {
+        if probe_daemon_status(port, token) == DaemonProbeStatus::Unreachable {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(out) = Command::new("lsof")
+            .args([
+                "-nP",
+                &format!("-iTCP:{port}"),
+                "-sTCP:LISTEN",
+                "-t",
+            ])
+            .stdin(Stdio::null())
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if let Ok(pid) = line.trim().parse::<u32>() {
+                    if pid > 0 && pid != std::process::id() {
+                        let cmd_line = Command::new("ps")
+                            .args(["-p", &pid.to_string(), "-o", "command="])
+                            .stdin(Stdio::null())
+                            .output()
+                            .ok()
+                            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                            .unwrap_or_default();
+                        if is_harness_daemon_command_line(&cmd_line) {
+                            let _ = Command::new("kill")
+                                .args(["-KILL", &pid.to_string()])
+                                .status();
+                        }
+                    }
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    probe_daemon_status(port, token) == DaemonProbeStatus::Unreachable
 }
 
 fn resolve_daemon_script_from_roots(
@@ -1644,8 +1934,7 @@ fn read_log_tail(path: Option<&PathBuf>, max_chars: usize) -> Option<String> {
 fn ensure_daemon_spawned(
     app: &tauri::AppHandle,
     state: &DaemonState,
-    port: u16,
-) -> Result<(), String> {
+) -> Result<u16, String> {
     let mut guard = state
         .0
         .lock()
@@ -1653,22 +1942,44 @@ fn ensure_daemon_spawned(
 
     if let Some(ref mut proc) = guard.child {
         match proc.try_wait() {
-            Ok(None) => return Ok(()),
+            Ok(None) => return Ok(guard.active_port),
             Ok(Some(_)) | Err(_) => {
                 guard.child = None;
             }
         }
     }
 
-    if is_daemon_healthy(port) {
-        guard.last_error = None;
-        return Ok(());
-    }
-
     let launch_token = guard
         .daemon_token
-        .clone()
-        .unwrap_or_else(generate_daemon_token);
+        .get_or_insert_with(generate_daemon_token)
+        .clone();
+    let mut target_port = guard.active_port;
+
+    match probe_daemon_status(target_port, Some(&launch_token)) {
+        DaemonProbeStatus::Ready => {
+            guard.last_error = None;
+            return Ok(target_port);
+        }
+        DaemonProbeStatus::Unauthorized => {
+            // 端口上残留了持有旧/未知内部令牌的守护进程（如客户端更新覆盖安装或上次异常退出）：
+            // 先精准回收残留 daemon.js，若无法回收则切换至本机空闲端口，确保新客户端零 401。
+            let reclaimed = reclaim_stale_unauthorized_daemon(target_port, Some(&launch_token));
+            if !reclaimed {
+                if let Some(fallback_port) = allocate_ephemeral_local_port() {
+                    target_port = fallback_port;
+                    guard.active_port = fallback_port;
+                }
+            }
+        }
+        DaemonProbeStatus::OccupiedByOther => {
+            // 端口被其他非 harness-server 软件占用：绝不误杀，回退至空闲回环端口
+            if let Some(fallback_port) = allocate_ephemeral_local_port() {
+                target_port = fallback_port;
+                guard.active_port = fallback_port;
+            }
+        }
+        DaemonProbeStatus::Unreachable => {}
+    }
 
     let Some(script) = resolve_daemon_script(Some(app)) else {
         let msg = "未找到本地守护进程入口（packages/harness-server/dist/bin/daemon.js），请先在仓库根目录执行 pnpm build。".to_string();
@@ -1692,7 +2003,7 @@ fn ensure_daemon_spawned(
     let mut args = vec![
         script.to_string_lossy().into_owned(),
         "--port".to_string(),
-        port.to_string(),
+        target_port.to_string(),
     ];
     if let Some(ref db) = db_path {
         args.push("--db".to_string());
@@ -1721,6 +2032,7 @@ fn ensure_daemon_spawned(
         let mut cmd = Command::new(&node_bin);
         cmd.args(&args)
             .env("HARNESS_INTERNAL_TOKEN", &launch_token)
+            .env("HARNESS_PARENT_PID", std::process::id().to_string())
             .stdin(Stdio::null())
             .stdout(stdout_cfg)
             .stderr(stderr_cfg);
@@ -1738,7 +2050,8 @@ fn ensure_daemon_spawned(
                 guard.log_path = log_path;
                 guard.last_error = None;
                 guard.daemon_token = Some(launch_token);
-                return Ok(());
+                guard.active_port = target_port;
+                return Ok(target_port);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 last_not_found = Some(format!("{node_bin}: {e}"));
@@ -1832,51 +2145,64 @@ where
 fn wait_for_daemon_ready(
     app: &tauri::AppHandle,
     state: &DaemonState,
-    port: u16,
     timeout: Duration,
-) -> Result<(), String> {
-    if is_daemon_healthy(port) {
-        return Ok(());
+) -> Result<u16, String> {
+    let (current_port, current_token) = state
+        .0
+        .lock()
+        .ok()
+        .map(|g| (g.active_port, g.daemon_token.clone()))
+        .unwrap_or_else(|| (daemon_port(), None));
+
+    if probe_daemon_status(current_port, current_token.as_deref()) == DaemonProbeStatus::Ready {
+        return Ok(current_port);
     }
 
-    ensure_daemon_spawned(app, state, port)?;
-    wait_for_managed_daemon_poll(state, port, timeout, || is_daemon_healthy(port))
-}
-
-#[tauri::command]
-async fn ensure_local_daemon(app: tauri::AppHandle) -> EnsureLocalDaemonResult {
-    let port = daemon_port();
-    let url = format!("http://127.0.0.1:{port}");
-    let app_handle = app.clone();
-    let res = tauri::async_runtime::spawn_blocking(move || {
-        let state = app_handle.state::<DaemonState>();
-        wait_for_daemon_ready(&app_handle, &state, port, Duration::from_secs(15))
-    })
-    .await;
-
-    let token = app
-        .state::<DaemonState>()
+    let port = ensure_daemon_spawned(app, state)?;
+    let expected_token = state
         .0
         .lock()
         .ok()
         .and_then(|g| g.daemon_token.clone());
+    wait_for_managed_daemon_poll(state, port, timeout, || {
+        probe_daemon_status(port, expected_token.as_deref()) == DaemonProbeStatus::Ready
+    })?;
+    Ok(port)
+}
+
+#[tauri::command]
+async fn ensure_local_daemon(app: tauri::AppHandle) -> EnsureLocalDaemonResult {
+    let app_handle = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<DaemonState>();
+        wait_for_daemon_ready(&app_handle, &state, Duration::from_secs(15))
+    })
+    .await;
+
+    let (active_port, token) = app
+        .state::<DaemonState>()
+        .0
+        .lock()
+        .ok()
+        .map(|g| (g.active_port, g.daemon_token.clone()))
+        .unwrap_or_else(|| (daemon_port(), None));
 
     match res {
-        Ok(Ok(())) => EnsureLocalDaemonResult {
+        Ok(Ok(ready_port)) => EnsureLocalDaemonResult {
             ok: true,
-            url,
+            url: format!("http://127.0.0.1:{ready_port}"),
             token,
             error: None,
         },
         Ok(Err(err)) => EnsureLocalDaemonResult {
             ok: false,
-            url,
+            url: format!("http://127.0.0.1:{active_port}"),
             token,
             error: Some(err),
         },
         Err(join_err) => EnsureLocalDaemonResult {
             ok: false,
-            url,
+            url: format!("http://127.0.0.1:{active_port}"),
             token,
             error: Some(format!("等待本地守护进程就绪失败：{join_err}")),
         },
@@ -1983,7 +2309,8 @@ pub fn run() {
             child: None,
             log_path: None,
             last_error: None,
-            daemon_token: None,
+            daemon_token: Some(generate_daemon_token()),
+            active_port: daemon_port(),
         })))
         .manage(UpdaterState::default())
         .manage(SsoLoopbackState(Mutex::new(None)))
@@ -1993,7 +2320,7 @@ pub fn run() {
             let app_handle = app.handle().clone();
             std::thread::spawn(move || {
                 let state = app_handle.state::<DaemonState>();
-                let _ = ensure_daemon_spawned(&app_handle, &state, daemon_port());
+                let _ = ensure_daemon_spawned(&app_handle, &state);
             });
             Ok(())
         })
@@ -2023,12 +2350,16 @@ pub fn run() {
                 let sleep_state = window.app_handle().state::<PreventSleepState>();
                 let _ = sleep_state.set_active(false, None);
                 let state = window.app_handle().state::<DaemonState>();
-                let (child, token) = if let Ok(mut guard) = state.0.lock() {
-                    (guard.child.take(), guard.daemon_token.clone())
+                let (child, token, port) = if let Ok(mut guard) = state.0.lock() {
+                    (
+                        guard.child.take(),
+                        guard.daemon_token.clone(),
+                        guard.active_port,
+                    )
                 } else {
-                    (None, None)
+                    (None, None, daemon_port())
                 };
-                shutdown_daemon_gracefully(daemon_port(), token.as_deref(), child);
+                shutdown_daemon_gracefully(port, token.as_deref(), child);
             }
         })
         .run(tauri::generate_context!())
@@ -2308,6 +2639,7 @@ mod tests {
             log_path: None,
             last_error: None,
             daemon_token: None,
+            active_port: 14310,
         }));
 
         let res = wait_for_managed_daemon_poll(&state, 14310, Duration::from_millis(120), || false);
@@ -2411,5 +2743,125 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn probes_daemon_status_with_token_verification() {
+        // 1. 模拟带 internalToken 鉴权的本地守护进程：/health 免鉴权，/internal/status 强校验令牌
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let expected_token = "test-daemon-secret-token-xyz";
+        let server = std::thread::spawn(move || {
+            // 依次处理 3 组探测（共 6 次连接：无令牌、错误令牌、正确令牌）
+            for _ in 0..6 {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 2048];
+                    let n = stream.read(&mut req_buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&req_buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let resp = if first_line.starts_with("GET /health ") {
+                        let body = "{\"ok\":true,\"mode\":\"local\"}";
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if first_line.starts_with("GET /internal/status ") {
+                        let has_valid_token = req.lines().any(|line| {
+                            let lower = line.to_ascii_lowercase();
+                            lower
+                                .strip_prefix("x-harness-internal-token:")
+                                .map(|v| v.trim() == expected_token)
+                                .unwrap_or(false)
+                        });
+                        if has_valid_token {
+                            let body = "{\"ok\":true,\"mode\":\"local\",\"busy\":false}";
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        } else {
+                            let body = "{\"error\":\"Unauthorized: invalid internal token\"}";
+                            format!(
+                                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        }
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string()
+                    };
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                }
+            }
+        });
+
+        assert_eq!(probe_daemon_status(port, None), DaemonProbeStatus::Unauthorized);
+        assert_eq!(
+            probe_daemon_status(port, Some("stale-old-token")),
+            DaemonProbeStatus::Unauthorized
+        );
+        assert_eq!(
+            probe_daemon_status(port, Some(expected_token)),
+            DaemonProbeStatus::Ready
+        );
+        let _ = server.join();
+
+        // 2. 模拟端口被非 harness-server 的其他服务占用（/health 返回 404）
+        let other_listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let other_port = other_listener.local_addr().unwrap().port();
+        let other_server = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = other_listener.accept() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        assert_eq!(
+            probe_daemon_status(other_port, Some(expected_token)),
+            DaemonProbeStatus::OccupiedByOther
+        );
+        let _ = other_server.join();
+
+        // 3. 未监听端口返回 Unreachable
+        let unused_port = allocate_ephemeral_local_port().unwrap();
+        assert_eq!(
+            probe_daemon_status(unused_port, Some(expected_token)),
+            DaemonProbeStatus::Unreachable
+        );
+    }
+
+    #[test]
+    fn parses_windows_netstat_listening_pids_and_matches_daemon_cmdline() {
+        let sample = "\
+Active Connections
+
+  Proto  Local Address          Foreign Address        State           PID
+  TCP    127.0.0.1:14310        0.0.0.0:0              LISTENING       41234
+  TCP    127.0.0.1:14310        127.0.0.1:51234        ESTABLISHED     41234
+  TCP    0.0.0.0:14310          0.0.0.0:0              LISTENING       45678
+  TCP    127.0.0.1:14311        0.0.0.0:0              LISTENING       99999
+  TCP    [::1]:14310            [::]:0                 LISTENING       51234
+";
+        let pids = parse_windows_netstat_listening_pids(sample, 14310);
+        assert_eq!(pids, vec![41234, 45678, 51234]);
+
+        assert!(is_harness_daemon_command_line(
+            r#""C:\Program Files\nodejs\node.exe" "C:\Program Files\Tracking Harness\daemon\daemon.js" --port 14310"#
+        ));
+        assert!(is_harness_daemon_command_line(
+            "/usr/local/bin/node /repo/packages/harness-server/dist/bin/daemon.js --port 14310"
+        ));
+        assert!(!is_harness_daemon_command_line(
+            r#""C:\Program Files\nodejs\node.exe" "C:\app\node_modules\vite\bin\vite.js""#
+        ));
+        assert!(!is_harness_daemon_command_line(
+            r#""C:\Python313\python.exe" -m http.server 14310"#
+        ));
     }
 }

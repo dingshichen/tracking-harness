@@ -107,6 +107,7 @@ export async function registerHarnessApi(
 
   if (ctx.expectedInternalToken) {
     app.addHook("onRequest", async (request, reply) => {
+      if (request.method === "OPTIONS") return;
       const urlPath = request.url.split("?")[0] ?? "";
       if (urlPath === "/health" || urlPath === "/health/live" || urlPath === "/health/ready") return;
       const provided = request.headers["x-harness-internal-token"];

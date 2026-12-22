@@ -199,6 +199,8 @@ export function sanitizeCachedInterrupt(
   };
 }
 
+let inFlightLocalDaemonRecovery: Promise<{ ok: boolean; url?: string }> | null = null;
+
 export function createRpcClientForTarget(
   normalizedUrl: string,
   executionMode: "cloud" | "local-daemon",
@@ -211,34 +213,54 @@ export function createRpcClientForTarget(
     Boolean(get().controlCenterClient.getAccessToken()) &&
     normalizedUrl === get().controlCenterUrl;
 
-  return new HarnessRpcClient(
-    normalizedUrl,
-    isCloudEndpoint
-      ? {
-          getAccessToken: () => get().controlCenterClient.getAccessToken(),
-          getWorkspaceId: () => get().activeWorkspaceId ?? targetWorkspaceId,
-          getSessionId: () => get().activeSessionId,
-          getClientId: () => get().clientId,
-          getDeviceLabel: () => get().deviceLabel,
-          requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
-            const targetSessionId = ticketOpts?.sessionId ?? get().activeSessionId ?? undefined;
-            const res = await get().controlCenterClient.createWsTicket(
-              purpose,
-              workspaceId ?? undefined,
-              targetSessionId,
-              ticketOpts?.terminalId
-            );
-            return res.ticket;
-          },
-          onUnauthorized: () => get().controlCenterClient.tryRefresh()
-        }
-      : {
-          getLocalDaemonToken: () =>
-            get().platformBridge?.getLocalDaemonToken?.() ?? get().platformBridge?.localDaemonToken,
-          getClientId: () => get().clientId,
-          getDeviceLabel: () => get().deviceLabel
-        }
-  );
+  if (isCloudEndpoint) {
+    return new HarnessRpcClient(normalizedUrl, {
+      getAccessToken: () => get().controlCenterClient.getAccessToken(),
+      getWorkspaceId: () => get().activeWorkspaceId ?? targetWorkspaceId,
+      getSessionId: () => get().activeSessionId,
+      getClientId: () => get().clientId,
+      getDeviceLabel: () => get().deviceLabel,
+      requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
+        const targetSessionId = ticketOpts?.sessionId ?? get().activeSessionId ?? undefined;
+        const res = await get().controlCenterClient.createWsTicket(
+          purpose,
+          workspaceId ?? undefined,
+          targetSessionId,
+          ticketOpts?.terminalId
+        );
+        return res.ticket;
+      },
+      onUnauthorized: () => get().controlCenterClient.tryRefresh()
+    });
+  }
+
+  let localClient!: HarnessRpcClient;
+  localClient = new HarnessRpcClient(normalizedUrl, {
+    getLocalDaemonToken: () =>
+      get().platformBridge?.getLocalDaemonToken?.() ?? get().platformBridge?.localDaemonToken,
+    getClientId: () => get().clientId,
+    getDeviceLabel: () => get().deviceLabel,
+    onUnauthorized: async () => {
+      const ensureLocalDaemon = get().platformBridge?.ensureLocalDaemon;
+      if (!ensureLocalDaemon) return false;
+      if (!inFlightLocalDaemonRecovery) {
+        inFlightLocalDaemonRecovery = ensureLocalDaemon()
+          .then((res) => ({ ok: Boolean(res?.ok), url: res?.url }))
+          .catch(() => ({ ok: false }))
+          .finally(() => {
+            inFlightLocalDaemonRecovery = null;
+          });
+      }
+      const recovered = await inFlightLocalDaemonRecovery;
+      if (!recovered.ok) return false;
+      const nextUrl = recovered.url?.trim().replace(/\/+$/, "");
+      if (nextUrl && nextUrl !== localClient.getBaseUrl()) {
+        localClient.setBaseUrl(nextUrl);
+      }
+      return true;
+    }
+  });
+  return localClient;
 }
 
 export function buildCachedActiveSnapshotFromState(

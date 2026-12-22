@@ -528,7 +528,7 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
           if (isUnifiedDesktopMode(latest)) {
             await latest.retryLocalDaemonConnection();
           } else {
-            const localUrl = (
+            let localUrl = (
               latestBridge.localDaemonUrl ||
               latestBridge.defaultServerUrl ||
               "http://127.0.0.1:14310"
@@ -539,6 +539,9 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
               const daemonCheck = await latestBridge.ensureLocalDaemon();
               if (!daemonCheck.ok) {
                 return;
+              }
+              if (daemonCheck.url?.trim()) {
+                localUrl = daemonCheck.url.trim().replace(/\/+$/, "");
               }
             }
             if (

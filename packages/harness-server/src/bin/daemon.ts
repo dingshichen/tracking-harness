@@ -52,11 +52,21 @@ async function main() {
     0,
     Number(process.env.HARNESS_SHUTDOWN_DRAIN_TIMEOUT_MS ?? 300_000) || 300_000
   );
+  const rawParentPid = Number(process.env.HARNESS_PARENT_PID ?? "");
+  const parentPid =
+    mode === "local" && Number.isInteger(rawParentPid) && rawParentPid > 1 && rawParentPid !== process.pid
+      ? rawParentPid
+      : null;
+  let parentWatchTimer: ReturnType<typeof setInterval> | null = null;
   let shuttingDown = false;
   let serverRef: Awaited<ReturnType<typeof createHarnessServer>> | null = null;
   const shutdown = async (signal: string, overrideDrainTimeoutMs?: number) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (parentWatchTimer) {
+      clearInterval(parentWatchTimer);
+      parentWatchTimer = null;
+    }
     const effectiveDrainTimeoutMs = overrideDrainTimeoutMs ?? drainTimeoutMs;
     console.log(
       `[harness-server] Received ${signal}, draining active agent work (timeout=${effectiveDrainTimeoutMs}ms)...`
@@ -81,6 +91,21 @@ async function main() {
   console.log(
     `[harness-server] Listening at ${address} (driver=${mode}, workspace=${workspaceRoot})`
   );
+
+  // 桌面壳强退或覆盖更新时自动感知父进程退出并优雅停机，从源头避免遗留持有旧令牌的孤儿守护进程
+  if (parentPid !== null) {
+    parentWatchTimer = setInterval(() => {
+      try {
+        process.kill(parentPid, 0);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === "ESRCH") {
+          void shutdown("PARENT_EXITED", 1_500);
+        }
+      }
+    }, 3_000);
+    parentWatchTimer.unref?.();
+  }
 
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));

@@ -62,7 +62,9 @@ export async function createHarnessServer(
               const currentLlmToken = currentCtx.llmToken?.trim();
               if (!llmBase || !currentLlmToken) return null;
               const controlPlaneBase = llmBase.replace(/\/llm$/, "");
-              const refreshPath = expectedInternalToken
+              const useSandboxInternalRefresh =
+                driver.mode === "sandbox" && Boolean(expectedInternalToken);
+              const refreshPath = useSandboxInternalRefresh
                 ? "/internal/sandbox/token/refresh"
                 : "/api/auth/llm-token/refresh";
               const timeoutSignal = AbortSignal.timeout(15_000);
@@ -71,7 +73,7 @@ export async function createHarnessServer(
                 : timeoutSignal;
               const headers: Record<string, string> = {
                 "Content-Type": "application/json",
-                ...(expectedInternalToken
+                ...(useSandboxInternalRefresh
                   ? { "x-harness-internal-token": expectedInternalToken }
                   : {})
               };

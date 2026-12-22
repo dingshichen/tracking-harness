@@ -507,16 +507,35 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       }
       try {
         const runtimeCtx = await controlCenterClient.getRuntimeContext("local-desktop");
-        const localToken =
-          platformBridge?.getLocalDaemonToken?.()?.trim() || platformBridge?.localDaemonToken?.trim();
-        const syncRes = await fetch(`${daemonUrl}/internal/runtime-context`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(localToken ? { "X-Harness-Internal-Token": localToken } : {})
-          },
-          body: JSON.stringify(runtimeCtx)
-        });
+        const postRuntimeContext = async (targetUrl: string) => {
+          const localToken =
+            platformBridge?.getLocalDaemonToken?.()?.trim() || platformBridge?.localDaemonToken?.trim();
+          return fetch(`${targetUrl}/internal/runtime-context`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(localToken ? { "X-Harness-Internal-Token": localToken } : {})
+            },
+            body: JSON.stringify(runtimeCtx)
+          });
+        };
+        let syncRes = await postRuntimeContext(daemonUrl);
+        if (syncRes.status === 401 && platformBridge?.ensureLocalDaemon) {
+          const daemonCheck = await platformBridge.ensureLocalDaemon().catch(() => null);
+          if (daemonCheck?.ok) {
+            const refreshedUrl =
+              daemonCheck.url?.trim().replace(/\/+$/, "") ||
+              (platformBridge.localDaemonUrl || platformBridge.defaultServerUrl)?.replace(/\/+$/, "") ||
+              daemonUrl;
+            if (refreshedUrl !== daemonUrl) {
+              const currentLocalClient = get().localClient;
+              if (currentLocalClient && currentLocalClient.getBaseUrl() !== refreshedUrl) {
+                currentLocalClient.setBaseUrl(refreshedUrl);
+              }
+            }
+            syncRes = await postRuntimeContext(refreshedUrl);
+          }
+        }
         if (!syncRes.ok) {
           return;
         }
@@ -927,6 +946,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       if (platformBridge?.ensureLocalDaemon) {
         const daemonCheck = await platformBridge.ensureLocalDaemon().catch((err) => ({
           ok: false,
+          url: undefined as string | undefined,
           error: err instanceof Error ? err.message : String(err)
         }));
         if (startEpoch !== storeRuntime.serverEpoch) return;
@@ -934,6 +954,10 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
           throw new Error(
             daemonCheck.error?.trim() || "无法启动本地守护进程，请重试或检查设置"
           );
+        }
+        const resolvedUrl = daemonCheck.url?.trim().replace(/\/+$/, "");
+        if (resolvedUrl && resolvedUrl !== localClient.getBaseUrl()) {
+          localClient.setBaseUrl(resolvedUrl);
         }
       }
       await get().syncLocalDaemonRuntimeContext();
@@ -1112,6 +1136,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
         if (platformBridge?.ensureLocalDaemon) {
           const daemonCheck = await platformBridge.ensureLocalDaemon().catch((err) => ({
             ok: false,
+            url: undefined as string | undefined,
             error: err instanceof Error ? err.message : String(err)
           }));
           if (currentEpoch !== storeRuntime.serverEpoch || currentInitSeq !== storeRuntime.initSeq) {
@@ -1121,6 +1146,10 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             throw new Error(
               daemonCheck.error?.trim() || "无法启动本地守护进程，请重试或检查设置"
             );
+          }
+          const resolvedUrl = daemonCheck.url?.trim().replace(/\/+$/, "");
+          if (resolvedUrl && resolvedUrl !== localClient.getBaseUrl()) {
+            localClient.setBaseUrl(resolvedUrl);
           }
         }
         await get().syncLocalDaemonRuntimeContext();
@@ -1807,16 +1836,22 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       } else {
         let precheckedDaemonError: string | undefined;
         let skipEnsureLocalDaemon = false;
+        let resolvedLocalUrl = localUrl;
         if (platformBridge?.ensureLocalDaemon) {
           skipEnsureLocalDaemon = true;
           const daemonCheck = await platformBridge
             .ensureLocalDaemon()
             .catch((err) => ({
               ok: false,
+              url: undefined as string | undefined,
               error: err instanceof Error ? err.message : String(err)
             }));
           if (currentSwitchSeq !== storeRuntime.switchExecutionModeSeq) return;
           if (daemonCheck.ok) {
+            const nextUrl = daemonCheck.url?.trim().replace(/\/+$/, "");
+            if (nextUrl) {
+              resolvedLocalUrl = nextUrl;
+            }
             await get().syncLocalDaemonRuntimeContext();
             if (currentSwitchSeq !== storeRuntime.switchExecutionModeSeq) return;
           } else {
@@ -1828,7 +1863,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
           if (currentSwitchSeq !== storeRuntime.switchExecutionModeSeq) return;
         }
         await get().init(
-          localUrl,
+          resolvedLocalUrl,
           options?.sessionId ||
             skipEnsureLocalDaemon ||
             precheckedDaemonError ||
@@ -2039,6 +2074,10 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
               daemonCheck.error?.trim() ||
                 `无法启动本地守护进程（${normalizedUrl}），请重试或检查设置`
             );
+          }
+          const resolvedUrl = daemonCheck.url?.trim().replace(/\/+$/, "");
+          if (resolvedUrl && resolvedUrl !== client.getBaseUrl()) {
+            client.setBaseUrl(resolvedUrl);
           }
           if (get().controlCenterClient.getAccessToken() && !get().managedTokenExpiresAt) {
             await get().syncLocalDaemonRuntimeContext();

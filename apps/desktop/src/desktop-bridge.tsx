@@ -69,6 +69,7 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       invoke<string | null>("get_control_center_portal_url").catch(() => null),
       invoke<string>("get_app_version").catch(() => undefined)
     ]);
+    let cachedDaemonUrl: string = daemonUrl.trim().replace(/\/+$/, "") || "http://127.0.0.1:14310";
     let cachedDaemonToken: string | null = initialDaemonToken?.trim() || null;
 
     return {
@@ -78,9 +79,15 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       supportsCloudWorkspaces: true,
       supportsCloudSessions: true,
       deviceLabel: "桌面端",
-      defaultServerUrl: daemonUrl,
-      localDaemonUrl: daemonUrl,
-      localDaemonToken: cachedDaemonToken ?? undefined,
+      get defaultServerUrl() {
+        return cachedDaemonUrl;
+      },
+      get localDaemonUrl() {
+        return cachedDaemonUrl;
+      },
+      get localDaemonToken() {
+        return cachedDaemonToken ?? undefined;
+      },
       getLocalDaemonToken: () => cachedDaemonToken,
       defaultControlCenterUrl: configuredCcUrl?.trim() || defaultControlCenterUrl,
       defaultControlCenterPortalUrl: configuredPortalUrl?.trim() || defaultControlCenterPortalUrl,
@@ -107,10 +114,13 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
       ensureLocalDaemon: async () => {
         const result = await invoke<EnsureLocalDaemonResult>("ensure_local_daemon").catch((err) => ({
           ok: false,
-          url: daemonUrl,
-          token: null,
+          url: cachedDaemonUrl,
+          token: cachedDaemonToken,
           error: err instanceof Error ? err.message : String(err)
         }));
+        if (result.url?.trim()) {
+          cachedDaemonUrl = result.url.trim().replace(/\/+$/, "");
+        }
         if (result.token?.trim()) {
           cachedDaemonToken = result.token.trim();
         }
