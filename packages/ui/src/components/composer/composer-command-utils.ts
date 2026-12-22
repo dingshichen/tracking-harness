@@ -1,8 +1,11 @@
-import type {
-  BotAvatar,
-  ModelConfig,
-  ProviderConfig,
-  WorkspaceTreeNode
+import {
+  normalizePermissionMode,
+  PERMISSION_MODES,
+  type BotAvatar,
+  type ModelConfig,
+  type PermissionMode,
+  type ProviderConfig,
+  type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
 
 export function flattenTreePaths(nodes: WorkspaceTreeNode[]): string[] {
@@ -69,22 +72,42 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   { cmd: "/compact", desc: "压缩历史对话为摘要", group: "general" },
   { cmd: "/side ", desc: "打开侧边对话", group: "general" },
   { cmd: "/routines", desc: "打开后台例行任务管理", group: "general" },
-  { cmd: "/mode auto", label: "自动", desc: "切换权限模式", group: "mode" },
-  { cmd: "/mode manual", label: "手动确认", desc: "切换权限模式", group: "mode" },
-  { cmd: "/mode accept_edits", label: "自动接受编辑", desc: "切换权限模式", group: "mode" },
-  { cmd: "/mode plan", label: "规划", desc: "切换权限模式", group: "mode" },
-  { cmd: "/mode bypass_permissions", label: "跳过权限", desc: "切换权限模式", group: "mode" }
+  { cmd: "/auto", desc: "切换至自动模式", group: "mode" },
+  { cmd: "/manual", desc: "切换至手动确认模式", group: "mode" },
+  { cmd: "/accept_edits", desc: "切换至自动接受编辑模式", group: "mode" },
+  { cmd: "/plan", desc: "切换至规划模式", group: "mode" },
+  { cmd: "/bypass_permissions", desc: "切换至跳过权限模式", group: "mode" }
 ];
 
 export const MODE_SLASH_RE =
   /^\/mode\s+(auto|manual|accept_edits|plan|bypass_permissions|ask|code)$/i;
+
+/**
+ * 解析权限模式斜杠指令，支持精简直连命令（如 /plan、/auto）与旧语法 /mode <mode>。
+ * @author ding.shichen
+ */
+export function parsePermissionModeSlashCommand(rawCmd: string): PermissionMode | null {
+  const trimmed = rawCmd.trim();
+  const modeMatch = MODE_SLASH_RE.exec(trimmed);
+  if (modeMatch?.[1]) {
+    return normalizePermissionMode(modeMatch[1]);
+  }
+  const directMatch = /^\/([^\s/]+)$/.exec(trimmed);
+  if (directMatch?.[1]) {
+    const candidate = directMatch[1].toLowerCase();
+    if ((PERMISSION_MODES as readonly string[]).includes(candidate)) {
+      return candidate as PermissionMode;
+    }
+  }
+  return null;
+}
 
 export function isLocalSlashCommand(rawCmd: string): boolean {
   const trimmed = rawCmd.trim();
   return (
     trimmed === "/new" ||
     trimmed === "/routines" ||
-    MODE_SLASH_RE.test(trimmed) ||
+    parsePermissionModeSlashCommand(trimmed) !== null ||
     trimmed === "/side" ||
     trimmed.startsWith("/side ")
   );

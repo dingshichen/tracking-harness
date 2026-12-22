@@ -37,7 +37,7 @@ import {
 import {
   buildModelGroups,
   isLocalSlashCommand,
-  MODE_SLASH_RE,
+  parsePermissionModeSlashCommand,
   type PlusItem,
   type SlashPaletteItem
 } from "./composer/composer-command-utils.js";
@@ -728,14 +728,14 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       setModalOpen("routines", true);
       return true;
     }
-    if (MODE_SLASH_RE.test(trimmed)) {
-      const mode = normalizePermissionMode(trimmed.split(/\s+/)[1]!);
-      if (permissionLocked(mode)) {
-        showToast(`权限模式「${formatPermissionModeLabel(mode)}」已被组织策略禁用。`);
+    const parsedMode = parsePermissionModeSlashCommand(trimmed);
+    if (parsedMode) {
+      if (permissionLocked(parsedMode)) {
+        showToast(`权限模式「${formatPermissionModeLabel(parsedMode)}」已被组织策略禁用。`);
         return true;
       }
       setComposerText("");
-      void changePermissionMode(mode);
+      void changePermissionMode(parsedMode);
       focusComposerInput();
       return true;
     }

@@ -684,6 +684,7 @@ describe("cloud bot IM composer, send gates, slash guard & draft isolation UI", 
         // 直接发送斜杠文本与技能前缀，均作为普通聊天发送，不触发本地斜杠命令且不附带 skillId
         for (const slashText of [
           "/new",
+          "/plan",
           "/mode plan",
           "/routines",
           "/side 追问",

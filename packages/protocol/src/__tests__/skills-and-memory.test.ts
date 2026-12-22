@@ -142,6 +142,10 @@ describe("protocol skills & memory schemas", () => {
 
     // 2. 前缀 /<skillId> 提取与内置斜杠命令隔离
     expect(BUILTIN_SLASH_COMMAND_NAMES.has("compact")).toBe(true);
+    for (const cmd of ["auto", "manual", "accept_edits", "plan", "bypass_permissions", "mode"]) {
+      expect(BUILTIN_SLASH_COMMAND_NAMES.has(cmd)).toBe(true);
+      expect(extractLeadingSlashSkillToken(`/${cmd} 附带说明`)).toBeNull();
+    }
     expect(extractLeadingSlashSkillToken("/safe-reader 请检查日志")).toBe("safe-reader");
     expect(extractLeadingSlashSkillToken("  /safe-reader")).toBe("safe-reader");
     expect(extractLeadingSlashSkillToken("/compact 保留关键结论")).toBeNull();

@@ -51,8 +51,15 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
     );
 
     const menu = screen.getByTestId("permission-mode-menu");
-    const labels = ["自动", "手动确认", "自动接受编辑", "规划", "跳过权限（策略已锁定）"];
+    const labels = [
+      "Auto - 自动",
+      "Manual - 手动确认",
+      "Accept Edits - 自动接受编辑",
+      "Plan - 规划",
+      "Bypass Permissions - 跳过权限（策略已锁定）"
+    ];
     expect(screen.getByTestId("composer-permission-mode-trigger").title).toBe("权限模式（Shift+Tab）");
+    expect(screen.getByTestId("composer-permission-mode-trigger").textContent).toBe("Auto - 自动");
     expect(menu.textContent).toBe(labels.join(""));
 
     const options = within(menu).getAllByRole("option");
@@ -65,7 +72,7 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
       "bypass_permissions"
     ]);
     const selected = within(menu).getByRole("option", { selected: true });
-    expect(selected.textContent).toBe("自动");
+    expect(selected.textContent).toBe("Auto - 自动");
     expect(selected.querySelector("svg[aria-hidden='true']")).toBeTruthy();
 
     // 组织禁用 bypass_permissions 时应置灰禁用并展示策略已锁定
@@ -168,12 +175,24 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
     });
     expect(trigger.getAttribute("data-value")).toBe("accept_edits");
 
-    // 2. /mode 旧别名 ask 归一化为 manual；被组织禁用的 bypass_permissions 弹窗提示拒绝
+    // 2. 精简直连命令 /auto 与旧语法 /mode ask 均可生效；被组织禁用的 bypass_permissions 弹窗提示拒绝
     const input = screen.getByRole("textbox");
+    setComposerInputValue(input, "/auto");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(setPermissionMode).toHaveBeenLastCalledWith("auto");
+    });
+
     setComposerInputValue(input, "/mode ask");
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
       expect(setPermissionMode).toHaveBeenLastCalledWith("manual");
+    });
+
+    setComposerInputValue(input, "/bypass_permissions");
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() => {
+      expect(showToast).toHaveBeenLastCalledWith("权限模式「跳过权限」已被组织策略禁用。");
     });
 
     setComposerInputValue(input, "/mode bypass_permissions");

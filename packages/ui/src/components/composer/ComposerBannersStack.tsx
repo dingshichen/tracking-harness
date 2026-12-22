@@ -647,7 +647,6 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                   {i > 0 && <div className="my-1 border-t border-subtle" />}
                   <div className="flex items-center justify-between px-2.5 py-1 text-[10px] font-medium text-fg-muted">
                     <span>权限模式</span>
-                    <span className="font-code opacity-80">/mode</span>
                   </div>
                 </>
               )}
@@ -665,7 +664,7 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                   c.kind === "skill"
                     ? `slash-skill-item-${c.skillId}`
                     : isModeCommand
-                      ? `slash-mode-item-${c.cmd.split(/\s+/)[1]}`
+                      ? `slash-mode-item-${c.cmd.trim().replace(/^\//, "")}`
                       : undefined
                 }
                 onClick={() => void handleSlashExecute(c)}
@@ -676,7 +675,7 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                 )}
               >
                 <span
-                  className={`${isModeCommand ? "" : "font-code"} shrink-0 whitespace-nowrap font-medium ${
+                  className={`font-code shrink-0 whitespace-nowrap font-medium ${
                     c.kind === "skill" ? "max-w-[55%] truncate" : ""
                   }`}
                 >

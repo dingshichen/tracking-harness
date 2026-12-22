@@ -11,7 +11,7 @@ import type {
 } from "@tracking-harness/protocol";
 import { Select } from "../../primitives/index.js";
 import type { SettingsSection } from "../../store/useHarnessStore.js";
-import { formatReasoningEffortLabel } from "../../utils/labels.js";
+import { formatReasoningEffortBilingualLabel } from "../../utils/labels.js";
 import { useOptionalContextMenu } from "../ContextMenu.js";
 import { PermissionModeMenu } from "../PermissionModeMenu.js";
 import { WorkspaceFolderPopover } from "../WorkspaceFolderPopover.js";
@@ -224,13 +224,15 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
           aria-label="会话推理深度"
           data-testid="session-reasoning-select"
           value={sessionEffort ?? ""}
-          placeholder={sessionEffort ? formatReasoningEffortLabel(sessionEffort) : "推理强度"}
+          placeholder={
+            sessionEffort ? formatReasoningEffortBilingualLabel(sessionEffort) : "推理强度"
+          }
           disabled={isSessionReadOnly || effortOptions.length === 0}
           className="text-[11px] font-normal"
           options={effortOptions.map((effort) => ({
             value: effort,
-            label: effort === "off" ? "关闭（快速）" : formatReasoningEffortLabel(effort),
-            triggerLabel: effort === "off" ? "关闭" : formatReasoningEffortLabel(effort)
+            label: formatReasoningEffortBilingualLabel(effort, { includeHint: true }),
+            triggerLabel: formatReasoningEffortBilingualLabel(effort)
           }))}
           onValueChange={(val) => {
             const override = val === activeModel.reasoningEffort ? null : (val as ReasoningEffort);

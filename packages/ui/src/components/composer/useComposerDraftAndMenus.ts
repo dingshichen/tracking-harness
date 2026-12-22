@@ -15,6 +15,7 @@ import {
   useHarnessStore,
   type SettingsSection
 } from "../../store/useHarnessStore.js";
+import { formatPermissionModeLabel } from "../../utils/labels.js";
 import {
   extractDirectoryPathSet,
   findActiveAtTrigger,
@@ -458,9 +459,21 @@ export function useComposerDraftAndMenus({
     const normalizedInput = inputValue.toLowerCase();
     const builtinItems: SlashPaletteItem[] = SLASH_COMMANDS.filter((c) => {
       if (c.cmd.toLowerCase().startsWith(normalizedInput)) return true;
-      if (c.group === "mode" && normalizedInput.startsWith("/mode ")) {
-        const modeQuery = normalizedInput.slice(6).trim();
-        return Boolean(modeQuery && c.label?.includes(modeQuery));
+      if (c.group === "mode") {
+        const modeName = c.cmd.trim().slice(1).toLowerCase();
+        const modeCnLabel = formatPermissionModeLabel(modeName);
+        if (normalizedInput.startsWith("/mode ")) {
+          const modeQuery = normalizedInput.slice(6).trim();
+          return (
+            !modeQuery ||
+            modeName.startsWith(modeQuery) ||
+            modeCnLabel.includes(modeQuery)
+          );
+        }
+        if (normalizedInput.startsWith("/")) {
+          const query = normalizedInput.slice(1).trim();
+          return Boolean(query && modeCnLabel.includes(query));
+        }
       }
       return false;
     }).map((c) => ({
