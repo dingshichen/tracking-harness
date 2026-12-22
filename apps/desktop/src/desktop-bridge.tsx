@@ -149,20 +149,15 @@ export async function resolveDesktopPlatformBridge(): Promise<IPlatformBridge> {
         return trimmed || null;
       },
       pickFiles: async () => {
-        const selected = await open({ directory: false, multiple: true });
-        const paths = Array.isArray(selected) ? selected : selected ? [selected] : [];
-        const results = [];
-        for (const p of paths) {
-          const b64 = await invoke<string>("read_file_base64", { path: p });
-          const name = p.split(/[\\/]/).pop() ?? "file";
-          results.push({
-            name,
-            path: p,
-            mimeType: inferMimeTypeFromFilename(name),
-            contentBase64: b64
-          });
-        }
-        return results;
+        const picked = await invoke<
+          Array<{ name: string; path: string; contentBase64: string }>
+        >("pick_and_read_files");
+        return picked.map((item) => ({
+          name: item.name,
+          path: item.path,
+          mimeType: inferMimeTypeFromFilename(item.name),
+          contentBase64: item.contentBase64
+        }));
       },
       renderTakeoverViewport: ({
         vncUrl,

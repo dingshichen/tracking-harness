@@ -344,15 +344,24 @@ export class SessionAgentBuilder {
         ? settings
         : await this.settingsService.getRawSettings(session.workspaceRoot);
     const allowedMcpServers = this.settingsService.getAllowedMcpServers(effectiveSettings);
-    const [mcpToolset, { skills, memoryFiles }, existingEvents, groupCtx] = await Promise.all([
-      this.mcpService.loadEnabledTools(allowedMcpServers),
-      this.skillsAndMemoryService.loadActiveSkillsAndMemories(
-        session.workspaceRoot,
-        effectiveSettings
-      ),
-      this.driver.persistence.events.readAfter(session.id, 0),
-      resolveSessionGroupContext(this.driver, session.groupId, session.workspaceRoot)
-    ]);
+    let mcpToolset: Awaited<ReturnType<typeof this.mcpService.loadEnabledTools>> | undefined;
+    let disposeSessionGitProxy: (() => Promise<void>) | undefined;
+    const mcpToolsetPromise = this.mcpService.loadEnabledTools(allowedMcpServers).then((res) => {
+      mcpToolset = res;
+      return res;
+    });
+
+    try {
+      const [loadedToolset, { skills, memoryFiles }, existingEvents, groupCtx] = await Promise.all([
+        mcpToolsetPromise,
+        this.skillsAndMemoryService.loadActiveSkillsAndMemories(
+          session.workspaceRoot,
+          effectiveSettings
+        ),
+        this.driver.persistence.events.readAfter(session.id, 0),
+        resolveSessionGroupContext(this.driver, session.groupId, session.workspaceRoot)
+      ]);
+      mcpToolset = loadedToolset;
 
     await this.mcpService.syncLoadedSessionMcpToolset({
       session,
@@ -605,12 +614,13 @@ export class SessionAgentBuilder {
       }
     });
 
-    const { shellDriver: effectiveShellDriver, disposeProxy: disposeSessionGitProxy } =
-      await this.prepareShellDriverWithGitHubProxy(
-        allowedMcpServers,
-        managedCtx,
-        managedCtx?.managed ? this.settingsService.getManagedTokenResolver() : undefined
-      );
+    const preparedGitProxy = await this.prepareShellDriverWithGitHubProxy(
+      allowedMcpServers,
+      managedCtx,
+      managedCtx?.managed ? this.settingsService.getManagedTokenResolver() : undefined
+    );
+    const effectiveShellDriver = preparedGitProxy.shellDriver;
+    disposeSessionGitProxy = preparedGitProxy.disposeProxy;
 
     const sessionGitHubFailure = mcpToolset.failures.find(
       (f) => f.serverId === CLOUD_ONE_CLICK_GITHUB_ID
@@ -1166,6 +1176,8 @@ export class SessionAgentBuilder {
               backend: compositeBackend,
               rules: normalizedRules,
               orgDeniedTools,
+              skillAllowedTools,
+              activeSkillName: selectedSkill?.id,
               interruptOn,
               extraMiddleware: subagentExtraMiddleware
             })
@@ -1230,6 +1242,8 @@ export class SessionAgentBuilder {
       memory: memoryPaths.length > 0 ? memoryPaths : undefined
     });
 
+    const finalMcpToolset = mcpToolset;
+    const finalDisposeGitProxy = disposeSessionGitProxy;
     this.runtimeState.activeAgents.set(session.id, agent as unknown as DeepAgent);
     return {
       agent: agent as unknown as DeepAgent,
@@ -1239,11 +1253,19 @@ export class SessionAgentBuilder {
       existingEvents,
       cleanupMcp: async () => {
         await Promise.allSettled([
-          mcpToolset.close(),
-          ...(disposeSessionGitProxy ? [disposeSessionGitProxy()] : [])
+          finalMcpToolset.close(),
+          ...(finalDisposeGitProxy ? [finalDisposeGitProxy()] : [])
         ]);
       }
     };
+    } catch (err) {
+      const resolvedToolset = mcpToolset ?? (await mcpToolsetPromise.catch(() => undefined));
+      await Promise.allSettled([
+        ...(resolvedToolset ? [resolvedToolset.close()] : []),
+        ...(disposeSessionGitProxy ? [disposeSessionGitProxy()] : [])
+      ]);
+      throw err;
+    }
   }
 
   /** 选出这个 Worker 真正可以连接的 MCP，云端沙箱只保留策略允许的云连接。 */
@@ -1342,13 +1364,24 @@ export class SessionAgentBuilder {
       effectiveCtx,
       settings
     );
-    const [mcpToolset, { skills, memoryFiles }] = await Promise.all([
-      this.mcpService.loadEnabledTools(allowedMcpServers, effectiveCtx, effectiveTokenResolver),
-      this.skillsAndMemoryService.loadActiveSkillsAndMemories(
-        this.driver.fs.getRootPath(),
-        settings
-      )
-    ]);
+    let mcpToolset: Awaited<ReturnType<typeof this.mcpService.loadEnabledTools>> | undefined;
+    let disposeWorkerGitProxy: (() => Promise<void>) | undefined;
+    const mcpToolsetPromise = this.mcpService
+      .loadEnabledTools(allowedMcpServers, effectiveCtx, effectiveTokenResolver)
+      .then((res) => {
+        mcpToolset = res;
+        return res;
+      });
+
+    try {
+      const [loadedToolset, { skills, memoryFiles }] = await Promise.all([
+        mcpToolsetPromise,
+        this.skillsAndMemoryService.loadActiveSkillsAndMemories(
+          this.driver.fs.getRootPath(),
+          settings
+        )
+      ]);
+      mcpToolset = loadedToolset;
     for (const failure of mcpToolset.failures) {
       console.warn(
         `[SuperagentWorker] MCP connector "${failure.serverId}" failed to load: ${failure.error}`
@@ -1407,12 +1440,13 @@ export class SessionAgentBuilder {
         }
       : undefined;
 
-    const { shellDriver: workerShellDriver, disposeProxy: disposeWorkerGitProxy } =
-      await this.prepareShellDriverWithGitHubProxy(
-        allowedMcpServers,
-        effectiveCtx,
-        effectiveTokenResolver
-      );
+    const preparedWorkerGitProxy = await this.prepareShellDriverWithGitHubProxy(
+      allowedMcpServers,
+      effectiveCtx,
+      effectiveTokenResolver
+    );
+    const workerShellDriver = preparedWorkerGitProxy.shellDriver;
+    disposeWorkerGitProxy = preparedWorkerGitProxy.disposeProxy;
 
     const hasWorkerGitHubServer = allowedMcpServers.some(
       (srv) => srv.enabled && srv.id === CLOUD_ONE_CLICK_GITHUB_ID
@@ -1655,16 +1689,26 @@ export class SessionAgentBuilder {
       memory: memoryPaths.length > 0 ? memoryPaths : undefined
     });
 
+    const finalWorkerMcpToolset = mcpToolset;
+    const finalDisposeWorkerGitProxy = disposeWorkerGitProxy;
     return {
       invoke: (invokeInput, config) =>
         (agent as unknown as { invoke: BuiltWorkerAgent["invoke"] }).invoke(invokeInput, config),
       cleanup: async () => {
         await Promise.allSettled([
-          mcpToolset.close(),
-          ...(disposeWorkerGitProxy ? [disposeWorkerGitProxy()] : [])
+          finalWorkerMcpToolset.close(),
+          ...(finalDisposeWorkerGitProxy ? [finalDisposeWorkerGitProxy()] : [])
         ]);
       }
     };
+    } catch (err) {
+      const resolvedToolset = mcpToolset ?? (await mcpToolsetPromise.catch(() => undefined));
+      await Promise.allSettled([
+        ...(resolvedToolset ? [resolvedToolset.close()] : []),
+        ...(disposeWorkerGitProxy ? [disposeWorkerGitProxy()] : [])
+      ]);
+      throw err;
+    }
   }
 }
 

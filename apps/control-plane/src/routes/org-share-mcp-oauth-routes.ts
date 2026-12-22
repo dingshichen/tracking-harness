@@ -8,7 +8,7 @@ import {
   StartMcpOAuthInputSchema,
   type SsoClientType
 } from "@tracking-harness/protocol";
-import { extractBearerToken, requireAuth } from "../auth/auth-middleware.js";
+import { extractBearerToken, extractRequestProto, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError } from "../errors.js";
 import type { CloudConnectionService } from "../services/cloud-connection-service.js";
@@ -33,12 +33,9 @@ function escapeHtmlText(raw: string): string {
 }
 
 function resolveRequestMeta(req: FastifyRequest): { host?: string; proto?: string } {
-  const rawProto = req.headers["x-forwarded-proto"];
-  const proto =
-    (Array.isArray(rawProto) ? rawProto[0] : rawProto)?.split(",")[0]?.trim() || req.protocol;
   return {
     host: req.headers.host,
-    proto
+    proto: extractRequestProto(req)
   };
 }
 

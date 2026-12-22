@@ -179,6 +179,62 @@ export class HarnessTraceLogger {
     await this.fileWriteQueue;
   }
 
+  /**
+   * 清理磁盘上的全部追踪 JSONL 主文件与滚动归档分片（如 agent-trace.jsonl 及 .1~.N），
+   * 通过写入队列串行化，避免与并发追加产生竞态。
+   * @author ding.shichen
+   */
+  async clearLogFiles(): Promise<{ removedFiles: number; freedBytes: number }> {
+    if (!this.logFilePath) {
+      return { removedFiles: 0, freedBytes: 0 };
+    }
+    const targetPath = this.logFilePath;
+    const task = this.fileWriteQueue.then(async () => {
+      const dir = path.dirname(targetPath);
+      const ext = path.extname(targetPath);
+      const base = path.basename(targetPath, ext);
+      const candidates = new Set<string>([targetPath]);
+      for (let i = 1; i <= Math.max(this.maxFiles, 10); i += 1) {
+        candidates.add(path.join(dir, `${base}.${i}${ext}`));
+      }
+      const dirEntries = await fsPromises.readdir(dir).catch(() => []);
+      const escapedBase = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const escapedExt = ext.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const archivePattern = new RegExp(`^${escapedBase}\\.\\d+${escapedExt}$`);
+      for (const name of dirEntries) {
+        if (archivePattern.test(name)) {
+          candidates.add(path.join(dir, name));
+        }
+      }
+
+      let removedFiles = 0;
+      let freedBytes = 0;
+      for (const filePath of candidates) {
+        const stat = await fsPromises.stat(filePath).catch(() => null);
+        if (!stat || !stat.isFile()) continue;
+        try {
+          await fsPromises.rm(filePath, { force: true });
+          removedFiles += 1;
+          freedBytes += stat.size;
+        } catch {
+          // Windows 文件句柄占用时降级截断清空，防止历史追踪明文残留
+          try {
+            await fsPromises.truncate(filePath, 0);
+            freedBytes += stat.size;
+          } catch {
+            // 忽略无法访问的孤立文件
+          }
+        }
+      }
+      return { removedFiles, freedBytes };
+    });
+    this.fileWriteQueue = task.then(
+      () => undefined,
+      () => undefined
+    );
+    return task;
+  }
+
   /** 按文本或 JSON 格式打一行控制台日志，静默模式下不输出。 */
   private emitStdout(event: string, fields: Record<string, unknown>): void {
     if (this.silentStdout) return;
@@ -223,7 +279,7 @@ export class HarnessTraceLogger {
     return task;
   }
 
-  /** 当前日志即将超限时滚动旧文件，并丢掉超出保留数量的最老文件。 */
+  /** 当前日志即将超限时滚动旧文件，并丢掉超出保留数量的最老文件；Windows 下 rename 失败时降级 copy+truncate 确保严格封顶。 */
   private async rotateIfNeeded(targetPath: string, incomingBytes: number): Promise<void> {
     const stat = await fsPromises.stat(targetPath).catch(() => null);
     if (!stat || stat.size + incomingBytes <= this.maxFileBytes) {
@@ -236,7 +292,9 @@ export class HarnessTraceLogger {
 
     const maxArchiveIndex = this.maxFiles - 1;
     if (maxArchiveIndex <= 0) {
-      await fsPromises.truncate(targetPath, 0).catch(() => {});
+      await fsPromises.truncate(targetPath, 0).catch(async () => {
+        await fsPromises.writeFile(targetPath, "", "utf8").catch(() => {});
+      });
       return;
     }
 
@@ -246,11 +304,32 @@ export class HarnessTraceLogger {
       const src = archivePath(i);
       const dst = archivePath(i + 1);
       if (fs.existsSync(src)) {
-        await fsPromises.rename(src, dst).catch(() => {});
+        try {
+          await fsPromises.rename(src, dst);
+        } catch {
+          try {
+            await fsPromises.copyFile(src, dst);
+            await fsPromises.rm(src, { force: true }).catch(() => {});
+          } catch {
+            // 忽略单个历史分片移动失败，优先确保主文件可滚动封顶
+          }
+        }
       }
     }
     if (fs.existsSync(targetPath)) {
-      await fsPromises.rename(targetPath, archivePath(1)).catch(() => {});
+      try {
+        await fsPromises.rename(targetPath, archivePath(1));
+      } catch {
+        // Windows 句柄占用导致 rename 失败时，降级 copyFile + truncate（或直接 truncate）严格封顶主文件大小
+        try {
+          await fsPromises.copyFile(targetPath, archivePath(1));
+        } catch {
+          // 即使归档复制失败也必须截断主文件，防止突破 maxFileBytes 无限膨胀
+        }
+        await fsPromises.truncate(targetPath, 0).catch(async () => {
+          await fsPromises.writeFile(targetPath, "", "utf8").catch(() => {});
+        });
+      }
     }
   }
 }

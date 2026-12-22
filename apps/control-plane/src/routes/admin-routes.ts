@@ -34,7 +34,7 @@ import type { BrowserPoolService } from "../services/browser-pool-manager.js";
 import type { CloudSessionSpaceService } from "../services/cloud-session-space-service.js";
 import type { ModelCatalogService } from "../services/model-catalog-service.js";
 import type { OrgMcpCatalogService } from "../services/org-mcp-catalog-service.js";
-import type { OrgUserService } from "../services/org-user-service.js";
+import { validateSandboxImage, type OrgUserService } from "../services/org-user-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
 import type { RuntimeDataService } from "../services/runtime-data-service.js";
@@ -141,34 +141,122 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid organization update.", parsed.error.flatten());
     }
-    // 浏览器并发槽位上限涉及多组织共享池资源：普通组织管理员仅可维持或调低，仅平台管理员可调高
-    if (
-      parsed.data.maxBrowserSlots !== undefined &&
-      ctx.user.platformRole !== "platform_admin"
-    ) {
-      const currentOrg = await deps.orgUserService.getOrganization(ctx.activeOrg.id);
-      const currentLimit = currentOrg.maxBrowserSlots ?? 5;
-      if (parsed.data.maxBrowserSlots > currentLimit) {
-        await deps.auditService.record({
-          orgId: ctx.activeOrg.id,
-          actorUserId: ctx.user.id,
-          actorEmail: ctx.user.email,
-          action: "org.update",
-          targetType: "organization",
-          targetId: ctx.activeOrg.id,
-          result: "denied",
-          sourceIp: ctx.sourceIp,
-          detail: {
-            reason: "platform_admin_required_to_raise_max_browser_slots",
-            currentMaxBrowserSlots: currentLimit,
-            requestedMaxBrowserSlots: parsed.data.maxBrowserSlots
-          }
-        });
-        throw new HttpError(
-          403,
-          "PLATFORM_ADMIN_REQUIRED",
-          "仅平台管理员可调高组织浏览器槽位并发上限。"
-        );
+    if (parsed.data.sandboxImage !== undefined) {
+      validateSandboxImage(parsed.data.sandboxImage);
+    }
+
+    // 共享宿主机安全与资源边界字段：普通组织管理员禁止修改 sandboxImage，且不可调高宿主机容器/会话空间/Bot/浏览器槽位配额
+    if (ctx.user.platformRole !== "platform_admin") {
+      const touchesPrivilegedFields =
+        parsed.data.sandboxImage !== undefined ||
+        parsed.data.maxBrowserSlots !== undefined ||
+        parsed.data.maxRunningSessionSpaces !== undefined ||
+        parsed.data.maxRetainedSessionSpaces !== undefined ||
+        parsed.data.maxSandboxes !== undefined ||
+        parsed.data.maxRunningSandboxes !== undefined ||
+        parsed.data.botMaxWorkers !== undefined;
+
+      if (touchesPrivilegedFields) {
+        const currentOrg = await deps.orgUserService.getOrganization(ctx.activeOrg.id);
+        const deniedFields: Record<string, { current: unknown; requested: unknown }> = {};
+
+        if (
+          parsed.data.sandboxImage !== undefined &&
+          parsed.data.sandboxImage.trim() !== currentOrg.sandboxImage
+        ) {
+          deniedFields.sandboxImage = {
+            current: currentOrg.sandboxImage,
+            requested: parsed.data.sandboxImage.trim()
+          };
+        }
+
+        const currentMaxBrowserSlots = currentOrg.maxBrowserSlots ?? 5;
+        if (
+          parsed.data.maxBrowserSlots !== undefined &&
+          parsed.data.maxBrowserSlots > currentMaxBrowserSlots
+        ) {
+          deniedFields.maxBrowserSlots = {
+            current: currentMaxBrowserSlots,
+            requested: parsed.data.maxBrowserSlots
+          };
+        }
+
+        if (
+          parsed.data.maxRunningSessionSpaces !== undefined &&
+          parsed.data.maxRunningSessionSpaces > currentOrg.maxRunningSessionSpaces
+        ) {
+          deniedFields.maxRunningSessionSpaces = {
+            current: currentOrg.maxRunningSessionSpaces,
+            requested: parsed.data.maxRunningSessionSpaces
+          };
+        }
+
+        if (
+          parsed.data.maxRetainedSessionSpaces !== undefined &&
+          parsed.data.maxRetainedSessionSpaces > currentOrg.maxRetainedSessionSpaces
+        ) {
+          deniedFields.maxRetainedSessionSpaces = {
+            current: currentOrg.maxRetainedSessionSpaces,
+            requested: parsed.data.maxRetainedSessionSpaces
+          };
+        }
+
+        const currentMaxSandboxes =
+          currentOrg.maxSandboxes ?? currentOrg.maxRetainedSessionSpaces;
+        if (
+          parsed.data.maxSandboxes !== undefined &&
+          parsed.data.maxSandboxes > currentMaxSandboxes
+        ) {
+          deniedFields.maxSandboxes = {
+            current: currentMaxSandboxes,
+            requested: parsed.data.maxSandboxes
+          };
+        }
+
+        const currentMaxRunningSandboxes =
+          currentOrg.maxRunningSandboxes ?? currentOrg.maxRunningSessionSpaces;
+        if (
+          parsed.data.maxRunningSandboxes !== undefined &&
+          parsed.data.maxRunningSandboxes > currentMaxRunningSandboxes
+        ) {
+          deniedFields.maxRunningSandboxes = {
+            current: currentMaxRunningSandboxes,
+            requested: parsed.data.maxRunningSandboxes
+          };
+        }
+
+        const currentBotMaxWorkers = currentOrg.botMaxWorkers ?? 3;
+        if (
+          parsed.data.botMaxWorkers !== undefined &&
+          parsed.data.botMaxWorkers > currentBotMaxWorkers
+        ) {
+          deniedFields.botMaxWorkers = {
+            current: currentBotMaxWorkers,
+            requested: parsed.data.botMaxWorkers
+          };
+        }
+
+        if (Object.keys(deniedFields).length > 0) {
+          await deps.auditService.record({
+            orgId: ctx.activeOrg.id,
+            actorUserId: ctx.user.id,
+            actorEmail: ctx.user.email,
+            action: "org.update",
+            targetType: "organization",
+            targetId: ctx.activeOrg.id,
+            result: "denied",
+            sourceIp: ctx.sourceIp,
+            detail: {
+              reason: "platform_admin_required_for_host_resources_or_image",
+              deniedFields
+            }
+          });
+          throw new HttpError(
+            403,
+            "PLATFORM_ADMIN_REQUIRED",
+            "仅平台管理员可修改沙箱镜像或调高组织宿主机容器与并发配额。"
+          );
+        }
       }
     }
     return deps.orgUserService.updateOrganization(ctx.activeOrg.id, parsed.data, {

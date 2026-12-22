@@ -77,9 +77,24 @@ describe("driver-local skills & memory discovery and editing", () => {
       "---\nname: symlinked-agent-skill\ndescription: Linked global skill\n---\n# Linked\n",
       "utf8"
     );
+    // 指向技能目录外部的符号链接目录必须被 #671 realBaseDir 校验阻断
     await fs.symlink(
       sharedDir,
       path.join(homeDir, ".agents", "skills", "symlinked-agent-skill"),
+      process.platform === "win32" ? "junction" : "dir"
+    );
+
+    // 位于同一技能根目录内部的安全符号链接目录仍可被正常发现
+    const internalTarget = path.join(homeDir, ".agents", "skills", ".shared", "internal-linked");
+    await fs.mkdir(internalTarget, { recursive: true });
+    await fs.writeFile(
+      path.join(internalTarget, "SKILL.md"),
+      "---\nname: internal-symlink-skill\ndescription: Linked internal skill\n---\n# Internal Linked\n",
+      "utf8"
+    );
+    await fs.symlink(
+      internalTarget,
+      path.join(homeDir, ".agents", "skills", "internal-symlink-skill"),
       process.platform === "win32" ? "junction" : "dir"
     );
 
@@ -100,7 +115,8 @@ describe("driver-local skills & memory discovery and editing", () => {
       expect(byId.get("ws-agent-skill")?.description).toBe("Folded workspace agent description line.");
       expect(byId.get("ws-agent-skill")?.path).toBe("/skills/ws-agent-skill/SKILL.md");
       expect(byId.get("user-agent-skill")?.description).toContain("Literal user line 1");
-      expect(byId.get("symlinked-agent-skill")?.description).toBe("Linked global skill");
+      expect(byId.get("symlinked-agent-skill")).toBeUndefined();
+      expect(byId.get("internal-symlink-skill")?.description).toBe("Linked internal skill");
 
       const readSkill = await driver.env.readSkillFile?.(wsDir, "/skills/ws-agent-skill/SKILL.md");
       expect(readSkill).toContain("# Workspace Agent Skill");

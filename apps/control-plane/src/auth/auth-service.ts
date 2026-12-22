@@ -34,7 +34,13 @@ import {
   type WsTicketResponse
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase, PgQueryable } from "../db/client.js";
-import { hashPassword, randomTokenHex, sha256Hex, verifyPassword } from "../db/crypto.js";
+import {
+  DUMMY_PASSWORD_HASH,
+  hashPassword,
+  randomTokenHex,
+  sha256Hex,
+  verifyPassword
+} from "../db/crypto.js";
 import { escapeSqlLikePattern, parsePaginationParams } from "../db/pagination.js";
 import { HttpError, newId, toIso, toNullableIso, toStringArray } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
@@ -70,6 +76,8 @@ export interface LlmExecutionTokenPayload {
   allowCloudConnections?: boolean;
   /** 云端一键连接归属用户 ID（默认等于 userId；群聊 Bot Worker 代执行时指向 Bot 所有者）。 */
   cloudConnectionUserId?: string;
+  /** 不可重置的续期链初始签发时间（Unix 秒），防止连续刷新绕过 24h 最大寿命上限。 */
+  rootIat?: number;
 }
 
 export interface AuthServiceOptions {
@@ -80,6 +88,7 @@ export interface AuthServiceOptions {
   ssoCodeTtlSec?: number;
   portalUrl?: string;
   allowedRedirectOrigins?: string[];
+  nodeEnv?: string;
   oidcProvider?: IOidcAuthProvider;
   onSessionRevoked?: (userId: string, sessionId?: string) => void | Promise<void>;
 }
@@ -106,6 +115,7 @@ interface WsTicketRow extends Record<string, unknown> {
   workspace_id: string | null;
   session_id: string | null;
   terminal_id: string | null;
+  auth_session_id?: string | null;
   purpose: WsTicketPurpose;
   expires_at: unknown;
   consumed_at: unknown;
@@ -303,6 +313,7 @@ export class AuthService {
   private readonly ssoCodeTtlSec: number;
   private readonly configuredPortalUrl?: string;
   private readonly allowedRedirectOrigins: string[];
+  private readonly nodeEnvOverride?: string;
   private readonly oidcProvider: IOidcAuthProvider;
   private onSessionRevoked?: (userId: string, sessionId?: string) => void | Promise<void>;
 
@@ -336,6 +347,7 @@ export class AuthService {
     this.allowedRedirectOrigins = rawOrigins
       .map((o) => o.trim().replace(/\/+$/, ""))
       .filter(Boolean);
+    this.nodeEnvOverride = options.nodeEnv?.trim() || undefined;
     this.oidcProvider = options.oidcProvider ?? new DisabledOidcAuthProvider();
     this.onSessionRevoked = options.onSessionRevoked;
   }
@@ -503,6 +515,8 @@ export class AuthService {
     const userRes = await this.db.query<UserRow>("SELECT * FROM cc_users WHERE email = $1", [email]);
     const userRow = userRes.rows[0];
     if (!userRow) {
+      // 执行常量耗时占位 scrypt 校验，消除注册邮箱枚举计时侧信道
+      await verifyPassword(input.password, DUMMY_PASSWORD_HASH).catch(() => false);
       await this.audit.record({
         actorEmail: email,
         action: "auth.login",
@@ -898,6 +912,50 @@ export class AuthService {
     };
   }
 
+  private isProductionEnv(): boolean {
+    return (this.nodeEnvOverride ?? process.env.NODE_ENV) === "production";
+  }
+
+  /**
+   * 校验目标 Web/Desktop 客户端 Origin 是否在受信任白名单内：
+   * - 严禁采信未受信任的请求 Host 头；
+   * - 始终按完整 Origin（协议 + 主机 + 端口）精确比对；
+   * - 生产环境要求显式配置 CONTROL_PLANE_ALLOWED_REDIRECT_ORIGINS 或 CONTROL_PLANE_PORTAL_URL，绝不隐式放行任意 web loopback 端口。
+   * @author ding.shichen
+   */
+  private isAllowedWebOrigin(origin: string): boolean {
+    if (this.allowedRedirectOrigins.length > 0) {
+      return this.allowedRedirectOrigins.includes(origin);
+    }
+
+    if (this.configuredPortalUrl) {
+      try {
+        const portalOrigin = new URL(this.configuredPortalUrl).origin.replace(/\/+$/, "");
+        return origin === portalOrigin;
+      } catch {
+        return false;
+      }
+    }
+
+    if (this.isProductionEnv()) {
+      return false;
+    }
+
+    // 非生产开发/测试模式且未显式配置允许源时，仅放行本机默认前端开发端口的回环源
+    const devLoopbackOrigins = new Set([
+      "http://127.0.0.1:17723",
+      "http://localhost:17723",
+      "http://[::1]:17723",
+      "http://127.0.0.1:17722",
+      "http://localhost:17722",
+      "http://[::1]:17722",
+      "http://127.0.0.1:15174",
+      "http://localhost:15174",
+      "http://[::1]:15174"
+    ]);
+    return devLoopbackOrigins.has(origin);
+  }
+
   /**
    * 校验统一单点登录回调地址白名单，防止 Open Redirect 劫持授权码。
    * @author ding.shichen
@@ -905,7 +963,7 @@ export class AuthService {
   validateSsoRedirectUri(
     clientType: SsoClientType,
     redirectUri: string,
-    reqMeta?: { host?: string; proto?: string }
+    _reqMeta?: { host?: string; proto?: string }
   ): void {
     let parsed: URL;
     try {
@@ -942,38 +1000,14 @@ export class AuthService {
       );
     }
 
-    if (this.allowedRedirectOrigins.length > 0) {
-      if (!this.allowedRedirectOrigins.includes(origin)) {
-        throw new HttpError(
-          400,
-          "INVALID_REDIRECT_URI",
-          `Web SSO redirect_uri origin '${origin}' is not in allowed redirect origins.`
-        );
-      }
+    if (this.isAllowedWebOrigin(origin)) {
       return;
-    }
-
-    if (isLoopback) {
-      return;
-    }
-
-    try {
-      const portalUrl = new URL(this.resolvePortalUrl(reqMeta));
-      const portalHost = portalUrl.hostname.toLowerCase();
-      if (
-        host === portalHost &&
-        (parsed.protocol === "https:" || parsed.protocol === portalUrl.protocol)
-      ) {
-        return;
-      }
-    } catch {
-      // 忽略无效门户 URL
     }
 
     throw new HttpError(
       400,
       "INVALID_REDIRECT_URI",
-      "Web SSO redirect_uri origin is not allowed."
+      `Web SSO redirect_uri origin '${origin}' is not allowed.`
     );
   }
 
@@ -984,7 +1018,7 @@ export class AuthService {
   validateAllowedClientOrigin(
     rawOrigin: string,
     clientType: SsoClientType = "web",
-    reqMeta?: { host?: string; proto?: string }
+    _reqMeta?: { host?: string; proto?: string }
   ): string {
     const trimmed = rawOrigin.trim();
     if (!trimmed || trimmed === "*" || trimmed.toLowerCase() === "null") {
@@ -1023,28 +1057,8 @@ export class AuthService {
       throw new HttpError(400, "INVALID_OPENER_ORIGIN", "不允许的授权回调来源。");
     }
 
-    if (this.allowedRedirectOrigins.length > 0) {
-      if (!this.allowedRedirectOrigins.includes(origin)) {
-        throw new HttpError(400, "INVALID_OPENER_ORIGIN", "不允许的授权回调来源。");
-      }
+    if (this.isAllowedWebOrigin(origin)) {
       return origin;
-    }
-
-    if (isLoopback) {
-      return origin;
-    }
-
-    try {
-      const portalUrl = new URL(this.resolvePortalUrl(reqMeta));
-      const portalHost = portalUrl.hostname.toLowerCase();
-      if (
-        host === portalHost &&
-        (parsed.protocol === "https:" || parsed.protocol === portalUrl.protocol)
-      ) {
-        return origin;
-      }
-    } catch {
-      // 忽略无效门户 URL
     }
 
     throw new HttpError(400, "INVALID_OPENER_ORIGIN", "不允许的授权回调来源。");
@@ -1544,7 +1558,7 @@ export class AuthService {
     }
 
     const nextHash = await hashPassword(input.newPassword);
-    let revokedSessions = 0;
+    let revokedSessionIds: string[] = [];
 
     await this.db.transaction(async (tx) => {
       await tx.query("UPDATE cc_users SET password_hash = $1, updated_at = NOW() WHERE id = $2", [
@@ -1552,13 +1566,15 @@ export class AuthService {
         ctx.user.id
       ]);
       if (input.revokeOtherSessions) {
-        const revRes = await tx.query(
+        const revRes = await tx.query<{ id: string }>(
           `UPDATE cc_auth_sessions
            SET revoked_at = COALESCE(revoked_at, NOW())
-           WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
+           WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL
+           RETURNING id`,
           [ctx.user.id, ctx.sessionId]
         );
-        revokedSessions = revRes.rowCount ?? 0;
+        revokedSessionIds = revRes.rows.map((r) => r.id);
+        await this.invalidateTicketsForOtherSessions(ctx.user.id, ctx.sessionId, tx);
       }
       await this.audit.record(
         {
@@ -1570,17 +1586,32 @@ export class AuthService {
           targetId: ctx.user.id,
           sourceIp: ctx.sourceIp,
           result: "success",
-          detail: { revokeOtherSessions: input.revokeOtherSessions, revokedSessions }
+          detail: {
+            revokeOtherSessions: input.revokeOtherSessions,
+            revokedSessions: revokedSessionIds.length
+          }
         },
         tx
       );
     });
 
-    if (input.revokeOtherSessions && revokedSessions > 0) {
-      await this.onSessionRevoked?.(ctx.user.id);
+    if (input.revokeOtherSessions && revokedSessionIds.length > 0) {
+      for (const revokedSessionId of revokedSessionIds) {
+        await this.onSessionRevoked?.(ctx.user.id, revokedSessionId);
+        await this.db
+          .publishChannel?.(
+            "th_cp_events",
+            JSON.stringify({
+              type: "session_revoked",
+              userId: ctx.user.id,
+              sessionId: revokedSessionId
+            })
+          )
+          .catch(() => {});
+      }
     }
 
-    return { ok: true, revokedSessions };
+    return { ok: true, revokedSessions: revokedSessionIds.length };
   }
 
   private mapAuthSessionRow(r: AuthSessionRow): AuthSessionSummary {
@@ -1730,6 +1761,7 @@ export class AuthService {
     );
     const targetUserId = res.rows[0]?.user_id;
     if (!targetUserId) return false;
+    await this.invalidateTicketsForSession(targetUserId, sessionId);
     await this.audit.record({
       orgId: actor.orgId ?? null,
       actorUserId: actor.userId,
@@ -1839,8 +1871,8 @@ export class AuthService {
     const expiresAtIso = new Date(Date.now() + this.wsTicketTtlSec * 1000).toISOString();
     await this.db.query(
       `INSERT INTO cc_ws_tickets (
-         ticket_hash, user_id, org_id, workspace_id, session_id, terminal_id, purpose, expires_at
-       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz)`,
+         ticket_hash, user_id, org_id, workspace_id, session_id, terminal_id, auth_session_id, purpose, expires_at
+       ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)`,
       [
         ticketHash,
         ctx.user.id,
@@ -1848,6 +1880,7 @@ export class AuthService {
         req.workspaceId ?? null,
         req.sessionId ?? null,
         req.terminalId ?? null,
+        ctx.sessionId,
         req.purpose,
         expiresAtIso
       ]
@@ -1873,6 +1906,7 @@ export class AuthService {
     workspaceId?: string;
     sessionId?: string;
     terminalId?: string;
+    authSessionId?: string;
   }> {
     const ticketHash = sha256Hex(ticket);
     const consumedRes = await this.db.query<WsTicketRow>(
@@ -1919,11 +1953,9 @@ export class AuthService {
       }
     }
 
-    const userRes = await this.db.query<{ status: UserStatus }>("SELECT status FROM cc_users WHERE id = $1", [
-      row.user_id
-    ]);
-    if (userRes.rows[0]?.status !== "active") {
-      throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
+    await this.assertUserAndOrgActive(row.org_id, row.user_id);
+    if (row.auth_session_id) {
+      await this.assertAuthSessionActive(row.user_id, row.auth_session_id);
     }
 
     return {
@@ -1931,7 +1963,8 @@ export class AuthService {
       orgId: row.org_id,
       workspaceId: row.workspace_id ?? undefined,
       sessionId: row.session_id ?? undefined,
-      terminalId: row.terminal_id ?? undefined
+      terminalId: row.terminal_id ?? undefined,
+      authSessionId: row.auth_session_id ?? undefined
     };
   }
 
@@ -1940,6 +1973,11 @@ export class AuthService {
     ttlSec = 900
   ): Promise<string> {
     const cloudConnectionUserId = payload.cloudConnectionUserId?.trim();
+    const nowSec = Math.floor(Date.now() / 1000);
+    const rootIat =
+      typeof payload.rootIat === "number" && Number.isFinite(payload.rootIat) && payload.rootIat > 0
+        ? Math.trunc(payload.rootIat)
+        : nowSec;
     return new SignJWT({
       orgId: payload.orgId,
       workspaceId: payload.workspaceId,
@@ -1949,13 +1987,14 @@ export class AuthService {
       ...(cloudConnectionUserId && cloudConnectionUserId !== payload.userId
         ? { cloudConnectionUserId }
         : {}),
+      rootIat,
       purpose: "llm_gateway"
     })
       .setProtectedHeader({ alg: "HS256" })
       .setSubject(payload.userId)
       .setIssuer("tracking-harness-cc")
       .setAudience("tracking-harness-llm-gateway")
-      .setIssuedAt()
+      .setIssuedAt(nowSec)
       .setExpirationTime(`${ttlSec}s`)
       .sign(this.jwtKey);
   }
@@ -2025,8 +2064,19 @@ export class AuthService {
     }
 
     const iatSec = typeof claims.iat === "number" && Number.isFinite(claims.iat) ? claims.iat : 0;
+    const rootIatSec =
+      typeof claims.rootIat === "number" && Number.isFinite(claims.rootIat) && claims.rootIat > 0
+        ? Math.trunc(claims.rootIat)
+        : iatSec;
     const nowSec = Math.floor(Date.now() / 1000);
-    if (claims.purpose !== "llm_gateway" || !iatSec || nowSec - iatSec > maxAgeSec) {
+    if (
+      claims.purpose !== "llm_gateway" ||
+      !iatSec ||
+      !rootIatSec ||
+      rootIatSec > iatSec + 60 ||
+      nowSec - iatSec > maxAgeSec ||
+      nowSec - rootIatSec > maxAgeSec
+    ) {
       throw new HttpError(401, "INVALID_LLM_TOKEN", "LLM gateway token can no longer be refreshed.");
     }
 
@@ -2060,7 +2110,8 @@ export class AuthService {
       sessionId,
       ...(authSessionId ? { authSessionId } : {}),
       allowCloudConnections,
-      ...(cloudConnectionUserId ? { cloudConnectionUserId } : {})
+      ...(cloudConnectionUserId ? { cloudConnectionUserId } : {}),
+      rootIat: rootIatSec
     };
   }
 
@@ -2122,18 +2173,17 @@ export class AuthService {
       throw new HttpError(401, "INVALID_LLM_TOKEN", "Malformed LLM gateway token.");
     }
 
-    const userRes = await this.db.query<{ status: UserStatus }>("SELECT status FROM cc_users WHERE id = $1", [
-      userId
-    ]);
-    if (userRes.rows[0]?.status !== "active") {
-      throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
-    }
+    await this.assertUserAndOrgActive(orgId, userId);
     if (cloudConnectionUserId && cloudConnectionUserId !== userId) {
       await this.assertUserAndOrgActive(orgId, cloudConnectionUserId);
     }
     if (authSessionId) {
       await this.assertAuthSessionActive(userId, authSessionId);
     }
+    const rootIat =
+      typeof claims.rootIat === "number" && Number.isFinite(claims.rootIat) && claims.rootIat > 0
+        ? Math.trunc(claims.rootIat)
+        : undefined;
 
     return {
       orgId,
@@ -2142,7 +2192,8 @@ export class AuthService {
       sessionId,
       ...(authSessionId ? { authSessionId } : {}),
       allowCloudConnections,
-      ...(cloudConnectionUserId ? { cloudConnectionUserId } : {})
+      ...(cloudConnectionUserId ? { cloudConnectionUserId } : {}),
+      ...(rootIat ? { rootIat } : {})
     };
   }
 
@@ -2210,6 +2261,32 @@ export class AuthService {
   ): Promise<void> {
     await runner
       .query("DELETE FROM cc_ws_tickets WHERE user_id = $1 AND consumed_at IS NULL", [userId])
+      .catch(() => {});
+  }
+
+  private async invalidateTicketsForSession(
+    userId: string,
+    authSessionId: string,
+    runner: PgQueryable = this.db
+  ): Promise<void> {
+    await runner
+      .query(
+        "DELETE FROM cc_ws_tickets WHERE user_id = $1 AND auth_session_id = $2 AND consumed_at IS NULL",
+        [userId, authSessionId]
+      )
+      .catch(() => {});
+  }
+
+  private async invalidateTicketsForOtherSessions(
+    userId: string,
+    keepAuthSessionId: string,
+    runner: PgQueryable = this.db
+  ): Promise<void> {
+    await runner
+      .query(
+        "DELETE FROM cc_ws_tickets WHERE user_id = $1 AND consumed_at IS NULL AND (auth_session_id IS NULL OR auth_session_id <> $2)",
+        [userId, keepAuthSessionId]
+      )
       .catch(() => {});
   }
 

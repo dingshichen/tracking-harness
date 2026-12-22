@@ -33,8 +33,14 @@ import {
   type SessionSummary
 } from "@tracking-harness/protocol";
 import WebSocket from "ws";
-import { extractBearerToken, extractClientIp, requireAuth } from "../auth/auth-middleware.js";
+import {
+  extractBearerToken,
+  extractClientIp,
+  extractRequestProto,
+  requireAuth
+} from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
+import type { AuthRateLimiter } from "../auth/rate-limiter.js";
 import { isBotDisabled } from "../chat/types.js";
 import { verifySha256Hex } from "../db/crypto.js";
 import { HttpError } from "../errors.js";
@@ -69,6 +75,8 @@ export interface SessionDisconnectOptions {
 
 export interface TrackConnectionOptions {
   kind?: ConnectionKind;
+  /** 关联的登录会话 ID（cc_auth_sessions.id），用于按会话精准踢线而不误断操作者自身连接。 */
+  authSessionId?: string;
   /** 服务端平滑重启/切换槽位时优先调用（例如向 WS 发送 1012 Service Restart 通知客户端静默快连）。 */
   onRestart?: () => void;
 }
@@ -80,7 +88,7 @@ export interface ActiveConnectionRegistry {
     cleanup: (options?: SessionDisconnectOptions) => void,
     options?: { kind?: ConnectionKind }
   ): () => void;
-  disconnectUser(userId: string): void;
+  disconnectUser(userId: string, authSessionId?: string): void;
   disconnectSession?(sessionId: string, options?: SessionDisconnectOptions): void;
   hasActiveSessionConnection?(sessionId: string, kinds?: ConnectionKind[]): boolean;
   getCounts(): { ws: number; sse: number; terminal: number; vnc: number };
@@ -92,6 +100,7 @@ interface TrackedConnectionEntry {
   cleanup: () => void;
   onRestart?: () => void;
   kind?: ConnectionKind;
+  authSessionId?: string;
 }
 
 interface TrackedSessionEntry {
@@ -113,7 +122,8 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
       const entry: TrackedConnectionEntry = {
         cleanup,
         onRestart: options?.onRestart,
-        kind: options?.kind
+        kind: options?.kind,
+        authSessionId: options?.authSessionId
       };
       set.add(entry);
       allEntries.add(entry);
@@ -140,10 +150,14 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
         }
       };
     },
-    disconnectUser(userId) {
+    disconnectUser(userId, authSessionId) {
       const set = byUser.get(userId);
       if (!set) return;
       for (const entry of Array.from(set)) {
+        if (authSessionId && entry.authSessionId && entry.authSessionId !== authSessionId) {
+          continue;
+        }
+        set.delete(entry);
         allEntries.delete(entry);
         try {
           entry.cleanup();
@@ -151,7 +165,9 @@ export function createConnectionRegistry(): ActiveConnectionRegistry {
           // ignore
         }
       }
-      byUser.delete(userId);
+      if (set.size === 0) {
+        byUser.delete(userId);
+      }
     },
     disconnectSession(sessionId, options) {
       const set = bySession.get(sessionId);
@@ -232,6 +248,7 @@ export interface GatewayProxyDeps {
   webToolsService: WebToolsService;
   runtimeDataService: RuntimeDataService;
   auditService: AuditService;
+  rateLimiter?: AuthRateLimiter;
   cloudConnectionService?: CloudConnectionService;
   mcpOAuthService?: McpOAuthService;
   scheduler: RoutineScheduler;
@@ -714,9 +731,46 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       memoryFiles: []
     });
   };
-  // 受权触发后台 Routines 的 Webhook 端点（强制校验 webhookSecret 哈希）
+  // 受权触发后台 Routines 的 Webhook 端点（强制校验 webhookSecret 哈希与速率限制/失败锁定）
   app.post("/webhooks/:routineId", async (req, reply) => {
     const { routineId } = req.params as { routineId: string };
+    const sourceIp = extractClientIp(req) ?? "unknown";
+    const failKey = `webhook:fail:${sourceIp}:${routineId}`;
+    if (deps.rateLimiter) {
+      try {
+        deps.rateLimiter.consumeWindow(
+          `webhook:ip:${sourceIp}`,
+          deps.rateLimiter.policies.webhookIp,
+          "Webhook 请求过于频繁，请稍后重试。"
+        );
+        deps.rateLimiter.consumeWindow(
+          `webhook:ip-routine:${sourceIp}:${routineId}`,
+          deps.rateLimiter.policies.webhookIp,
+          "Webhook 请求过于频繁，请稍后重试。"
+        );
+        deps.rateLimiter.assertNotLocked(failKey, "Webhook 凭证错误次数过多，请稍后重试。");
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode === 429) {
+          const retryAfterSec = Number((err.details as { retryAfterSec?: unknown } | undefined)?.retryAfterSec);
+          if (Number.isFinite(retryAfterSec) && retryAfterSec > 0) {
+            reply.header("Retry-After", String(Math.ceil(retryAfterSec)));
+          }
+          await deps.auditService
+            .record({
+              action: "routine.webhook.trigger",
+              targetType: "routine",
+              targetId: routineId,
+              sourceIp,
+              result: "denied",
+              detail: { reason: "rate_limited", ...(err.details as Record<string, unknown> | undefined) }
+            })
+            .catch(() => {});
+          return reply.status(429).send({ ok: false, code: "RATE_LIMITED", error: err.message });
+        }
+        throw err;
+      }
+    }
+
     const providedSecret =
       (typeof req.headers["x-webhook-secret"] === "string"
         ? req.headers["x-webhook-secret"].trim()
@@ -724,6 +778,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
 
     const record = await deps.scheduler.findRoutineRecord(routineId);
     if (!record) {
+      deps.rateLimiter?.recordFailure(failKey, deps.rateLimiter.policies.webhookFailure);
       return reply.status(404).send({ ok: false, error: `Routine not found: ${routineId}` });
     }
     if (record.botId && deps.superagentOrchestrator) {
@@ -740,9 +795,21 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     }
     const storedHash = record.webhookSecretHash?.trim() || "";
     if (!storedHash || !providedSecret || !verifySha256Hex(providedSecret, storedHash)) {
+      deps.rateLimiter?.recordFailure(failKey, deps.rateLimiter.policies.webhookFailure);
+      await deps.auditService
+        .record({
+          action: "routine.webhook.trigger",
+          targetType: "routine",
+          targetId: routineId,
+          sourceIp,
+          result: "failed",
+          detail: { reason: "invalid_webhook_secret" }
+        })
+        .catch(() => {});
       return reply.status(401).send({ ok: false, error: "Invalid webhook secret." });
     }
 
+    deps.rateLimiter?.clearFailure(failKey);
     try {
       const triggered = await deps.scheduler.triggerRoutine(routineId, "webhook");
       return { ok: true, ...triggered };
@@ -769,10 +836,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const rpcId = body.id ?? null;
     const method = body.method ?? "";
     const params = body.params ?? {};
-    const proto =
-      typeof req.headers["x-forwarded-proto"] === "string"
-        ? req.headers["x-forwarded-proto"]
-        : "http";
+    const proto = extractRequestProto(req);
     const targetSessionId = extractTargetSessionId(req, params);
 
     // 1. 禁止云端切换工作目录 / Git 分支工作区操作 / 分叉继承空间 / 自定义供应商 (#246, #665)
@@ -2670,7 +2734,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       }
     };
 
-    const untrack = deps.connections.track(ctx.user.id, cleanup, { kind: "sse" });
+    const untrack = deps.connections.track(ctx.user.id, cleanup, {
+      kind: "sse",
+      authSessionId: ctx.sessionId
+    });
     req.raw.on("close", cleanup);
     return reply;
   });
@@ -2685,6 +2752,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const query = (req.query ?? {}) as { ticket?: string; afterSeq?: string };
 
     let userId: string;
+    let authSessionId: string | undefined;
     let isManagedChat = false;
     if (query.ticket) {
       const consumed = await deps.authService.consumeWsTicket(query.ticket, "sse", undefined, {
@@ -2692,6 +2760,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       });
       assertTicketMatchesTargetSession(consumed, sessionId);
       userId = consumed.userId;
+      authSessionId = consumed.authSessionId;
       isManagedChat = Boolean(
         deps.superagentOrchestrator &&
           (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(sessionId))
@@ -2706,6 +2775,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       const ctx = await requireAuth(req, deps.authService);
       const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
       userId = ctx.user.id;
+      authSessionId = ctx.sessionId;
       isManagedChat = Boolean(
         deps.superagentOrchestrator &&
           (await deps.superagentOrchestrator.chatSessions.isManagedChatSession(sessionId))
@@ -2800,7 +2870,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       };
       revokeSse = cleanupChatSse;
 
-      const untrack = deps.connections.track(userId, cleanupChatSse, { kind: "sse" });
+      const untrack = deps.connections.track(userId, cleanupChatSse, {
+        kind: "sse",
+        authSessionId
+      });
       const untrackSession =
         deps.connections.trackSession?.(sessionId, cleanupChatSse) ?? (() => {});
       req.raw.on("close", cleanupChatSse);
@@ -2827,7 +2900,10 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
     const endpoint = await deps.cloudSessionSpaceService.ensureSessionSpaceRunning(sessionId);
     const afterSeq = query.afterSeq ?? String(req.headers["last-event-id"] ?? "0");
     const controller = new AbortController();
-    const untrack = deps.connections.track(userId, () => controller.abort(), { kind: "sse" });
+    const untrack = deps.connections.track(userId, () => controller.abort(), {
+      kind: "sse",
+      authSessionId
+    });
     const untrackSession =
       deps.connections.trackSession?.(
         sessionId,
@@ -2928,6 +3004,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
             orgId: string;
             workspaceId?: string;
             sessionId?: string;
+            authSessionId?: string;
           };
         }
       ).consumedTicket;
@@ -2967,6 +3044,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       };
       untrack = deps.connections.track(consumed.userId, () => cleanup(), {
         kind: "ws",
+        authSessionId: consumed.authSessionId,
         onRestart: () => cleanup(1012, "Service restarting")
       });
       untrackSession =
@@ -3255,7 +3333,13 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         const terminalMeta = (
           req as FastifyRequest & {
             consumedTerminal?: {
-              consumed: { userId: string; orgId: string; workspaceId?: string; sessionId?: string };
+              consumed: {
+                userId: string;
+                orgId: string;
+                workspaceId?: string;
+                sessionId?: string;
+                authSessionId?: string;
+              };
               sessionId: string;
               terminalId?: string;
             };
@@ -3296,6 +3380,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
         };
         untrack = deps.connections.track(consumed.userId, () => cleanup(), {
           kind: "terminal",
+          authSessionId: consumed.authSessionId,
           onRestart: () => cleanup(1012, "Service restarting")
         });
         untrackSession =
@@ -3408,7 +3493,13 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       const { workspaceId: targetId } = req.params as { workspaceId: string };
       const consumed = (
         req as FastifyRequest & {
-          consumedTicket?: { userId: string; orgId: string; workspaceId?: string; sessionId?: string };
+          consumedTicket?: {
+            userId: string;
+            orgId: string;
+            workspaceId?: string;
+            sessionId?: string;
+            authSessionId?: string;
+          };
         }
       ).consumedTicket;
       if (!consumed) {
@@ -3453,6 +3544,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
       };
       untrack = deps.connections.track(consumed.userId, () => cleanup(), {
         kind: "vnc",
+        authSessionId: consumed.authSessionId,
         onRestart: () => cleanup(1012, "Service restarting")
       });
       untrackSession =

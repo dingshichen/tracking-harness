@@ -11,8 +11,9 @@ import {
   UpdateCloudPreferencesInputSchema,
   UpdateMyProfileInputSchema
 } from "@tracking-harness/protocol";
-import { requireAuth } from "../auth/auth-middleware.js";
+import { extractClientIp, extractRequestProto, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
+import type { AuthRateLimiter } from "../auth/rate-limiter.js";
 import { hasPaginatedQuery, parsePaginationParams } from "../db/pagination.js";
 import { HttpError } from "../errors.js";
 import type { AuditService } from "../services/audit-service.js";
@@ -37,6 +38,7 @@ export interface MeRoutesDeps {
   webToolsService: WebToolsService;
   quotaUsageService: QuotaUsageService;
   auditService?: AuditService;
+  rateLimiter?: AuthRateLimiter;
   cloudConnectionService?: CloudConnectionService;
   resolvePublicLlmGatewayUrl: (reqHost?: string, proto?: string) => string;
   resolvePublicWebToolsGatewayUrl: (reqHost?: string, proto?: string) => string;
@@ -196,9 +198,7 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
     const modalityFilter = parseModelModalityFilterFromQuery(q);
     const webToolsUrl = deps.resolvePublicWebToolsGatewayUrl(
       req.headers.host,
-      typeof req.headers["x-forwarded-proto"] === "string"
-        ? req.headers["x-forwarded-proto"]
-        : "http"
+      extractRequestProto(req)
     );
     const [catalog, mcpCatalog, webTools] = await Promise.all([
       deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id, modalityFilter),
@@ -263,12 +263,47 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
   app.get("/api/me/runtime-context", async (req): Promise<ManagedRuntimeContext> => {
     const ctx = await requireAuth(req, deps.authService);
     const query = (req.query ?? {}) as { workspaceId?: string };
-    const workspaceId = query.workspaceId?.trim() || "local-desktop";
+    const requestedWorkspaceId = typeof query.workspaceId === "string" ? query.workspaceId.trim() : "";
+    let workspaceId = "local-desktop";
+    if (requestedWorkspaceId && requestedWorkspaceId !== "local-desktop") {
+      if (requestedWorkspaceId.length > 128 || !/^[A-Za-z0-9_.:-]+$/.test(requestedWorkspaceId)) {
+        throw new HttpError(400, "INVALID_WORKSPACE_ID", "Invalid workspaceId.");
+      }
+      let authorized = false;
+      try {
+        await deps.cloudSessionSpaceService.assertSessionAccess(requestedWorkspaceId, {
+          userId: ctx.user.id,
+          orgId: ctx.activeOrg.id,
+          allowAdminInOrg: false,
+          isAdmin: false
+        });
+        authorized = true;
+      } catch (err) {
+        if (err instanceof HttpError && err.code === "SESSION_NOT_FOUND") {
+          try {
+            await deps.workspaceService.assertWorkspaceAccess(requestedWorkspaceId, {
+              userId: ctx.user.id,
+              orgId: ctx.activeOrg.id,
+              allowAdminInOrg: false,
+              isAdmin: false
+            });
+            authorized = true;
+          } catch {
+            authorized = false;
+          }
+        }
+      }
+      if (!authorized) {
+        throw new HttpError(
+          403,
+          "WORKSPACE_ACCESS_DENIED",
+          "Target workspaceId is not accessible for the current user."
+        );
+      }
+      workspaceId = requestedWorkspaceId;
+    }
     const ttlSec = 900;
-    const proto =
-      typeof req.headers["x-forwarded-proto"] === "string"
-        ? req.headers["x-forwarded-proto"]
-        : "http";
+    const proto = extractRequestProto(req);
     const [catalog, mcpCatalog, webTools, cloudConnections] = await Promise.all([
       deps.providerModelService.getEffectiveCatalog(ctx.activeOrg.id, ctx.user.id),
       deps.orgMcpCatalogService.listCatalog(ctx.activeOrg.id, { enabledOnly: true }),
@@ -437,10 +472,53 @@ export function registerMeRoutes(app: FastifyInstance, deps: MeRoutesDeps): void
 
   app.post("/api/me/password", async (req) => {
     const ctx = await requireAuth(req, deps.authService);
+    const sourceIp = ctx.sourceIp ?? extractClientIp(req) ?? "unknown";
+    const failKey = `pwd:${ctx.user.id}`;
+    if (deps.rateLimiter) {
+      try {
+        deps.rateLimiter.consumeWindow(
+          `pwd:ip:${sourceIp}`,
+          deps.rateLimiter.policies.passwordChange,
+          "修改密码请求过于频繁，请稍后重试。"
+        );
+        deps.rateLimiter.consumeWindow(
+          `pwd:user:${ctx.user.id}`,
+          deps.rateLimiter.policies.passwordChange,
+          "修改密码请求过于频繁，请稍后重试。"
+        );
+        deps.rateLimiter.assertNotLocked(failKey, "密码验证失败次数过多，请稍后重试。");
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode === 429) {
+          await deps.auditService
+            ?.record({
+              orgId: ctx.activeOrg.id,
+              actorUserId: ctx.user.id,
+              actorEmail: ctx.user.email,
+              action: "user.password.change",
+              targetType: "user",
+              targetId: ctx.user.id,
+              sourceIp,
+              result: "denied",
+              detail: { reason: "rate_limited", ...(err.details as Record<string, unknown> | undefined) }
+            })
+            .catch(() => {});
+        }
+        throw err;
+      }
+    }
     const parsed = ChangeMyPasswordInputSchema.safeParse(req.body);
     if (!parsed.success) {
       throw new HttpError(400, "VALIDATION_ERROR", "Invalid password change payload.", parsed.error.flatten());
     }
-    return deps.authService.changeMyPassword(ctx, parsed.data);
+    try {
+      const result = await deps.authService.changeMyPassword(ctx, parsed.data);
+      deps.rateLimiter?.clearFailure(failKey);
+      return result;
+    } catch (err) {
+      if (err instanceof HttpError && err.code === "INVALID_CURRENT_PASSWORD") {
+        deps.rateLimiter?.recordFailure(failKey, deps.rateLimiter.policies.passwordChangeFailure);
+      }
+      throw err;
+    }
   });
 }

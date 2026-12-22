@@ -7,7 +7,7 @@ import {
   BrowserLeaseScopeKindSchema,
   type BrowserLeaseScopeKind
 } from "@tracking-harness/protocol";
-import { requireAuth } from "../auth/auth-middleware.js";
+import { extractClientIp, requireAuth } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import { decryptSecret } from "../db/crypto.js";
@@ -59,14 +59,6 @@ function timingSafeEquals(a: string, b: string): boolean {
   const ha = crypto.createHash("sha256").update(a).digest();
   const hb = crypto.createHash("sha256").update(b).digest();
   return crypto.timingSafeEqual(ha, hb);
-}
-
-function extractClientIp(req: FastifyRequest): string | undefined {
-  const fwd = req.headers["x-forwarded-for"];
-  if (typeof fwd === "string" && fwd.trim()) {
-    return fwd.split(",")[0]?.trim();
-  }
-  return req.ip;
 }
 
 /**
@@ -512,7 +504,12 @@ export function registerBrowserPoolRoutes(
       const { leaseId } = req.params as { leaseId: string };
       const consumed = (
         req as FastifyRequest & {
-          consumedTicket?: { userId: string; orgId: string; sessionId?: string };
+          consumedTicket?: {
+            userId: string;
+            orgId: string;
+            sessionId?: string;
+            authSessionId?: string;
+          };
         }
       ).consumedTicket;
       if (!consumed) {
@@ -560,6 +557,7 @@ export function registerBrowserPoolRoutes(
 
       untrack = deps.connections.track(consumed.userId, () => cleanup(), {
         kind: "vnc",
+        authSessionId: consumed.authSessionId,
         onRestart: () => cleanup(1012, "Service restarting")
       });
 

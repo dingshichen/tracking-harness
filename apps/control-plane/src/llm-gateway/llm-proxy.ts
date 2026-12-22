@@ -6,6 +6,7 @@ import {
   normalizeOpenAICompletionsMessages,
   normalizeOpenAIResponsesInput
 } from "@tracking-harness/harness-core";
+import { extractClientIp } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
 import { HttpError, newId } from "../errors.js";
 import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js";
@@ -26,14 +27,6 @@ export interface LlmProxyDeps {
   auditService?: AuditService;
   lifecycle?: ControlPlaneLifecycleController;
   fetchImpl?: typeof fetch;
-}
-
-function extractClientIp(req: FastifyRequest): string | null {
-  const fwd = req.headers["x-forwarded-for"];
-  if (typeof fwd === "string" && fwd.trim()) {
-    return fwd.split(",")[0]?.trim() || null;
-  }
-  return req.ip || null;
 }
 
 const DEFAULT_UPSTREAM_BASE: Record<Exclude<LlmProviderId, "mock">, string> = {
@@ -564,7 +557,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         ? runIdHeader.trim()
         : null;
     const isEphemeral = req.headers["x-harness-session-ephemeral"] === "true";
-    const sourceIp = extractClientIp(req);
+    const sourceIp = extractClientIp(req) ?? null;
 
     const requestId = newId("llmr");
     const method = req.method.toUpperCase();
