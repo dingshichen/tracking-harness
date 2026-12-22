@@ -945,17 +945,21 @@ describe("上下文自动与手动压缩闭环（RightInspector 立即压缩、/
     const slashPalette = screen.getByTestId("composer-slash-palette");
     expect(within(slashPalette).getByRole("button", { name: /^\/compact 压缩历史对话为摘要$/ })).toBeTruthy();
     expect(within(slashPalette).getByRole("button", { name: /^\/side 打开侧边对话$/ })).toBeTruthy();
-    // #536: /mode 系列主文案显示中文模式名，不裸露原始英文枚举，且输入中文/英文均可筛选
-    expect(within(slashPalette).getByTestId("slash-mode-item-auto").textContent).toContain("自动");
-    expect(within(slashPalette).getByTestId("slash-mode-item-manual").textContent).toContain("手动确认");
-    expect(within(slashPalette).getByTestId("slash-mode-item-accept_edits").textContent).toContain("自动接受编辑");
-    expect(within(slashPalette).getByTestId("slash-mode-item-plan").textContent).toContain("规划");
-    expect(within(slashPalette).getByTestId("slash-mode-item-bypass_permissions").textContent).toContain("跳过权限");
-    expect(slashPalette.textContent).not.toContain("accept_edits");
-    expect(slashPalette.textContent).not.toContain("bypass_permissions");
+    // 权限指令使用精简英文直连命令（/auto、/manual、/accept_edits、/plan、/bypass_permissions），且输入英文/中文关键词均可筛选
+    expect(within(slashPalette).getByTestId("slash-mode-item-auto").textContent).toContain("/auto");
+    expect(within(slashPalette).getByTestId("slash-mode-item-manual").textContent).toContain("/manual");
+    expect(within(slashPalette).getByTestId("slash-mode-item-accept_edits").textContent).toContain("/accept_edits");
+    expect(within(slashPalette).getByTestId("slash-mode-item-plan").textContent).toContain("/plan");
+    expect(within(slashPalette).getByTestId("slash-mode-item-bypass_permissions").textContent).toContain("/bypass_permissions");
+    expect(slashPalette.textContent).not.toContain("/mode ");
 
-    // 按中文关键词筛选 /mode 并点击执行
-    setComposerInputValue(composerInput, "/mode 规划");
+    // 按英文与中文关键词均可筛选 /plan 并点击执行
+    setComposerInputValue(composerInput, "/plan");
+    const enFilteredPalette = screen.getByTestId("composer-slash-palette");
+    expect(within(enFilteredPalette).getByTestId("slash-mode-item-plan")).toBeTruthy();
+    expect(within(enFilteredPalette).queryByTestId("slash-mode-item-auto")).toBeNull();
+
+    setComposerInputValue(composerInput, "/规划");
     const filteredPalette = screen.getByTestId("composer-slash-palette");
     expect(within(filteredPalette).getByTestId("slash-mode-item-plan")).toBeTruthy();
     expect(within(filteredPalette).queryByTestId("slash-mode-item-auto")).toBeNull();

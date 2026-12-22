@@ -5,7 +5,6 @@ import {
   type SkillSummary,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
-import { formatPermissionModeLabel } from "../../utils/labels.js";
 import { MODE_SLASH_RE, SLASH_COMMANDS } from "./composer-command-utils.js";
 
 export interface InlineTextSegment {
@@ -198,7 +197,7 @@ function parseLeadingSlashSegment(
       raw,
       command: raw,
       kind: "builtin",
-      label: `/mode ${formatPermissionModeLabel(normalized)}`,
+      label: `/mode ${normalized}`,
       description: "切换权限模式",
       start: 0,
       end

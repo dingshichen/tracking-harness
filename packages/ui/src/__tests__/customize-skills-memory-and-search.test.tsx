@@ -1408,21 +1408,21 @@ describe("Customize Skills & Memory (#98)", () => {
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     const select = screen.getByTestId("session-reasoning-select");
-    expect(select.textContent).toBe("高");
+    expect(select.textContent).toBe("High - 高");
     fireEvent.click(select);
     const menu = within(screen.getByRole("listbox", { name: "会话推理深度列表" }));
     expect(menu.getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "关闭（快速）",
-      "低",
-      "中",
-      "高",
-      "极高"
+      "Off - 关闭（快速）",
+      "Low - 低",
+      "Medium - 中",
+      "High - 高",
+      "XHigh - 极高"
     ]);
-    expect(menu.getByRole("option", { selected: true }).textContent).toBe("高");
+    expect(menu.getByRole("option", { selected: true }).textContent).toBe("High - 高");
     expect(call).not.toHaveBeenCalledWith("session.updateMode", expect.anything());
 
-    fireEvent.click(menu.getByRole("option", { name: "低" }));
-    await waitFor(() => expect(select.textContent).toBe("低"));
+    fireEvent.click(menu.getByRole("option", { name: "Low - 低" }));
+    await waitFor(() => expect(select.textContent).toBe("Low - 低"));
     expect(call).toHaveBeenCalledWith("session.updateMode", {
       sessionId: "sess-103-a",
       reasoningEffort: "low"
@@ -1432,8 +1432,8 @@ describe("Customize Skills & Memory (#98)", () => {
     expect(useHarnessStore.getState().sessions.find((s) => s.id === "sess-103-b")?.reasoningEffort).toBe("off");
 
     fireEvent.click(select);
-    fireEvent.click(screen.getByRole("option", { name: "高" }));
-    await waitFor(() => expect(select.textContent).toBe("高"));
+    fireEvent.click(screen.getByRole("option", { name: "High - 高" }));
+    await waitFor(() => expect(select.textContent).toBe("High - 高"));
     expect(call).toHaveBeenCalledWith("session.updateMode", {
       sessionId: "sess-103-a",
       reasoningEffort: null
@@ -1442,15 +1442,15 @@ describe("Customize Skills & Memory (#98)", () => {
     await act(async () => {
       useHarnessStore.setState({ activeSessionId: "sess-103-b" });
     });
-    expect(select.textContent).toBe("关闭");
+    expect(select.textContent).toBe("Off - 关闭");
     fireEvent.click(select);
-    expect(screen.getByRole("option", { selected: true }).textContent).toBe("关闭（快速）");
+    expect(screen.getByRole("option", { selected: true }).textContent).toBe("Off - 关闭（快速）");
 
     await act(async () => {
       useHarnessStore.setState({ activeSessionId: null, pendingSessionReasoningEffort: null });
     });
     if (select.getAttribute("aria-expanded") !== "true") fireEvent.click(select);
-    fireEvent.click(screen.getByRole("option", { name: "中" }));
+    fireEvent.click(screen.getByRole("option", { name: "Medium - 中" }));
     expect(useHarnessStore.getState().pendingSessionReasoningEffort).toBe("medium");
     await useHarnessStore.getState().sendMessage("Initial prompt");
     expect(call).toHaveBeenCalledWith(

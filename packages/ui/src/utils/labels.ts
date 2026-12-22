@@ -1,5 +1,7 @@
 import {
   getPermissionModeLabel,
+  normalizePermissionMode,
+  PERMISSION_MODES,
   type OrgRole,
   type PermissionMode,
   type ReasoningEffort,
@@ -14,6 +16,31 @@ import {
 
 export function formatPermissionModeLabel(mode: PermissionMode | string): string {
   return getPermissionModeLabel(mode);
+}
+
+const PERMISSION_MODE_ENGLISH_LABELS: Record<PermissionMode, string> = {
+  auto: "Auto",
+  manual: "Manual",
+  accept_edits: "Accept Edits",
+  plan: "Plan",
+  bypass_permissions: "Bypass Permissions"
+};
+
+/**
+ * 输入框下方权限模式选择器专用的「英文 - 中文」双文案映射。
+ * @author ding.shichen
+ */
+export function formatPermissionModeBilingualLabel(mode: PermissionMode | string): string {
+  const trimmed = typeof mode === "string" ? mode.trim().toLowerCase() : "";
+  const isKnown =
+    (PERMISSION_MODES as readonly string[]).includes(trimmed) ||
+    trimmed === "ask" ||
+    trimmed === "code";
+  if (!isKnown) {
+    return String(mode);
+  }
+  const canonical = normalizePermissionMode(trimmed);
+  return `${PERMISSION_MODE_ENGLISH_LABELS[canonical]} - ${getPermissionModeLabel(canonical)}`;
 }
 
 export function formatViewDensityLabel(density: ViewDensity | string): string {
@@ -46,6 +73,34 @@ export function formatReasoningEffortLabel(effort: ReasoningEffort | string): st
     default:
       return effort;
   }
+}
+
+const REASONING_EFFORT_ENGLISH_LABELS: Record<ReasoningEffort, string> = {
+  off: "Off",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max"
+};
+
+/**
+ * 输入框下方推理强度选择器专用的「英文 - 中文」双文案映射。
+ * @author ding.shichen
+ */
+export function formatReasoningEffortBilingualLabel(
+  effort: ReasoningEffort | string,
+  options?: { includeHint?: boolean }
+): string {
+  if (effort in REASONING_EFFORT_ENGLISH_LABELS) {
+    const key = effort as ReasoningEffort;
+    const cn =
+      key === "off" && options?.includeHint
+        ? "关闭（快速）"
+        : formatReasoningEffortLabel(key);
+    return `${REASONING_EFFORT_ENGLISH_LABELS[key]} - ${cn}`;
+  }
+  return String(effort);
 }
 
 export function formatOrgRoleLabel(role: OrgRole | string): string {

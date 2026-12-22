@@ -227,12 +227,11 @@ export async function runSkillsMcpAndFileToolsScenarios(ctx) {
         await slashPalette.waitFor({ state: "visible", timeout: 5_000 });
         const slashPaletteText = (await slashPalette.textContent()) ?? "";
         if (
-          slashPaletteText.includes("accept_edits") ||
-          slashPaletteText.includes("bypass_permissions") ||
-          !slashPaletteText.includes("自动接受编辑") ||
-          !slashPaletteText.includes("跳过权限")
+          slashPaletteText.includes("/mode accept_edits") ||
+          !slashPaletteText.includes("/accept_edits") ||
+          !slashPaletteText.includes("/bypass_permissions")
         ) {
-          throw new Error(`21 斜杠命令面板 /mode 项未中文化或裸露原始英文枚举: ${slashPaletteText}`);
+          throw new Error(`21 斜杠命令面板权限指令未切换为精简英文直连命令: ${slashPaletteText}`);
         }
         const readonlySlashBtn = slashPalette.locator('[data-testid="slash-skill-item-e2e-readonly-skill"]');
         await readonlySlashBtn.waitFor({ state: "visible", timeout: 5_000 });

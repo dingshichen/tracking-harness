@@ -11,7 +11,7 @@ import {
   FloatingMenuPortal,
   getFloatingOptionItemClass
 } from "../primitives/FloatingMenu.js";
-import { formatPermissionModeLabel } from "../utils/labels.js";
+import { formatPermissionModeBilingualLabel } from "../utils/labels.js";
 
 export interface PermissionModeMenuProps {
   value: PermissionMode | string;
@@ -155,7 +155,7 @@ export const PermissionModeMenu: React.FC<PermissionModeMenuProps> = ({
   };
 
   const currentLocked = isLocked(normalizedValue);
-  const triggerLabel = `${formatPermissionModeLabel(normalizedValue)}${
+  const triggerLabel = `${formatPermissionModeBilingualLabel(normalizedValue)}${
     currentLocked ? "（策略已锁定）" : ""
   }`;
 
@@ -244,7 +244,7 @@ export const PermissionModeMenu: React.FC<PermissionModeMenuProps> = ({
                     tone: meta.dangerous ? "danger" : "default"
                   })}
                 >
-                  <span>{meta.label}{locked ? "（策略已锁定）" : ""}</span>
+                  <span>{formatPermissionModeBilingualLabel(meta.value)}{locked ? "（策略已锁定）" : ""}</span>
                   {selected && !locked && (
                     <Check
                       className={`h-3.5 w-3.5 shrink-0 ${meta.dangerous ? "text-danger" : "text-accent"}`}

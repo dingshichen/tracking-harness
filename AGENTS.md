@@ -51,7 +51,8 @@ pnpm test
    - **产品、品牌与供应商名**：`Tracking Harness`、`OpenAI`、`Anthropic`、`Google Gemini`、`DeepSeek`、`GitHub`、`Playwright`、`Context7`、`LangGraph`、`Docker`、`Vite`、`Mock`、`BYOK`
    - **协议与技术缩写**：`API`、`API Key`、`Base URL`、`URL`、`HTTP` / `HTTPS`、`SSE`、`Stdio`、`Streamable HTTP`、`WebSocket`、`JSON`、`YAML`、`Markdown`、`MCP`、`SSO`、`PKCE`、`RBAC`、`PTY`、`noVNC`、`CLI`、`IME`、`IP`、`USD`
    - **领域通用术语**：`Token`、`Skill` / `SKILL.md`、`AGENTS.md`、`Diff`、`Git`、`Cron`、`Webhook`、`Web`
-   - **命令、快捷键、环境变量与技术标识**：斜杠命令（`/new`、`/compact`、`/side`、`/mode`、`/routines`）、快捷键（`Ctrl+K`、`Ctrl+O`、`Ctrl+;`、`Ctrl+Enter`、`Shift+Enter`、`Esc`）、环境变量/字段名（`apiKeyEnv`、`process.env`、`OPENAI_API_KEY`）、模型 ID、工具名/通配符（`execute`、`browser_*`）、文件路径与紧凑单位（`K`/`M`/`B`/`KB`/`MB`/`ms`）。
+   - **命令、快捷键、环境变量与技术标识**：斜杠命令（`/new`、`/compact`、`/side`、`/auto`、`/manual`、`/accept_edits`、`/plan`、`/bypass_permissions`、`/routines`；隐式兼容 `/mode`）、快捷键（`Ctrl+K`、`Ctrl+O`、`Ctrl+;`、`Ctrl+Enter`、`Shift+Enter`、`Esc`）、环境变量/字段名（`apiKeyEnv`、`process.env`、`OPENAI_API_KEY`）、模型 ID、工具名/通配符（`execute`、`browser_*`）、文件路径与紧凑单位（`K`/`M`/`B`/`KB`/`MB`/`ms`）。
+   - **输入框状态栏双语文案例外**：输入框下方权限模式选择器与推理强度选择器使用「英文 - 中文」双文案展示（如 `Auto - 自动`、`Accept Edits - 自动接受编辑`、`Off - 关闭（快速）` / 触发器 `Off - 关闭`、`High - 高`）；斜杠命令面板及行内芯片的权限指令直接使用上述精简英文命令。其余设置页、中控台（`apps/admin`）、导出与后端提示仍维持纯中文映射口径。
 2. **禁止事项**
    - 禁止面向用户的纯英文普通界面文案（按钮、标题、标签、占位符、空态提示、表单校验、Toast、系统通知、`aria-label`、`title`）。
    - 禁止中英双语重复拼写（如 `"总览 Overview"`、`"审计日志 Audit Logs"`、`"前往浏览器登录 (Continue in Browser)"`、`"切换到并排视图 (Split)"`、`"auditor (只读)"`、`"org（组织）"`、`"不支持读图 (Vision)"`）。

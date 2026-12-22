@@ -9,7 +9,12 @@ export const BUILTIN_SLASH_COMMAND_NAMES: ReadonlySet<string> = new Set([
   "compact",
   "side",
   "mode",
-  "routines"
+  "routines",
+  "auto",
+  "manual",
+  "accept_edits",
+  "plan",
+  "bypass_permissions"
 ]);
 
 /**

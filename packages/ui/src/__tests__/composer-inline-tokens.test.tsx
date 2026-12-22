@@ -150,7 +150,19 @@ describe("parseComposerInlineSegments 纯函数解析", () => {
     });
     expect(segsPath.every((s) => s.type === "text")).toBe(true);
 
-    // 内置命令 /compact 与 /mode 映射为中文标签，不裸露英文枚举
+    // 精简权限命令与旧 /mode <mode> 均识别为英文 builtin slash 芯片
+    const segsShort = parseComposerInlineSegments("/accept_edits 请继续", {
+      mode: "editor",
+      activeCaretOffset: 17,
+      skills: SAMPLE_SKILLS
+    });
+    expect(segsShort[0]).toMatchObject({
+      type: "slash",
+      kind: "builtin",
+      raw: "/accept_edits",
+      label: "/accept_edits"
+    });
+
     const segsMode = parseComposerInlineSegments("/mode accept_edits 请继续", {
       mode: "editor",
       activeCaretOffset: 22,
@@ -160,7 +172,7 @@ describe("parseComposerInlineSegments 纯函数解析", () => {
       type: "slash",
       kind: "builtin",
       raw: "/mode accept_edits",
-      label: "/mode 自动接受编辑"
+      label: "/mode accept_edits"
     });
   });
 
