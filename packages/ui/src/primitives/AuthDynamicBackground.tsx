@@ -241,7 +241,7 @@ export const AuthDynamicBackground: React.FC<AuthDynamicBackgroundProps> = memo(
         ref={containerRef}
         aria-hidden="true"
         data-testid="auth-dynamic-background"
-        className={`pointer-events-none absolute inset-0 z-0 overflow-hidden select-none ${className}`.trim()}
+        className={`auth-background-shell pointer-events-none absolute inset-0 z-0 overflow-hidden select-none ${className}`.trim()}
       >
         <canvas ref={canvasRef} className="block h-full w-full" />
       </div>

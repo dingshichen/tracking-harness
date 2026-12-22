@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Download, Globe, Laptop, Loader2, Lock, ShieldCheck } from "lucide-react";
+import { Download, Globe, Laptop, Loader2, Lock, Radio, ShieldCheck } from "lucide-react";
 import type { AuthTokensResponse, SsoClientType } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
@@ -136,11 +136,25 @@ export const AdminLoginView: React.FC<{
           )}
         </div>
       )}
-      <Card
-        variant="glass"
-        padding="none"
-        className="relative z-10 w-full max-w-md rounded-2xl p-6"
-      >
+      <div className="auth-login-stage relative z-10">
+        <div className="auth-stage-kicker" aria-hidden="true">
+          <span className="auth-stage-kicker-mark">◢</span>
+          <span>中控链路 · 管理节点</span>
+          <span>实时接入</span>
+        </div>
+        <div className="auth-command-shell">
+          <Card
+            variant="glass"
+            padding="none"
+            className="auth-command-card w-full rounded-2xl border p-6"
+          >
+        <div className="auth-card-rail" aria-hidden="true">
+          <span>CONTROL / CENTER</span>
+          <span className="auth-card-rail-live">
+            <span className="auth-status-led" />
+            在线
+          </span>
+        </div>
         <div className="mb-5 flex items-center gap-3">
           <div
             className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent"
@@ -151,6 +165,12 @@ export const AdminLoginView: React.FC<{
             {initialized === false ? "初始化中控中心" : "中控中心"}
           </h1>
         </div>
+
+        <div className="auth-card-status" aria-hidden="true">
+          <span><Radio className="h-3 w-3" />安全链路</span>
+          <span><span className="auth-status-led" />系统在线</span>
+        </div>
+        <div className="auth-card-divider" aria-hidden="true" />
 
         {ssoContext && (
           <div
@@ -290,7 +310,13 @@ export const AdminLoginView: React.FC<{
             </span>
           </Button>
         </form>
-      </Card>
+        <div className="auth-card-footer" aria-hidden="true">
+          <span>端到端加密</span>
+          <span>CC // 01</span>
+        </div>
+          </Card>
+        </div>
+      </div>
     </div>
   );
 };
