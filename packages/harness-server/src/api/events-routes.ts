@@ -3,6 +3,14 @@ import type { HarnessEventEnvelope } from "@tracking-harness/protocol";
 import type { HarnessApiContext } from "./context.js";
 import { isAllowedHarnessOrigin } from "./index.js";
 
+function parseNonNegativeSeq(raw: unknown): number {
+  if (typeof raw !== "string" && typeof raw !== "number") return 0;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return 0;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
 export function registerEventsRoutes(app: FastifyInstance, ctx: HarnessApiContext): void {
   const { driver, engine, incrementSseStreams, decrementSseStreams } = ctx;
 
@@ -10,10 +18,11 @@ export function registerEventsRoutes(app: FastifyInstance, ctx: HarnessApiContex
     const { sessionId } = request.params as { sessionId: string };
     const query = request.query as { afterSeq?: string };
     const lastEventIdHeader = request.headers["last-event-id"];
-    const afterSeq =
-      Number(
-        query.afterSeq ?? (typeof lastEventIdHeader === "string" ? lastEventIdHeader : "0")
-      ) || 0;
+    const queryAfterSeq = parseNonNegativeSeq(query.afterSeq);
+    const lastEventId = parseNonNegativeSeq(
+      Array.isArray(lastEventIdHeader) ? lastEventIdHeader[0] : lastEventIdHeader
+    );
+    const afterSeq = Math.max(0, queryAfterSeq, lastEventId);
 
     const reqOrigin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
     const corsHeaders: Record<string, string> =
@@ -31,13 +40,6 @@ export function registerEventsRoutes(app: FastifyInstance, ctx: HarnessApiContex
     });
     reply.raw.flushHeaders?.();
 
-    const writeEnvelope = (env: { seq: number; replay?: boolean }, isReplay = false) => {
-      const payload = isReplay ? { ...env, replay: true } : env;
-      reply.raw.write(`id: ${env.seq}\n`);
-      reply.raw.write(`event: harness\n`);
-      reply.raw.write(`data: ${JSON.stringify(payload)}\n\n`);
-    };
-
     let lastSentSeq = afterSeq;
     let replayDone = false;
     let disposed = false;
@@ -52,6 +54,21 @@ export function registerEventsRoutes(app: FastifyInstance, ctx: HarnessApiContex
       unsubscribe();
     };
 
+    const writeEnvelope = (env: { seq: number; replay?: boolean }, isReplay = false) => {
+      if (disposed || reply.raw.destroyed || reply.raw.writableEnded) {
+        cleanupSse();
+        return;
+      }
+      const payload = isReplay ? { ...env, replay: true } : env;
+      try {
+        reply.raw.write(`id: ${env.seq}\n`);
+        reply.raw.write(`event: harness\n`);
+        reply.raw.write(`data: ${JSON.stringify(payload)}\n\n`);
+      } catch {
+        cleanupSse();
+      }
+    };
+
     const unsubscribe = engine.subscribeSessionEvents(sessionId, (env) => {
       if (disposed) return;
       if (!replayDone) {
@@ -64,30 +81,43 @@ export function registerEventsRoutes(app: FastifyInstance, ctx: HarnessApiContex
     });
 
     const heartbeat = setInterval(() => {
-      if (!disposed) {
+      if (disposed || reply.raw.destroyed || reply.raw.writableEnded) {
+        cleanupSse();
+        return;
+      }
+      try {
         reply.raw.write(`: heartbeat\n\n`);
+      } catch {
+        cleanupSse();
       }
     }, 15_000);
     heartbeat.unref?.();
 
     request.raw.on("close", cleanupSse);
 
-    const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
-    if (disposed) {
-      return reply;
+    try {
+      const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
+      if (disposed) {
+        return reply;
+      }
+      for (const env of missed) {
+        if (env.seq <= lastSentSeq) continue;
+        writeEnvelope(env, true);
+        lastSentSeq = env.seq;
+      }
+      for (const env of buffered) {
+        if (env.seq <= lastSentSeq) continue;
+        writeEnvelope(env, false);
+        lastSentSeq = env.seq;
+      }
+      buffered.length = 0;
+      replayDone = true;
+    } catch {
+      cleanupSse();
+      if (!reply.raw.writableEnded) {
+        reply.raw.end();
+      }
     }
-    for (const env of missed) {
-      if (env.seq <= lastSentSeq) continue;
-      writeEnvelope(env, true);
-      lastSentSeq = env.seq;
-    }
-    for (const env of buffered) {
-      if (env.seq <= lastSentSeq) continue;
-      writeEnvelope(env, false);
-      lastSentSeq = env.seq;
-    }
-    buffered.length = 0;
-    replayDone = true;
 
     return reply;
   });

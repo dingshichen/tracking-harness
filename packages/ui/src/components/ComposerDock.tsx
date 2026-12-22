@@ -484,6 +484,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     uploadingCount,
     uploadError,
     setUploadError,
+    cancelCurrentSessionUploads,
     sendingAttachmentsRef,
     isSendingAttachmentsOnly,
     effectiveDropActive,
@@ -972,6 +973,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         retrySessionSync={retrySessionSync}
         pendingAttachments={pendingAttachments}
         uploadingCount={uploadingCount}
+        onCancelUpload={cancelCurrentSessionUploads}
         removePendingAttachment={removePendingAttachment}
         openFilePreview={openFilePreview}
         uploadError={uploadError}

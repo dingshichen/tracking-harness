@@ -273,7 +273,9 @@ describe("apps/admin organization switching view reload & menu fallback (#603)",
     const orgNameInput = screen.getByLabelText("组织名称") as HTMLInputElement;
     fireEvent.change(orgNameInput, { target: { value: "UNSAVED_ALPHA_DRAFT" } });
     expect(orgNameInput.value).toBe("UNSAVED_ALPHA_DRAFT");
-    expect(screen.getByTestId("policy-unsaved-notice")).toBeTruthy();
+    expect(screen.getByText("存在未保存变更")).toBeTruthy();
+    expect(screen.getByTestId("policy-discard-btn")).toBeTruthy();
+    expect(screen.queryByTestId("policy-unsaved-notice")).toBeNull();
 
     // 点击左上角组织切换器切换到组织 Beta
     fireEvent.click(screen.getByTestId("admin-sidebar-brand"));
@@ -285,6 +287,8 @@ describe("apps/admin organization switching view reload & menu fallback (#603)",
       const nextNameInput = screen.getByLabelText("组织名称") as HTMLInputElement;
       expect(nextNameInput.value).toBe("组织 Beta");
     });
+    expect(screen.queryByText("存在未保存变更")).toBeNull();
+    expect(screen.queryByTestId("policy-discard-btn")).toBeNull();
     expect(screen.queryByTestId("policy-unsaved-notice")).toBeNull();
     expect(getOrganizationSpy).toHaveBeenCalledTimes(2);
   });

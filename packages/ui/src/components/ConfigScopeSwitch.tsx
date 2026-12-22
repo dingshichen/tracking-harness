@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useRef } from "react";
 import { Cloud, Laptop } from "lucide-react";
 import {
   isUnifiedDesktopMode,
@@ -65,6 +65,8 @@ export const ConfigScopeSwitch: React.FC<{
   onChange?: (mode: "local-daemon" | "cloud") => void;
 }> = ({ className = "", onChange }) => {
   const { isUnifiedDesktop, configTargetMode, setConfigTargetMode } = useScopedConfigData();
+  const localBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cloudBtnRef = useRef<HTMLButtonElement | null>(null);
 
   if (!isUnifiedDesktop) return null;
 
@@ -72,6 +74,24 @@ export const ConfigScopeSwitch: React.FC<{
     if (configTargetMode === mode) return;
     void setConfigTargetMode(mode);
     onChange?.(mode);
+  };
+
+  const handleKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    currentMode: "local-daemon" | "cloud"
+  ) => {
+    let nextMode: "local-daemon" | "cloud" | null = null;
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      nextMode = currentMode === "local-daemon" ? "cloud" : "local-daemon";
+    } else if (e.key === "Home") {
+      nextMode = "local-daemon";
+    } else if (e.key === "End") {
+      nextMode = "cloud";
+    }
+    if (!nextMode) return;
+    e.preventDefault();
+    handleSelect(nextMode);
+    (nextMode === "local-daemon" ? localBtnRef : cloudBtnRef).current?.focus();
   };
 
   return (
@@ -82,12 +102,15 @@ export const ConfigScopeSwitch: React.FC<{
       className={`inline-flex items-center gap-0.5 rounded-lg border border-subtle bg-composer p-0.5 text-[11px] ${className}`}
     >
       <button
+        ref={localBtnRef}
         type="button"
         role="tab"
+        tabIndex={configTargetMode === "local-daemon" ? 0 : -1}
         data-testid="config-scope-local-btn"
         aria-selected={configTargetMode === "local-daemon"}
         onClick={() => handleSelect("local-daemon")}
-        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+        onKeyDown={(e) => handleKeyDown(e, "local-daemon")}
+        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-composer ${
           configTargetMode === "local-daemon"
             ? "bg-elevated text-fg shadow-sm"
             : "text-fg-secondary hover:text-fg"
@@ -97,12 +120,15 @@ export const ConfigScopeSwitch: React.FC<{
         <span>本机</span>
       </button>
       <button
+        ref={cloudBtnRef}
         type="button"
         role="tab"
+        tabIndex={configTargetMode === "cloud" ? 0 : -1}
         data-testid="config-scope-cloud-btn"
         aria-selected={configTargetMode === "cloud"}
         onClick={() => handleSelect("cloud")}
-        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+        onKeyDown={(e) => handleKeyDown(e, "cloud")}
+        className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-composer ${
           configTargetMode === "cloud"
             ? "bg-elevated text-accent shadow-sm"
             : "text-fg-secondary hover:text-fg"

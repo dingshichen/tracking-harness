@@ -53,6 +53,7 @@ export interface ComposerBannersStackProps {
   retrySessionSync: () => Promise<void>;
   pendingAttachments: AttachmentRef[];
   uploadingCount: number;
+  onCancelUpload?: () => void;
   removePendingAttachment: (id: string) => void;
   openFilePreview: (target: {
     path: string;
@@ -118,6 +119,7 @@ export const ComposerBannersStack: React.FC<ComposerBannersStackProps> = ({
   retrySessionSync,
   pendingAttachments,
   uploadingCount,
+  onCancelUpload,
   removePendingAttachment,
   openFilePreview,
   uploadError,
@@ -338,6 +340,18 @@ export const ComposerBannersStack: React.FC<ComposerBannersStackProps> = ({
               <span>
                 {uploadingCount === 1 ? "正在上传文件..." : `正在上传 ${uploadingCount} 个文件...`}
               </span>
+              {onCancelUpload && (
+                <button
+                  type="button"
+                  data-testid="composer-upload-cancel-btn"
+                  aria-label="取消上传"
+                  title="取消上传"
+                  onClick={onCancelUpload}
+                  className="ml-0.5 inline-flex items-center rounded p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
             </span>
           )}
         </div>

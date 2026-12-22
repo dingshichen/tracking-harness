@@ -110,6 +110,35 @@ export function reconstructAuxStateFromEvents(events: readonly HarnessEventEnvel
   return { todos, diffs, artifacts: filterFinalArtifacts(artifacts), contextSnapshot };
 }
 
+export function createAssistantPlaceholderMessage(params: {
+  timestamp: string;
+  seq: number;
+  messageId?: string;
+  runId?: string;
+  ticketId?: string;
+  turnUserMessageId?: string;
+  artifacts?: ArtifactRecord[];
+  producedFiles?: SessionLibraryFileRecord[];
+  diffs?: FileDiffRecord[];
+}): UiChatMessage {
+  return {
+    id: params.messageId ?? `ast_implicit_${params.timestamp}_${params.seq}`,
+    role: "assistant",
+    text: "",
+    toolCalls: [],
+    diffs: params.diffs ? [...params.diffs] : [],
+    artifacts: params.artifacts ? [...params.artifacts] : [],
+    ...(params.producedFiles ? { producedFiles: [...params.producedFiles] } : {}),
+    segments: [],
+    createdAt: params.timestamp,
+    isStreaming: true,
+    seq: params.seq,
+    turnUserMessageId: params.turnUserMessageId,
+    ...(params.ticketId ? { ticketId: params.ticketId } : {}),
+    ...(params.runId ? { runId: params.runId } : {})
+  };
+}
+
 export function findTargetAssistantMessageIndex(
   messages: readonly UiChatMessage[],
   options?: { ticketId?: string; messageId?: string }
@@ -123,9 +152,12 @@ export function findTargetAssistantMessageIndex(
       const m = messages[i]!;
       if (m.role === "assistant" && m.ticketId === options.ticketId) return i;
     }
+    return -1;
   }
   for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i]!.role === "assistant") return i;
+    const m = messages[i]!;
+    if (m.role === "user") break;
+    if (m.role === "assistant" && !m.isNotice) return i;
   }
   return -1;
 }
@@ -326,22 +358,14 @@ export function buildMessagesFromEvents(
           return candidate;
         }
       }
-      const placeholder: UiChatMessage = {
-        id: `ast_implicit_${ts}_${seq}`,
-        role: "assistant",
-        text: "",
-        toolCalls: [],
-        diffs: [],
-        artifacts: [],
-        producedFiles: [],
-        segments: [],
-        createdAt: ts,
-        isStreaming: true,
+      const placeholder = createAssistantPlaceholderMessage({
+        timestamp: ts,
         seq,
-        turnUserMessageId: findLatestUserIdInMessages(messages),
+        runId,
         ticketId,
-        ...(runId ? { runId } : {})
-      };
+        turnUserMessageId: findLatestUserIdInMessages(messages),
+        producedFiles: []
+      });
       messages.push(placeholder);
       return placeholder;
     }
@@ -358,24 +382,16 @@ export function buildMessagesFromEvents(
       return ensureAssistantMsg(preferredId, ts, seq, runId);
     }
     const last = messages[messages.length - 1];
-    if (last && last.role === "assistant") {
+    if (last && last.role === "assistant" && !last.isNotice) {
       if (runId && !last.runId) last.runId = runId;
       return last;
     }
-    const msg: UiChatMessage = {
-      id: `ast_implicit_${ts}_${seq}`,
-      role: "assistant",
-      text: "",
-      toolCalls: [],
-      diffs: [],
-      artifacts: [],
-      segments: [],
-      createdAt: ts,
-      isStreaming: true,
+    const msg = createAssistantPlaceholderMessage({
+      timestamp: ts,
       seq,
-      turnUserMessageId: findLatestUserIdInMessages(messages),
-      ...(runId ? { runId } : {})
-    };
+      runId,
+      turnUserMessageId: findLatestUserIdInMessages(messages)
+    });
     messages.push(msg);
     return msg;
   };
@@ -481,10 +497,17 @@ export function buildMessagesFromEvents(
       }
       case "usage.recorded": {
         sessionUsage = mergeUsageIntoSessionSummary(sessionUsage, ev.usage, 1);
-        if (ev.messageId) {
-          const msg = messages.find((m) => m.id === ev.messageId);
-          if (msg) {
-            msg.usage = mergeMessageUsage(msg.usage, ev.usage);
+        const targetId = ev.messageId ?? `ast_${env.runId}`;
+        const targetMsg = messages.find((m) => m.id === targetId);
+        if (targetMsg) {
+          targetMsg.usage = mergeMessageUsage(targetMsg.usage, ev.usage);
+        } else {
+          for (let i = messages.length - 1; i >= 0; i -= 1) {
+            const candidate = messages[i]!;
+            if (candidate.role === "assistant" && !candidate.isNotice) {
+              candidate.usage = mergeMessageUsage(candidate.usage, ev.usage);
+              break;
+            }
           }
         }
         break;
@@ -584,7 +607,11 @@ export function buildMessagesFromEvents(
         break;
       }
       case "diff.recorded": {
-        const msg = ensureLatestAssistant(env.timestamp, env.seq);
+        const targetIdx = findTargetAssistantMessageIndex(messages);
+        const msg =
+          targetIdx >= 0
+            ? messages[targetIdx]!
+            : ensureLatestAssistant(env.timestamp, env.seq, undefined, env.runId);
         msg.diffs.push(ev.diff);
         break;
       }
@@ -600,9 +627,10 @@ export function buildMessagesFromEvents(
           }
           break;
         }
-        const targetIdx = ev.ticketId
-          ? findTargetAssistantMessageIndex(messages, { ticketId: ev.ticketId })
-          : -1;
+        const targetIdx = findTargetAssistantMessageIndex(
+          messages,
+          ev.ticketId ? { ticketId: ev.ticketId } : undefined
+        );
         const msg =
           targetIdx >= 0
             ? messages[targetIdx]!
@@ -633,15 +661,23 @@ export function buildMessagesFromEvents(
           }
           break;
         }
-        const msg =
-          ev.type === "bot.file.produced"
-            ? ensureAssistantForProduced(
-                env.timestamp,
-                env.seq,
-                env.runId,
-                ev.ticketId ?? ev.file.ticketId
-              )
-            : ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
+        let msg: UiChatMessage;
+        if (ev.type === "bot.file.produced") {
+          msg = ensureAssistantForProduced(
+            env.timestamp,
+            env.seq,
+            env.runId,
+            ev.ticketId ?? ev.file.ticketId
+          );
+        } else {
+          const targetIdx = findTargetAssistantMessageIndex(messages, {
+            messageId: ev.messageId
+          });
+          msg =
+            targetIdx >= 0
+              ? messages[targetIdx]!
+              : ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
+        }
         msg.producedFiles = collapseLatestFinalFiles([...(msg.producedFiles ?? []), nextFile]);
         break;
       }

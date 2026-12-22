@@ -13,12 +13,14 @@ import {
   LayoutDashboard,
   Loader2,
   LogOut,
+  Menu,
   Shield,
   ShieldAlert,
   Sliders,
   Sparkles,
   UserCircle2,
-  Users
+  Users,
+  X
 } from "lucide-react";
 import type {
   AuthTokensResponse,
@@ -219,7 +221,9 @@ const AdminPortalRoot: React.FC<{
     loadPersistedAdminTheme()
   );
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const refreshTokenRef = useRef<string | null>(null);
   const [ssoAuthorizing, setSsoAuthorizing] = useState(false);
   const [ssoCompleted, setSsoCompleted] = useState(false);
   const [ssoAllowedRedirectOrigins, setSsoAllowedRedirectOrigins] = useState<string[] | undefined>(
@@ -259,6 +263,7 @@ const AdminPortalRoot: React.FC<{
       initialClient ??
       new AdminControlCenterClient(ccUrl, {
         onTokensUpdated: (tokens) => {
+          refreshTokenRef.current = tokens.refreshToken;
           savePersistedAdminSession({
             controlCenterUrl: ccUrl,
             refreshToken: tokens.refreshToken
@@ -269,6 +274,7 @@ const AdminPortalRoot: React.FC<{
           setOrganizations(tokens.organizations);
         },
         onAuthExpired: () => {
+          refreshTokenRef.current = null;
           savePersistedAdminSession(null);
           setUser(null);
           setActiveOrg(null);
@@ -278,6 +284,7 @@ const AdminPortalRoot: React.FC<{
           setSelectedBotId(null);
           setInspectWorkspaceId(null);
           setBotOwnerFilter(null);
+          setMobileNavOpen(false);
           setAuthState("unauthenticated");
         }
       }),
@@ -297,6 +304,7 @@ const AdminPortalRoot: React.FC<{
 
   const applyTokens = (tokens: AuthTokensResponse, baseUrl?: string) => {
     const resolvedUrl = (baseUrl ?? ccUrl).replace(/\/+$/, "");
+    refreshTokenRef.current = tokens.refreshToken;
     client.setBaseUrl(resolvedUrl);
     client.setTokens(tokens.accessToken, tokens.refreshToken);
     savePersistedAdminSession({
@@ -352,7 +360,7 @@ const AdminPortalRoot: React.FC<{
     return () => {
       cancelled = true;
     };
-  }, [authState, client, ssoParsed.isSsoRoute]);
+  }, [authState, client, ssoParsed.isSsoRoute, activeOrg?.id]);
 
   useEffect(() => {
     if (authState === "authenticated") return;
@@ -403,10 +411,24 @@ const AdminPortalRoot: React.FC<{
         setBotOwnerFilter(null);
         setBotsInitialTarget(null);
       }
+      if (next.tab !== "runtime") {
+        setInspectWorkspaceId(null);
+      }
     };
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, [ssoParsed.isSsoRoute]);
+
+  useEffect(() => {
+    if (!mobileNavOpen || typeof window === "undefined") return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileNavOpen]);
 
   const navigateToTab = (
     nextTab: AdminTabId,
@@ -415,6 +437,9 @@ const AdminPortalRoot: React.FC<{
     const nextBotId = nextTab === "bots" ? (options?.botId?.trim() || null) : null;
     setActiveTab(nextTab);
     setSelectedBotId(nextBotId);
+    if (nextTab !== "runtime") {
+      setInspectWorkspaceId(null);
+    }
     if (!ssoParsed.isSsoRoute) {
       writeNavigationToUrl(nextTab, { botId: nextBotId, replace: options?.replace });
     }
@@ -426,6 +451,7 @@ const AdminPortalRoot: React.FC<{
     } catch {
       // 忽略网络异常，强制清除本地凭据
     }
+    refreshTokenRef.current = null;
     savePersistedAdminSession(null);
     client.setTokens(null, null);
     setUser(null);
@@ -436,6 +462,7 @@ const AdminPortalRoot: React.FC<{
     setSelectedBotId(null);
     setInspectWorkspaceId(null);
     setBotOwnerFilter(null);
+    setMobileNavOpen(false);
     setAuthState("unauthenticated");
   };
 
@@ -484,10 +511,21 @@ const AdminPortalRoot: React.FC<{
 
   const handleSwitchOrganization = async (orgId: string, notify = false) => {
     const saved = loadPersistedAdminSession();
-    if (!saved?.refreshToken) return;
+    const effectiveRefreshToken =
+      saved?.refreshToken?.trim() ||
+      refreshTokenRef.current?.trim() ||
+      client.getRefreshToken?.()?.trim() ||
+      null;
+    if (!effectiveRefreshToken) {
+      const missingErr = new Error("当前会话凭证不可用，请重新登录后再切换组织。");
+      if (notify) {
+        toast.error(missingErr.message);
+      }
+      throw missingErr;
+    }
     setSwitchingOrgId(orgId);
     try {
-      const nextTokens = await client.refreshWithToken(saved.refreshToken, orgId);
+      const nextTokens = await client.refreshWithToken(effectiveRefreshToken, orgId);
       const nextHasAdminAccess =
         nextTokens.orgRole === "org_admin" ||
         nextTokens.orgRole === "auditor" ||
@@ -512,6 +550,7 @@ const AdminPortalRoot: React.FC<{
       setBotsInitialTarget(null);
       setSelectedBotId(null);
       setInspectWorkspaceId(null);
+      setMobileNavOpen(false);
       if (resolvedNextTab !== activeTab && (activeTab !== null || resolvedNextTab !== currentTab)) {
         setActiveTab(resolvedNextTab);
       }
@@ -519,6 +558,7 @@ const AdminPortalRoot: React.FC<{
         writeNavigationToUrl(resolvedNextTab, { botId: null, replace: true });
       }
       applyTokens(nextTokens);
+      toast.clearAll();
       if (notify) {
         toast.success(`已切换至组织「${nextTokens.activeOrg.name}」`);
       }
@@ -671,6 +711,8 @@ const AdminPortalRoot: React.FC<{
     ? `${accountDisplayName} · ${activeOrg.name}`
     : accountDisplayName;
 
+  const currentNavItem = allVisibleItems.find((item) => item.id === currentTab);
+
   const renderNavButton = (item: NavItem) => {
     const Icon = item.icon;
     const active = currentTab === item.id;
@@ -694,6 +736,8 @@ const AdminPortalRoot: React.FC<{
           } else if (item.id === "quotas") {
             setQuotasInitialTarget(null);
           }
+          setInspectWorkspaceId(null);
+          setMobileNavOpen(false);
           setNavResetVersion((v) => v + 1);
           navigateToTab(item.id, { botId: null });
         }}
@@ -708,64 +752,92 @@ const AdminPortalRoot: React.FC<{
   return (
     <div
       data-testid="admin-console-shell"
-      className="flex h-screen w-screen overflow-hidden bg-canvas text-fg"
+      className="relative flex h-screen w-screen overflow-hidden bg-canvas text-fg"
     >
+      {mobileNavOpen && (
+        <div
+          data-testid="admin-sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+          className="fixed inset-0 z-40 bg-black/35 lg:hidden"
+        />
+      )}
+
       <aside
+        id="admin-sidebar-nav"
         aria-label="中控导航栏"
-        className="flex w-48 shrink-0 flex-col justify-between p-2.5 xl:w-64 xl:p-3 bg-sidebar border-r border-subtle"
+        data-mobile-open={mobileNavOpen ? "true" : "false"}
+        className={`fixed inset-y-0 left-0 z-50 flex w-64 shrink-0 flex-col justify-between border-r border-subtle bg-sidebar p-2.5 transition-transform duration-200 lg:static lg:z-auto lg:w-48 lg:translate-x-0 xl:w-64 xl:p-3 ${
+          mobileNavOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
       >
         <div className="space-y-4 overflow-y-auto slim-scroll pr-0.5">
-          {organizations.length > 1 ? (
-            <DropdownButton
-              data-testid="admin-sidebar-brand"
-              menuTestId="sidebar-org-switcher-menu"
-              title={`切换组织：${activeOrg?.name ?? "未命名组织"}`}
-              aria-label={`切换组织，当前组织：${activeOrg?.name ?? "未命名组织"}`}
-              menuAriaLabel="切换所属组织"
-              variant="ghost"
-              size="sm"
-              fullWidth
-              disabled={switchingOrgId !== null}
-              placement="bottom-start"
-              matchTriggerWidth
-              triggerClassName="justify-between gap-2 px-2 py-1.5 text-left text-fg"
-              items={organizations.map((org) => ({
-                id: org.orgId,
-                label: org.orgName,
-                description: formatOrgRoleLabel(org.role),
-                selected: org.orgId === activeOrg?.id,
-                disabled: org.orgId === activeOrg?.id || switchingOrgId !== null,
-                testId: `sidebar-org-option-${org.orgId}`,
-                onSelect: () => {
-                  void handleSwitchOrganization(org.orgId, true).catch(() => {});
-                }
-              }))}
-            >
-              <span className="flex min-w-0 flex-1 items-center gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
-                  <Shield className="h-4 w-4" />
-                </span>
-                <span className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
-                  {activeOrg?.name ?? "未命名组织"}
-                </span>
-              </span>
-            </DropdownButton>
-          ) : (
-            <div
-              data-testid="admin-sidebar-brand"
-              title={activeOrg?.name ?? "未命名组织"}
-              className="flex items-center gap-2.5 px-2 pt-1"
-            >
-              <div
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent"
-              >
-                <Shield className="h-4 w-4" />
-              </div>
-              <div className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
-                {activeOrg?.name ?? "未命名组织"}
-              </div>
+          <div className="flex items-center gap-1">
+            <div className="min-w-0 flex-1">
+              {organizations.length > 1 ? (
+                <DropdownButton
+                  data-testid="admin-sidebar-brand"
+                  menuTestId="sidebar-org-switcher-menu"
+                  title={`切换组织：${activeOrg?.name ?? "未命名组织"}`}
+                  aria-label={`切换组织，当前组织：${activeOrg?.name ?? "未命名组织"}`}
+                  menuAriaLabel="切换所属组织"
+                  variant="ghost"
+                  size="sm"
+                  fullWidth
+                  disabled={switchingOrgId !== null}
+                  placement="bottom-start"
+                  matchTriggerWidth
+                  triggerClassName="justify-between gap-2 px-2 py-1.5 text-left text-fg"
+                  items={organizations.map((org) => ({
+                    id: org.orgId,
+                    label: org.orgName,
+                    description: formatOrgRoleLabel(org.role),
+                    selected: org.orgId === activeOrg?.id,
+                    disabled: org.orgId === activeOrg?.id || switchingOrgId !== null,
+                    testId: `sidebar-org-option-${org.orgId}`,
+                    onSelect: () => {
+                      void handleSwitchOrganization(org.orgId, true).catch(() => {});
+                    }
+                  }))}
+                >
+                  <span className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                      <Shield className="h-4 w-4" />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
+                      {activeOrg?.name ?? "未命名组织"}
+                    </span>
+                  </span>
+                </DropdownButton>
+              ) : (
+                <div
+                  data-testid="admin-sidebar-brand"
+                  title={activeOrg?.name ?? "未命名组织"}
+                  className="flex items-center gap-2.5 px-2 pt-1"
+                >
+                  <div
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent"
+                  >
+                    <Shield className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1 truncate text-xs font-semibold leading-tight">
+                    {activeOrg?.name ?? "未命名组织"}
+                  </div>
+                </div>
+              )}
             </div>
-          )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="关闭导航菜单"
+              data-testid="admin-sidebar-close-btn"
+              onClick={() => setMobileNavOpen(false)}
+              className="shrink-0 lg:hidden"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
 
           <nav aria-label="中控台导航" className="space-y-4">
             <div className="space-y-1">
@@ -851,7 +923,31 @@ const AdminPortalRoot: React.FC<{
         </div>
       </aside>
 
-      <main className="slim-scroll min-w-0 flex-1 overflow-y-auto p-4 xl:p-6">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar px-3 py-2 lg:hidden">
+          <div className="flex min-w-0 items-center gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              data-testid="admin-sidebar-toggle"
+              aria-label={mobileNavOpen ? "关闭导航菜单" : "打开导航菜单"}
+              aria-expanded={mobileNavOpen}
+              aria-controls="admin-sidebar-nav"
+              onClick={() => setMobileNavOpen((prev) => !prev)}
+            >
+              <Menu className="h-4 w-4" />
+            </Button>
+            <span className="truncate text-xs font-semibold text-fg">
+              {currentNavItem?.label ?? activeOrg?.name ?? "中控门户"}
+            </span>
+          </div>
+          {activeOrg?.name && (
+            <span className="truncate text-[11px] text-fg-muted">{activeOrg.name}</span>
+          )}
+        </header>
+
+        <main className="slim-scroll min-w-0 flex-1 overflow-y-auto p-4 xl:p-6">
         <div key={activeOrg?.id ?? "no-org"} className="mx-auto max-w-6xl">
           {currentTab === "my-usage" && <MyUsageView client={client} />}
           {currentTab === "profile" && user && activeOrg && (
@@ -976,7 +1072,8 @@ const AdminPortalRoot: React.FC<{
           )}
           {hasAdminAccess && currentTab === "audit" && <AuditLogsView client={client} />}
         </div>
-      </main>
+        </main>
+      </div>
     </div>
   );
 };

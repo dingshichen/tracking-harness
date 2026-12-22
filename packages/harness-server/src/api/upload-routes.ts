@@ -12,9 +12,15 @@ export const MAX_UPLOAD_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 export const MAX_UPLOAD_BODY_LIMIT_BYTES = 140 * 1024 * 1024;
 
 export function registerUploadRoutes(app: FastifyInstance, ctx: HarnessApiContext): void {
-  const { driver, touchServerActivity } = ctx;
+  const { driver, isDraining, touchServerActivity } = ctx;
 
   app.post("/upload", { bodyLimit: MAX_UPLOAD_BODY_LIMIT_BYTES }, async (request, reply) => {
+    if (isDraining()) {
+      return reply.status(503).send({
+        error: "沙箱正在维护或休眠，请稍候。",
+        code: "SANDBOX_DRAINING"
+      });
+    }
     touchServerActivity();
     const body = request.body as
       | { name?: string; contentBase64?: string; mimeType?: string; sessionId?: string }

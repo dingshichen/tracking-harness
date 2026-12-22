@@ -9,6 +9,10 @@ import {
   useHarnessStore
 } from "../../store/useHarnessStore.js";
 import {
+  resolveClientForOrigin,
+  resolveSessionOrigin
+} from "../../store/helpers/unified-desktop.js";
+import {
   extractFilesFromClipboardData,
   extractFilesFromDataTransfer,
   formatUploadFailureReason,
@@ -20,6 +24,51 @@ import {
   shouldPreventPasteDefault,
   type WorkspaceAttachmentSource
 } from "../../utils/attachment-upload.js";
+
+function isInsideVncViewport(node: EventTarget | null): boolean {
+  return node instanceof Element && Boolean(node.closest('[data-testid="novnc-viewport-root"]'));
+}
+
+function isAbortError(err: unknown): boolean {
+  if (err instanceof DOMException && err.name === "AbortError") return true;
+  if (err instanceof Error && err.name === "AbortError") return true;
+  return false;
+}
+
+function waitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(new DOMException("已取消上传", "AbortError"));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException("已取消上传", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        if (!signal.aborted) resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        if (!signal.aborted) reject(err);
+      }
+    );
+  });
+}
+
+function hasExplicitFileName(rawName: string | undefined): boolean {
+  const trimmed = (rawName ?? "").trim();
+  return Boolean(trimmed && trimmed !== "." && trimmed !== ".." && trimmed.toLowerCase() !== "blob");
+}
+
+function estimateBase64Bytes(contentBase64: string): number {
+  const cleaned = contentBase64.replace(/\s+/g, "");
+  if (!cleaned || /^=+$/.test(cleaned)) return 0;
+  const padding = cleaned.endsWith("==") ? 2 : cleaned.endsWith("=") ? 1 : 0;
+  return Math.max(0, Math.floor((cleaned.length * 3) / 4) - padding);
+}
 
 export interface ComposerAttachmentIngress {
   uploadBrowserFiles: (
@@ -96,6 +145,75 @@ export function useComposerAttachments({
   const sendingAttachmentsRef = useRef<Set<string>>(new Set());
   const isSendingAttachmentsOnly = Boolean(sendingAttachmentsBySession[currentSessionKey]);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const uploadControllersRef = useRef<Map<string, Set<AbortController>>>(new Map());
+  const seenSessionsRef = useRef<Set<string>>(new Set());
+
+  const cancelUploadsForKey = useCallback((originKey: string) => {
+    const controllers = uploadControllersRef.current.get(originKey);
+    if (controllers) {
+      uploadControllersRef.current.delete(originKey);
+      for (const ctrl of controllers) {
+        if (!ctrl.signal.aborted) {
+          ctrl.abort();
+        }
+      }
+    }
+    setUploadingBySession((prev) => {
+      if (!(originKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[originKey];
+      return next;
+    });
+  }, []);
+
+  const cancelCurrentSessionUploads = useCallback(() => {
+    cancelUploadsForKey(currentSessionKey);
+  }, [cancelUploadsForKey, currentSessionKey]);
+
+  // 组件卸载时中止全部尚未完成的附件上传批次
+  useEffect(() => {
+    return () => {
+      for (const controllers of uploadControllersRef.current.values()) {
+        for (const ctrl of controllers) {
+          if (!ctrl.signal.aborted) ctrl.abort();
+        }
+      }
+      uploadControllersRef.current.clear();
+    };
+  }, []);
+
+  // 监听会话列表：一旦正在上传的目标会话被删除，自动中止其后台上传队列
+  useEffect(() => {
+    const collectKnownIds = (state: ReturnType<typeof useHarnessStore.getState>): Set<string> => {
+      const ids = new Set<string>();
+      for (const s of state.sessions) ids.add(s.id);
+      for (const s of state.localSessions) ids.add(s.id);
+      for (const s of state.cloudSessions) ids.add(s.id);
+      if (state.activeEphemeralSession?.id) ids.add(state.activeEphemeralSession.id);
+      return ids;
+    };
+
+    for (const id of collectKnownIds(useHarnessStore.getState())) {
+      seenSessionsRef.current.add(id);
+    }
+
+    return useHarnessStore.subscribe((state) => {
+      const present = collectKnownIds(state);
+      for (const id of present) {
+        seenSessionsRef.current.add(id);
+      }
+      for (const originKey of Array.from(uploadControllersRef.current.keys())) {
+        if (originKey === "__none__") continue;
+        if (
+          seenSessionsRef.current.has(originKey) &&
+          !present.has(originKey) &&
+          state.activeSessionId !== originKey
+        ) {
+          cancelUploadsForKey(originKey);
+        }
+      }
+    });
+  }, [cancelUploadsForKey]);
 
   useEffect(() => {
     setUploadError(null);
@@ -110,9 +228,34 @@ export function useComposerAttachments({
       : state.activeSessionId;
   };
 
+  const resolveUploadClient = (sessionId: string | null): HarnessRpcClient => {
+    const state = useHarnessStore.getState();
+    const origin = resolveSessionOrigin(state, sessionId);
+    return resolveClientForOrigin(state, origin) ?? client;
+  };
+
+  const getTargetPendingAttachments = (sessionId: string | null): AttachmentRef[] => {
+    const state = useHarnessStore.getState();
+    if (!sessionId || sessionId === state.activeSessionId) {
+      return state.pendingAttachments;
+    }
+    return state.sessionDrafts[sessionId]?.pendingAttachments ?? [];
+  };
+
+  const notifyDuplicates = (duplicateNames: string[]) => {
+    if (duplicateNames.length === 0) return;
+    const uniqueNames = Array.from(new Set(duplicateNames));
+    useHarnessStore
+      .getState()
+      .showToast(`已忽略重复附件：${uniqueNames.join("、")}`);
+  };
+
   const uploadAttachmentBatch = async <T,>(
     items: T[],
-    resolvePayload: (item: T) => Promise<{ name: string; contentBase64: string; mimeType?: string }>,
+    resolvePayload: (
+      item: T,
+      activeClient: HarnessRpcClient
+    ) => Promise<{ name: string; contentBase64: string; mimeType?: string }>,
     getItemName: (item: T) => string,
     originSessionId: string | null = getEffectiveSessionId(),
     preflightFailures: string[] = []
@@ -142,38 +285,92 @@ export function useComposerAttachments({
         return;
       }
     }
+    if (effectiveSessionId) {
+      const s = useHarnessStore.getState();
+      if (
+        s.sessions.some((item) => item.id === effectiveSessionId) ||
+        s.localSessions.some((item) => item.id === effectiveSessionId) ||
+        s.cloudSessions.some((item) => item.id === effectiveSessionId)
+      ) {
+        seenSessionsRef.current.add(effectiveSessionId);
+      }
+    }
+
     const originKey = effectiveSessionId ?? "__none__";
+    const controller = new AbortController();
+    let bucket = uploadControllersRef.current.get(originKey);
+    if (!bucket) {
+      bucket = new Set();
+      uploadControllersRef.current.set(originKey, bucket);
+    }
+    bucket.add(controller);
+
     setUploadError(null);
+    let remainingCount = items.length;
     setUploadingBySession((prev) => ({
       ...prev,
       [originKey]: (prev[originKey] ?? 0) + items.length
     }));
+    const decrementCount = (delta: number) => {
+      if (delta <= 0) return;
+      remainingCount = Math.max(0, remainingCount - delta);
+      setUploadingBySession((prev) => {
+        const nextCount = Math.max(0, (prev[originKey] ?? 0) - delta);
+        if (nextCount === 0) {
+          if (!(originKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[originKey];
+          return next;
+        }
+        return { ...prev, [originKey]: nextCount };
+      });
+    };
+
     const failures: string[] = [...preflightFailures];
-    for (const item of items) {
-      try {
-        const payload = await resolvePayload(item);
-        const ref = await client.uploadFile({
-          ...payload,
-          ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {})
-        });
-        addPendingAttachment(ref, effectiveSessionId);
-      } catch (err) {
-        const reason = formatUploadFailureReason(err);
-        failures.push(`${getItemName(item)}（${reason}）`);
-      } finally {
-        setUploadingBySession((prev) => {
-          const nextCount = Math.max(0, (prev[originKey] ?? 0) - 1);
-          if (nextCount === 0) {
-            if (!(originKey in prev)) return prev;
-            const next = { ...prev };
-            delete next[originKey];
-            return next;
+    try {
+      for (const item of items) {
+        if (controller.signal.aborted) break;
+        try {
+          const activeClient = resolveUploadClient(effectiveSessionId);
+          const payload = await waitWithAbort(
+            resolvePayload(item, activeClient),
+            controller.signal
+          );
+          if (controller.signal.aborted) break;
+          const latestClient = resolveUploadClient(effectiveSessionId);
+          const ref = await waitWithAbort(
+            latestClient.uploadFile({
+              ...payload,
+              ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {})
+            }),
+            controller.signal
+          );
+          if (controller.signal.aborted) break;
+          addPendingAttachment(ref, effectiveSessionId);
+        } catch (err) {
+          if (controller.signal.aborted || isAbortError(err)) {
+            break;
           }
-          return { ...prev, [originKey]: nextCount };
-        });
+          const reason = formatUploadFailureReason(err);
+          failures.push(`${getItemName(item)}（${reason}）`);
+        } finally {
+          decrementCount(1);
+        }
+      }
+    } finally {
+      if (remainingCount > 0) {
+        decrementCount(remainingCount);
+      }
+      const currentBucket = uploadControllersRef.current.get(originKey);
+      if (currentBucket) {
+        currentBucket.delete(controller);
+        if (currentBucket.size === 0) {
+          uploadControllersRef.current.delete(originKey);
+        }
       }
     }
     if (
+      !controller.signal.aborted &&
       failures.length > 0 &&
       (getEffectiveSessionId() === effectiveSessionId || getEffectiveSessionId() === originSessionId)
     ) {
@@ -212,9 +409,42 @@ export function useComposerAttachments({
     if (!canStartAttachmentUpload(originSessionId)) return;
 
     const batchNow = Date.now();
-    const indexedFiles = files.map((file, idx) => ({ file, idx }));
+    const existingPending = getTargetPendingAttachments(originSessionId);
+    const seenBatchKeys = new Set<string>();
+    const duplicateNames: string[] = [];
+    const dedupedFiles: Array<{ file: File; idx: number }> = [];
+
+    files.forEach((file, idx) => {
+      const explicitName = hasExplicitFileName(file.name);
+      const resolvedName = resolveBrowserUploadFileName(file, { now: batchNow, index: idx });
+      const isDuplicateExisting =
+        explicitName &&
+        existingPending.some(
+          (att) =>
+            att.name === resolvedName &&
+            (att.sizeBytes === undefined || att.sizeBytes === file.size)
+        );
+      const batchKey = explicitName
+        ? `named::${resolvedName}::${file.size}`
+        : `unnamed::${file.type}::${file.size}::${file.lastModified}`;
+      if (isDuplicateExisting || seenBatchKeys.has(batchKey)) {
+        duplicateNames.push(explicitName ? resolvedName : "剪贴板文件");
+        return;
+      }
+      seenBatchKeys.add(batchKey);
+      dedupedFiles.push({ file, idx });
+    });
+
+    if (duplicateNames.length > 0) {
+      notifyDuplicates(duplicateNames);
+    }
+
+    if (dedupedFiles.length === 0 && preflightFailures.length === 0) {
+      return;
+    }
+
     await uploadAttachmentBatch(
-      indexedFiles,
+      dedupedFiles,
       ({ file, idx }) => prepareBrowserFileForUpload(file, { now: batchNow, index: idx }),
       ({ file, idx }) => resolveBrowserUploadFileName(file, { now: batchNow, index: idx }),
       originSessionId,
@@ -234,10 +464,35 @@ export function useComposerAttachments({
 
     if (!canStartAttachmentUpload(originSessionId)) return;
 
+    const existingPending = getTargetPendingAttachments(originSessionId);
+    const seenBatchKeys = new Set<string>();
+    const duplicateNames: string[] = [];
+    const dedupedFiles: WorkspaceAttachmentSource[] = [];
+
+    for (const item of files) {
+      const name =
+        item.name?.trim() ||
+        item.path.split(/[\\/]/).filter(Boolean).pop() ||
+        item.path;
+      const key = `${item.path.trim()}::${name}`;
+      const isDuplicateExisting = existingPending.some((att) => att.name === name);
+      if (isDuplicateExisting || seenBatchKeys.has(key)) {
+        duplicateNames.push(name);
+        continue;
+      }
+      seenBatchKeys.add(key);
+      dedupedFiles.push(item);
+    }
+
+    if (duplicateNames.length > 0) {
+      notifyDuplicates(duplicateNames);
+    }
+    if (dedupedFiles.length === 0) return;
+
     await uploadAttachmentBatch(
-      files,
-      (item) =>
-        prepareWorkspaceFileForUpload(client, item, {
+      dedupedFiles,
+      (item, activeClient) =>
+        prepareWorkspaceFileForUpload(activeClient, item, {
           sessionId: originSessionId ?? undefined
         }),
       (item) =>
@@ -265,16 +520,38 @@ export function useComposerAttachments({
 
   const handlePickFiles = async () => {
     closePlusMenu();
-    if (isSessionReadOnly) {
+    const originSessionId = getEffectiveSessionId();
+    if (!canStartAttachmentUpload(originSessionId)) {
       return;
     }
     if (platformBridge.pickFiles) {
-      const originSessionId = getEffectiveSessionId();
       setUploadError(null);
       try {
         const picked = await platformBridge.pickFiles();
+        const existingPending = getTargetPendingAttachments(originSessionId);
+        const seenBatch = new Set<string>();
+        const duplicateNames: string[] = [];
+        const dedupedPicked = picked.filter((f) => {
+          const decodedBytes = estimateBase64Bytes(f.contentBase64);
+          const isDuplicateExisting = existingPending.some(
+            (att) =>
+              att.name === f.name &&
+              (att.sizeBytes === undefined || att.sizeBytes === decodedBytes)
+          );
+          const batchKey = `${f.name}::${decodedBytes}`;
+          if (isDuplicateExisting || seenBatch.has(batchKey)) {
+            duplicateNames.push(f.name);
+            return false;
+          }
+          seenBatch.add(batchKey);
+          return true;
+        });
+        if (duplicateNames.length > 0) {
+          notifyDuplicates(duplicateNames);
+        }
+        if (dedupedPicked.length === 0) return;
         await uploadAttachmentBatch(
-          picked,
+          dedupedPicked,
           async (f) => preparePickedLocalFileForUpload(f),
           (f) => f.name,
           originSessionId
@@ -298,12 +575,19 @@ export function useComposerAttachments({
     await uploadBrowserFiles(files, { originSessionId });
   };
 
-  // Ctrl/Cmd+U 唤起文件上传（阻止浏览器默认“查看源代码”）
+  // Ctrl/Cmd+U 唤起文件上传（阻止浏览器默认“查看源代码”，模态弹窗或远程接管视口内不劫持）
   const pickFilesRef = useRef(handlePickFiles);
   pickFilesRef.current = handlePickFiles;
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "u") {
+        if (
+          document.querySelector('[data-modal-backdrop="true"]') ||
+          isInsideVncViewport(e.target) ||
+          isInsideVncViewport(document.activeElement)
+        ) {
+          return;
+        }
         e.preventDefault();
         void pickFilesRef.current();
       }
@@ -417,6 +701,7 @@ export function useComposerAttachments({
     uploadingCount,
     uploadError,
     setUploadError,
+    cancelCurrentSessionUploads,
     sendingAttachmentsRef,
     isSendingAttachmentsOnly,
     effectiveDropActive,

@@ -125,12 +125,37 @@ export class Replies extends EnginePart {
       ticket = await this.require(tx, request.ticketId);
     } else if (trigger) {
       const all = await tx.tickets.list();
+      const matched: Ticket[] = [];
       for (const item of all) {
         if (await this.reaches(tx, item, trigger)) {
-          ticket = item;
-          break;
+          matched.push(item);
         }
       }
+      const satisfiesPurpose = (item: Ticket): boolean => {
+        if (request.purpose === "answer") {
+          return Boolean(item.answers?.includes(trigger.id));
+        }
+        if (request.purpose === "attention") {
+          return Boolean(item.attention && item.attention.question === request.question);
+        }
+        const outcome = ticketOutcome(item);
+        const reported = Boolean(liveTicket(item) && latestAssignment(item)?.report?.state === "ready");
+        return outcome === "merged" || outcome === "completed" || outcome === "dropped" || reported;
+      };
+      const rank = (item: Ticket): number => {
+        const live = liveTicket(item);
+        const fit = satisfiesPurpose(item);
+        if (live && fit) return 3;
+        if (!live && fit) return 2;
+        if (live) return 1;
+        return 0;
+      };
+      matched.sort((a, b) => {
+        const diff = rank(b) - rank(a);
+        if (diff !== 0) return diff;
+        return b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt);
+      });
+      ticket = matched[0];
     }
 
     if (request.purpose === "result") {
@@ -151,7 +176,7 @@ export class Replies extends EnginePart {
       ? key("attention-reply", attention.id)
       : key("reply", trigger?.id ?? ticket?.id ?? "", cleanText);
     const existing = await this.options.outbox.status(tx, id);
-    const answerReady = !ticket || !trigger || Boolean(ticket.answers?.includes(trigger.id));
+    const answerReady = Boolean(ticket && trigger && ticket.answers?.includes(trigger.id));
     if (request.purpose === "answer" && !answerReady && !existing) throw new UserError("noAnswer");
 
     const asker = attention?.triggerId ? await tx.triggers.get(attention.triggerId) : undefined;

@@ -43,6 +43,18 @@ const reasonOf = (reason: string | Reason | undefined, fallback: Reason): Reason
 const stronger = (a: Strength, b: Strength): Strength =>
   a === "explicit" || b === "explicit" ? "explicit" : "inferred";
 
+/** 同等授权强度下按触达明确度排序：私聊/点名/例行 > @所有人 > 群聊开放消息 > 话题跟进 > 其余。 */
+const basisPriority = (basis: MandateBasis): number => {
+  if (basis.via === "routine") return 4;
+  if (basis.via === "addressed") {
+    if (basis.addressed === "direct" || basis.addressed === "mention") return 4;
+    if (basis.addressed === "all") return 3;
+    if (basis.addressed === "open") return 2;
+  }
+  if (basis.via === "followup") return 1;
+  return 0;
+};
+
 /** 超时后最多重排次数。超过后记为 unavailable。 */
 const REQUEUES = 2;
 
@@ -143,9 +155,13 @@ export class Evals extends EnginePart {
         reasons.push({ code: gate.reason, triggerId: trigger.id });
         continue;
       }
-      const later = gate.strength === strongest?.strength && trigger.at >= strongest.trigger.at;
       const weaker = !strongest || stronger(strongest.strength, gate.strength) !== strongest.strength;
-      if (weaker || later) {
+      const sameStrength = strongest !== undefined && gate.strength === strongest.strength;
+      const curRank = basisPriority(gate.basis);
+      const prevRank = strongest ? basisPriority(strongest.basis) : -1;
+      const higherPriority = sameStrength && curRank > prevRank;
+      const later = sameStrength && curRank === prevRank && trigger.at >= strongest!.trigger.at;
+      if (weaker || higherPriority || later) {
         strongest = { trigger, strength: gate.strength, basis: gate.basis };
       }
     }
@@ -441,11 +457,12 @@ export class Evals extends EnginePart {
       const trig = await tx.triggers.get(id);
       if (trig) triggers.push(trig);
     }
-    const { id: evalId, strength, policyVersion } = evaluation;
+    const { id: evalId, primary, strength, policyVersion } = evaluation;
     return {
       evalId,
       thread,
       triggers,
+      ...(primary ? { primaryTriggerId: primary } : {}),
       strength,
       policyVersion,
       tickets: await this.ticketsOnThread(tx, thread)

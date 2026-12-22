@@ -30,13 +30,16 @@ import {
 } from "../../utils/preferences.js";
 import {
   clearSessionBucketActiveSession,
+  getSessionBucketDrafts,
   getValidSessionBucketCache,
   resolveSessionBucketKey,
   upsertSessionBucketActiveSession,
+  upsertSessionBucketDrafts,
   upsertSessionBucketList,
   type CachedActiveSessionSnapshot,
   type SessionBucketAuthScope,
-  type SessionBucketCacheEntry
+  type SessionBucketCacheEntry,
+  type SessionBucketKey
 } from "../../utils/session-memory-cache.js";
 import type {
   PlanApprovalDraftState,
@@ -70,6 +73,8 @@ import {
 import { reconstructSubagentRunsFromEvents } from "./subagent-runs.js";
 import { reconstructBackgroundTasksFromEvents } from "./background-tasks.js";
 import { reconstructPlanRecordsFromEvents } from "./plan-records.js";
+import { reduceSuperagentEvent } from "./message-segment-reducers.js";
+import { resolveEffectiveClientEvents } from "./history-event-replay.js";
 import {
   buildSessionPoolUpdatePatch,
   isUnifiedDesktopMode,
@@ -299,8 +304,59 @@ export function buildCachedActiveSnapshotFromState(
     activeArtifactId: state.activeArtifactId,
     spaceStatus: state.activeSessionSpaceStatus,
     snapshotUnavailable: state.activeSessionSnapshotUnavailable,
+    sessionTickets: state.sessionTickets,
+    pendingBotAttentions: state.pendingBotAttentions,
+    botRouterStates: state.botRouterStates,
+    activeSessionBotProfile:
+      state.activeSessionBotProfile?.sessionId === matched.id
+        ? state.activeSessionBotProfile
+        : null,
+    sessionLibraryFiles:
+      state.sessionLibrarySessionId === matched.id ? state.sessionLibraryFiles : [],
+    sessionLibrarySessionId:
+      state.sessionLibrarySessionId === matched.id ? state.sessionLibrarySessionId : null,
+    dismissedAttentionIds: state.dismissedAttentionIds,
     cachedAt: Date.now()
   };
+}
+
+function reconstructSuperagentSliceFromEvents(events: readonly HarnessEventEnvelope[]) {
+  const effective = resolveEffectiveClientEvents(events);
+  let slice = {
+    tickets: [] as BotTicketCard[],
+    pendingAttentions: [] as BotTicketAttention[],
+    routerStates: [] as UiBotRouterActivity[]
+  };
+  for (const env of effective) {
+    slice = reduceSuperagentEvent(slice, env);
+  }
+  return slice;
+}
+
+function collectCurrentBucketDrafts(
+  state: Pick<
+    HarnessUiState,
+    | "activeSessionId"
+    | "loadingSessionId"
+    | "activeEphemeralSession"
+    | "composerDraftSessionId"
+    | "composerText"
+    | "composerReplyTarget"
+    | "inlineComments"
+    | "pendingAttachments"
+    | "sessionDrafts"
+  >
+): Record<string, SessionDraftState> {
+  const ownerId = resolveCurrentDraftOwnerId(state);
+  if (!ownerId || state.activeEphemeralSession?.id === ownerId) {
+    return { ...state.sessionDrafts };
+  }
+  return writeSessionDraft(state.sessionDrafts, ownerId, {
+    inlineComments: state.inlineComments,
+    pendingAttachments: state.pendingAttachments,
+    composerText: state.composerText,
+    replyTarget: state.composerReplyTarget
+  });
 }
 
 export function resolveAccountPrefKey(scope: SessionBucketAuthScope): string | null {
@@ -322,6 +378,7 @@ export function snapshotCurrentBucketToCache(state: HarnessUiState): void {
     state.executionMode === "cloud" ? scope : null
   );
   if (!bucketKey) return;
+  upsertSessionBucketDrafts(bucketKey, collectCurrentBucketDrafts(state), scope);
   if (!state.connected && (state.sessionsLoading || state.isShowingCachedBucket)) {
     return;
   }
@@ -389,6 +446,7 @@ export function syncCurrentBucketMetaToCache(state: HarnessUiState): void {
     state.executionMode === "cloud" ? scope : null
   );
   if (!bucketKey) return;
+  upsertSessionBucketDrafts(bucketKey, collectCurrentBucketDrafts(state), scope);
   const nonEphemeralSessions = state.sessions.filter((item) => !item.isEphemeral);
   upsertSessionBucketList(bucketKey, {
     scope: state.executionMode,
@@ -437,14 +495,36 @@ export function buildHydrationPatchFromBucket(
   cachedBucket: SessionBucketCacheEntry | null,
   mode: "cloud" | "local-daemon",
   accountScopeKeyOrWorkspaceId: string | null,
-  requestedSessionId?: string
+  requestedSessionId?: string,
+  options?: {
+    bucketKey?: SessionBucketKey | null;
+    authScope?: SessionBucketAuthScope;
+  }
 ): {
   hasListCache: boolean;
   hasActiveCache: boolean;
   patch: Partial<HarnessUiState>;
 } {
+  const resolvedAuthScope: SessionBucketAuthScope = options?.authScope ?? {
+    orgId: cachedBucket?.orgId ?? null,
+    userId: cachedBucket?.userId ?? null
+  };
+  const targetBucketKey =
+    options?.bucketKey ??
+    cachedBucket?.bucketKey ??
+    resolveSessionBucketKey(mode, mode === "cloud" ? accountScopeKeyOrWorkspaceId : null);
+  const storedDrafts = targetBucketKey
+    ? getSessionBucketDrafts(targetBucketKey, resolvedAuthScope)
+    : {};
+  const restoredDrafts: Record<string, SessionDraftState> =
+    Object.keys(storedDrafts).length > 0
+      ? storedDrafts
+      : cachedBucket?.sessionDrafts
+        ? { ...cachedBucket.sessionDrafts }
+        : {};
+
   const commonReset: Partial<HarnessUiState> = {
-    sessionDrafts: {},
+    sessionDrafts: restoredDrafts,
     terminalTabsBySession: {},
     activeTerminalIdBySession: {},
     desktopVncUrl: null,
@@ -467,8 +547,8 @@ export function buildHydrationPatchFromBucket(
       hasListCache: false,
       hasActiveCache: false,
       patch: {
-        ...commonReset,
         ...EMPTY_ACTIVE_SESSION_STATE,
+        ...commonReset,
         sessions: [],
         sessionsLoading: true,
         sessionGroups: [],
@@ -483,6 +563,16 @@ export function buildHydrationPatchFromBucket(
       (!requestedSessionId || requestedSessionId === activeSnap.sessionId) &&
       cachedBucket.sessions.some((item) => item.id === activeSnap.sessionId)
   );
+  const activeDraft =
+    canHydrateActive && activeSnap ? restoredDrafts[activeSnap.sessionId] : undefined;
+  const fallbackSaSlice =
+    canHydrateActive &&
+    activeSnap &&
+    (!Array.isArray(activeSnap.sessionTickets) ||
+      !Array.isArray(activeSnap.pendingBotAttentions) ||
+      !Array.isArray(activeSnap.botRouterStates))
+      ? reconstructSuperagentSliceFromEvents(activeSnap.events)
+      : null;
 
   let expectedTargetSessionId: string | null = null;
   if (!canHydrateActive && cachedBucket.sessions.length > 0) {
@@ -505,8 +595,8 @@ export function buildHydrationPatchFromBucket(
     hasListCache: true,
     hasActiveCache: canHydrateActive,
     patch: {
-      ...commonReset,
       ...EMPTY_ACTIVE_SESSION_STATE,
+      ...commonReset,
       sessions: [...cachedBucket.sessions],
       sessionsLoading: false,
       sessionGroups: [...cachedBucket.sessionGroups],
@@ -547,7 +637,38 @@ export function buildHydrationPatchFromBucket(
             activeArtifactId: activeSnap.activeArtifactId,
             activeArtifactFile: null,
             imLibraryPreviewArtifactId: null,
-            imLibraryPreviewFile: null
+            imLibraryPreviewFile: null,
+            sessionTickets: Array.isArray(activeSnap.sessionTickets)
+              ? [...activeSnap.sessionTickets]
+              : (fallbackSaSlice?.tickets ?? []),
+            pendingBotAttentions: Array.isArray(activeSnap.pendingBotAttentions)
+              ? [...activeSnap.pendingBotAttentions]
+              : (fallbackSaSlice?.pendingAttentions ?? []),
+            botRouterStates: Array.isArray(activeSnap.botRouterStates)
+              ? [...activeSnap.botRouterStates]
+              : (fallbackSaSlice?.routerStates ?? []),
+            activeSessionBotProfile: activeSnap.activeSessionBotProfile ?? null,
+            sessionLibraryFiles: Array.isArray(activeSnap.sessionLibraryFiles)
+              ? [...activeSnap.sessionLibraryFiles]
+              : [],
+            sessionLibrarySessionId:
+              activeSnap.sessionLibrarySessionId ??
+              (Array.isArray(activeSnap.sessionLibraryFiles) &&
+              activeSnap.sessionLibraryFiles.length > 0
+                ? activeSnap.sessionId
+                : null),
+            dismissedAttentionIds: activeSnap.dismissedAttentionIds
+              ? { ...activeSnap.dismissedAttentionIds }
+              : {},
+            composerDraftSessionId: activeSnap.sessionId,
+            ...(activeDraft
+              ? {
+                  inlineComments: activeDraft.inlineComments,
+                  pendingAttachments: activeDraft.pendingAttachments,
+                  composerText: activeDraft.composerText ?? "",
+                  composerReplyTarget: activeDraft.replyTarget ?? null
+                }
+              : {})
           }
         : expectedTargetSessionId
           ? {
@@ -737,12 +858,7 @@ export async function materializeDraftSession(
       pendingSessionPermissionMode,
       pendingSessionWorkspaceRoot,
       pendingSessionUseWorktree,
-      pendingSessionIsEphemeral,
-      activePresetId,
-      pendingAttachments,
-      inlineComments,
-      composerText,
-      composerReplyTarget
+      pendingSessionIsEphemeral
     } = get();
     const enabled = getEnabledModels(settings);
     const preferred =
@@ -795,42 +911,41 @@ export async function materializeDraftSession(
       return created.id;
     }
 
-    const draftPresetId = isEphemeral ? null : activePresetId;
-    const draftAttachments = pendingAttachments;
-    const draftInlineComments = inlineComments;
-    const draftComposerText = composerText;
-    const draftReplyTarget = composerReplyTarget;
-
-    set((s) => ({
-      pendingSessionReasoningEffort: null,
-      pendingSessionGroupId: null,
-      pendingSessionPermissionMode: null,
-      pendingSessionWorkspaceRoot: null,
-      pendingSessionUseWorktree: false,
-      pendingSessionIsEphemeral: false,
-      ...(isEphemeral
-        ? {
-            activeEphemeralSession: created,
-            composerDraftSessionId: created.id
-          }
-        : {
-            ...buildSessionPoolUpdatePatch(
-              s,
-              executionMode === "cloud" ? "cloud" : "local",
-              (list) => [created, ...list.filter((item) => item.id !== created.id)]
-            ),
-            composerDraftSessionId: created.id,
-            sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
-              inlineComments: draftInlineComments,
-              pendingAttachments: draftAttachments,
-              composerText: draftComposerText,
-              replyTarget: draftReplyTarget
-            }),
-            ...(s.executionMode === "cloud"
-              ? { cloudLastActiveSessionId: created.id }
-              : {})
-          })
-    }));
+    // 在 session.create 返回后实时读取最新草稿状态，避免用 await 前的旧快照覆写用户在等待期间的新输入
+    let draftPresetId: string | null = null;
+    set((s) => {
+      draftPresetId = isEphemeral ? null : s.activePresetId;
+      return {
+        pendingSessionReasoningEffort: null,
+        pendingSessionGroupId: null,
+        pendingSessionPermissionMode: null,
+        pendingSessionWorkspaceRoot: null,
+        pendingSessionUseWorktree: false,
+        pendingSessionIsEphemeral: false,
+        ...(isEphemeral
+          ? {
+              activeEphemeralSession: created,
+              composerDraftSessionId: created.id
+            }
+          : {
+              ...buildSessionPoolUpdatePatch(
+                s,
+                executionMode === "cloud" ? "cloud" : "local",
+                (list) => [created, ...list.filter((item) => item.id !== created.id)]
+              ),
+              composerDraftSessionId: created.id,
+              sessionDrafts: writeSessionDraft(s.sessionDrafts, created.id, {
+                inlineComments: s.inlineComments,
+                pendingAttachments: s.pendingAttachments,
+                composerText: s.composerText,
+                replyTarget: s.composerReplyTarget
+              }),
+              ...(s.executionMode === "cloud"
+                ? { cloudLastActiveSessionId: created.id }
+                : {})
+            })
+      };
+    });
 
     if (!isEphemeral) {
       syncCurrentBucketMetaToCache(get());

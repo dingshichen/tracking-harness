@@ -732,8 +732,14 @@ async function executeRpcMethod(
     }
     case "session.updateMode":
       return engine.updateSessionMode(params as Parameters<HarnessEngine["updateSessionMode"]>[0]);
-    case "session.compact":
-      return engine.compactSession(params as Parameters<HarnessEngine["compactSession"]>[0]);
+    case "session.compact": {
+      const p = params as Parameters<HarnessEngine["compactSession"]>[0];
+      return engine.compactSession({
+        ...p,
+        clientId: p.clientId ?? deps.clientContext?.clientId,
+        deviceLabel: p.deviceLabel ?? deps.clientContext?.deviceLabel
+      });
+    }
     case "session.editAndResend":
       return engine.editAndResendMessage(
         params as Parameters<HarnessEngine["editAndResendMessage"]>[0]

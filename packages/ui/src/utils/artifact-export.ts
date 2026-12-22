@@ -143,27 +143,40 @@ export function resolveArtifactFileExtension(
   }
 }
 
+const WINDOWS_RESERVED_DEVICE_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const MAX_ARTIFACT_FILE_STEM_LENGTH = 80;
+
+function escapeWindowsReservedStem(stem: string): string {
+  const firstSegment = stem.split(".")[0] ?? stem;
+  return WINDOWS_RESERVED_DEVICE_NAME_RE.test(firstSegment) ? `_${stem}` : stem;
+}
+
 function sanitizeFileStem(title: string): string {
   const cleaned = title
     .trim()
     .replace(/\s+/g, "_")
     .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return cleaned || "artifact";
+    .replace(/^[._]+|[._]+$/g, "")
+    .slice(0, MAX_ARTIFACT_FILE_STEM_LENGTH)
+    .replace(/[._]+$/g, "");
+  return escapeWindowsReservedStem(cleaned || "artifact");
 }
 
 /**
- * 生成浏览器下载及工作区默认使用的安全产物文件名（避免重复追加已存在的同类扩展名）。
+ * 生成浏览器下载及工作区默认使用的安全产物文件名（截断超长标题、规避 Windows 保留设备名并避免重复追加同类扩展名）。
  * @author ding.shichen
  */
 export function buildArtifactExportFileName(
   artifact: Pick<ArtifactRecord, "title" | "kind" | "language" | "filePath">
 ): string {
   const ext = resolveArtifactFileExtension(artifact);
-  const stem = sanitizeFileStem(artifact.title);
-  if (stem.toLowerCase().endsWith(`.${ext.toLowerCase()}`)) {
-    return stem;
-  }
+  const extSuffix = `.${ext.toLowerCase()}`;
+  const rawTrimmed = artifact.title.trim();
+  const hasMatchingExt = rawTrimmed.toLowerCase().endsWith(extSuffix);
+  const rawBase = hasMatchingExt
+    ? rawTrimmed.slice(0, rawTrimmed.length - extSuffix.length)
+    : rawTrimmed;
+  const stem = sanitizeFileStem(rawBase);
   return `${stem}.${ext}`;
 }
 

@@ -101,6 +101,22 @@ export const OrgProviderEditorForm: React.FC<OrgProviderEditorFormProps> = ({
       return;
     }
 
+    if (type !== "mock") {
+      const trimmedBaseUrl = baseUrl.trim();
+      if (trimmedBaseUrl) {
+        let parsedUrl: URL | null = null;
+        try {
+          parsedUrl = new URL(trimmedBaseUrl);
+        } catch {
+          parsedUrl = null;
+        }
+        if (!parsedUrl || (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:")) {
+          setFormError("Base URL 格式不正确，请输入合法的 http:// 或 https:// 地址。");
+          return;
+        }
+      }
+    }
+
     if (type !== "mock" && keySource === "env") {
       const trimmedEnv = apiKeyEnv.trim();
       if (!trimmedEnv) {
@@ -218,7 +234,10 @@ export const OrgProviderEditorForm: React.FC<OrgProviderEditorFormProps> = ({
               fullWidth
               placeholder={typeMeta.placeholderUrl}
               value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
+              onChange={(e) => {
+                setBaseUrl(e.target.value);
+                if (formError) setFormError(null);
+              }}
               className="font-code"
             />
           </div>
@@ -235,37 +254,39 @@ export const OrgProviderEditorForm: React.FC<OrgProviderEditorFormProps> = ({
                 aria-label="编辑组织供应商凭据来源"
                 className="inline-flex rounded-lg border border-subtle bg-sidebar p-0.5 text-[11px]"
               >
-                <button
+                <Button
                   type="button"
                   role="radio"
                   aria-checked={keySource === "direct"}
+                  variant="ghost"
+                  size="xs"
+                  active={keySource === "direct"}
                   onClick={() => {
                     setKeySource("direct");
                     setFormError(null);
                   }}
-                  className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-                    keySource === "direct" ? "bg-active text-fg" : "bg-transparent text-fg-muted"
-                  }`}
+                  className="gap-1 rounded-md px-2 py-0.5"
                 >
                   <KeyRound className="h-3 w-3" />
                   <span>直接填写 API Key</span>
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   role="radio"
                   aria-checked={keySource === "env"}
+                  variant="ghost"
+                  size="xs"
+                  active={keySource === "env"}
                   onClick={() => {
                     setKeySource("env");
                     setClearExistingKey(false);
                     setFormError(null);
                   }}
-                  className={`flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
-                    keySource === "env" ? "bg-active text-fg" : "bg-transparent text-fg-muted"
-                  }`}
+                  className="gap-1 rounded-md px-2 py-0.5"
                 >
                   <Terminal className="h-3 w-3" />
                   <span>环境变量（apiKeyEnv）</span>
-                </button>
+                </Button>
               </div>
             </div>
 
@@ -294,16 +315,18 @@ export const OrgProviderEditorForm: React.FC<OrgProviderEditorFormProps> = ({
                         {clearExistingKey ? "保存后将清空" : provider.apiKeyMasked}
                       </Badge>
                     </div>
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="xs"
                       onClick={() => {
                         setClearExistingKey((prev) => !prev);
                         setApiKey("");
                       }}
-                      className="text-[11px] font-medium text-fg-secondary hover:text-fg"
+                      className="px-1.5 py-0.5"
                     >
                       {clearExistingKey ? "撤销清空" : "清空当前密钥"}
-                    </button>
+                    </Button>
                   </div>
                 )}
                 <div className="flex items-center gap-1.5">

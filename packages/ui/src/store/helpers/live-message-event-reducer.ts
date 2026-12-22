@@ -168,7 +168,11 @@ export function reduceLiveMessageAndStatusEvent(
           return ensureAst(preferredId);
         }
         const lastIdx = nextMsgs.length - 1;
-        if (lastIdx >= 0 && nextMsgs[lastIdx]!.role === "assistant") {
+        if (
+          lastIdx >= 0 &&
+          nextMsgs[lastIdx]!.role === "assistant" &&
+          !nextMsgs[lastIdx]!.isNotice
+        ) {
           return lastIdx;
         }
         return ensureAst(`ast_${env.runId}`);
@@ -423,7 +427,7 @@ export function reduceLiveMessageAndStatusEvent(
             };
           } else {
             for (let i = nextMsgs.length - 1; i >= 0; i--) {
-              if (nextMsgs[i]!.role === "assistant") {
+              if (nextMsgs[i]!.role === "assistant" && !nextMsgs[i]!.isNotice) {
                 nextMsgs[i] = {
                   ...nextMsgs[i]!,
                   usage: mergeMessageUsage(nextMsgs[i]!.usage, ev.usage)

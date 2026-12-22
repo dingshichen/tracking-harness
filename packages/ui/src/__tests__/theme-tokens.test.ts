@@ -15,6 +15,10 @@ const ARBITRARY_REGISTERED_VAR_RE =
 const ARBITRARY_HEX_RE = /-\[#[0-9a-fA-F]{3,8}\]/g;
 const ARBITRARY_HEX_WHITELIST = new Set<string>();
 
+// 禁止在 SVG 元素属性中硬编码 fill / stroke 十六进制色值，统一使用语义 CSS 变量或 currentColor
+const SVG_HEX_ATTR_RE =
+  /\b(?:fill|stroke)\s*=\s*(?:\{\s*)?["']#[0-9a-fA-F]{3,8}["'](?:\s*\})?/g;
+
 // 禁止静态或条件内联样式直接绑定主题色/边框/阴影变量，统一改用语义类名
 const INLINE_THEME_STYLE_RE =
   /\b(?:color|backgroundColor|border(?:Top|Bottom|Left|Right|Color)?|boxShadow)\s*:\s*"(?:[^"]*var\(--(?:bg-|text-|border-|accent|status-|diff-|on-solid|danger|shadow-popover)|#[0-9a-fA-F]{3,8}|rgba?\([^)]*\))/g;
@@ -54,9 +58,10 @@ describe("theme token guard", () => {
               PALETTE_CLASS_RE,
               ARBITRARY_REGISTERED_VAR_RE,
               ARBITRARY_HEX_RE,
+              SVG_HEX_ATTR_RE,
               INLINE_THEME_STYLE_RE
             ]
-          : [PALETTE_CLASS_RE, ARBITRARY_REGISTERED_VAR_RE, ARBITRARY_HEX_RE];
+          : [PALETTE_CLASS_RE, ARBITRARY_REGISTERED_VAR_RE, ARBITRARY_HEX_RE, SVG_HEX_ATTR_RE];
 
         lines.forEach((line, idx) => {
           const lineNo = idx + 1;

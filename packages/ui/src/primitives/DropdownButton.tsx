@@ -166,6 +166,12 @@ export const DropdownButton = React.forwardRef<HTMLButtonElement, DropdownButton
     const highlightedIndexRef = useRef<number>(highlightedIndex);
     highlightedIndexRef.current = highlightedIndex;
     const wasOpenRef = useRef<boolean>(false);
+    const menuElRef = useRef<HTMLDivElement | null>(null);
+    const getItemId = useCallback((index: number) => `${menuId}-item-${index}`, [menuId]);
+    const activeDescendantId =
+      isOpen && !renderMenu && highlightedIndex >= 0 && highlightedIndex < flatItems.length
+        ? getItemId(highlightedIndex)
+        : undefined;
 
     // 仅在菜单关闭时清理高亮，避免关闭态下因父组件重建 items 数组反复调度 setState
     useEffect(() => {
@@ -196,23 +202,15 @@ export const DropdownButton = React.forwardRef<HTMLButtonElement, DropdownButton
       }
     }, [isOpen, flatItems]);
 
-    const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (disabled) return;
-      if (renderMenu) {
-        if (e.key === "ArrowDown" && !isOpen) {
-          e.preventDefault();
-          setOpen(true);
-        }
-        return;
-      }
-      if (!isOpen) {
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-          e.preventDefault();
-          setOpen(true);
-        }
-        return;
-      }
+    useEffect(() => {
+      if (!isOpen || renderMenu || highlightedIndex < 0) return;
+      const itemEl = menuElRef.current?.querySelector<HTMLElement>(
+        `[data-menu-index="${highlightedIndex}"]`
+      );
+      itemEl?.scrollIntoView?.({ block: "nearest" });
+    }, [isOpen, highlightedIndex, renderMenu, flatItems.length]);
 
+    const handleMenuNavigationKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setHighlightedIndex((cur) => findNextEnabledIndex(flatItems, cur, 1));
@@ -244,6 +242,31 @@ export const DropdownButton = React.forwardRef<HTMLButtonElement, DropdownButton
       }
     };
 
+    const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (disabled) return;
+      if (renderMenu) {
+        if (e.key === "ArrowDown" && !isOpen) {
+          e.preventDefault();
+          setOpen(true);
+        }
+        return;
+      }
+      if (!isOpen) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          setOpen(true);
+        }
+        return;
+      }
+
+      handleMenuNavigationKeyDown(e);
+    };
+
+    const handleMenuContainerKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (disabled || !isOpen || renderMenu) return;
+      handleMenuNavigationKeyDown(e);
+    };
+
     const triggerBody = children ?? label;
 
     return (
@@ -261,6 +284,7 @@ export const DropdownButton = React.forwardRef<HTMLButtonElement, DropdownButton
           aria-haspopup="menu"
           aria-expanded={isOpen}
           aria-controls={isOpen ? menuId : undefined}
+          aria-activedescendant={activeDescendantId}
           data-testid={dataTestId}
           title={title}
           onClick={(e) => {
@@ -293,14 +317,20 @@ export const DropdownButton = React.forwardRef<HTMLButtonElement, DropdownButton
         >
           {({ menuRef, style }) => (
             <div
-              ref={menuRef}
+              ref={(node) => {
+                (menuRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+                menuElRef.current = node;
+              }}
               id={menuId}
               role="menu"
+              tabIndex={-1}
+              aria-activedescendant={activeDescendantId}
               data-testid={menuTestId}
               aria-label={menuAriaLabel ?? ariaLabel ?? "操作菜单"}
               style={style}
+              onKeyDown={handleMenuContainerKeyDown}
               onClick={(e) => e.stopPropagation()}
-              className={`${FLOATING_MENU_SURFACE_CLASS} min-w-[164px] ${menuClassName}`.trim()}
+              className={`${FLOATING_MENU_SURFACE_CLASS} min-w-[164px] outline-none ${menuClassName}`.trim()}
             >
               {renderMenu ? (
                 renderMenu({ close: () => closeMenu(false) })
@@ -322,10 +352,12 @@ export const DropdownButton = React.forwardRef<HTMLButtonElement, DropdownButton
                           return (
                             <button
                               key={item.id}
+                              id={getItemId(flatIdx)}
                               type="button"
                               role={closeOnSelect ? "menuitem" : "menuitemcheckbox"}
                               aria-checked={closeOnSelect ? undefined : Boolean(item.selected)}
                               aria-label={item.ariaLabel}
+                              data-menu-index={flatIdx}
                               data-testid={item.testId}
                               data-highlighted={isHighlighted ? "true" : "false"}
                               disabled={item.disabled}

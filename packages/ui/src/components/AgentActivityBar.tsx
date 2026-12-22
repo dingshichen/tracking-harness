@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -523,8 +523,14 @@ export function formatToolCompactCompletedAction(tc: UiToolCallRecord): string {
   }
 }
 
-function formatToolFailedSummary(tc: UiToolCallRecord): string {
-  const { fileTarget, host } = extractToolTargetFields(tc);
+/**
+ * 将失败态工具调用格式化为无语义矛盾的单行中文摘要（如「写入 xx.txt 失败」「执行命令失败」），
+ * 供过程行摘要与工具胶囊标题统一复用。
+ *
+ * @author ding.shichen
+ */
+export function formatToolFailedSummary(tc: UiToolCallRecord): string {
+  const { fileTarget, patternTarget, host, title, subTarget } = extractToolTargetFields(tc);
   switch (tc.toolName) {
     case "write_file":
       return fileTarget ? `写入 ${fileTarget} 失败` : "写入文件失败";
@@ -537,16 +543,32 @@ function formatToolFailedSummary(tc: UiToolCallRecord): string {
     case "delete":
     case "delete_file":
       return fileTarget ? `删除 ${fileTarget} 失败` : "删除文件失败";
+    case "ls":
+      return fileTarget ? `浏览目录 ${fileTarget} 失败` : "浏览目录失败";
+    case "glob":
+      return patternTarget
+        ? `匹配文件 ${truncateInline(patternTarget, 30)} 失败`
+        : "匹配文件失败";
+    case "grep":
+      return patternTarget
+        ? `搜索代码 "${truncateInline(patternTarget, 28)}" 失败`
+        : "搜索代码失败";
     case "execute":
-      return "执行命令失败";
+      return tc.args?.run_in_background === true ? "后台启动命令失败" : "执行命令失败";
     case "web_search":
       return "搜索网页失败";
     case "web_fetch":
       return host ? `抓取 ${host} 失败` : "抓取网页失败";
+    case "write_todos":
+      return "更新执行计划失败";
     case "browser_navigate":
       return host ? `访问 ${host} 失败` : "访问网页失败";
     case "exit_plan_mode":
       return "提交实施计划失败";
+    case "emit_artifact":
+      return title ? `生成产物「${truncateInline(title, 24)}」失败` : "生成产物失败";
+    case "task":
+      return subTarget ? `运行子任务 · ${truncateInline(subTarget, 28)} 失败` : "运行子任务失败";
     default:
       if (tc.toolName.startsWith("browser_")) return "操作浏览器失败";
       if (tc.toolName.includes("__")) {
@@ -603,8 +625,13 @@ function isJsonLikeText(raw: string): boolean {
 export function buildToolReadableDetailLines(
   tc: UiToolCallRecord,
   isAwaitingInput: boolean,
-  isRunning: boolean
+  isRunning: boolean,
+  isFailedOverride?: boolean
 ): Array<{ label: string; value: string }> {
+  const isFailed =
+    !isRunning &&
+    !isAwaitingInput &&
+    (isFailedOverride ?? isUiToolCallFailed(tc, isAwaitingInput));
   const { rawFilePath, patternTarget, cmd, query, rawUrl, title, description } =
     extractToolTargetFields(tc);
   const args = tc.args ?? {};
@@ -638,17 +665,29 @@ export function buildToolReadableDetailLines(
   if (tc.toolName === "request_clarification") {
     lines.push({
       label: "状态",
-      value: isAwaitingInput ? "等待你的确认" : isRunning ? "正在等待确认" : "已提交确认"
+      value: isAwaitingInput
+        ? "等待你的确认"
+        : isRunning
+          ? "正在等待确认"
+          : isFailed
+            ? "执行失败"
+            : "已提交确认"
     });
   } else if (tc.toolName === "browser_request_takeover") {
     lines.push({
       label: "状态",
-      value: isAwaitingInput ? "等待人工接管" : isRunning ? "接管处理中" : "已完成接管"
+      value: isAwaitingInput
+        ? "等待人工接管"
+        : isRunning
+          ? "接管处理中"
+          : isFailed
+            ? "执行失败"
+            : "已完成接管"
     });
   }
 
-  if (typeof tc.result === "string" && tc.result.trim()) {
-    const trimmedResult = tc.result.trim();
+  const trimmedResult = typeof tc.result === "string" ? tc.result.trim() : "";
+  if (!isFailed && trimmedResult) {
     if (!isJsonLikeText(trimmedResult)) {
       lines.push({ label: "结果", value: truncateInline(trimmedResult, 180) });
     } else if (lines.length === 0) {
@@ -657,10 +696,17 @@ export function buildToolReadableDetailLines(
   }
 
   if (lines.length === 0) {
-    lines.push({
-      label: "状态",
-      value: isAwaitingInput ? "等待你操作" : isRunning ? "执行中" : "已完成"
-    });
+    if (isFailed) {
+      // 错误详情由下方 tool-call-error-output 唯一承载；仅在无错误正文时兜底展示失败状态
+      if (!trimmedResult) {
+        lines.push({ label: "状态", value: "执行失败" });
+      }
+    } else {
+      lines.push({
+        label: "状态",
+        value: isAwaitingInput ? "等待你操作" : isRunning ? "执行中" : "已完成"
+      });
+    }
   }
 
   return lines;
@@ -747,22 +793,34 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     () => filterActivityBarToolCalls(toolCalls, effectiveDensity, isAwaitingMessage),
     [effectiveDensity, isAwaitingMessage, toolCalls]
   );
-  const [expanded, setExpanded] = useState(() =>
-    Boolean(
-      pendingSearchToolCallId &&
-        visibleToolCalls.some((tc) => tc.toolCallId === pendingSearchToolCallId)
-    )
+  const matchesSearchTarget = Boolean(
+    pendingSearchToolCallId &&
+      visibleToolCalls.some((tc) => tc.toolCallId === pendingSearchToolCallId)
   );
+  const [expanded, setExpanded] = useState(
+    () => effectiveDensity === "verbose" || matchesSearchTarget
+  );
+  const prevDensityRef = useRef(effectiveDensity);
+
+  // 仅在切入或切出 verbose 密度时同步默认展开/收起状态，保留 normal/summary 间的用户手动展开态；verbose 下允许用户随时点击收起
+  useEffect(() => {
+    const prevDensity = prevDensityRef.current;
+    if (prevDensity !== effectiveDensity) {
+      prevDensityRef.current = effectiveDensity;
+      if (effectiveDensity === "verbose") {
+        setExpanded(true);
+      } else if (prevDensity === "verbose") {
+        setExpanded(matchesSearchTarget);
+      }
+    }
+  }, [effectiveDensity, matchesSearchTarget]);
 
   // 全文检索定位到本分段内的工具调用时自动展开抽屉，确保滚动定位命中 DOM 节点
   useEffect(() => {
-    if (
-      pendingSearchToolCallId &&
-      visibleToolCalls.some((tc) => tc.toolCallId === pendingSearchToolCallId)
-    ) {
+    if (matchesSearchTarget) {
       setExpanded(true);
     }
-  }, [pendingSearchToolCallId, visibleToolCalls]);
+  }, [matchesSearchTarget]);
 
   const surfacedToolCalls = useMemo(
     () =>
@@ -816,7 +874,7 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
   const isAwaitingBar = Boolean(isAwaitingMessage && activeRunningTool);
   const isLive = Boolean((isSegmentActive || activeRunningTool) && !isAwaitingBar);
   const hasDetails = reasoning.trim().length > 0 || visibleToolCalls.length > 0;
-  const isExpanded = effectiveDensity === "verbose" || expanded;
+  const isExpanded = expanded;
   const pendingInterruptKind = pendingInterrupt?.kind;
   const pendingInterruptReason =
     pendingInterrupt?.kind === "takeover" ? pendingInterrupt.reason : undefined;

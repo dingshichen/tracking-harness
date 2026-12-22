@@ -38,6 +38,7 @@ export function chatGate(
         addressed: trigger.addressed,
         source: trigger.source,
         row: trigger.conversation.kind,
+        conversationId: trigger.conversation.id,
         sender: trigger.actor.id
       }
     };
@@ -51,6 +52,7 @@ export function chatGate(
         via: "followup",
         source: trigger.source,
         row: trigger.conversation.kind,
+        conversationId: trigger.conversation.id,
         sender: trigger.actor.id
       }
     };
@@ -69,6 +71,7 @@ export function routineGate(trigger: Trigger): GateResult {
       routineId,
       source: "routine",
       row: "routine",
+      conversationId: trigger.conversation.id,
       sender: trigger.actor.id
     }
   };
@@ -120,7 +123,11 @@ export function createInternalPolicy(options?: {
     revalidate(mandate: Mandate): boolean {
       if (mandate.basis.via === "routine") return true;
       if (!options?.canUseBot) return true;
-      return options.canUseBot(mandate.actor.id, mandate.basis.row ?? "");
+      const legacyRow =
+        mandate.basis.row && !["bot_dm", "group", "routine"].includes(mandate.basis.row)
+          ? mandate.basis.row
+          : "";
+      return options.canUseBot(mandate.actor.id, mandate.basis.conversationId ?? legacyRow);
     },
     admitsInferred(): boolean {
       // 本期不启用主动/投机执行，仅接受 explicit 强度的请求。

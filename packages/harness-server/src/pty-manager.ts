@@ -9,6 +9,19 @@ import {
 } from "@tracking-harness/protocol";
 
 const MAX_PTY_BUFFER_CHARS = 65_536;
+const DEFAULT_MAX_PTYS_PER_SESSION = 8;
+const DEFAULT_MAX_TOTAL_PTYS = 32;
+const DEFAULT_DETACHED_IDLE_TTL_MS = 30 * 60 * 1000;
+
+export interface PtyManagerOptions {
+  driver: IHarnessDriver;
+  /** 单个会话允许同时存活的最大 PTY 数量（默认 8）。 */
+  maxPtysPerSession?: number;
+  /** 整个守护进程/沙箱允许同时存活的最大 PTY 总数（默认 32）。 */
+  maxTotalPtys?: number;
+  /** 命名 PTY 断连（无 WebSocket 挂载）后的后台空闲回收时间毫秒值（默认 30 分钟；<= 0 表示禁用）。 */
+  detachedIdleTtlMs?: number;
+}
 
 /**
  * WebSocket 连接最小抽象接口（兼容 @fastify/websocket 与 ws 实例）。
@@ -34,8 +47,28 @@ interface ManagedPtyEntry {
   alive: boolean;
   buffer: string;
   activeSocket: TerminalSocketLike | null;
+  idleTimer: ReturnType<typeof setTimeout> | null;
   unsubData: () => void;
   unsubExit: () => void;
+}
+
+interface PendingSpawnRecord {
+  sessionId: string;
+  terminalId: string;
+  cancelled: boolean;
+  promise: Promise<ManagedPtyEntry>;
+}
+
+interface EphemeralPtyRecord {
+  sessionId: string;
+  pty: PtyHandle;
+  socket: TerminalSocketLike;
+  dispose: () => void;
+}
+
+interface PendingEphemeralSpawnRecord {
+  sessionId: string;
+  cancelled: boolean;
 }
 
 export interface EnsurePtyOptions {
@@ -145,13 +178,100 @@ export function parseSafeTerminalId(terminalId: unknown): string | null {
  */
 export class PtyManager {
   private readonly driver: IHarnessDriver;
+  private readonly maxPtysPerSession: number;
+  private readonly maxTotalPtys: number;
+  private readonly detachedIdleTtlMs: number;
   private readonly sessions = new Map<string, Map<string, ManagedPtyEntry>>();
-  private readonly pendingSpawns = new Map<string, Promise<ManagedPtyEntry>>();
-  private readonly ephemeralPtys = new Set<PtyHandle>();
+  private readonly pendingSpawns = new Map<string, PendingSpawnRecord>();
+  private readonly ephemeralPtys = new Set<EphemeralPtyRecord>();
+  private readonly pendingEphemeralSpawns = new Set<PendingEphemeralSpawnRecord>();
   private lastActivityAtMs: number | null = null;
 
-  constructor(options: { driver: IHarnessDriver }) {
+  constructor(options: PtyManagerOptions) {
     this.driver = options.driver;
+    this.maxPtysPerSession = Math.max(
+      1,
+      Math.floor(options.maxPtysPerSession ?? DEFAULT_MAX_PTYS_PER_SESSION)
+    );
+    this.maxTotalPtys = Math.max(
+      this.maxPtysPerSession,
+      Math.floor(options.maxTotalPtys ?? DEFAULT_MAX_TOTAL_PTYS)
+    );
+    this.detachedIdleTtlMs =
+      options.detachedIdleTtlMs !== undefined
+        ? Math.max(0, Math.floor(options.detachedIdleTtlMs))
+        : DEFAULT_DETACHED_IDLE_TTL_MS;
+  }
+
+  private clearIdleTimer(entry: ManagedPtyEntry): void {
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer);
+      entry.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleReap(entry: ManagedPtyEntry): void {
+    this.clearIdleTimer(entry);
+    if (!entry.alive || entry.activeSocket !== null || this.detachedIdleTtlMs <= 0) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      entry.idleTimer = null;
+      if (entry.alive && entry.activeSocket === null) {
+        this.close(entry.sessionId, entry.terminalId);
+      }
+    }, this.detachedIdleTtlMs);
+    timer.unref?.();
+    entry.idleTimer = timer;
+  }
+
+  private getSessionPtyCount(sessionId: string): number {
+    let count = 0;
+    const map = this.sessions.get(sessionId);
+    if (map) {
+      for (const entry of map.values()) {
+        if (entry.alive) count += 1;
+      }
+    }
+    for (const pending of this.pendingSpawns.values()) {
+      if (!pending.cancelled && pending.sessionId === sessionId) count += 1;
+    }
+    for (const eph of this.ephemeralPtys) {
+      if (eph.sessionId === sessionId) count += 1;
+    }
+    for (const pending of this.pendingEphemeralSpawns) {
+      if (!pending.cancelled && pending.sessionId === sessionId) count += 1;
+    }
+    return count;
+  }
+
+  private getTotalPtyCount(): number {
+    let count = this.ephemeralPtys.size;
+    for (const map of this.sessions.values()) {
+      for (const entry of map.values()) {
+        if (entry.alive) count += 1;
+      }
+    }
+    for (const pending of this.pendingSpawns.values()) {
+      if (!pending.cancelled) count += 1;
+    }
+    for (const pending of this.pendingEphemeralSpawns) {
+      if (!pending.cancelled) count += 1;
+    }
+    return count;
+  }
+
+  private assertWithinPtyLimits(sessionId: string): void {
+    if (this.getSessionPtyCount(sessionId) >= this.maxPtysPerSession) {
+      throw new Error(
+        `当前会话终端数量已达上限（最多 ${this.maxPtysPerSession} 个），请先关闭不再使用的终端。`
+      );
+    }
+    if (this.getTotalPtyCount() >= this.maxTotalPtys) {
+      throw new Error(
+        `全局终端数量已达上限（最多 ${this.maxTotalPtys} 个），请先关闭不再使用的终端。`
+      );
+    }
   }
 
   private touchActivity(): void {
@@ -276,8 +396,8 @@ export class PtyManager {
 
     const inflightKey = `${options.sessionId}\0${terminalId}`;
     const inflight = this.pendingSpawns.get(inflightKey);
-    if (inflight) {
-      const reused = await inflight;
+    if (inflight && !inflight.cancelled) {
+      const reused = await inflight.promise;
       if (options.cols && options.rows && reused.alive) {
         reused.cols = options.cols;
         reused.rows = options.rows;
@@ -286,13 +406,33 @@ export class PtyManager {
       return reused;
     }
 
+    this.assertWithinPtyLimits(options.sessionId);
+
+    const pendingRecord: PendingSpawnRecord = {
+      sessionId: options.sessionId,
+      terminalId,
+      cancelled: false,
+      promise: null as unknown as Promise<ManagedPtyEntry>
+    };
+
     const spawnPromise = (async () => {
       const cwd = await this.resolveCwd(options.sessionId, options.cwd);
+      if (pendingRecord.cancelled) {
+        throw new Error("终端创建已取消。");
+      }
       const pty = await this.driver.shell.spawnPty!({
         cwd,
         cols: options.cols,
         rows: options.rows
       });
+      if (pendingRecord.cancelled) {
+        try {
+          pty.kill();
+        } catch {
+          // 忽略已退出进程异常
+        }
+        throw new Error("终端创建已取消。");
+      }
       this.touchActivity();
       const sessionMap = this.getSessionMap(options.sessionId, true)!;
       const title = options.title?.trim() || nextDefaultTitle(sessionMap);
@@ -309,6 +449,7 @@ export class PtyManager {
         alive: true,
         buffer: "",
         activeSocket: null,
+        idleTimer: null,
         unsubData: () => {},
         unsubExit: () => {}
       };
@@ -330,6 +471,7 @@ export class PtyManager {
 
       entry.unsubExit = pty.onExit(() => {
         entry.alive = false;
+        this.clearIdleTimer(entry);
         entry.unsubData();
         entry.unsubExit();
         const curMap = this.sessions.get(options.sessionId);
@@ -347,14 +489,18 @@ export class PtyManager {
       });
 
       sessionMap.set(terminalId, entry);
+      this.scheduleIdleReap(entry);
       return entry;
     })();
 
-    this.pendingSpawns.set(inflightKey, spawnPromise);
+    pendingRecord.promise = spawnPromise;
+    this.pendingSpawns.set(inflightKey, pendingRecord);
     try {
       return await spawnPromise;
     } finally {
-      this.pendingSpawns.delete(inflightKey);
+      if (this.pendingSpawns.get(inflightKey) === pendingRecord) {
+        this.pendingSpawns.delete(inflightKey);
+      }
     }
   }
 
@@ -419,6 +565,7 @@ export class PtyManager {
     }
 
     const replay = entry.buffer;
+    this.clearIdleTimer(entry);
     entry.activeSocket = socket;
     if (replay.length > 0 && socket.readyState === 1) {
       socket.send(replay);
@@ -449,16 +596,17 @@ export class PtyManager {
     });
 
     socket.on("close", () => {
-      // 断开 WebSocket（例如收起终端面板或短暂断线）时仅解绑视图，保留后台 PTY 继续运行以供复用
+      // 断开 WebSocket（例如收起终端面板或短暂断线）时仅解绑视图，保留后台 PTY 继续运行并在空闲 TTL 后自动回收
       if (entry.activeSocket === socket) {
         entry.activeSocket = null;
+        this.scheduleIdleReap(entry);
       }
     });
   }
 
   /**
    * 兼容旧版无 terminalId 的 `/ws/terminal/:sessionId` 路径：
-   * 创建匿名临时 PTY，随 WebSocket 关闭立即终止。
+   * 创建匿名临时 PTY，随 WebSocket 关闭或会话删除立即终止。
    */
   async attachEphemeral(sessionId: string, socket: TerminalSocketLike): Promise<void> {
     if (!this.driver.shell.spawnPty) {
@@ -472,31 +620,93 @@ export class PtyManager {
       socket.close(4404, "Session not found");
       return;
     }
-    const cwd = session.workspaceRoot || this.driver.fs.getRootPath();
     if (socket.readyState !== 1) return;
-    const pty = await this.driver.shell.spawnPty({ cwd });
-    if (socket.readyState !== 1) {
-      pty.kill();
+
+    try {
+      this.assertWithinPtyLimits(sessionId);
+    } catch (err) {
+      if (socket.readyState === 1) {
+        socket.send(`${err instanceof Error ? err.message : String(err)}\r\n`);
+        socket.close(4429, "PTY limit reached");
+      }
       return;
     }
-    this.ephemeralPtys.add(pty);
-    this.touchActivity();
+
+    const pendingRecord: PendingEphemeralSpawnRecord = {
+      sessionId,
+      cancelled: false
+    };
+    this.pendingEphemeralSpawns.add(pendingRecord);
+    let pty: PtyHandle;
+    try {
+      const cwd = session.workspaceRoot || this.driver.fs.getRootPath();
+      if (socket.readyState !== 1 || pendingRecord.cancelled) return;
+      pty = await this.driver.shell.spawnPty({ cwd });
+      if (socket.readyState !== 1 || pendingRecord.cancelled) {
+        try {
+          pty.kill();
+        } catch {
+          // 忽略已退出进程异常
+        }
+        return;
+      }
+    } catch (err) {
+      if (socket.readyState === 1) {
+        socket.send(`${err instanceof Error ? err.message : String(err)}\r\n`);
+        socket.close(4400, "Failed to spawn terminal");
+      }
+      return;
+    } finally {
+      this.pendingEphemeralSpawns.delete(pendingRecord);
+    }
 
     let closed = false;
-    const unsubData = pty.onData((chunk) => {
+    let unsubData = () => {};
+    let unsubExit = () => {};
+    const dispose = () => {
+      if (closed) return;
+      closed = true;
+      unsubData();
+      unsubExit();
+      this.ephemeralPtys.delete(record);
+      if (socket.readyState === 1) {
+        socket.close();
+      }
+      try {
+        pty.kill();
+      } catch {
+        // 忽略已退出进程异常
+      }
+    };
+    const record: EphemeralPtyRecord = {
+      sessionId,
+      pty,
+      socket,
+      dispose
+    };
+    this.ephemeralPtys.add(record);
+    this.touchActivity();
+
+    unsubData = pty.onData((chunk) => {
       if (chunk.length > 0) {
         this.touchActivity();
       }
-      if (socket.readyState === 1) {
+      if (!closed && socket.readyState === 1) {
         socket.send(chunk);
       }
     });
-    const unsubExit = pty.onExit(() => {
-      this.ephemeralPtys.delete(pty);
-      if (!closed && socket.readyState === 1) socket.close();
+    unsubExit = pty.onExit(() => {
+      this.ephemeralPtys.delete(record);
+      if (!closed) {
+        closed = true;
+        unsubData();
+        unsubExit();
+        if (socket.readyState === 1) socket.close();
+      }
     });
 
     socket.on("message", (raw) => {
+      if (closed) return;
       dispatchTerminalMessage(raw, {
         onResize: (cols, rows) => {
           this.touchActivity();
@@ -510,22 +720,27 @@ export class PtyManager {
     });
 
     socket.on("close", () => {
-      closed = true;
-      unsubData();
-      unsubExit();
-      this.ephemeralPtys.delete(pty);
-      pty.kill();
+      dispose();
     });
   }
 
   close(sessionId: string, terminalId: string): boolean {
     const safeId = parseSafeTerminalId(terminalId);
     if (!safeId) return false;
+    const inflightKey = `${sessionId}\0${safeId}`;
+    const inflight = this.pendingSpawns.get(inflightKey);
+    let cancelledPending = false;
+    if (inflight && !inflight.cancelled) {
+      inflight.cancelled = true;
+      cancelledPending = true;
+    }
+
     const sessionMap = this.sessions.get(sessionId);
     const entry = sessionMap?.get(safeId);
-    if (!entry) return false;
+    if (!entry) return cancelledPending;
 
     entry.alive = false;
+    this.clearIdleTimer(entry);
     entry.unsubData();
     entry.unsubExit();
     sessionMap!.delete(safeId);
@@ -543,27 +758,52 @@ export class PtyManager {
   }
 
   closeSession(sessionId: string): number {
-    const sessionMap = this.sessions.get(sessionId);
-    if (!sessionMap) return 0;
-    const ids = Array.from(sessionMap.keys());
     let closedCount = 0;
-    for (const tid of ids) {
-      if (this.close(sessionId, tid)) closedCount += 1;
+
+    // 1. 取消并回滚该会话所有在途的命名/临时 PTY 创建，防止删会话后落入僵尸 PTY
+    for (const pending of this.pendingSpawns.values()) {
+      if (pending.sessionId === sessionId && !pending.cancelled) {
+        pending.cancelled = true;
+      }
     }
+    for (const pending of this.pendingEphemeralSpawns) {
+      if (pending.sessionId === sessionId && !pending.cancelled) {
+        pending.cancelled = true;
+      }
+    }
+
+    // 2. 回收该会话全部受管命名 PTY
+    const sessionMap = this.sessions.get(sessionId);
+    if (sessionMap) {
+      const ids = Array.from(sessionMap.keys());
+      for (const tid of ids) {
+        if (this.close(sessionId, tid)) closedCount += 1;
+      }
+    }
+
+    // 3. 按 sessionId 回收该会话全部匿名临时 PTY
+    for (const eph of Array.from(this.ephemeralPtys)) {
+      if (eph.sessionId === sessionId) {
+        eph.dispose();
+        closedCount += 1;
+      }
+    }
+
     return closedCount;
   }
 
   closeAll(): void {
+    for (const pending of this.pendingSpawns.values()) {
+      pending.cancelled = true;
+    }
+    for (const pending of this.pendingEphemeralSpawns) {
+      pending.cancelled = true;
+    }
     for (const sessionId of Array.from(this.sessions.keys())) {
       this.closeSession(sessionId);
     }
-    for (const pty of Array.from(this.ephemeralPtys)) {
-      this.ephemeralPtys.delete(pty);
-      try {
-        pty.kill();
-      } catch {
-        // ignore
-      }
+    for (const eph of Array.from(this.ephemeralPtys)) {
+      eph.dispose();
     }
   }
 }

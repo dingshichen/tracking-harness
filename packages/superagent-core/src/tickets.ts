@@ -43,7 +43,7 @@ export const automatic = (input: TicketInput | undefined): boolean =>
 const readBefore = (input: Extract<TicketInput, { kind: "trigger" }>, until: string): boolean =>
   input.readAt === undefined
     ? (input.deliveredAt && input.deliveredAt > input.at ? input.deliveredAt : input.at) <= until
-    : Boolean(input.readAt) && input.readAt! < until;
+    : Boolean(input.readAt) && input.readAt! <= until;
 
 /** 注入 waiting 工单的纯状态询问，明确禁止恢复执行或产生副作用。 */
 const STATUS_REQUEST =

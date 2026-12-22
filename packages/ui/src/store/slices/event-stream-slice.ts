@@ -16,6 +16,7 @@ import {
   type SessionLibraryFileRecord
 } from "@tracking-harness/protocol";
 import { formatCompactTokens } from "../../utils/context-metrics.js";
+import { createEmptySessionUsage } from "../../utils/token-usage.js";
 import {
   buildChatNotificationPayload,
   buildTaskNotificationPayload,
@@ -31,6 +32,7 @@ import type {
 import {
   stripRightSplitPanels,
   isBotOrGroupSession,
+  isControlCenterVncUrl,
   resolveActiveSession,
   isAwaitingInterruptStatus
 } from "../selectors.js";
@@ -41,6 +43,7 @@ import {
 } from "../runtime-context.js";
 import {
   buildMessagesFromEvents,
+  createAssistantPlaceholderMessage,
   findTargetAssistantMessageIndex,
   reconstructAuxStateFromEvents,
   removeArtifactDeliverableFromMessageList,
@@ -177,6 +180,11 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             if (p === "plan" && nextActivePlanId === null) return false;
             return true;
           });
+          const nextSelectedTicketDetail =
+            s.selectedTicketDetail &&
+            built.sessionTickets.some((t) => t.ticketId === s.selectedTicketDetail?.ticketId)
+              ? s.selectedTicketDetail
+              : null;
           return {
             lastSeenSeq: env.seq,
             activeEvents: nextActiveEvents,
@@ -188,11 +196,21 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             todos: aux.todos,
             diffs: aux.diffs,
             artifacts: aux.artifacts,
-            contextSnapshot: aux.contextSnapshot ?? s.contextSnapshot,
+            contextSnapshot: aux.contextSnapshot,
             compactions: built.compactions,
+            sessionUsage: built.sessionUsage,
+            sessionTickets: built.sessionTickets,
+            pendingBotAttentions: built.pendingBotAttentions,
+            botRouterStates: built.botRouterStates,
+            selectedTicketDetail: nextSelectedTicketDetail,
             pendingInterrupt: null,
             interruptSubmitting: false,
             interruptError: null,
+            takeoverVncBaseUrl: null,
+            takeoverVncConnecting: false,
+            takeoverVncDisconnected: false,
+            takeoverVncError: null,
+            ...(isControlCenterVncUrl(s.desktopVncUrl) ? { desktopVncUrl: null } : {}),
             sessionError: null,
             mcpWarnings: built.mcpWarnings,
             activeSessionStatus: "idle",
@@ -236,6 +254,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
                 activeBackgroundTaskId: null,
                 activePlanId: null,
                 planApprovalDraft: null,
+                selectedTicketDetail: null,
                 openPanels: s.openPanels.filter(
                   (p) => p !== "subagent" && p !== "background" && p !== "plan"
                 ),
@@ -250,10 +269,20 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
           todos: ev.toSeq === 0 ? [] : s.todos,
           diffs: ev.toSeq === 0 ? [] : trimmedMessages.flatMap((m) => m.diffs),
           artifacts: ev.toSeq === 0 ? [] : trimmedMessages.flatMap((m) => m.artifacts),
+          contextSnapshot: ev.toSeq === 0 ? null : s.contextSnapshot,
           compactions: ev.toSeq === 0 ? [] : s.compactions,
+          sessionUsage: ev.toSeq === 0 ? createEmptySessionUsage() : s.sessionUsage,
+          sessionTickets: ev.toSeq === 0 ? [] : s.sessionTickets,
+          pendingBotAttentions: ev.toSeq === 0 ? [] : s.pendingBotAttentions,
+          botRouterStates: ev.toSeq === 0 ? [] : s.botRouterStates,
           pendingInterrupt: null,
           interruptSubmitting: false,
           interruptError: null,
+          takeoverVncBaseUrl: null,
+          takeoverVncConnecting: false,
+          takeoverVncDisconnected: false,
+          takeoverVncError: null,
+          ...(isControlCenterVncUrl(s.desktopVncUrl) ? { desktopVncUrl: null } : {}),
           sessionError: null,
           mcpWarnings: [],
           activeSessionStatus: "idle"
@@ -358,31 +387,27 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         }
 
         const messages = [...s.messages];
-        const targetIdx = findTargetAssistantMessageIndex(messages, {
-          ticketId: ev.ticketId
-        });
+        const targetIdx = findTargetAssistantMessageIndex(
+          messages,
+          ev.ticketId ? { ticketId: ev.ticketId } : undefined
+        );
         if (targetIdx >= 0) {
           const target = messages[targetIdx]!;
           messages[targetIdx] = {
             ...target,
             artifacts: collapseLatestFinalArtifacts([...target.artifacts, ev.artifact])
           };
-        } else if (ev.ticketId) {
-          messages.push({
-            id: `ast_implicit_${env.timestamp}_${env.seq}`,
-            role: "assistant",
-            text: "",
-            toolCalls: [],
-            diffs: [],
-            artifacts: [ev.artifact],
-            segments: [],
-            createdAt: env.timestamp,
-            isStreaming: true,
-            seq: env.seq,
-            turnUserMessageId: findLatestUserIdInMessages(messages),
-            ticketId: ev.ticketId,
-            ...(env.runId ? { runId: env.runId } : {})
-          });
+        } else {
+          messages.push(
+            createAssistantPlaceholderMessage({
+              timestamp: env.timestamp,
+              seq: env.seq,
+              runId: env.runId,
+              ticketId: ev.ticketId,
+              turnUserMessageId: findLatestUserIdInMessages(messages),
+              artifacts: [ev.artifact]
+            })
+          );
         }
         const nextArtifacts = filterFinalArtifacts([
           ...s.artifacts.filter((art) => art.artifactId !== ev.artifact.artifactId),
@@ -448,22 +473,17 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
               producedFiles: collapseLatestFinalFiles([...prevProduced, nextFile])
             };
           } else {
-            nextMsgs.push({
-              id: `ast_implicit_${env.timestamp}_${env.seq}`,
-              role: "assistant",
-              text: "",
-              toolCalls: [],
-              diffs: [],
-              artifacts: [],
-              producedFiles: [nextFile],
-              segments: [],
-              createdAt: env.timestamp,
-              isStreaming: true,
-              seq: env.seq,
-              turnUserMessageId: findLatestUserIdInMessages(nextMsgs),
-              ...(ticketId ? { ticketId } : {}),
-              ...(env.runId ? { runId: env.runId } : {})
-            });
+            nextMsgs.push(
+              createAssistantPlaceholderMessage({
+                timestamp: env.timestamp,
+                seq: env.seq,
+                messageId,
+                runId: env.runId,
+                ticketId,
+                turnUserMessageId: findLatestUserIdInMessages(nextMsgs),
+                producedFiles: [nextFile]
+              })
+            );
           }
           const nextLibraryFiles =
             ev.type === "bot.file.produced" || s.sessionLibrarySessionId === env.sessionId
@@ -528,12 +548,23 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
     if (ev.type === "diff.recorded") {
       set((s) => {
         const nextMsgs = [...s.messages];
-        const last = nextMsgs[nextMsgs.length - 1];
-        if (last && last.role === "assistant") {
-          nextMsgs[nextMsgs.length - 1] = {
-            ...last,
-            diffs: [...last.diffs, ev.diff]
+        const targetIdx = findTargetAssistantMessageIndex(nextMsgs);
+        if (targetIdx >= 0) {
+          const target = nextMsgs[targetIdx]!;
+          nextMsgs[targetIdx] = {
+            ...target,
+            diffs: [...target.diffs, ev.diff]
           };
+        } else {
+          nextMsgs.push(
+            createAssistantPlaceholderMessage({
+              timestamp: env.timestamp,
+              seq: env.seq,
+              runId: env.runId,
+              turnUserMessageId: findLatestUserIdInMessages(nextMsgs),
+              diffs: [ev.diff]
+            })
+          );
         }
         return {
           lastSeenSeq: env.seq,
@@ -561,9 +592,19 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
       ev.sender.id !== state.currentUser.id &&
       isBotOrGroupSession(resolveActiveSession(state))
     ) {
-      void state.client
-        .call("session.update", { sessionId: env.sessionId, isUnread: false })
-        .catch(() => {});
+      if (isWorkbenchWindowFocused()) {
+        void state.client
+          .call("session.update", { sessionId: env.sessionId, isUnread: false })
+          .catch(() => {});
+      } else {
+        set((s) =>
+          buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+            list.map((item) =>
+              item.id === env.sessionId ? { ...item, isUnread: true } : item
+            )
+          )
+        );
+      }
     }
 
     if (ev.type === "tool.completed" && !ev.isError && FILE_MUTATING_TOOLS.has(ev.toolName)) {

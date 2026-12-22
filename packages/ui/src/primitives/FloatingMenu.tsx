@@ -222,17 +222,67 @@ export const FloatingMenuPortal: React.FC<FloatingMenuPortalProps> = ({
       }
     };
 
-    const onRelayout = () => updatePosition();
+    const isRectOutsideBounds = (
+      rect: FloatingRectLike,
+      bounds: { left: number; right: number; top: number; bottom: number }
+    ): boolean =>
+      rect.bottom <= bounds.top ||
+      rect.top >= bounds.bottom ||
+      rect.right <= bounds.left ||
+      rect.left >= bounds.right;
+
+    const hasMeasuredRect = (rect: FloatingRectLike): boolean =>
+      rect.width > 0 ||
+      rect.height > 0 ||
+      rect.top !== 0 ||
+      rect.bottom !== 0 ||
+      rect.left !== 0 ||
+      rect.right !== 0;
+
+    const onResize = () => updatePosition();
+    const onScroll = (e: Event) => {
+      const target = e.target;
+      // 跳过来自浮层自身内部的滚动，避免列表内部滚动触发无意义的重新定位或误关
+      if (target instanceof Node && portalRef.current?.contains(target)) {
+        return;
+      }
+      const anchor = anchorRef.current;
+      if (!anchor || !anchor.isConnected) {
+        onCloseRef.current(false);
+        return;
+      }
+      const anchorRect = anchor.getBoundingClientRect();
+      if (hasMeasuredRect(anchorRect)) {
+        const viewportBounds = {
+          left: 0,
+          right: window.innerWidth,
+          top: 0,
+          bottom: window.innerHeight
+        };
+        if (isRectOutsideBounds(anchorRect, viewportBounds)) {
+          onCloseRef.current(false);
+          return;
+        }
+        if (target instanceof Element && target.contains(anchor)) {
+          const containerRect = target.getBoundingClientRect();
+          if (hasMeasuredRect(containerRect) && isRectOutsideBounds(anchorRect, containerRect)) {
+            onCloseRef.current(false);
+            return;
+          }
+        }
+      }
+      updatePosition();
+    };
 
     document.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown, true);
-    window.addEventListener("resize", onRelayout);
-    window.addEventListener("scroll", onRelayout, true);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       document.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown, true);
-      window.removeEventListener("resize", onRelayout);
-      window.removeEventListener("scroll", onRelayout, true);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
     };
   }, [open, anchorRef, updatePosition]);
 

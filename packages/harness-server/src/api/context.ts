@@ -11,6 +11,7 @@ import type { PtyManager } from "../pty-manager.js";
 import type { SandboxDrainOptions } from "../server.js";
 
 export const DRAIN_BLOCKED_RPC_METHODS = new Set([
+  "session.create",
   "session.send",
   "session.editAndResend",
   "session.regenerate",
@@ -18,10 +19,21 @@ export const DRAIN_BLOCKED_RPC_METHODS = new Set([
   "session.resumeApproval",
   "session.resumeClarification",
   "session.resumeTakeover",
+  "session.submitDiffComments",
+  "session.sideChat",
+  "session.fork",
+  "session.rewind",
+  "session.compact",
   "routine.trigger",
   "terminal.create",
   "workspace.writeFile",
-  "workspace.deleteFile"
+  "workspace.deleteFile",
+  "workspace.checkoutBranch",
+  "skills.write",
+  "skills.import",
+  "skills.delete",
+  "memories.write",
+  "memories.delete"
 ]);
 
 /** 仅由中控后台列表或探测发出的轻量只读 RPC，不刷新沙箱业务活跃时间戳。 */

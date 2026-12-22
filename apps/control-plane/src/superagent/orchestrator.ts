@@ -355,7 +355,10 @@ export class SuperagentOrchestrator {
         assessor: {
           request: async (tx, candidate: Candidate) => {
             const q = extractQueryable(tx, this.db);
-            const primary = candidate.triggers.at(-1)!;
+            const primary =
+              (candidate.primaryTriggerId
+                ? candidate.triggers.find((t) => t.id === candidate.primaryTriggerId)
+                : undefined) ?? candidate.triggers.at(-1)!;
             await this.effects.enqueue(q, botId, "assessment", candidate.evalId, {
               evalId: candidate.evalId,
               triggerId: primary.id,
@@ -430,7 +433,10 @@ export class SuperagentOrchestrator {
           const d = await repo.triggers.disposition(t.id);
           if (d) dispositions.set(t.id, d);
         }
-        const primary = candidate.triggers.at(-1)!;
+        const primary =
+          (candidate.primaryTriggerId
+            ? candidate.triggers.find((t) => t.id === candidate.primaryTriggerId)
+            : undefined) ?? candidate.triggers.at(-1)!;
         const repliedTo = await this.findParentTrigger(repo, botId, primary);
         const card = buildCandidateCard({ candidate, dispositions, repliedTo });
 

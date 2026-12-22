@@ -82,25 +82,43 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
     const anchor = anchorRef.current;
     if (!anchor || typeof window === "undefined") return;
     const rect = anchor.getBoundingClientRect();
-    const maxLeft = Math.max(8, window.innerWidth - FORWARD_POPOVER_WIDTH - 8);
-    const fitsRight = rect.right + 6 + FORWARD_POPOVER_WIDTH <= window.innerWidth - 8;
-    const preferredLeft = fitsRight ? rect.right + 6 : rect.left - FORWARD_POPOVER_WIDTH - 6;
-    const clampedLeft = Math.max(8, Math.min(preferredLeft, maxLeft));
-    const maxTop = Math.max(8, window.innerHeight - 380);
-    const clampedTop = Math.max(8, Math.min(rect.bottom + 6, maxTop));
+    const popoverRect = popoverRef.current?.getBoundingClientRect();
+    const measuredWidth =
+      popoverRect && popoverRect.width > 0 ? popoverRect.width : FORWARD_POPOVER_WIDTH;
+    const measuredHeight =
+      popoverRect && popoverRect.height > 0 ? popoverRect.height : 360;
+    const margin = 8;
+    const gap = 6;
+    const maxLeft = Math.max(margin, window.innerWidth - measuredWidth - margin);
+    const fitsRight = rect.right + gap + measuredWidth <= window.innerWidth - margin;
+    const preferredLeft = fitsRight ? rect.right + gap : rect.left - measuredWidth - gap;
+    const clampedLeft = Math.max(margin, Math.min(preferredLeft, maxLeft));
+
+    const spaceBelow = window.innerHeight - rect.bottom - gap - margin;
+    const spaceAbove = rect.top - gap - margin;
+    const openAbove = spaceBelow < measuredHeight && spaceAbove > spaceBelow;
+    const rawTop = openAbove ? rect.top - gap - measuredHeight : rect.bottom + gap;
+    const maxTop = Math.max(margin, window.innerHeight - measuredHeight - margin);
+    const clampedTop = Math.max(margin, Math.min(rawTop, maxTop));
     setPosition({ top: Math.round(clampedTop), left: Math.round(clampedLeft) });
   }, [anchorRef]);
 
   useLayoutEffect(() => {
     if (!open) return;
     updatePosition();
+    const handleScroll = (e: Event) => {
+      if (e.target instanceof Node && popoverRef.current?.contains(e.target)) {
+        return;
+      }
+      updatePosition();
+    };
     window.addEventListener("resize", updatePosition);
-    window.addEventListener("scroll", updatePosition, true);
+    window.addEventListener("scroll", handleScroll, true);
     return () => {
       window.removeEventListener("resize", updatePosition);
-      window.removeEventListener("scroll", updatePosition, true);
+      window.removeEventListener("scroll", handleScroll, true);
     };
-  }, [open, updatePosition]);
+  }, [open, updatePosition, memberItems.length, membersLoading, searchQuery]);
 
   const fetchMembersPage = useCallback(
     async (opts: { query: string; offset: number; append: boolean }) => {
@@ -341,6 +359,9 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === "function") {
+          e.stopImmediatePropagation();
+        }
         handleClose();
         anchorRef.current?.focus();
       }
@@ -397,6 +418,7 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
       aria-label="转发"
       aria-modal="false"
       tabIndex={-1}
+      data-floating-portal="true"
       data-testid="forward-artifact-popover"
       style={{
         position: "fixed",
@@ -444,8 +466,11 @@ export const ForwardArtifactPopover: React.FC<ForwardArtifactPopoverProps> = ({
         {membersLoading && allEntries.length === 0 ? (
           <div className="px-2.5 py-4 text-center text-xs text-fg-muted">加载中…</div>
         ) : allEntries.length === 0 ? (
-          <div className="px-2.5 py-4 text-center text-xs text-fg-muted">
-            {normalizedQuery ? "没有匹配的对象" : "暂无可转发对象"}
+          <div
+            data-testid="forward-empty-state"
+            className="px-2.5 py-4 text-center text-xs text-fg-muted"
+          >
+            {normalizedQuery ? "未找到匹配目标" : "暂无可转发目标"}
           </div>
         ) : null}
         {(!normalizedQuery || "新对话".includes(normalizedQuery)) && (() => {

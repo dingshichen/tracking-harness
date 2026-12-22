@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ToolCallMessagePartProps
 } from "@assistant-ui/react";
@@ -18,6 +18,7 @@ import {
 import { getSubagentToolStepCount } from "../../store/helpers/subagent-runs.js";
 import {
   buildToolReadableDetailLines,
+  formatToolFailedSummary,
   formatToolSingleLineAction
 } from "../AgentActivityBar.js";
 import {
@@ -88,7 +89,19 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
   const matchedBgTaskId = matchedBgTask?.taskId ?? null;
   const canOpenBackgroundDetail = Boolean(allowSummaryHide && matchedBgTaskId);
   const effectiveDensity = allowSummaryHide ? density : "normal";
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(() => effectiveDensity === "verbose");
+  const prevDensityRef = useRef(effectiveDensity);
+  useEffect(() => {
+    const prevDensity = prevDensityRef.current;
+    if (prevDensity !== effectiveDensity) {
+      prevDensityRef.current = effectiveDensity;
+      if (effectiveDensity === "verbose") {
+        setExpanded(true);
+      } else if (prevDensity === "verbose") {
+        setExpanded(false);
+      }
+    }
+  }, [effectiveDensity]);
   const [showRawJson, setShowRawJson] = useState(false);
   const subagentStepCount = matchedSubagent ? getSubagentToolStepCount(matchedSubagent) : 0;
   const canOpenSubagentDetail = Boolean(
@@ -141,6 +154,9 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
   );
 
   const stepHeaderTitle = useMemo(() => {
+    if (isFailed) {
+      return formatToolFailedSummary(tcRecord);
+    }
     if (toolName === "web_search") {
       const q = typeof args?.query === "string" ? args.query.trim() : "";
       return q ? `网页搜索 · "${q}"` : "网页搜索";
@@ -158,16 +174,16 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
       return "网页抓取";
     }
     return formatToolSingleLineAction(tcRecord, isRunning || isAwaitingInput);
-  }, [toolName, args, tcRecord, isRunning, isAwaitingInput]);
+  }, [isFailed, toolName, args, tcRecord, isRunning, isAwaitingInput]);
 
   const readableDetailLines = useMemo(
-    () => buildToolReadableDetailLines(tcRecord, isAwaitingInput, isRunning),
-    [isAwaitingInput, isRunning, tcRecord]
+    () => buildToolReadableDetailLines(tcRecord, isAwaitingInput, isRunning, isFailed),
+    [isAwaitingInput, isFailed, isRunning, tcRecord]
   );
 
   // Summary 视图折叠常规工具胶囊，但保留失败与等待用户决策的工具调用以便及时排查或操作；Bot/群聊禁用摘要隐藏 (#364)
   if (effectiveDensity === "summary" && !isFailed && !isAwaitingInput) return null;
-  const isVerbose = effectiveDensity === "verbose" || expanded;
+  const isExpanded = expanded;
 
   const toolStatusAttr = isAwaitingInput
     ? "awaiting-input"
@@ -214,7 +230,7 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
     >
       <button
         type="button"
-        aria-expanded={isVerbose}
+        aria-expanded={isExpanded}
         onClick={() => setExpanded((v) => !v)}
         className="flex w-full items-center justify-between gap-2 rounded-md py-0.5 text-left transition-colors hover:text-fg"
       >
@@ -307,7 +323,7 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
           )}
         </div>
         <span className="shrink-0 text-fg-muted" aria-hidden="true">
-          {isVerbose ? (
+          {isExpanded ? (
             <ChevronDown className="h-3 w-3" />
           ) : (
             <ChevronRight className="h-3 w-3" />
@@ -315,7 +331,7 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
         </span>
       </button>
 
-      {isVerbose && (
+      {isExpanded && (
         <div className="mt-1 ml-5 space-y-1.5 pb-1 text-[11px]">
           {(webSearchResults || webFetchDoc) && !showRawJson ? (
             <div className="space-y-2">
@@ -432,14 +448,16 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
             </div>
           ) : !showRawJson ? (
             <div className="space-y-1.5">
-              <div className="space-y-1 text-[11px] leading-relaxed text-fg-secondary">
-                {readableDetailLines.map((line, idx) => (
-                  <div key={`${line.label}-${idx}`} className="flex min-w-0 items-baseline gap-1.5">
-                    <span className="shrink-0 text-fg-muted">{line.label}：</span>
-                    <span className="min-w-0 break-words text-fg-secondary">{line.value}</span>
-                  </div>
-                ))}
-              </div>
+              {readableDetailLines.length > 0 && (
+                <div className="space-y-1 text-[11px] leading-relaxed text-fg-secondary">
+                  {readableDetailLines.map((line, idx) => (
+                    <div key={`${line.label}-${idx}`} className="flex min-w-0 items-baseline gap-1.5">
+                      <span className="shrink-0 text-fg-muted">{line.label}：</span>
+                      <span className="min-w-0 break-words text-fg-secondary">{line.value}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
               {isFailed && (webErrorText || result !== undefined) && (
                 <pre
                   data-testid="tool-call-error-output"

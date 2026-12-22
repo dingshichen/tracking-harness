@@ -148,7 +148,8 @@ export class CheckpointerAndHistoryService {
     const { agent, cleanupMcp } = await this.agentBuilder.buildAgentForSession(
       session,
       settings,
-      modelTarget
+      modelTarget,
+      { registerActiveAgent: false }
     );
     try {
       await agent.graph.updateState({ configurable: { thread_id: sessionId } }, { messages });
@@ -375,10 +376,12 @@ export class CheckpointerAndHistoryService {
     }
   }
 
-  /** 手动压缩较早对话并写回检查点；有未完成的审批或澄清时拒绝压缩。 */
+  /** 手动压缩较早对话并写回检查点；纳入会话互斥锁、控制权校验与状态版本复验，有未完成的审批或澄清时拒绝压缩。 */
   async compactSession(input: {
     sessionId: string;
     focus?: string;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{
     compacted: boolean;
     beforeTokens: number;
@@ -387,8 +390,13 @@ export class CheckpointerAndHistoryService {
     preservedMessages: number;
     snapshot: ContextSnapshot;
   }> {
+    if (this.runtimeState.isSessionBusy(input.sessionId)) {
+      throw new Error(
+        "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first."
+      );
+    }
     const session = await this.driver.persistence.sessions.get(input.sessionId);
-    if (!session) {
+    if (!session || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
       throw new Error(`Session not found: ${input.sessionId}`);
     }
     const pendingInterrupt = this.controlManager.getPendingInterrupt(input.sessionId);
@@ -412,93 +420,196 @@ export class CheckpointerAndHistoryService {
       );
     }
 
-    const settings = await this.settingsService.getRawSettings();
-    const modelTarget = this.modelService.resolveModelExecutionTarget(settings, session.modelId);
-    const {
-      agent,
-      model,
-      modelConfig,
-      telemetryBaseOptions,
-      existingEvents,
-      cleanupMcp
-    } = await this.agentBuilder.buildAgentForSession(session, settings, modelTarget);
-
+    // 同步登记会话级压缩互斥锁，确保压缩耗时期间拦截并发 sendMessage / 后台唤醒 / 重复 compact
+    this.runtimeState.compactingRuns.add(input.sessionId);
     try {
-      const stateSnapshot = await agent.graph
-        .getState({ configurable: { thread_id: session.id } })
-        .catch(() => null);
-      const checkpointMessages = (
-        stateSnapshot?.values as { messages?: BaseMessage[] } | undefined
-      )?.messages;
-      const hasCheckpointMessages =
-        Array.isArray(checkpointMessages) && checkpointMessages.length > 0;
-      const currentMessages: BaseMessage[] = hasCheckpointMessages
-        ? checkpointMessages
-        : await reconstructChatHistoryMessagesWithAttachments(existingEvents, {
-            driver: this.driver,
-            workspaceRoot: session.workspaceRoot,
-            supportsVision: resolveModelInputModalities(modelConfig).includes("image")
-          });
-
-      const beforeMessageTokens = estimateMessagesTokens(currentMessages);
-      const beforeSnapshot = buildContextSnapshot(beforeMessageTokens, telemetryBaseOptions);
-
-      const compaction = await compactConversationMessages({
-        messages: currentMessages,
-        model,
-        focus: input.focus,
-        trimTokensToSummarize: Math.max(4000, Math.floor(modelConfig.contextWindowTokens * 0.5))
-      });
-
-      if (!compaction.compacted) {
-        return {
-          compacted: false,
-          beforeTokens: beforeSnapshot.usedTokens,
-          afterTokens: beforeSnapshot.usedTokens,
-          summarizedMessages: 0,
-          preservedMessages: compaction.preservedMessages,
-          snapshot: beforeSnapshot
-        };
+      await this.controlManager.assertAndMaybeClaimControl(
+        session,
+        input.clientId,
+        input.deviceLabel,
+        { allowAutoClaimWhenIdle: true }
+      );
+      if (this.runtimeState.deletedSessionIds.has(session.id)) {
+        throw new Error(`Session not found: ${session.id}`);
       }
 
-      const stateUpdateMessages = hasCheckpointMessages
-        ? [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...compaction.messages]
-        : compaction.messages;
-      await agent.graph.updateState(
-        { configurable: { thread_id: session.id } },
-        { messages: stateUpdateMessages }
-      );
-
-      const afterMessageTokens = estimateMessagesTokens(compaction.messages);
-      const afterSnapshot = buildContextSnapshot(afterMessageTokens, telemetryBaseOptions);
-      const runId = createId("compact");
-
-      await this.runtimeState.emitEvent(session.id, runId, {
-        type: "context.compacted",
-        trigger: "manual",
-        focus: input.focus?.trim() || undefined,
-        beforeTokens: beforeSnapshot.usedTokens,
-        afterTokens: afterSnapshot.usedTokens,
-        summarizedCount: compaction.summarizedMessages,
-        preservedCount: compaction.preservedMessages,
-        summaryPreview: compaction.summaryPreview
+      const settings = await this.settingsService.getRawSettings(session.workspaceRoot);
+      const modelTarget = this.modelService.resolveModelExecutionTarget(settings, session.modelId);
+      const {
+        agent,
+        model,
+        modelConfig,
+        telemetryBaseOptions,
+        existingEvents,
+        cleanupMcp
+      } = await this.agentBuilder.buildAgentForSession(session, settings, modelTarget, {
+        registerActiveAgent: false
       });
-      await this.runtimeState.emitEvent(session.id, runId, {
-        type: "context.snapshot",
-        snapshot: afterSnapshot
-      });
-      await this.runtimeState.flushEmits(session.id);
 
-      return {
-        compacted: true,
-        beforeTokens: beforeSnapshot.usedTokens,
-        afterTokens: afterSnapshot.usedTokens,
-        summarizedMessages: compaction.summarizedMessages,
-        preservedMessages: compaction.preservedMessages,
-        snapshot: afterSnapshot
-      };
+      try {
+        await this.runtimeState.flushEmits(session.id);
+        const preCompactSession = await this.driver.persistence.sessions.get(session.id);
+        if (!preCompactSession || this.runtimeState.deletedSessionIds.has(session.id)) {
+          throw new Error(`Session not found: ${session.id}`);
+        }
+        const beforeLastSeq = preCompactSession.lastSeq;
+
+        const stateSnapshot = await agent.graph
+          .getState({ configurable: { thread_id: session.id } })
+          .catch(() => null);
+        const beforeCheckpointId =
+          typeof stateSnapshot?.config?.configurable?.checkpoint_id === "string"
+            ? stateSnapshot.config.configurable.checkpoint_id
+            : undefined;
+        const checkpointMessages = (
+          stateSnapshot?.values as { messages?: BaseMessage[] } | undefined
+        )?.messages;
+        const hasCheckpointMessages =
+          Array.isArray(checkpointMessages) && checkpointMessages.length > 0;
+        const currentMessages: BaseMessage[] = hasCheckpointMessages
+          ? checkpointMessages
+          : await reconstructChatHistoryMessagesWithAttachments(existingEvents, {
+              driver: this.driver,
+              workspaceRoot: session.workspaceRoot,
+              supportsVision: resolveModelInputModalities(modelConfig).includes("image")
+            });
+
+        const beforeMessageTokens = estimateMessagesTokens(currentMessages);
+        const beforeSnapshot = buildContextSnapshot(beforeMessageTokens, telemetryBaseOptions);
+
+        const compaction = await compactConversationMessages({
+          messages: currentMessages,
+          model,
+          focus: input.focus,
+          trimTokensToSummarize: Math.max(4000, Math.floor(modelConfig.contextWindowTokens * 0.5))
+        });
+
+        if (!compaction.compacted) {
+          return {
+            compacted: false,
+            beforeTokens: beforeSnapshot.usedTokens,
+            afterTokens: beforeSnapshot.usedTokens,
+            summarizedMessages: 0,
+            preservedMessages: compaction.preservedMessages,
+            snapshot: beforeSnapshot
+          };
+        }
+
+        // 写回检查点前复核会话是否已删除、进入运行/中断态，或检查点与对话事件版本已推进，防止竞态覆盖新回合
+        if (this.runtimeState.deletedSessionIds.has(session.id)) {
+          throw new Error(`Session not found: ${session.id}`);
+        }
+        const latestSession = await this.driver.persistence.sessions.get(session.id);
+        if (!latestSession) {
+          throw new Error(`Session not found: ${session.id}`);
+        }
+        if (
+          latestSession.status === "running" ||
+          latestSession.status === "awaiting_clarification" ||
+          latestSession.status === "awaiting_approval" ||
+          latestSession.status === "awaiting_takeover" ||
+          this.controlManager.getPendingInterrupt(session.id)
+        ) {
+          throw new Error("会话状态在压缩期间已变更，已放弃写入过期的压缩摘要。");
+        }
+        const latestStateSnapshot = await agent.graph
+          .getState({ configurable: { thread_id: session.id } })
+          .catch(() => null);
+        const latestCheckpointId =
+          typeof latestStateSnapshot?.config?.configurable?.checkpoint_id === "string"
+            ? latestStateSnapshot.config.configurable.checkpoint_id
+            : undefined;
+        const latestCheckpointMessages = (
+          latestStateSnapshot?.values as { messages?: BaseMessage[] } | undefined
+        )?.messages;
+        const latestHasCheckpointMessages =
+          Array.isArray(latestCheckpointMessages) && latestCheckpointMessages.length > 0;
+        const recentEvents = await this.driver.persistence.events.readAfter(
+          session.id,
+          beforeLastSeq
+        );
+        const hasConcurrentHistoryMutation = recentEvents.some(
+          (env) =>
+            env.event.type === "message.user" ||
+            env.event.type === "message.completed" ||
+            env.event.type === "checkpoint.recorded" ||
+            env.event.type === "session.rewound" ||
+            env.event.type === "context.compacted"
+        );
+        if (
+          latestCheckpointId !== beforeCheckpointId ||
+          latestHasCheckpointMessages !== hasCheckpointMessages ||
+          (hasCheckpointMessages &&
+            latestCheckpointMessages!.length !== currentMessages.length) ||
+          hasConcurrentHistoryMutation
+        ) {
+          throw new Error("会话在压缩期间发生了新的对话或状态变更，已放弃写入过期的压缩摘要。");
+        }
+
+        const stateUpdateMessages = hasCheckpointMessages
+          ? [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...compaction.messages]
+          : compaction.messages;
+        const updatedConfig = await agent.graph.updateState(
+          { configurable: { thread_id: session.id } },
+          { messages: stateUpdateMessages }
+        );
+        const postStateSnapshot = await agent.graph
+          .getState({ configurable: { thread_id: session.id } })
+          .catch(() => null);
+        const newCheckpointId =
+          (typeof updatedConfig?.configurable?.checkpoint_id === "string"
+            ? updatedConfig.configurable.checkpoint_id
+            : undefined) ??
+          (typeof postStateSnapshot?.config?.configurable?.checkpoint_id === "string"
+            ? postStateSnapshot.config.configurable.checkpoint_id
+            : undefined);
+        const parentCheckpointId =
+          (typeof postStateSnapshot?.parentConfig?.configurable?.checkpoint_id === "string"
+            ? postStateSnapshot.parentConfig.configurable.checkpoint_id
+            : undefined) ?? beforeCheckpointId;
+
+        const afterMessageTokens = estimateMessagesTokens(compaction.messages);
+        const afterSnapshot = buildContextSnapshot(afterMessageTokens, telemetryBaseOptions);
+        const runId = createId("compact");
+
+        await this.runtimeState.emitEvent(session.id, runId, {
+          type: "context.compacted",
+          trigger: "manual",
+          focus: input.focus?.trim() || undefined,
+          beforeTokens: beforeSnapshot.usedTokens,
+          afterTokens: afterSnapshot.usedTokens,
+          summarizedCount: compaction.summarizedMessages,
+          preservedCount: compaction.preservedMessages,
+          summaryPreview: compaction.summaryPreview
+        });
+        await this.runtimeState.emitEvent(session.id, runId, {
+          type: "context.snapshot",
+          snapshot: afterSnapshot
+        });
+        if (newCheckpointId) {
+          await this.runtimeState.emitEvent(session.id, runId, {
+            type: "checkpoint.recorded",
+            checkpointId: newCheckpointId,
+            ...(parentCheckpointId ? { parentCheckpointId } : {}),
+            messageCount: compaction.messages.length
+          });
+        }
+        await this.runtimeState.flushEmits(session.id);
+
+        return {
+          compacted: true,
+          beforeTokens: beforeSnapshot.usedTokens,
+          afterTokens: afterSnapshot.usedTokens,
+          summarizedMessages: compaction.summarizedMessages,
+          preservedMessages: compaction.preservedMessages,
+          snapshot: afterSnapshot
+        };
+      } finally {
+        await cleanupMcp();
+      }
     } finally {
-      await cleanupMcp();
+      this.runtimeState.compactingRuns.delete(input.sessionId);
+      this.runtimeState.notifyIdleWaitersIfIdle();
     }
   }
 

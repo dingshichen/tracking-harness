@@ -1,6 +1,7 @@
 import {
   applyFontScaleToDocument,
   applyThemeToDocument,
+  isWorkbenchWindowFocused,
   readStoredUiPrefs,
   subscribeSystemTheme,
   UI_PREF_KEYS,
@@ -19,6 +20,51 @@ import {
   getAuthScope,
   resolveAccountPrefKey
 } from "./helpers/session-cache-and-drafts.js";
+import {
+  buildSessionPoolUpdatePatch,
+  isUnifiedDesktopMode,
+  resolveClientForOrigin,
+  resolveSessionOrigin
+} from "./helpers/unified-desktop.js";
+
+const inFlightFocusReadSyncIds = new Set<string>();
+
+/**
+ * 窗口重新获得前台焦点或恢复可见时，对当前处于未读态的激活会话触发一次服务端已读同步。
+ * 通过本地乐观置 `isUnread: false` 与在途去重避免 `focus`/`visibilitychange` 连续触发重复 RPC。
+ *
+ * @author ding.shichen
+ */
+export function syncActiveUnreadSessionOnFocus(store: StoreApi<HarnessUiState>): void {
+  if (!isWorkbenchWindowFocused()) return;
+  const state = store.getState();
+  const sessionId = state.activeSessionId;
+  if (!sessionId) return;
+  if (state.activeEphemeralSession?.id === sessionId) return;
+  const activeSession = state.sessions.find((item) => item.id === sessionId);
+  if (!activeSession || !activeSession.isUnread) return;
+  if (inFlightFocusReadSyncIds.has(sessionId)) return;
+
+  const origin = resolveSessionOrigin(state, sessionId);
+  const client = isUnifiedDesktopMode(state)
+    ? resolveClientForOrigin(state, origin)
+    : state.client;
+  if (!client || typeof client.call !== "function") return;
+
+  inFlightFocusReadSyncIds.add(sessionId);
+  store.setState((s) =>
+    buildSessionPoolUpdatePatch(s, origin, (list) =>
+      list.map((item) => (item.id === sessionId ? { ...item, isUnread: false } : item))
+    )
+  );
+
+  void client
+    .call("session.update", { sessionId, isUnread: false })
+    .catch(() => {})
+    .finally(() => {
+      inFlightFocusReadSyncIds.delete(sessionId);
+    });
+}
 
 /**
  * 注册 Store 全局副作用监听器（OAuth 回调窗口消息、系统主题变化、偏好落盘与防休眠同步）。
@@ -93,6 +139,20 @@ export function registerHarnessStoreSideEffects(store: StoreApi<HarnessUiState>)
             .getState()
             .showToast(err instanceof Error ? err.message : "MCP OAuth 2.0 授权完成失败。");
         });
+    });
+  }
+
+  // 监听窗口重新获得焦点或页面恢复可见：对当前未读激活会话触发一次已读同步
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("focus", () => {
+      syncActiveUnreadSessionOnFocus(store);
+    });
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        syncActiveUnreadSessionOnFocus(store);
+      }
     });
   }
 

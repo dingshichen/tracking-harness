@@ -216,6 +216,10 @@ export class AdminControlCenterClient {
     this.refreshToken = refreshToken;
   }
 
+  getRefreshToken(): string | null {
+    return this.refreshToken;
+  }
+
   private async rawRequest<T>(path: string, init: RequestInit = {}, auth = true): Promise<T> {
     const method = (init.method ?? "GET").toUpperCase();
     const allowTransientRetry = method === "GET" || method === "HEAD";
