@@ -989,17 +989,52 @@ async fn download_app_update(
     })
 }
 
+/// 终止并回收托管中的本地守护进程子进程，避免持锁阻塞 wait 或残留僵死进程。
+/// @author ding.shichen
+fn terminate_managed_daemon_child(state: &DaemonState) {
+    let child = state
+        .0
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.child.take());
+    if let Some(mut proc) = child {
+        let _ = proc.kill();
+        let _ = proc.wait();
+    }
+}
+
 fn stop_local_daemon_for_update(app: &tauri::AppHandle) {
     let sleep_state = app.state::<PreventSleepState>();
     let _ = sleep_state.set_active(false, None);
 
     let daemon_state = app.state::<DaemonState>();
-    if let Ok(mut guard) = daemon_state.0.lock() {
-        if let Some(mut proc) = guard.child.take() {
-            let _ = proc.kill();
-            let _ = proc.wait();
-        }
-    };
+    terminate_managed_daemon_child(&daemon_state);
+}
+
+/// 桌面更新安装失败后恢复拉起本地守护进程并等待健康就绪，避免本机模式失联。
+/// @author ding.shichen
+fn recover_local_daemon_after_update_failure(app: &tauri::AppHandle) -> Result<(), String> {
+    let port = daemon_port();
+    let daemon_state = app.state::<DaemonState>();
+    wait_for_daemon_ready(app, &daemon_state, port, Duration::from_secs(15))
+}
+
+/// 执行更新安装并在失败时触发恢复回调，同时始终保留原始安装失败错误信息。
+/// @author ding.shichen
+fn run_update_install_with_recovery<FInstall, FRecover, E>(
+    install: FInstall,
+    recover: FRecover,
+) -> Result<(), String>
+where
+    FInstall: FnOnce() -> Result<(), E>,
+    FRecover: FnOnce(),
+    E: std::fmt::Display,
+{
+    if let Err(err) = install() {
+        recover();
+        return Err(format!("安装更新失败：{err}"));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1023,13 +1058,28 @@ async fn install_app_update(
 
     stop_local_daemon_for_update(&app);
 
-    if let Err(err) = pending.update.install(&bytes) {
-        let mut guard = state.0.lock().await;
-        *guard = Some(PendingDesktopUpdate {
-            update: pending.update,
-            downloaded_bytes: Some(bytes),
-        });
-        return Err(format!("安装更新失败：{err}"));
+    let install_err = {
+        let mut captured_err: Option<String> = None;
+        if let Err(err) = run_update_install_with_recovery(|| pending.update.install(&bytes), || {}) {
+            captured_err = Some(err);
+        }
+        captured_err
+    };
+
+    if let Some(err_msg) = install_err {
+        {
+            let mut guard = state.0.lock().await;
+            *guard = Some(PendingDesktopUpdate {
+                update: pending.update,
+                downloaded_bytes: Some(bytes),
+            });
+        }
+        let app_for_recovery = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = recover_local_daemon_after_update_failure(&app_for_recovery);
+        })
+        .await;
+        return Err(err_msg);
     }
 
     app.restart();
@@ -1432,21 +1482,20 @@ fn ensure_daemon_spawned(
     Err(msg)
 }
 
-fn wait_for_daemon_ready(
-    app: &tauri::AppHandle,
+/// 轮询等待已拉起的本地守护进程健康就绪；超时后主动 kill + wait 清理挂起子进程，防止后续重试复用僵死进程。
+/// @author ding.shichen
+fn wait_for_managed_daemon_poll<FHealth>(
     state: &DaemonState,
     port: u16,
     timeout: Duration,
-) -> Result<(), String> {
-    if is_daemon_healthy(port) {
-        return Ok(());
-    }
-
-    ensure_daemon_spawned(app, state, port)?;
-
+    mut is_healthy: FHealth,
+) -> Result<(), String>
+where
+    FHealth: FnMut() -> bool,
+{
     let deadline = Instant::now() + timeout;
     loop {
-        if is_daemon_healthy(port) {
+        if is_healthy() {
             if let Ok(mut guard) = state.0.lock() {
                 guard.last_error = None;
             }
@@ -1482,6 +1531,7 @@ fn wait_for_daemon_ready(
         }
 
         if Instant::now() >= deadline {
+            terminate_managed_daemon_child(state);
             let log_tail = state
                 .0
                 .lock()
@@ -1499,6 +1549,20 @@ fn wait_for_daemon_ready(
 
         std::thread::sleep(Duration::from_millis(150));
     }
+}
+
+fn wait_for_daemon_ready(
+    app: &tauri::AppHandle,
+    state: &DaemonState,
+    port: u16,
+    timeout: Duration,
+) -> Result<(), String> {
+    if is_daemon_healthy(port) {
+        return Ok(());
+    }
+
+    ensure_daemon_spawned(app, state, port)?;
+    wait_for_managed_daemon_poll(state, port, timeout, || is_daemon_healthy(port))
 }
 
 #[tauri::command]
@@ -1816,5 +1880,71 @@ mod tests {
             Some("<script>alert(1)</script>")
         );
         assert_eq!(callback_res.state.as_deref(), Some("valid_state_xyz"));
+    }
+
+    #[test]
+    fn update_install_failure_invokes_recovery_and_preserves_original_error() {
+        let mut recovered = false;
+        let err = run_update_install_with_recovery(
+            || Err::<(), &str>("UAC 权限已取消"),
+            || {
+                recovered = true;
+            },
+        )
+        .unwrap_err();
+        assert!(recovered);
+        assert_eq!(err, "安装更新失败：UAC 权限已取消");
+
+        let mut recovered_on_success = false;
+        let ok = run_update_install_with_recovery(
+            || Ok::<(), &str>(()),
+            || {
+                recovered_on_success = true;
+            },
+        );
+        assert!(ok.is_ok());
+        assert!(!recovered_on_success);
+    }
+
+    #[test]
+    fn wait_for_daemon_poll_kills_and_clears_hung_child_on_timeout() {
+        #[cfg(target_os = "windows")]
+        let child = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", "Start-Sleep -Seconds 30"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("spawn hung child")
+        };
+
+        #[cfg(not(target_os = "windows"))]
+        let child = Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn hung child");
+
+        let state = DaemonState(Mutex::new(DaemonManager {
+            child: Some(child),
+            log_path: None,
+            last_error: None,
+            daemon_token: None,
+        }));
+
+        let res = wait_for_managed_daemon_poll(&state, 14310, Duration::from_millis(120), || false);
+        assert!(res.is_err());
+        let err_msg = res.unwrap_err();
+        assert!(err_msg.contains("等待本地守护进程就绪超时"));
+
+        let guard = state.0.lock().unwrap();
+        assert!(guard.child.is_none(), "超时后必须清理挂起子进程句柄");
+        assert_eq!(guard.last_error.as_deref(), Some(err_msg.as_str()));
     }
 }

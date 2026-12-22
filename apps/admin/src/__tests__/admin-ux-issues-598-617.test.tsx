@@ -494,11 +494,11 @@ describe("apps/admin UX issues #598-#617", () => {
       </AdminToastProvider>
     );
     await waitFor(() => expect(listAuditLogsSpy).toHaveBeenCalled());
-    fireEvent.change(screen.getByLabelText("按动作过滤审计日志"), { target: { value: "draft.action" } });
+    fireEvent.change(screen.getByLabelText("搜索审计日志"), { target: { value: "draft.action" } });
     selectCustomSelectOption(screen.getByLabelText("按动作分类过滤审计日志"), "quotas");
     await waitFor(() => {
       const lastArg = listAuditLogsSpy.mock.calls.at(-1)?.[0] ?? {};
-      expect(lastArg.action).toBeUndefined();
+      expect(lastArg.query).toBeUndefined();
     });
     auditRender.unmount();
 

@@ -516,15 +516,23 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(pane.querySelector('[data-col="new-line"]')?.textContent).toBe("1");
 
     fireEvent.click(within(pane).getByRole("button", { name: "并排" }));
+    const splitRightPane = pane.querySelector('[data-split-pane="right"]') as HTMLElement;
+    const splitLeftPane = pane.querySelector('[data-split-pane="left"]') as HTMLElement;
     const splitCode = pane.querySelector('[data-split-side="right"][data-diff-line-kind="add"] [data-diff-code]')!;
-    expect(splitCode.textContent).toContain(longLineTail);
-    expect(splitCode.classList).toContain("slim-scroll");
-    expect(splitCode.classList).toContain("overflow-x-auto");
+    expect(splitRightPane).toBeTruthy();
+    expect(splitLeftPane).toBeTruthy();
+    expect(splitRightPane.classList).toContain("slim-scroll");
+    expect(splitRightPane.classList).toContain("overflow-x-auto");
+    // #654：单行代码禁止 overflow-x-auto（避免单行迷你滚动条撑高单侧行高），改为整栏同步滚动
+    expect(splitCode.classList).not.toContain("overflow-x-auto");
     expect(splitCode.classList).toContain("whitespace-pre");
-    setScrollableWidth(splitCode, splitCode, false);
-    expect(splitCode.scrollWidth).toBeGreaterThan(splitCode.clientWidth);
-    splitCode.scrollLeft = splitCode.scrollWidth - splitCode.clientWidth;
-    expect(splitCode.scrollLeft).toBe(splitCode.scrollWidth - splitCode.clientWidth);
+    expect(splitCode.textContent).toContain(longLineTail);
+    setScrollableWidth(splitRightPane, splitCode, true);
+    expect(splitRightPane.scrollWidth).toBeGreaterThan(splitRightPane.clientWidth);
+    splitRightPane.scrollLeft = splitRightPane.scrollWidth - splitRightPane.clientWidth;
+    fireEvent.scroll(splitRightPane);
+    expect(splitRightPane.scrollLeft).toBe(splitRightPane.scrollWidth - splitRightPane.clientWidth);
+    expect(splitLeftPane.scrollLeft).toBe(splitRightPane.scrollLeft);
     expect(splitCode.textContent).toContain(longLineTail);
   });
 
@@ -709,9 +717,18 @@ describe("packages/ui Unified Diff 解析、Inline/Split 批注与 FileTree 自�
     expect(firstText.style.overflowWrap).toBe("anywhere");
     expect(firstText.parentElement?.classList.contains("truncate")).toBe(false);
 
-    expect(firstItem.textContent).toContain(
+    // #654：文件路径仅在分组头展示一次，组内条目去重为 L10 且 title 保留完整路径
+    const commentGroup = list.querySelector('[data-comment-group]') as HTMLElement;
+    expect(commentGroup.textContent).toContain(
+      "/packages/ui/src/components/DiffReviewerPane.tsx"
+    );
+    expect(firstItem.textContent).toContain("L10");
+    expect(firstItem.textContent).not.toContain(
       "/packages/ui/src/components/DiffReviewerPane.tsx:10"
     );
+    expect(
+      firstItem.querySelector('[title="/packages/ui/src/components/DiffReviewerPane.tsx:10"]')
+    ).toBeTruthy();
     expect(firstItem.textContent).toContain("（变更后）");
 
     const secondItem = items[1]!;

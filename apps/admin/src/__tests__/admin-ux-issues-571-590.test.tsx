@@ -433,7 +433,7 @@ describe("apps/admin UX polish & empty states (#571-#576, #588, #590)", () => {
 
     expect(screen.queryByText(/不主动唤醒休眠沙箱/)).toBeNull();
     const emptyEl = screen.getByTestId("bot-deliverables-empty");
-    expect(emptyEl.textContent).toBe("");
+    expect(emptyEl.textContent).toBe("暂无最终交付产物");
     expect(screen.queryByText(/可开启右上角「包含过程文件」/)).toBeNull();
 
     // 开启「包含过程文件」后，离线磁盘文件仍保留「沙箱未运行，暂不可读」
@@ -463,14 +463,14 @@ describe("apps/admin UX polish & empty states (#571-#576, #588, #590)", () => {
 
     expect(screen.queryByTestId("bot-achievements-banner")).toBeNull();
     const emptyAll = screen.getByTestId("bot-activity-empty");
-    expect(emptyAll.textContent).toBe("");
+    expect(emptyAll.textContent).toBe("暂无工作记录");
     expect(
       screen.queryByText(
         /这位员工还没有留下工作记录|暂时还没有已完成的任务记录|当前没有正在进行中的任务|目前没有待处理或异常的任务/
       )
     ).toBeNull();
 
-    // 切换不同筛选依然保持安静
+    // 切换不同筛选提供清晰空态文案与重置按钮，不堆叠长旁白
     for (const filter of ["completed", "active", "attention_error"] as const) {
       rerender(
         <BotActivityTimelinePanel
@@ -489,7 +489,7 @@ describe("apps/admin UX polish & empty states (#571-#576, #588, #590)", () => {
           onOpenDeliverable={() => {}}
         />
       );
-      expect(screen.getByTestId("bot-activity-empty").textContent).toBe("");
+      expect(screen.getByTestId("bot-activity-empty").textContent).toContain("当前筛选下暂无工作记录");
     }
 
     // 即使有已完成任务，也不再展示重复页头数字的成果横条和「只看已完成事项」按钮，但筛选按钮保留

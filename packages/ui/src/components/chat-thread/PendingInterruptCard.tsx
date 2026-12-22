@@ -1,9 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   useShallow
 } from "zustand/react/shallow";
 import {
   AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
   Monitor,
   MonitorPlay,
   Sparkles
@@ -17,7 +21,8 @@ import type {
 import {
   formatPermissionModeLabel,
   formatTakeoverReasonLabel,
-  formatTakeoverTargetLabel
+  formatTakeoverTargetLabel,
+  redactUrlForDisplay
 } from "../../utils/labels.js";
 import {
   resolveRightPaneVisibility,
@@ -28,6 +33,9 @@ import {
 import {
   MarkdownContent
 } from "../MarkdownContent.js";
+import {
+  copyTextToClipboard
+} from "../ContextMenu.js";
 import {
   Badge,
   Button
@@ -44,6 +52,154 @@ export interface ApprovalSubmitOptions {
   note?: string;
   rememberForSession?: boolean;
   switchPermissionMode?: PermissionMode;
+}
+
+interface ApprovalDetailItem {
+  label: string;
+  value: string;
+  mono?: boolean;
+}
+
+interface ApprovalReadableSummary {
+  actionLabel: string;
+  details: ApprovalDetailItem[];
+  hasRawArgs: boolean;
+  formattedJson: string;
+}
+
+const APPROVAL_SENSITIVE_KEY_RE =
+  /(?:api[_-]?key|token|secret|password|passwd|authorization|cookie|private[_-]?key)/i;
+
+function pickStringArg(args: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const val = args[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return val.trim();
+    }
+  }
+  return "";
+}
+
+function summarizeMultilineContent(raw: string): string {
+  const lines = raw.split(/\r?\n/);
+  const firstNonEmpty = lines.find((l) => l.trim().length > 0)?.trim() ?? "";
+  const preview =
+    firstNonEmpty.length > 64 ? `${firstNonEmpty.slice(0, 63)}…` : firstNonEmpty;
+  const meta = `共 ${lines.length} 行（${raw.length} 字符）`;
+  return preview ? `${meta} · ${preview}` : meta;
+}
+
+/**
+ * 将审批工具名称与参数提炼为可读动作名称与关键目标摘要，避免审批时只能硬读原始 JSON 块。
+ *
+ * @author ding.shichen
+ */
+function buildApprovalReadableSummary(
+  toolName: string,
+  rawArgs: Record<string, unknown> | undefined
+): ApprovalReadableSummary {
+  const args = rawArgs && typeof rawArgs === "object" ? rawArgs : {};
+  const entries = Object.entries(args).filter(([, v]) => v !== undefined);
+  const hasRawArgs = entries.length > 0;
+  const formattedJson = hasRawArgs ? JSON.stringify(args, null, 2) : "";
+
+  const normalizedName = toolName.trim().toLowerCase();
+  const command = pickStringArg(args, ["command", "cmd"]);
+  const cwd = pickStringArg(args, ["cwd", "workdir", "working_directory"]);
+  const filePath = pickStringArg(args, [
+    "file_path",
+    "path",
+    "target_file",
+    "filePath",
+    "destination"
+  ]);
+  const url = pickStringArg(args, ["url", "uri", "endpoint"]);
+  const query = pickStringArg(args, ["query", "pattern", "glob"]);
+  const description = pickStringArg(args, ["description", "reason", "title"]);
+  const content = pickStringArg(args, ["content", "new_string", "text"]);
+  const selector = pickStringArg(args, ["selector", "element", "ref"]);
+
+  let actionLabel = "执行工具操作";
+  if (normalizedName === "execute" || normalizedName === "run_shell" || normalizedName === "bash") {
+    actionLabel = args.run_in_background === true ? "后台执行终端命令" : "执行终端命令";
+  } else if (normalizedName === "write_file") {
+    actionLabel = "写入工作区文件";
+  } else if (normalizedName === "edit_file") {
+    actionLabel = "修改工作区文件";
+  } else if (normalizedName === "delete_file" || normalizedName === "delete") {
+    actionLabel = "删除工作区文件";
+  } else if (normalizedName === "read_file") {
+    actionLabel = "读取工作区文件";
+  } else if (normalizedName === "deliver_file") {
+    actionLabel = "交付工作区文件";
+  } else if (normalizedName === "web_fetch") {
+    actionLabel = "抓取网页内容";
+  } else if (normalizedName === "web_search") {
+    actionLabel = "搜索网页信息";
+  } else if (normalizedName === "browser_navigate") {
+    actionLabel = "浏览器访问网页";
+  } else if (normalizedName === "browser_click") {
+    actionLabel = "浏览器点击元素";
+  } else if (normalizedName === "browser_type") {
+    actionLabel = "浏览器输入文本";
+  } else if (normalizedName.startsWith("browser_")) {
+    actionLabel = "执行浏览器操作";
+  } else if (normalizedName.includes("__")) {
+    const [server] = toolName.split("__");
+    actionLabel = `调用 ${server || "外部"} MCP 工具`;
+  }
+
+  const details: ApprovalDetailItem[] = [];
+  if (command) {
+    details.push({ label: "执行命令", value: command, mono: true });
+  }
+  if (cwd) {
+    details.push({ label: "工作目录", value: cwd, mono: true });
+  }
+  if (filePath) {
+    details.push({ label: "目标路径", value: filePath, mono: true });
+  }
+  if (url) {
+    details.push({ label: "目标网址", value: redactUrlForDisplay(url), mono: true });
+  }
+  if (query) {
+    details.push({ label: "查询内容", value: query, mono: true });
+  }
+  if (selector) {
+    details.push({ label: "目标元素", value: selector, mono: true });
+  }
+  if (description) {
+    details.push({ label: "操作说明", value: description });
+  }
+  if (content) {
+    details.push({ label: "内容摘要", value: summarizeMultilineContent(content) });
+  }
+  if (args.run_in_background === true) {
+    details.push({ label: "运行方式", value: "后台执行" });
+  }
+
+  // 若未命中内置常见键，则提炼前 3 个可读标量字段作为摘要
+  if (details.length === 0 && hasRawArgs) {
+    for (const [key, val] of entries) {
+      if (details.length >= 3) break;
+      if (val === null) continue;
+      if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+        const displayValue = APPROVAL_SENSITIVE_KEY_RE.test(key)
+          ? "[已脱敏]"
+          : typeof val === "string" && val.length > 120
+            ? `${val.slice(0, 119)}…`
+            : String(val);
+        details.push({ label: key, value: displayValue, mono: typeof val === "string" });
+      }
+    }
+  }
+
+  return {
+    actionLabel,
+    details,
+    hasRawArgs,
+    formattedJson
+  };
 }
 
 export const ApprovalCard: React.FC<{
@@ -64,12 +220,32 @@ export const ApprovalCard: React.FC<{
   allowedPermissionModes,
   onSubmit
 }) => {
-  const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
-    interrupt.interruptId,
-    storeSubmitting,
-    storeError
-  );
+  const showToast = useHarnessStore((s) => s.showToast);
+  const { isSubmitting, submittingAction, displayError, clearError, runAction } =
+    useInterruptSubmit(interrupt.interruptId, storeSubmitting, storeError);
   const [rejectNote, setRejectNote] = useState("");
+  const [rawArgsExpanded, setRawArgsExpanded] = useState(false);
+  const [copiedArgs, setCopiedArgs] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setRejectNote("");
+    setRawArgsExpanded(false);
+    setCopiedArgs(false);
+  }, [interrupt.interruptId]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const summary = useMemo(
+    () => buildApprovalReadableSummary(interrupt.toolName, interrupt.args),
+    [interrupt.toolName, interrupt.args]
+  );
 
   const isAutoEscalation =
     interrupt.riskSource === "static_rule" ||
@@ -83,6 +259,33 @@ export const ApprovalCard: React.FC<{
       allowedPermissionModes.includes("accept_edits"));
 
   const showAllowForSession = interrupt.canAllowForSession !== false;
+  const trimmedRejectNote = rejectNote.trim();
+  const hasRejectNote = trimmedRejectNote.length > 0;
+  const isDisabled = isSubmitting || readOnly;
+  const approveBlockedByNote = hasRejectNote;
+  const approveDisabledTitle = approveBlockedByNote
+    ? "已填写拒绝或修改意见，请先清空后再批准，或点击「拒绝」发送意见"
+    : undefined;
+
+  const triggerReject = () => {
+    if (isDisabled) return;
+    void runAction("reject", () =>
+      onSubmit("reject", trimmedRejectNote ? { note: trimmedRejectNote } : undefined)
+    );
+  };
+
+  const handleCopyArgs = () => {
+    if (!summary.hasRawArgs) return;
+    void copyTextToClipboard(summary.formattedJson, showToast, "已复制工具参数");
+    setCopiedArgs(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedArgs(false);
+      copyTimerRef.current = null;
+    }, 1800);
+  };
 
   return (
     <div
@@ -90,9 +293,12 @@ export const ApprovalCard: React.FC<{
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl p-4 bg-elevated border border-accent"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <AlertTriangle className="h-4 w-4 shrink-0 text-accent" />
+        <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
           <span>需要工具审批：{interrupt.toolName}</span>
+          <Badge tone="neutral" size="xs" data-testid="approval-action-label">
+            {summary.actionLabel}
+          </Badge>
         </div>
         {isAutoEscalation && (
           <Badge tone="warn" size="sm" data-testid="approval-risk-source-badge">
@@ -110,25 +316,130 @@ export const ApprovalCard: React.FC<{
         >
           {interrupt.riskReason}
         </div>
-      ) : (
-        <p className="mt-1 text-xs text-fg-secondary">{interrupt.description}</p>
+      ) : interrupt.description ? (
+        <p className="mt-1.5 text-xs text-fg-secondary">{interrupt.description}</p>
+      ) : null}
+
+      {summary.details.length > 0 && (
+        <dl
+          data-testid="approval-readable-summary"
+          className="mt-2.5 space-y-1.5 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
+        >
+          {summary.details.map((item) => (
+            <div
+              key={`${item.label}-${item.value}`}
+              className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-2"
+            >
+              <dt className="w-16 shrink-0 text-[11px] font-medium text-fg-muted">
+                {item.label}
+              </dt>
+              <dd
+                className={`min-w-0 flex-1 break-words text-fg ${
+                  item.mono ? "font-code text-[11px]" : ""
+                }`}
+                style={{ overflowWrap: "anywhere" }}
+              >
+                {item.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
       )}
 
-      <pre className="font-code slim-scroll mt-2 max-h-36 overflow-auto rounded-lg p-2 text-[11px] bg-sidebar">
-        {JSON.stringify(interrupt.args, null, 2)}
-      </pre>
+      {summary.hasRawArgs && (
+        <div className="mt-2">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="approval-raw-args-toggle"
+              aria-expanded={rawArgsExpanded}
+              onClick={() => setRawArgsExpanded((prev) => !prev)}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+            >
+              {rawArgsExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{rawArgsExpanded ? "收起原始参数" : "查看原始参数"}</span>
+            </button>
 
-      <div className="mt-2.5">
+            <button
+              type="button"
+              data-testid="approval-copy-args-btn"
+              onClick={handleCopyArgs}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+            >
+              {copiedArgs ? (
+                <>
+                  <Check className="h-3 w-3 text-accent" aria-hidden="true" />
+                  <span>已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3 w-3" aria-hidden="true" />
+                  <span>复制参数</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {rawArgsExpanded && (
+            <pre
+              data-testid="approval-raw-args"
+              className="font-code slim-scroll mt-1.5 max-h-48 overflow-auto rounded-lg border border-subtle p-2.5 text-[11px] text-fg bg-sidebar"
+            >
+              {summary.formattedJson}
+            </pre>
+          )}
+        </div>
+      )}
+
+      <div className="mt-2.5 space-y-1.5">
         <input
           type="text"
           data-testid="approval-reject-note-input"
           aria-label="拒绝原因或修改建议"
-          disabled={isSubmitting || readOnly}
+          disabled={isDisabled}
           value={rejectNote}
-          onChange={(e) => setRejectNote(e.target.value)}
-          placeholder="可选：填写拒绝理由或调整建议给助手..."
+          onChange={(e) => {
+            clearError();
+            setRejectNote(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (isDisabled || e.nativeEvent.isComposing) return;
+            if (
+              (e.key === "Enter" && (e.ctrlKey || e.metaKey || hasRejectNote))
+            ) {
+              e.preventDefault();
+              triggerReject();
+            }
+          }}
+          placeholder="可选：填写拒绝理由或调整建议，按 Enter 拒绝并反馈给助手..."
           className="w-full rounded-xl border border-subtle bg-composer px-3 py-1.5 text-xs text-fg outline-none transition placeholder:text-fg-muted focus:border-accent disabled:opacity-50"
         />
+        {hasRejectNote && !readOnly && (
+          <div
+            data-testid="approval-reject-note-hint"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-sidebar px-2.5 py-1.5 text-[11px] text-fg-secondary border border-subtle"
+          >
+            <span>
+              已填写拒绝/修改意见，仅点击「拒绝」或按 Enter 会发送给助手；如需批准请先清空。
+            </span>
+            <button
+              type="button"
+              data-testid="approval-clear-reject-note-btn"
+              disabled={isDisabled}
+              onClick={() => {
+                clearError();
+                setRejectNote("");
+              }}
+              className="shrink-0 cursor-pointer font-medium text-accent hover:underline disabled:opacity-50"
+            >
+              清空意见
+            </button>
+          </div>
+        )}
       </div>
 
       <InterruptErrorAlert message={displayError} />
@@ -142,14 +453,10 @@ export const ApprovalCard: React.FC<{
       )}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <InterruptActionButton
-          variant="secondary"
-          disabled={isSubmitting || readOnly}
+          variant={hasRejectNote ? "primary" : "secondary"}
+          disabled={isDisabled}
           loading={submittingAction === "reject"}
-          onClick={() =>
-            void runAction("reject", () =>
-              onSubmit("reject", rejectNote.trim() ? { note: rejectNote.trim() } : undefined)
-            )
-          }
+          onClick={triggerReject}
         >
           拒绝
         </InterruptActionButton>
@@ -157,7 +464,8 @@ export const ApprovalCard: React.FC<{
           <InterruptActionButton
             variant="secondary"
             data-testid="approval-allow-session-btn"
-            disabled={isSubmitting || readOnly}
+            disabled={isDisabled || approveBlockedByNote}
+            title={approveDisabledTitle}
             loading={submittingAction === "approve_session"}
             onClick={() =>
               void runAction("approve_session", () =>
@@ -172,7 +480,8 @@ export const ApprovalCard: React.FC<{
           <InterruptActionButton
             variant="secondary"
             data-testid="approval-switch-accept-edits-btn"
-            disabled={isSubmitting || readOnly}
+            disabled={isDisabled || approveBlockedByNote}
+            title={approveDisabledTitle}
             loading={submittingAction === "approve_accept_edits"}
             onClick={() =>
               void runAction("approve_accept_edits", () =>
@@ -185,7 +494,9 @@ export const ApprovalCard: React.FC<{
         )}
         <InterruptActionButton
           variant="primary"
-          disabled={isSubmitting || readOnly}
+          disabled={isDisabled || approveBlockedByNote}
+          muted={approveBlockedByNote && !isSubmitting}
+          title={approveDisabledTitle}
           loading={submittingAction === "approve"}
           onClick={() => void runAction("approve", () => onSubmit("approve"))}
         >
@@ -206,11 +517,8 @@ export const PlanApprovalCard: React.FC<{
     options?: ApprovalSubmitOptions
   ) => Promise<void>;
 }> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
-  const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
-    interrupt.interruptId,
-    storeSubmitting,
-    storeError
-  );
+  const { isSubmitting, submittingAction, displayError, clearError, runAction } =
+    useInterruptSubmit(interrupt.interruptId, storeSubmitting, storeError);
   const targetModes: PermissionMode[] =
     interrupt.availableTargetModes && interrupt.availableTargetModes.length > 0
       ? interrupt.availableTargetModes
@@ -274,7 +582,10 @@ export const PlanApprovalCard: React.FC<{
                 aria-checked={active}
                 data-testid={`plan-target-mode-${mode}`}
                 disabled={isSubmitting || readOnly}
-                onClick={() => setSelectedMode(mode)}
+                onClick={() => {
+                  clearError();
+                  setSelectedMode(mode);
+                }}
                 className={`rounded-lg px-2.5 py-1 text-xs font-medium transition border cursor-pointer disabled:opacity-50 ${
                   active
                     ? "bg-accent-soft text-accent border-accent"
@@ -295,7 +606,10 @@ export const PlanApprovalCard: React.FC<{
           aria-label="计划修改意见"
           disabled={isSubmitting || readOnly}
           value={feedback}
-          onChange={(e) => setFeedback(e.target.value)}
+          onChange={(e) => {
+            clearError();
+            setFeedback(e.target.value);
+          }}
           placeholder="如需调整方案，可在此输入修改意见后退回继续规划..."
           className="w-full rounded-xl border border-subtle bg-composer px-3 py-1.5 text-xs text-fg outline-none transition placeholder:text-fg-muted focus:border-accent disabled:opacity-50"
         />
@@ -539,7 +853,7 @@ const PendingInterruptBody: React.FC<PendingInterruptBodyProps> = ({
       platformBridge={platformBridge}
       storeSubmitting={interruptSubmitting}
       storeError={interruptError}
-      readOnly={false}
+      readOnly={isRemoteReadOnly}
       onSubmit={submitTakeover}
     />
   );

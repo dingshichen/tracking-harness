@@ -45,6 +45,9 @@ function truncateOutput(raw: string): { text: string; truncated: boolean } {
 interface InternalJobEntry {
   record: BackgroundJobRecord;
   controller: AbortController;
+  stoppedByCaller: boolean;
+  settled: boolean;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 /** 管理 Worker 的后台作业：立即启动、单独停止，并在任务结束时清理全部作业。 */
@@ -80,7 +83,13 @@ export class SuperagentBackgroundJobManager {
     };
 
     const bucket = this.ensureBucket(params.sessionId);
-    bucket.set(jobId, { record, controller });
+    const entry: InternalJobEntry = {
+      record,
+      controller,
+      stoppedByCaller: false,
+      settled: false
+    };
+    bucket.set(jobId, entry);
 
     const logPath = `${params.workDirRelative.replace(/\/+$/, "")}/.jobs/${jobId}.log`;
 
@@ -95,11 +104,13 @@ export class SuperagentBackgroundJobManager {
           timeoutMs,
           signal: controller.signal
         });
-        if (controller.signal.aborted) {
+        if (entry.settled || entry.stoppedByCaller || controller.signal.aborted) {
+          entry.settled = true;
           record.status = "stopped";
-          record.endedAt = new Date().toISOString();
+          record.endedAt ??= new Date().toISOString();
           return;
         }
+        entry.settled = true;
         const rawOutput = res.output ?? "";
         const { text: previewText, truncated } = truncateOutput(rawOutput);
         if (truncated) {
@@ -122,11 +133,13 @@ export class SuperagentBackgroundJobManager {
         });
         params.onComplete({ job: { ...record }, messageText: msg });
       } catch (err) {
-        if (controller.signal.aborted) {
+        if (entry.settled || entry.stoppedByCaller || controller.signal.aborted) {
+          entry.settled = true;
           record.status = "stopped";
-          record.endedAt = new Date().toISOString();
+          record.endedAt ??= new Date().toISOString();
           return;
         }
+        entry.settled = true;
         record.status = "failed";
         record.error = err instanceof Error ? err.message : String(err);
         record.endedAt = new Date().toISOString();
@@ -154,9 +167,16 @@ export class SuperagentBackgroundJobManager {
     driver: IHarnessDriver;
     runSubagent: (prompt: string, signal: AbortSignal) => Promise<string>;
     onComplete: (completion: BackgroundJobCompletion) => void;
+    timeoutMs?: number;
   }): BackgroundJobRecord {
     const jobId = createId("bg");
     const controller = new AbortController();
+    const effectiveTimeoutMs =
+      typeof params.timeoutMs === "number" &&
+      Number.isFinite(params.timeoutMs) &&
+      params.timeoutMs > 0
+        ? Math.min(MAX_TIMEOUT_MS, Math.round(params.timeoutMs))
+        : MAX_TIMEOUT_MS;
     const record: BackgroundJobRecord = {
       jobId,
       sessionId: params.sessionId,
@@ -167,23 +187,61 @@ export class SuperagentBackgroundJobManager {
     };
 
     const bucket = this.ensureBucket(params.sessionId);
-    bucket.set(jobId, { record, controller });
+    const entry: InternalJobEntry = {
+      record,
+      controller,
+      stoppedByCaller: false,
+      settled: false
+    };
+    bucket.set(jobId, entry);
     const logPath = `${params.workDirRelative.replace(/\/+$/, "")}/.jobs/${jobId}.log`;
 
-    const timer = setTimeout(() => {
+    const clearJobTimer = () => {
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+        entry.timer = undefined;
+      }
+    };
+
+    const finalizeTimedOut = () => {
+      if (entry.settled || entry.stoppedByCaller) return;
+      entry.settled = true;
+      clearJobTimer();
+      record.status = "stopped";
+      record.error = "后台子任务执行超时已中止";
+      record.endedAt = new Date().toISOString();
+      const msg = JSON.stringify({
+        kind: "background_job_completed",
+        job_id: jobId,
+        job_kind: "subagent",
+        description: params.description,
+        status: "stopped",
+        timed_out: true,
+        error: record.error
+      });
+      params.onComplete({ job: { ...record }, messageText: msg });
+    };
+
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined;
+      if (entry.settled || entry.stoppedByCaller) return;
       controller.abort();
-    }, MAX_TIMEOUT_MS);
-    timer.unref?.();
+      finalizeTimedOut();
+    }, effectiveTimeoutMs);
+    entry.timer.unref?.();
 
     void (async () => {
       try {
         const rawOutput = await params.runSubagent(params.prompt, controller.signal);
-        clearTimeout(timer);
-        if (controller.signal.aborted) {
-          record.status = "stopped";
-          record.endedAt = new Date().toISOString();
+        clearJobTimer();
+        if (entry.settled || entry.stoppedByCaller) {
           return;
         }
+        if (controller.signal.aborted) {
+          finalizeTimedOut();
+          return;
+        }
+        entry.settled = true;
         const { text: previewText, truncated } = truncateOutput(rawOutput);
         if (truncated) {
           await params.driver.fs.write(logPath, rawOutput).catch(() => {});
@@ -203,12 +261,15 @@ export class SuperagentBackgroundJobManager {
         });
         params.onComplete({ job: { ...record }, messageText: msg });
       } catch (err) {
-        clearTimeout(timer);
-        if (controller.signal.aborted) {
-          record.status = "stopped";
-          record.endedAt = new Date().toISOString();
+        clearJobTimer();
+        if (entry.settled || entry.stoppedByCaller) {
           return;
         }
+        if (controller.signal.aborted) {
+          finalizeTimedOut();
+          return;
+        }
+        entry.settled = true;
         record.status = "failed";
         record.error = err instanceof Error ? err.message : String(err);
         record.endedAt = new Date().toISOString();
@@ -232,6 +293,12 @@ export class SuperagentBackgroundJobManager {
     if (!entry) return { stopped: false };
     if (entry.record.status !== "running") {
       return { stopped: false, status: entry.record.status };
+    }
+    entry.stoppedByCaller = true;
+    entry.settled = true;
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
     }
     entry.record.status = "stopped";
     entry.record.endedAt = new Date().toISOString();
@@ -260,6 +327,12 @@ export class SuperagentBackgroundJobManager {
     let count = 0;
     for (const entry of bucket.values()) {
       if (entry.record.status === "running") {
+        entry.stoppedByCaller = true;
+        entry.settled = true;
+        if (entry.timer) {
+          clearTimeout(entry.timer);
+          entry.timer = undefined;
+        }
         entry.record.status = "stopped";
         entry.record.endedAt = new Date().toISOString();
         entry.controller.abort();

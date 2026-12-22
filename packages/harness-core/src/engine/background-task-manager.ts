@@ -475,7 +475,13 @@ export class SessionBackgroundTaskManager {
     };
 
     const promoteToBackground = (autoBackgrounded: boolean): InternalTaskEntry => {
-      this.assertConcurrencyLimit(params.sessionId);
+      try {
+        this.assertConcurrencyLimit(params.sessionId);
+      } catch (err) {
+        cleanupParentAbort();
+        taskController.abort();
+        throw err;
+      }
       cleanupParentAbort();
       const taskId = createId("bgt");
       const trimmedLabel = (params.label?.trim() || params.command.trim()).slice(0, 80);
@@ -918,20 +924,41 @@ export class SessionBackgroundTaskManager {
     const bucket = this.tasksBySession.get(sessionId);
     if (!bucket) return { stoppedCount: 0 };
     const runningEntries = Array.from(bucket.values()).filter((e) => e.record.status === "running");
-    let stoppedCount = 0;
+    const stoppedByUser = Boolean(options?.stoppedByUser);
+
+    // 先同步中止全部运行中子进程与定时器，避免逐条 await 阻塞其他子进程释放句柄
     for (const entry of runningEntries) {
-      entry.stoppedByUser = Boolean(options?.stoppedByUser);
+      entry.stoppedByUser = stoppedByUser;
+      if (entry.timeoutTimer) {
+        clearTimeout(entry.timeoutTimer);
+        entry.timeoutTimer = undefined;
+      }
+      if (entry.summaryTimer) {
+        clearTimeout(entry.summaryTimer);
+        entry.summaryTimer = undefined;
+      }
+      if (entry.flushTimer) {
+        clearTimeout(entry.flushTimer);
+        entry.flushTimer = undefined;
+      }
       entry.controller.abort();
-      await this.finalizeEntry(entry, {
-        status: "stopped",
-        stoppedByUser: entry.stoppedByUser
-      });
-      stoppedCount += 1;
     }
+
     if (options?.removeRecords) {
       this.tasksBySession.delete(sessionId);
+      this.onActivityChange?.();
     }
-    return { stoppedCount };
+
+    await Promise.all(
+      runningEntries.map((entry) =>
+        this.finalizeEntry(entry, {
+          status: "stopped",
+          stoppedByUser
+        })
+      )
+    );
+
+    return { stoppedCount: runningEntries.length };
   }
 
   /** 服务关停时强制终止全部会话的运行中后台任务，避免泄漏孤儿进程。 */

@@ -109,6 +109,11 @@ export class SessionRuntimeState {
     return tracker;
   }
 
+  /** 显式停止指定会话下的全部活跃后台任务及唤醒定时器。 */
+  stopSessionBackgroundTasks(sessionId: string): void {
+    this.onStopSessionBackgroundTasks?.(sessionId);
+  }
+
   /**
    * 统一清理单个会话在内存中的 Agent、读写追踪、权限白名单、审批缓存与控制权缓存，
    * 避免在删除会话、清理临时会话与截断历史事件三处重复维护清理清单。
@@ -122,6 +127,7 @@ export class SessionRuntimeState {
       clearRoutineRunId?: boolean;
       clearActiveTracer?: boolean;
       abortIfRunning?: boolean;
+      stopBackgroundTasks?: boolean;
     }
   ): void {
     if (options?.abortIfRunning) {
@@ -141,9 +147,11 @@ export class SessionRuntimeState {
     this.steeringMailbox.clear(sessionId);
     this.onClearControlState?.(sessionId);
 
+    if (options?.stopBackgroundTasks || options?.clearEmitQueue) {
+      this.onStopSessionBackgroundTasks?.(sessionId);
+    }
     if (options?.clearEmitQueue) {
       this.emitQueues.delete(sessionId);
-      this.onStopSessionBackgroundTasks?.(sessionId);
     }
     if (options?.clearRoutineRunId) {
       this.routineRunIds.delete(sessionId);
@@ -151,7 +159,7 @@ export class SessionRuntimeState {
     if (options?.clearActiveTracer) {
       this.activeRunTracers.delete(sessionId);
     }
-    if (options?.abortIfRunning) {
+    if (options?.abortIfRunning || options?.stopBackgroundTasks) {
       this.notifyIdleWaitersIfIdle();
     }
   }

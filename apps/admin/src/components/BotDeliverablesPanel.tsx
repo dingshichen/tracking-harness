@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Code2,
@@ -168,11 +168,43 @@ function base64ToBlob(base64: string, mimeType = "application/octet-stream"): Bl
   return new Blob([bytes], { type: mimeType });
 }
 
-function buildSandboxedSrcDoc(kind: "html" | "svg", content: string): string {
+function buildSandboxedSrcDoc(kind: "html" | "svg", content: string, isDark = false): string {
   if (kind === "svg") {
-    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" /><style>html,body{margin:0;padding:12px;display:flex;align-items:center;justify-content:center;min-height:100%;box-sizing:border-box;background:#ffffff;}svg{max-width:100%;height:auto;}</style></head><body>${content}</body></html>`;
+    const scheme = isDark ? "dark" : "light";
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8" /><meta name="color-scheme" content="${scheme}" /><style>:root{color-scheme:${scheme};}html,body{margin:0;padding:12px;display:flex;align-items:center;justify-content:center;min-height:100%;box-sizing:border-box;background:transparent;}svg{max-width:100%;height:auto;}</style></head><body>${content}</body></html>`;
   }
   return content;
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 降级尝试 execCommand
+    }
+  }
+  if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.top = "-9999px";
+    textarea.style.left = "-9999px";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    try {
+      textarea.focus();
+      textarea.select();
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      textarea.remove();
+    }
+  }
+  return false;
 }
 
 interface ActivePreviewState {
@@ -193,6 +225,7 @@ export const BotDeliverablesPanel: React.FC<{
   deliverables: AdminBotDeliverableItem[];
   sandboxStatus: SandboxStatus;
   initialPreviewItemId?: string | null;
+  onInitialPreviewConsumed?: () => void;
   onInspectTicket?: (ticketId: string) => void;
 }> = ({
   client,
@@ -200,6 +233,7 @@ export const BotDeliverablesPanel: React.FC<{
   deliverables,
   sandboxStatus,
   initialPreviewItemId = null,
+  onInitialPreviewConsumed,
   onInspectTicket
 }) => {
   const [category, setCategory] = useState<DeliverableCategoryFilter>("all");
@@ -210,7 +244,17 @@ export const BotDeliverablesPanel: React.FC<{
   const [renderMode, setRenderMode] = useState<"render" | "source">("render");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const previewReqSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const toast = useAdminToast();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      previewReqSeqRef.current += 1;
+    };
+  }, []);
 
   const sandboxOnline = sandboxStatus === "running";
   const finalCount = useMemo(
@@ -247,7 +291,13 @@ export const BotDeliverablesPanel: React.FC<{
     [filtered, safePage]
   );
 
+  const closePreviewModal = () => {
+    previewReqSeqRef.current += 1;
+    setPreviewState(null);
+  };
+
   const openDeliverablePreview = async (item: AdminBotDeliverableItem) => {
+    const seq = ++previewReqSeqRef.current;
     setRenderMode("render");
     if (item.kind === "artifact" && typeof item.content === "string") {
       setPreviewState({
@@ -281,6 +331,7 @@ export const BotDeliverablesPanel: React.FC<{
     });
     try {
       const res = await client.previewBotDeliverableFile(botId, item.filePath);
+      if (!mountedRef.current || seq !== previewReqSeqRef.current) return;
       setPreviewState({
         item,
         mode: "sandbox_file",
@@ -289,6 +340,7 @@ export const BotDeliverablesPanel: React.FC<{
         filePreview: res
       });
     } catch (err) {
+      if (!mountedRef.current || seq !== previewReqSeqRef.current) return;
       setPreviewState({
         item,
         mode: "sandbox_file",
@@ -308,20 +360,19 @@ export const BotDeliverablesPanel: React.FC<{
       }
       void openDeliverablePreview(matched);
     }
+    onInitialPreviewConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPreviewItemId]);
 
   const handleCopyArtifactContent = async (item: AdminBotDeliverableItem, text: string) => {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      }
-      setCopiedId(item.id);
-      toast.success("已复制产物内容");
-      window.setTimeout(() => setCopiedId((prev) => (prev === item.id ? null : prev)), 1800);
-    } catch {
+    const copied = await copyTextToClipboard(text);
+    if (!copied) {
       toast.error("复制失败，请手动选中复制");
+      return;
     }
+    setCopiedId(item.id);
+    toast.success("已复制产物内容");
+    window.setTimeout(() => setCopiedId((prev) => (prev === item.id ? null : prev)), 1800);
   };
 
   const handleDownloadDeliverable = async (item: AdminBotDeliverableItem) => {
@@ -380,6 +431,9 @@ export const BotDeliverablesPanel: React.FC<{
   const isSandboxedVisualArtifact =
     previewState?.mode === "artifact" &&
     (previewState.item.artifactKind === "html" || previewState.item.artifactKind === "svg");
+  const hasActiveFilter = category !== "all" || search.trim() !== "";
+  const isDarkTheme =
+    typeof document !== "undefined" && document.documentElement.classList.contains("dark");
 
   return (
     <div className="space-y-4" data-testid="admin-bot-deliverables-tab">
@@ -449,7 +503,32 @@ export const BotDeliverablesPanel: React.FC<{
         </div>
 
         {filtered.length === 0 ? (
-          <div data-testid="bot-deliverables-empty" className="py-3" />
+          <div
+            data-testid="bot-deliverables-empty"
+            className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-fg-muted"
+          >
+            <span>
+              {hasActiveFilter
+                ? "没有匹配的产物"
+                : deliverables.length === 0
+                  ? "暂无产物"
+                  : "暂无最终交付产物"}
+            </span>
+            {hasActiveFilter && (
+              <Button
+                variant="secondary"
+                size="xs"
+                data-testid="bot-deliverables-reset-filter"
+                onClick={() => {
+                  setCategory("all");
+                  setSearch("");
+                }}
+                className="font-normal"
+              >
+                重置筛选
+              </Button>
+            )}
+          </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {pagedDeliverables.map((item) => {
@@ -572,7 +651,7 @@ export const BotDeliverablesPanel: React.FC<{
               }`
             : undefined
         }
-        onClose={() => setPreviewState(null)}
+        onClose={closePreviewModal}
       >
         {previewState && (
           <div className="space-y-3 text-xs">
@@ -609,14 +688,14 @@ export const BotDeliverablesPanel: React.FC<{
                 )}
                 {previewState.item.ticketId && onInspectTicket && (
                   <Button
-                    variant="ghost"
+                    variant="secondary"
                     size="xs"
                     onClick={() => {
                       const tid = previewState.item.ticketId!;
-                      setPreviewState(null);
+                      closePreviewModal();
                       onInspectTicket(tid);
                     }}
-                    className="bg-sidebar px-2 font-normal text-accent"
+                    className="whitespace-nowrap font-normal text-accent"
                   >
                     查看关联任务
                   </Button>
@@ -668,7 +747,8 @@ export const BotDeliverablesPanel: React.FC<{
                     sandbox=""
                     srcDoc={buildSandboxedSrcDoc(
                       previewState.item.artifactKind as "html" | "svg",
-                      previewState.item.content ?? ""
+                      previewState.item.content ?? "",
+                      isDarkTheme
                     )}
                     className="h-[420px] w-full border-0"
                   />
@@ -693,22 +773,18 @@ export const BotDeliverablesPanel: React.FC<{
               <SpreadsheetPreview
                 data={previewState.filePreview.spreadsheet}
                 onCopySheet={async (tsv, sheetName) => {
-                  try {
-                    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-                      await navigator.clipboard.writeText(tsv);
-                    }
+                  const copied = await copyTextToClipboard(tsv);
+                  if (copied) {
                     toast.success(`已复制工作表「${sheetName}」`);
-                  } catch {
+                  } else {
                     toast.error("复制失败，请手动选中复制");
                   }
                 }}
                 onCopyCell={async (value, cellRef) => {
-                  try {
-                    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-                      await navigator.clipboard.writeText(value);
-                    }
+                  const copied = await copyTextToClipboard(value);
+                  if (copied) {
                     toast.success(`已复制单元格 ${cellRef}`);
-                  } catch {
+                  } else {
                     toast.error("复制失败，请手动选中复制");
                   }
                 }}

@@ -99,21 +99,38 @@ export function useInterruptSubmit(
 ) {
   const [submittingAction, setSubmittingAction] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [dismissedStoreError, setDismissedStoreError] = useState<string | null>(null);
   const submittingRef = useRef(false);
   const currentIdRef = useRef(interruptId);
 
   useEffect(() => {
     currentIdRef.current = interruptId;
+    setLocalError(null);
+    setDismissedStoreError(null);
     return () => {
       currentIdRef.current = "";
     };
   }, [interruptId]);
+
+  useEffect(() => {
+    if (!storeError || storeError !== dismissedStoreError) {
+      setDismissedStoreError(null);
+    }
+  }, [storeError, dismissedStoreError]);
+
+  const clearError = () => {
+    setLocalError(null);
+    if (storeError) {
+      setDismissedStoreError(storeError);
+    }
+  };
 
   const runAction = async (actionKey: string, task: () => Promise<void>) => {
     if (submittingRef.current || storeSubmitting) return;
     submittingRef.current = true;
     setSubmittingAction(actionKey);
     setLocalError(null);
+    setDismissedStoreError(null);
     try {
       await task();
     } catch (err) {
@@ -128,10 +145,14 @@ export function useInterruptSubmit(
     }
   };
 
+  const effectiveStoreError =
+    storeError && storeError === dismissedStoreError ? null : storeError;
+
   return {
     isSubmitting: storeSubmitting || submittingAction !== null,
     submittingAction,
-    displayError: localError ?? storeError,
+    displayError: localError ?? effectiveStoreError,
+    clearError,
     runAction
   };
 }
@@ -153,6 +174,7 @@ export const InterruptActionButton: React.FC<{
   disabled?: boolean;
   loading?: boolean;
   muted?: boolean;
+  title?: string;
   "data-testid"?: string;
   onClick: () => void;
   children: React.ReactNode;
@@ -161,6 +183,7 @@ export const InterruptActionButton: React.FC<{
   disabled = false,
   loading = false,
   muted = false,
+  title,
   "data-testid": dataTestId,
   onClick,
   children
@@ -178,6 +201,7 @@ export const InterruptActionButton: React.FC<{
     <Button
       variant={buttonVariant}
       size="md"
+      title={title}
       data-testid={dataTestId}
       disabled={disabled}
       loading={loading}
@@ -225,11 +249,9 @@ export const ClarificationCard: React.FC<{
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [freeText, setFreeText] = useState<Record<string, string>>({});
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
-  const { isSubmitting, submittingAction, displayError, runAction } = useInterruptSubmit(
-    interrupt.interruptId,
-    storeSubmitting,
-    storeError
-  );
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const { isSubmitting, submittingAction, displayError, clearError, runAction } =
+    useInterruptSubmit(interrupt.interruptId, storeSubmitting, storeError);
 
   useEffect(() => {
     setAnswers({});
@@ -240,6 +262,7 @@ export const ClarificationCard: React.FC<{
   const totalQuestions = interrupt.questions.length;
   if (totalQuestions === 0) return null;
 
+  const isDisabled = isSubmitting || readOnly;
   const safeIndex = Math.min(currentStepIndex, totalQuestions - 1);
   const currentQuestion = interrupt.questions[safeIndex]!;
   const sortedOptions = sortClarifyingOptions(currentQuestion.options);
@@ -249,7 +272,8 @@ export const ClarificationCard: React.FC<{
   const canSubmit = isClarificationValid(interrupt.questions, answers, freeText);
 
   const handleOptionSelect = (q: ClarifyingQuestion, optionId: string) => {
-    if (isSubmitting) return;
+    if (isDisabled) return;
+    clearError();
     if (q.multiSelect) {
       setAnswers((prev) => {
         const current = Array.isArray(prev[q.id]) ? (prev[q.id] as string[]) : [];
@@ -272,6 +296,8 @@ export const ClarificationCard: React.FC<{
   };
 
   const handleFreeTextChange = (q: ClarifyingQuestion, value: string) => {
+    if (isDisabled) return;
+    clearError();
     setFreeText((prev) => ({ ...prev, [q.id]: value }));
     if (!q.multiSelect && value.trim().length > 0) {
       setAnswers((prev) => {
@@ -284,27 +310,48 @@ export const ClarificationCard: React.FC<{
   };
 
   const handlePrev = () => {
-    if (isSubmitting || isFirstStep) return;
+    if (isDisabled || isFirstStep) return;
+    clearError();
     setCurrentStepIndex(safeIndex - 1);
   };
 
   const handleNext = () => {
-    if (!currentQuestionAnswered || isSubmitting || isLastStep) return;
+    if (!currentQuestionAnswered || isDisabled || isLastStep) return;
+    clearError();
     setCurrentStepIndex(safeIndex + 1);
   };
 
   const handleJumpToStep = (targetIndex: number) => {
     if (
-      isSubmitting ||
+      isDisabled ||
       !canJumpToClarificationStep(interrupt.questions, answers, freeText, safeIndex, targetIndex)
     ) {
       return;
     }
+    clearError();
     setCurrentStepIndex(targetIndex);
   };
 
+  const handleRadioKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIdx: number) => {
+    if (currentQuestion.multiSelect || isDisabled || sortedOptions.length === 0) return;
+    let delta = 0;
+    if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+      delta = 1;
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      delta = -1;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    const nextIdx = (currentIdx + delta + sortedOptions.length) % sortedOptions.length;
+    const nextOption = sortedOptions[nextIdx];
+    if (!nextOption) return;
+    handleOptionSelect(currentQuestion, nextOption.id);
+    optionRefs.current[nextIdx]?.focus();
+  };
+
   const handleContinue = async () => {
-    if (!canSubmit || isSubmitting || readOnly) return;
+    if (!canSubmit || isDisabled) return;
     const payload = buildClarificationPayload(interrupt.questions, answers, freeText);
     if (Object.keys(payload).length === 0) return;
     await runAction("clarify", () => onSubmit(payload));
@@ -363,7 +410,7 @@ export const ClarificationCard: React.FC<{
                 data-testid={`clarification-step-dot-${idx}`}
                 aria-label={`第 ${idx + 1} 题`}
                 aria-current={isCurrent ? "step" : undefined}
-                disabled={isSubmitting || !canJump}
+                disabled={isDisabled || !canJump}
                 onClick={() => handleJumpToStep(idx)}
                 className="flex-1 rounded py-1.5 cursor-pointer disabled:cursor-default focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
               >
@@ -395,19 +442,36 @@ export const ClarificationCard: React.FC<{
             aria-label={currentQuestion.question}
             className="grid gap-1.5"
           >
-            {sortedOptions.map((opt) => {
+            {sortedOptions.map((opt, optIdx) => {
               const selected = currentQuestion.multiSelect
                 ? Array.isArray(answers[currentQuestion.id]) &&
                   (answers[currentQuestion.id] as string[]).includes(opt.id)
                 : answers[currentQuestion.id] === opt.id;
+              const selectedRadioIdx = !currentQuestion.multiSelect
+                ? sortedOptions.findIndex((o) => answers[currentQuestion.id] === o.id)
+                : -1;
+              const radioTabIndex = !currentQuestion.multiSelect
+                ? selectedRadioIdx === -1
+                  ? optIdx === 0
+                    ? 0
+                    : -1
+                  : selected
+                    ? 0
+                    : -1
+                : undefined;
               return (
                 <button
                   key={opt.id}
+                  ref={(el) => {
+                    optionRefs.current[optIdx] = el;
+                  }}
                   type="button"
                   role={currentQuestion.multiSelect ? "checkbox" : "radio"}
                   aria-checked={selected}
-                  disabled={isSubmitting}
+                  tabIndex={radioTabIndex}
+                  disabled={isDisabled}
                   onClick={() => handleOptionSelect(currentQuestion, opt.id)}
+                  onKeyDown={(e) => handleRadioKeyDown(e, optIdx)}
                   className={`flex items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs disabled:cursor-not-allowed disabled:opacity-65 border ${selected ? "bg-accent-soft" : "bg-sidebar"} ${selected ? "border-accent" : "border-subtle"}`}
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
@@ -446,10 +510,11 @@ export const ClarificationCard: React.FC<{
               type="text"
               aria-label={`${currentQuestion.question} 的自定义回答`}
               placeholder="或输入自定义偏好..."
-              disabled={isSubmitting}
+              disabled={isDisabled}
               value={freeText[currentQuestion.id] ?? ""}
               onChange={(e) => handleFreeTextChange(currentQuestion, e.target.value)}
               onKeyDown={(e) => {
+                if (isDisabled) return;
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   if (!isLastStep) {
@@ -481,7 +546,7 @@ export const ClarificationCard: React.FC<{
           <InterruptActionButton
             variant="secondary"
             data-testid="clarification-prev-btn"
-            disabled={isSubmitting}
+            disabled={isDisabled}
             onClick={handlePrev}
           >
             <span className="inline-flex items-center gap-1">
@@ -494,8 +559,8 @@ export const ClarificationCard: React.FC<{
           <InterruptActionButton
             variant="primary"
             data-testid="clarification-next-btn"
-            disabled={!currentQuestionAnswered || isSubmitting}
-            muted={!currentQuestionAnswered && !isSubmitting}
+            disabled={!currentQuestionAnswered || isDisabled}
+            muted={!currentQuestionAnswered && !isDisabled}
             onClick={handleNext}
           >
             <span className="inline-flex items-center gap-1">
@@ -507,9 +572,9 @@ export const ClarificationCard: React.FC<{
           <InterruptActionButton
             variant="primary"
             data-testid="clarification-submit-btn"
-            disabled={!canSubmit || isSubmitting || readOnly}
+            disabled={!canSubmit || isDisabled}
             loading={submittingAction === "clarify"}
-            muted={!canSubmit && !isSubmitting}
+            muted={!canSubmit && !isDisabled}
             onClick={() => void handleContinue()}
           >
             继续

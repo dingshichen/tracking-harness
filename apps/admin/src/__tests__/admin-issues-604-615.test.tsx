@@ -202,10 +202,11 @@ describe("apps/admin issues #604 #605 #607 #612 #615", () => {
     expect(screen.getByText("Beta Only Conversation")).toBeTruthy();
     expect(screen.queryByText("Alpha Only Conversation")).toBeNull();
 
-    // 针对空间 B 的归档操作绑定 detail.space.sessionId ("sess-space-b")
-    fireEvent.click(screen.getByRole("button", { name: /归档/ }));
+    // 针对空间 B 的会话行归档操作经「更多」菜单触发，并绑定行级 sessionId ("chat-sess-space-b") (#659)
+    fireEvent.click(screen.getByTestId("runtime-session-more-chat-sess-space-b"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "归档会话 Beta Only Conversation" }));
     await waitFor(() => {
-      expect(cloudSessionActionSpy).toHaveBeenCalledWith("sess-space-b", "archive");
+      expect(cloudSessionActionSpy).toHaveBeenCalledWith("chat-sess-space-b", "archive");
     });
   });
 

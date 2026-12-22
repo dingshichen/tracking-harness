@@ -105,12 +105,13 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     expect(screen.getByText("512.0 KB")).toBeTruthy();
     expect(screen.getByText("Investigate Auth")).toBeTruthy();
 
-    // 审计日志视图
+    // 审计日志视图：主表仅展示简洁中文动作名，不再双语平铺英文码 (#661)
     fireEvent.click(within(nav).getByText("审计日志"));
     await waitFor(() => {
       expect(screen.getByTestId("admin-audit-logs-view")).toBeTruthy();
     });
-    expect(await screen.findByText("provider.create")).toBeTruthy();
+    expect(await screen.findByText("管理模型供应商")).toBeTruthy();
+    expect(screen.queryByText("provider.create")).toBeNull();
   });
 
   it("renders single-line sidebar role badges, aria-current='page', hoverable buttons without inline backgroundColor, and syncs dark theme on init (#116)", async () => {
@@ -297,31 +298,33 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
       expect(listAuditLogsSpy).toHaveBeenCalledTimes(1);
     });
 
-    const filterInput = screen.getByLabelText("按动作过滤审计日志") as HTMLInputElement;
+    const filterInput = screen.getByLabelText("搜索审计日志") as HTMLInputElement;
     expect(filterInput.parentElement?.className).toContain("w-64");
     expect(screen.queryByTestId("audit-action-filter-clear")).toBeNull();
 
     fireEvent.change(filterInput, { target: { value: "auth" } });
     const clearBtn = screen.getByTestId("audit-action-filter-clear");
-    expect(clearBtn.getAttribute("aria-label")).toBe("清空动作过滤条件");
+    expect(clearBtn.getAttribute("aria-label")).toBe("清空搜索条件");
 
     const filterForm = filterInput.closest("form");
     expect(filterForm).toBeTruthy();
     fireEvent.submit(filterForm!);
     await waitFor(() => {
-      expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
-        action: "auth",
-        result: undefined,
-        limit: 20,
-        offset: 0
-      });
+      expect(listAuditLogsSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          query: "auth",
+          result: undefined,
+          limit: 20,
+          offset: 0
+        })
+      );
     });
 
     fireEvent.click(clearBtn);
     expect(filterInput.value).toBe("");
     await waitFor(() => {
       expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
-        action: undefined,
+        query: undefined,
         result: undefined,
         limit: 20,
         offset: 0
@@ -535,8 +538,8 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     const now = new Date().toISOString();
 
     // 1. AuditLogsView：标题「共 N 条」、无示例占位、保留条件翻页、改条件回第一页、精简分页器
-    const listAuditLogsSpy = vi.fn(async (params?: { offset?: number; action?: string; result?: string }) => {
-      if (params?.action === "empty") {
+    const listAuditLogsSpy = vi.fn(async (params?: { offset?: number; query?: string; result?: string }) => {
+      if (params?.query === "empty") {
         return { items: [], total: 0 };
       }
       return {
@@ -546,7 +549,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
             orgId: "org-1",
             actorUserId: "u-1",
             actorEmail: "admin@acme.dev",
-            action: params?.action || "auth.login",
+            action: params?.query || "auth.login",
             targetType: "auth_session",
             targetId: "s-1",
             sourceIp: "127.0.0.1",
@@ -566,7 +569,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
       />
     );
     await screen.findByText("审计事件流 · 共 45 条");
-    const auditActionInput = screen.getByLabelText("按动作过滤审计日志") as HTMLInputElement;
+    const auditActionInput = screen.getByLabelText("搜索审计日志") as HTMLInputElement;
     expect(auditActionInput.placeholder).not.toContain("user / provider");
 
     const auditPagination = screen.getByTestId("audit-logs-pagination");
@@ -578,7 +581,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     fireEvent.submit(auditActionInput.closest("form")!);
     await waitFor(() => {
       expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
-        action: "provider",
+        query: "provider",
         result: undefined,
         limit: 20,
         offset: 0
@@ -588,7 +591,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     fireEvent.click(within(auditPagination).getByRole("button", { name: "下一页" }));
     await waitFor(() => {
       expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
-        action: "provider",
+        query: "provider",
         result: undefined,
         limit: 20,
         offset: 20
@@ -600,7 +603,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     selectCustomSelectOption(screen.getByLabelText("按结果过滤审计日志"), "denied");
     await waitFor(() => {
       expect(listAuditLogsSpy).toHaveBeenLastCalledWith({
-        action: "provider",
+        query: "provider",
         result: "denied",
         limit: 20,
         offset: 0

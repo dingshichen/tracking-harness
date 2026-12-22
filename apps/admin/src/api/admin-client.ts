@@ -1201,20 +1201,30 @@ export class AdminControlCenterClient {
   listAuditLogs(params?: {
     actorUserId?: string;
     action?: string;
+    actions?: string[];
     actionPrefixes?: string[];
+    query?: string;
     targetType?: string;
     result?: "success" | "denied" | "failed";
+    from?: string;
+    to?: string;
     limit?: number;
     offset?: number;
   }): Promise<{ items: AuditLogRecord[]; total: number }> {
     const qs = new URLSearchParams();
     if (params?.actorUserId) qs.set("actorUserId", params.actorUserId);
     if (params?.action) qs.set("action", params.action);
+    if (params?.actions && params.actions.length > 0) {
+      qs.set("actions", params.actions.join(","));
+    }
     if (params?.actionPrefixes && params.actionPrefixes.length > 0) {
       qs.set("actionPrefixes", params.actionPrefixes.join(","));
     }
+    if (params?.query?.trim()) qs.set("query", params.query.trim());
     if (params?.targetType) qs.set("targetType", params.targetType);
     if (params?.result) qs.set("result", params.result);
+    if (params?.from) qs.set("from", params.from);
+    if (params?.to) qs.set("to", params.to);
     if (params?.limit !== undefined) qs.set("limit", String(params.limit));
     if (params?.offset !== undefined) qs.set("offset", String(params.offset));
     const suffix = qs.toString() ? `?${qs.toString()}` : "";

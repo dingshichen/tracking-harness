@@ -16,21 +16,38 @@ export function formatUpdateBytes(bytes: number): string {
 }
 
 /**
- * 检查当前桌面端是否存在正在运行的本地任务，避免重启升级意外中断执行中的工作。
+ * 检查当前桌面端是否存在正在运行的本地任务（含统一桌面本地会话与后台任务），避免重启升级意外中断执行中的工作。
  * @author ding.shichen
  */
 export function hasRunningLocalTasks(state: {
   executionMode: "cloud" | "local-daemon";
   activeSessionStatus: string;
-  sessions: ReadonlyArray<{ status: string }>;
+  sessions: ReadonlyArray<{ id?: string; status: string }>;
+  localSessions?: ReadonlyArray<{ status: string }>;
+  sessionOriginById?: Record<string, "local" | "cloud">;
+  backgroundTasks?: ReadonlyArray<{ status: string }>;
 }): boolean {
+  if (state.localSessions?.some((session) => session.status === "running")) {
+    return true;
+  }
   if (state.executionMode !== "local-daemon") {
     return false;
   }
   if (state.activeSessionStatus === "running") {
     return true;
   }
-  return state.sessions.some((session) => session.status === "running");
+  if (state.backgroundTasks?.some((task) => task.status === "running")) {
+    return true;
+  }
+  const hasOriginMap =
+    Boolean(state.sessionOriginById) && Object.keys(state.sessionOriginById!).length > 0;
+  return state.sessions.some((session) => {
+    if (session.status !== "running") return false;
+    if (hasOriginMap && session.id && state.sessionOriginById?.[session.id] === "cloud") {
+      return false;
+    }
+    return true;
+  });
 }
 
 /**
@@ -96,6 +113,9 @@ export const DesktopUpdateBanner: React.FC<{
     executionMode,
     activeSessionStatus,
     sessions,
+    localSessions,
+    sessionOriginById,
+    backgroundTasks,
     appUpdateStatus,
     availableAppUpdate,
     appUpdateProgress,
@@ -112,7 +132,7 @@ export const DesktopUpdateBanner: React.FC<{
     return null;
   }
 
-  const visibleStatuses = new Set(["available", "downloading", "ready", "installing"]);
+  const visibleStatuses = new Set(["available", "downloading", "ready", "installing", "error"]);
   if (!visibleStatuses.has(appUpdateStatus)) {
     return null;
   }
@@ -123,13 +143,23 @@ export const DesktopUpdateBanner: React.FC<{
   const isDownloading = appUpdateStatus === "downloading";
   const isReady = appUpdateStatus === "ready";
   const isInstalling = appUpdateStatus === "installing";
+  const isError = appUpdateStatus === "error";
   const percent =
     typeof appUpdateProgress?.percent === "number"
       ? Math.max(0, Math.min(100, appUpdateProgress.percent))
       : null;
 
   const handleRequestRestart = () => {
-    if (hasRunningLocalTasks({ executionMode, activeSessionStatus, sessions })) {
+    if (
+      hasRunningLocalTasks({
+        executionMode,
+        activeSessionStatus,
+        sessions,
+        localSessions,
+        sessionOriginById,
+        backgroundTasks
+      })
+    ) {
       setConfirmingRestart(true);
       return;
     }
@@ -154,9 +184,15 @@ export const DesktopUpdateBanner: React.FC<{
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+            <span
+              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
+                isError ? "bg-danger/10 text-danger" : "bg-accent-soft text-accent"
+              }`}
+            >
               {isDownloading || isInstalling ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : isError ? (
+                <AlertTriangle className="h-3.5 w-3.5" />
               ) : isReady ? (
                 <RefreshCw className="h-3.5 w-3.5" />
               ) : (
@@ -165,13 +201,15 @@ export const DesktopUpdateBanner: React.FC<{
             </span>
             <div className="min-w-0">
               <div className="truncate text-xs font-semibold text-fg">
-                {isReady
-                  ? `新版本 v${availableAppUpdate.version} 已就绪`
-                  : isDownloading
-                    ? `正在下载 v${availableAppUpdate.version}`
-                    : isInstalling
-                      ? `正在安装 v${availableAppUpdate.version}`
-                      : `发现新版本 v${availableAppUpdate.version}`}
+                {isError
+                  ? `更新 v${availableAppUpdate.version} 失败`
+                  : isReady
+                    ? `新版本 v${availableAppUpdate.version} 已就绪`
+                    : isDownloading
+                      ? `正在下载 v${availableAppUpdate.version}`
+                      : isInstalling
+                        ? `正在安装 v${availableAppUpdate.version}`
+                        : `发现新版本 v${availableAppUpdate.version}`}
               </div>
               <div className="font-code text-[10.5px] text-fg-muted">
                 v{availableAppUpdate.currentVersion} → v{availableAppUpdate.version}
@@ -222,8 +260,14 @@ export const DesktopUpdateBanner: React.FC<{
           </div>
         )}
 
-        {appUpdateError && (
-          <p className="mt-2 text-[11px] leading-snug text-danger">{appUpdateError}</p>
+        {(appUpdateError || isError) && (
+          <p
+            role="alert"
+            data-testid="desktop-update-banner-error"
+            className="mt-2 text-[11px] leading-snug text-danger"
+          >
+            {appUpdateError || "下载更新包失败，请重试。"}
+          </p>
         )}
 
         <div className="mt-3 flex items-center justify-end gap-2">
@@ -245,6 +289,27 @@ export const DesktopUpdateBanner: React.FC<{
               >
                 <ArrowDownToLine className="mr-1 h-3 w-3" />
                 立即下载
+              </Button>
+            </>
+          )}
+          {isError && (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="desktop-update-banner-later"
+                onClick={dismissAppUpdatePrompt}
+              >
+                关闭
+              </Button>
+              <Button
+                variant="primary"
+                size="xs"
+                data-testid="desktop-update-banner-retry"
+                onClick={() => void downloadAppUpdate()}
+              >
+                <RefreshCw className="mr-1 h-3 w-3" />
+                重试
               </Button>
             </>
           )}

@@ -36,12 +36,30 @@ import {
 import { useAdminToast } from "./AdminToast.js";
 
 const LOGS_PAGE_SIZE = 20;
+const RANKING_DEFAULT_LIMIT = 10;
 
 const RANGE_LABELS: Record<"today" | "7d" | "30d", string> = {
   today: "今日",
   "7d": "近 7 天",
   "30d": "近 30 天"
 };
+
+function formatLatencyMs(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "—";
+  return `${Math.round(ms)} ms`;
+}
+
+function formatLogErrorSummary(log: Pick<UsageLogRecord, "status" | "errorCode" | "httpStatus">): string | null {
+  if (log.status === "ok") return null;
+  const parts: string[] = [];
+  if (typeof log.httpStatus === "number" && log.httpStatus > 0) {
+    parts.push(`HTTP ${log.httpStatus}`);
+  }
+  if (log.errorCode?.trim()) {
+    parts.push(log.errorCode.trim());
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
 
 /**
  * 额度规则与用量明细视图：配额规则列对齐表格与弹窗新增/编辑、统一时间区间作用域与友好模型名展示。
@@ -72,6 +90,10 @@ export const QuotasUsageView: React.FC<{
   const [statusFilter, setStatusFilter] = useState<"" | "ok" | "error" | "quota_rejected">("");
   const [logsQuery, setLogsQuery] = useState(initialLogsQuery);
   const [appliedLogsQuery, setAppliedLogsQuery] = useState(initialLogsQuery);
+  const [selectedUserFilter, setSelectedUserFilter] = useState<{ userId: string; label: string } | null>(null);
+  const [selectedModelFilter, setSelectedModelFilter] = useState<{ modelKey: string; label: string } | null>(null);
+  const [rankingDimension, setRankingDimension] = useState<"user" | "model">("user");
+  const [rankingExpanded, setRankingExpanded] = useState(false);
   const lastResetVersionRef = useRef(resetVersion);
   const [logsPage, setLogsPage] = useState(1);
   const [logsTotal, setLogsTotal] = useState<number | null>(null);
@@ -81,6 +103,7 @@ export const QuotasUsageView: React.FC<{
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
+  const loadReqSeqRef = useRef(0);
   const logsReqSeqRef = useRef(0);
 
   useEffect(() => {
@@ -89,10 +112,12 @@ export const QuotasUsageView: React.FC<{
     setRange(initialRange);
     setBillingFilter("");
     setStatusFilter("");
+    setSelectedUserFilter(null);
+    setSelectedModelFilter(null);
     setLogsQuery(initialLogsQuery);
     setAppliedLogsQuery(initialLogsQuery);
     setLogsPage(1);
-    void load(initialRange, "", 1, initialLogsQuery, "");
+    void load(initialRange, "", 1, initialLogsQuery, "", "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetVersion, initialRange, initialLogsQuery]);
 
@@ -123,7 +148,8 @@ export const QuotasUsageView: React.FC<{
     nextQuery = appliedLogsQuery,
     nextBilling = billingFilter,
     nextStatus = statusFilter,
-    nextRange: "today" | "7d" | "30d" = range
+    nextRange: "today" | "7d" | "30d" = range,
+    nextUserId = selectedUserFilter?.userId ?? ""
   ) => {
     const seq = ++logsReqSeqRef.current;
     setLogsLoading(true);
@@ -133,6 +159,7 @@ export const QuotasUsageView: React.FC<{
         range: nextRange,
         limit: LOGS_PAGE_SIZE,
         offset: (nextPage - 1) * LOGS_PAGE_SIZE,
+        ...(nextUserId ? { userId: nextUserId } : {}),
         ...(nextBilling ? { billingSource: nextBilling } : {}),
         ...(nextStatus ? { status: nextStatus } : {}),
         ...(nextQuery.trim() ? { query: nextQuery.trim() } : {})
@@ -154,10 +181,13 @@ export const QuotasUsageView: React.FC<{
     nextBilling: "" | BillingSource = billingFilter,
     nextPage = logsPage,
     nextQuery = appliedLogsQuery,
-    nextStatus = statusFilter
+    nextStatus = statusFilter,
+    nextUserId = selectedUserFilter?.userId ?? ""
   ) => {
-    const seq = ++logsReqSeqRef.current;
+    const loadSeq = ++loadReqSeqRef.current;
+    const logsSeq = ++logsReqSeqRef.current;
     setLoading(true);
+    setLogsLoading(true);
     setError(null);
     try {
       const [qList, dash, logRows, userList, modelList] = await Promise.all([
@@ -167,6 +197,7 @@ export const QuotasUsageView: React.FC<{
           range: nextRange,
           limit: LOGS_PAGE_SIZE,
           offset: (nextPage - 1) * LOGS_PAGE_SIZE,
+          ...(nextUserId ? { userId: nextUserId } : {}),
           ...(nextBilling ? { billingSource: nextBilling } : {}),
           ...(nextStatus ? { status: nextStatus } : {}),
           ...(nextQuery.trim() ? { query: nextQuery.trim() } : {})
@@ -174,17 +205,26 @@ export const QuotasUsageView: React.FC<{
         client.listUsers().catch(() => [] as OrgMemberSummary[]),
         client.listModels().catch(() => [] as ControlModelSummary[])
       ]);
-      setQuotas(qList);
-      setDashboard(dash);
-      if (seq === logsReqSeqRef.current) {
+      if (loadSeq === loadReqSeqRef.current) {
+        setQuotas(qList);
+        setDashboard(dash);
+        setUsers(Array.isArray(userList) ? userList : []);
+        setModels(Array.isArray(modelList) ? modelList : []);
+      }
+      if (logsSeq === logsReqSeqRef.current) {
         applyUsageLogsResult(logRows);
       }
-      setUsers(Array.isArray(userList) ? userList : []);
-      setModels(Array.isArray(modelList) ? modelList : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (loadSeq === loadReqSeqRef.current) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
-      setLoading(false);
+      if (loadSeq === loadReqSeqRef.current) {
+        setLoading(false);
+      }
+      if (logsSeq === logsReqSeqRef.current) {
+        setLogsLoading(false);
+      }
     }
   };
 
@@ -208,6 +248,14 @@ export const QuotasUsageView: React.FC<{
     }
     return map;
   }, [models]);
+
+  const userById = useMemo(() => {
+    const map = new Map<string, OrgMemberSummary>();
+    for (const u of users) {
+      map.set(u.userId, u);
+    }
+    return map;
+  }, [users]);
 
   const targetOptions = useMemo(() => {
     if (targetType === "org") {
@@ -388,7 +436,55 @@ export const QuotasUsageView: React.FC<{
   const handleRangeChange = (nextRange: "today" | "7d" | "30d") => {
     setRange(nextRange);
     setLogsPage(1);
-    void load(nextRange, billingFilter, 1, appliedLogsQuery, statusFilter);
+    void load(nextRange, billingFilter, 1, appliedLogsQuery, statusFilter, selectedUserFilter?.userId ?? "");
+  };
+
+  const handleSelectRankingUser = (userId: string, label: string) => {
+    if (selectedUserFilter?.userId === userId) {
+      setSelectedUserFilter(null);
+      setLogsPage(1);
+      void loadLogs(1, appliedLogsQuery, billingFilter, statusFilter, range, "");
+      return;
+    }
+    let nextQuery = appliedLogsQuery;
+    if (selectedModelFilter) {
+      setSelectedModelFilter(null);
+      setLogsQuery("");
+      setAppliedLogsQuery("");
+      nextQuery = "";
+    }
+    setSelectedUserFilter({ userId, label });
+    setLogsPage(1);
+    void loadLogs(1, nextQuery, billingFilter, statusFilter, range, userId);
+  };
+
+  const handleSelectRankingModel = (modelKey: string, label: string) => {
+    if (selectedModelFilter?.modelKey === modelKey) {
+      setSelectedModelFilter(null);
+      setLogsQuery("");
+      setAppliedLogsQuery("");
+      setLogsPage(1);
+      void loadLogs(1, "", billingFilter, statusFilter, range, selectedUserFilter?.userId ?? "");
+      return;
+    }
+    setSelectedUserFilter(null);
+    setSelectedModelFilter({ modelKey, label });
+    setLogsQuery(modelKey);
+    setAppliedLogsQuery(modelKey);
+    setLogsPage(1);
+    void loadLogs(1, modelKey, billingFilter, statusFilter, range, "");
+  };
+
+  const handleClearDrilldownFilter = () => {
+    const hadModel = Boolean(selectedModelFilter);
+    setSelectedUserFilter(null);
+    setSelectedModelFilter(null);
+    if (hadModel) {
+      setLogsQuery("");
+      setAppliedLogsQuery("");
+    }
+    setLogsPage(1);
+    void loadLogs(1, hadModel ? "" : appliedLogsQuery, billingFilter, statusFilter, range, "");
   };
 
   return (
@@ -479,6 +575,152 @@ export const QuotasUsageView: React.FC<{
         );
       })()}
 
+      {dashboard && (dashboard.byUser.length > 0 || dashboard.byModel.length > 0) && (() => {
+        const items = rankingDimension === "user" ? dashboard.byUser : dashboard.byModel;
+        const maxTokens = items.reduce((max, item) => Math.max(max, item.totalTokens), 0);
+        const visibleItems = rankingExpanded ? items : items.slice(0, RANKING_DEFAULT_LIMIT);
+        return (
+          <PanelCard
+            data-testid="quotas-usage-ranking-card"
+            title={`用量排行（${RANGE_LABELS[range]}）`}
+            actions={
+              <SegmentedControl
+                size="xs"
+                ariaLabel="切换用量排行维度"
+                testId="quotas-ranking-dimension-segmented"
+                value={rankingDimension}
+                onChange={(next) => {
+                  setRankingDimension(next);
+                  setRankingExpanded(false);
+                }}
+                options={[
+                  { value: "user", label: "按成员", testId: "quotas-ranking-tab-user" },
+                  { value: "model", label: "按模型", testId: "quotas-ranking-tab-model" }
+                ]}
+              />
+            }
+          >
+            {items.length === 0 ? (
+              <div
+                data-testid="quotas-ranking-empty"
+                className="py-5 text-center text-xs text-fg-muted"
+              >
+                当前时间范围内暂无数据
+              </div>
+            ) : (
+              <div>
+                <div className="divide-y divide-subtle" data-testid="quotas-ranking-list">
+                  {visibleItems.map((item, idx) => {
+                    const matchedUser = rankingDimension === "user" ? userById.get(item.key) : undefined;
+                    const primaryLabel =
+                      rankingDimension === "user"
+                        ? matchedUser?.displayName || item.label
+                        : item.displayLabel || modelLabelByKey.get(item.key) || item.label;
+                    const secondaryLabel =
+                      rankingDimension === "user"
+                        ? matchedUser?.email && matchedUser.email !== primaryLabel
+                          ? matchedUser.email
+                          : null
+                        : item.providerName
+                          ? `${item.providerName} · ${item.key}`
+                          : item.key !== primaryLabel
+                            ? item.key
+                            : null;
+                    const isSelected =
+                      rankingDimension === "user"
+                        ? selectedUserFilter?.userId === item.key
+                        : selectedModelFilter?.modelKey === item.key;
+                    const pct =
+                      maxTokens > 0
+                        ? Math.max(2, Math.round((item.totalTokens / maxTokens) * 100))
+                        : 0;
+                    return (
+                      <button
+                        key={`${rankingDimension}:${item.key}`}
+                        type="button"
+                        aria-pressed={isSelected}
+                        data-active={isSelected ? "true" : "false"}
+                        data-testid={`quotas-ranking-row-${rankingDimension}-${item.key}`}
+                        onClick={() => {
+                          if (rankingDimension === "user") {
+                            handleSelectRankingUser(item.key, primaryLabel);
+                          } else {
+                            handleSelectRankingModel(item.key, primaryLabel);
+                          }
+                        }}
+                        className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                          isSelected
+                            ? "bg-accent-soft/50 text-fg"
+                            : "hover:bg-hover/60"
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <span className="font-code w-5 shrink-0 text-right text-[11px] tabular-nums text-fg-muted">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex min-w-0 items-baseline gap-2">
+                              <span
+                                className={`truncate font-medium ${
+                                  isSelected ? "text-accent" : "text-fg"
+                                }`}
+                                title={primaryLabel}
+                              >
+                                {primaryLabel}
+                              </span>
+                              {secondaryLabel && (
+                                <span
+                                  className="font-code truncate text-[11px] text-fg-muted"
+                                  title={secondaryLabel}
+                                >
+                                  {secondaryLabel}
+                                </span>
+                              )}
+                            </div>
+                            <div className="h-1 w-full max-w-xs overflow-hidden rounded-full bg-sidebar">
+                              <div
+                                className={`h-full rounded-full ${
+                                  isSelected ? "bg-accent" : "bg-accent/55"
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                        <div className="font-code flex shrink-0 items-center gap-4 text-[11px] tabular-nums whitespace-nowrap">
+                          <span className="text-fg" title={`${item.totalTokens.toLocaleString("zh-CN")} Token`}>
+                            {formatTokens(item.totalTokens)}
+                          </span>
+                          <span className="w-14 text-right text-fg-secondary">
+                            {item.requests} 次
+                          </span>
+                          <span className="w-16 text-right font-medium text-fg">
+                            {formatUsd(item.costUsd)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {items.length > RANKING_DEFAULT_LIMIT && (
+                  <div className="mt-2 flex justify-end border-t border-subtle pt-2">
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      data-testid="quotas-ranking-toggle-expand"
+                      onClick={() => setRankingExpanded((prev) => !prev)}
+                      className="font-normal"
+                    >
+                      {rankingExpanded ? "收起排行" : `展开全部 ${items.length} 项`}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </PanelCard>
+        );
+      })()}
+
       <PanelCard
         title={quotas.length > 0 ? `配额规则 (${quotas.length})` : "配额规则"}
         actions={
@@ -524,7 +766,8 @@ export const QuotasUsageView: React.FC<{
                     <tr
                       key={q.id}
                       data-testid={`admin-quota-row-${q.id}`}
-                      className={`border-b border-subtle${q.enabled ? "" : " opacity-65"}`}
+                      data-enabled={q.enabled ? "true" : "false"}
+                      className={`border-b border-subtle${q.enabled ? "" : " bg-sidebar/40 opacity-65"}`}
                     >
                       <td className="py-2.5 pr-3">
                         <div className="flex items-center gap-2">
@@ -532,7 +775,10 @@ export const QuotasUsageView: React.FC<{
                             tone={q.enabled ? "accent" : "neutral"}
                             label={formatQuotaTargetTypeLabel(q.targetType)}
                           />
-                          <span className="font-medium text-fg" title={targetDisplay.title}>
+                          <span
+                            className={`font-medium ${q.enabled ? "text-fg" : "text-fg-muted"}`}
+                            title={targetDisplay.title}
+                          >
                             {targetDisplay.primary}
                           </span>
                           {!q.enabled && <StatusBadge tone="neutral" label="已停用" />}
@@ -541,12 +787,20 @@ export const QuotasUsageView: React.FC<{
                       <td className="whitespace-nowrap py-2.5 pr-3">
                         <StatusBadge tone="neutral" label={formatQuotaPeriodLabel(q.period)} />
                       </td>
-                      <td className="font-code whitespace-nowrap py-2.5 pr-3 text-right tabular-nums text-fg">
+                      <td
+                        className={`font-code whitespace-nowrap py-2.5 pr-3 text-right tabular-nums ${
+                          q.enabled ? "text-fg" : "text-fg-muted"
+                        }`}
+                      >
                         {q.maxCostUsd !== null && q.maxCostUsd !== undefined
                           ? formatUsd(q.maxCostUsd)
                           : "不限"}
                       </td>
-                      <td className="font-code whitespace-nowrap py-2.5 pr-3 text-right tabular-nums text-fg-secondary">
+                      <td
+                        className={`font-code whitespace-nowrap py-2.5 pr-3 text-right tabular-nums ${
+                          q.enabled ? "text-fg-secondary" : "text-fg-muted"
+                        }`}
+                      >
                         {q.maxTotalTokens !== null && q.maxTotalTokens !== undefined
                           ? formatTokens(q.maxTotalTokens)
                           : "不限"}
@@ -598,9 +852,12 @@ export const QuotasUsageView: React.FC<{
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            if (selectedModelFilter && logsQuery.trim() !== selectedModelFilter.modelKey) {
+              setSelectedModelFilter(null);
+            }
             setAppliedLogsQuery(logsQuery);
             setLogsPage(1);
-            void loadLogs(1, logsQuery, billingFilter, statusFilter, range);
+            void loadLogs(1, logsQuery, billingFilter, statusFilter, range, selectedUserFilter?.userId ?? "");
           }}
           className="mb-3 flex flex-wrap items-center gap-2"
         >
@@ -623,8 +880,9 @@ export const QuotasUsageView: React.FC<{
                 onClick={() => {
                   setLogsQuery("");
                   setAppliedLogsQuery("");
+                  setSelectedModelFilter(null);
                   setLogsPage(1);
-                  void loadLogs(1, "", billingFilter, statusFilter, range);
+                  void loadLogs(1, "", billingFilter, statusFilter, range, selectedUserFilter?.userId ?? "");
                 }}
                 className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
               >
@@ -642,7 +900,7 @@ export const QuotasUsageView: React.FC<{
               const next = val as "" | BillingSource;
               setBillingFilter(next);
               setLogsPage(1);
-              void loadLogs(1, appliedLogsQuery, next, statusFilter, range);
+              void loadLogs(1, appliedLogsQuery, next, statusFilter, range, selectedUserFilter?.userId ?? "");
             }}
             options={[
               { value: "", label: "全部计费来源" },
@@ -660,7 +918,7 @@ export const QuotasUsageView: React.FC<{
               const next = val as "" | "ok" | "error" | "quota_rejected";
               setStatusFilter(next);
               setLogsPage(1);
-              void loadLogs(1, appliedLogsQuery, billingFilter, next, range);
+              void loadLogs(1, appliedLogsQuery, billingFilter, next, range, selectedUserFilter?.userId ?? "");
             }}
             options={[
               { value: "", label: "全部状态" },
@@ -674,11 +932,48 @@ export const QuotasUsageView: React.FC<{
           </Button>
         </form>
 
-        {logs.length === 0 ? (
-          <TableEmptyState />
+        {(selectedUserFilter || selectedModelFilter) && (
+          <div
+            data-testid="usage-logs-active-filter-bar"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-1.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-1.5 text-fg-secondary">
+              <span>当前下钻筛选：</span>
+              <span className="font-medium text-fg">
+                {selectedUserFilter
+                  ? `成员 · ${selectedUserFilter.label}`
+                  : `模型 · ${selectedModelFilter!.label}`}
+              </span>
+            </div>
+            <Button
+              variant="secondary"
+              size="xs"
+              data-testid="usage-logs-clear-drilldown-btn"
+              onClick={handleClearDrilldownFilter}
+              className="gap-1 whitespace-nowrap font-normal"
+            >
+              <X className="h-3 w-3" />
+              <span>清除筛选</span>
+            </Button>
+          </div>
+        )}
+
+        {(loading || logsLoading) && logs.length === 0 ? (
+          <div
+            data-testid="usage-logs-loading-state"
+            className="py-6 text-center text-xs text-fg-muted"
+          >
+            加载中...
+          </div>
+        ) : logs.length === 0 ? (
+          <TableEmptyState testId="usage-logs-empty-state" />
         ) : (
-          <div className="slim-scroll overflow-x-auto">
-            <table className="w-full text-left text-xs">
+          <div
+            className={`slim-scroll overflow-x-auto transition-opacity ${
+              logsLoading ? "opacity-60" : ""
+            }`}
+          >
+            <table className="w-full text-left text-xs" data-testid="usage-logs-table">
               <thead>
                 <tr className="text-fg-muted border-b border-subtle">
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">时间</th>
@@ -687,6 +982,7 @@ export const QuotasUsageView: React.FC<{
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">模型</th>
                   <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">Token (入/出)</th>
                   <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">费用</th>
+                  <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">耗时</th>
                   <th className="whitespace-nowrap py-2 text-right font-medium">状态</th>
                 </tr>
               </thead>
@@ -694,8 +990,9 @@ export const QuotasUsageView: React.FC<{
                 {logs.map((l) => {
                   const friendlyModelName =
                     modelLabelByKey.get(l.modelId) ?? modelLabelByKey.get(l.modelKey) ?? l.modelKey;
+                  const errorSummary = formatLogErrorSummary(l);
                   return (
-                    <tr key={l.id} className="border-b border-subtle">
+                    <tr key={l.id} data-testid={`usage-log-row-${l.id}`} className="border-b border-subtle">
                       <td className="whitespace-nowrap py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
                       <td className="py-2 pr-3">
                         <div
@@ -719,17 +1016,36 @@ export const QuotasUsageView: React.FC<{
                           {friendlyModelName}
                         </div>
                       </td>
-                      <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums">
-                        {l.inputTokens} / {l.outputTokens}
+                      <td
+                        className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums"
+                        title={`输入 ${l.inputTokens.toLocaleString("zh-CN")} / 输出 ${l.outputTokens.toLocaleString("zh-CN")}`}
+                      >
+                        {formatTokens(l.inputTokens)} / {formatTokens(l.outputTokens)}
                       </td>
                       <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums">
                         {formatUsd(l.costUsd)}
                       </td>
+                      <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums text-fg-secondary">
+                        {formatLatencyMs(l.latencyMs)}
+                      </td>
                       <td className="whitespace-nowrap py-2 text-right">
-                        <StatusBadge
-                          tone={l.status === "ok" ? "success" : l.status === "quota_rejected" ? "warn" : "danger"}
-                          label={formatLlmLogStatusLabel(l.status)}
-                        />
+                        <div className="flex flex-col items-end gap-0.5">
+                          <StatusBadge
+                            tone={l.status === "ok" ? "success" : l.status === "quota_rejected" ? "warn" : "danger"}
+                            label={formatLlmLogStatusLabel(l.status)}
+                          />
+                          {errorSummary && (
+                            <span
+                              data-testid={`usage-log-error-${l.id}`}
+                              title={errorSummary}
+                              className={`font-code max-w-[200px] truncate text-[10px] ${
+                                l.status === "quota_rejected" ? "text-status-warn-fg" : "text-danger"
+                              }`}
+                            >
+                              {errorSummary}
+                            </span>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -747,7 +1063,7 @@ export const QuotasUsageView: React.FC<{
           loading={loading || logsLoading}
           onPageChange={(nextPage) => {
             setLogsPage(nextPage);
-            void loadLogs(nextPage, appliedLogsQuery, billingFilter, statusFilter, range);
+            void loadLogs(nextPage, appliedLogsQuery, billingFilter, statusFilter, range, selectedUserFilter?.userId ?? "");
           }}
         />
       </PanelCard>
@@ -893,22 +1209,33 @@ export const QuotasUsageView: React.FC<{
                 >
                   费用上限 (USD)
                 </label>
-                <div className="flex items-center rounded-xl border border-subtle bg-composer px-2.5 py-2">
-                  <span className="font-code mr-1.5 text-xs text-fg-muted">$</span>
-                  <input
+                <div className="relative">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none font-code absolute left-3 top-1/2 -translate-y-1/2 text-xs text-fg-muted"
+                  >
+                    $
+                  </span>
+                  <Input
                     id="quota-max-cost-usd"
                     type="number"
                     step="any"
                     min="0"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     placeholder="例如 100（留空不限）"
                     value={maxCostUsd}
                     onChange={(e) => {
                       setMaxCostUsd(e.target.value);
                       if (formError) setFormError(null);
                     }}
-                    className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
+                    className="font-code pl-7 pr-12"
                   />
-                  <span className="font-code ml-1.5 shrink-0 text-[11px] font-medium text-fg-muted">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none font-code absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-medium text-fg-muted"
+                  >
                     USD
                   </span>
                 </div>
@@ -921,20 +1248,26 @@ export const QuotasUsageView: React.FC<{
                 >
                   Token 上限
                 </label>
-                <div className="flex items-center rounded-xl border border-subtle bg-composer px-2.5 py-2">
-                  <input
+                <div className="relative">
+                  <Input
                     id="quota-max-tokens"
                     type="number"
                     min="0"
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     placeholder="留空表示不限"
                     value={maxTotalTokens}
                     onChange={(e) => {
                       setMaxTotalTokens(e.target.value);
                       if (formError) setFormError(null);
                     }}
-                    className="font-code min-w-0 flex-1 bg-transparent text-xs outline-none"
+                    className="font-code pr-14"
                   />
-                  <span className="font-code ml-1.5 shrink-0 text-[11px] text-fg-muted">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none font-code absolute right-3 top-1/2 -translate-y-1/2 text-[11px] text-fg-muted"
+                  >
                     Token
                   </span>
                 </div>

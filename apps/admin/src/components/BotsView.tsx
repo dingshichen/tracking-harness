@@ -31,6 +31,7 @@ import type { AdminControlCenterClient } from "../api/admin-client.js";
 import {
   formatAdminBotHealthIssueLabel,
   formatAdminBotStatusLabel,
+  formatBotEffectKindLabel,
   formatBotTicketStateLabel,
   formatSandboxStatusLabel,
   getBotTicketStateTone
@@ -47,10 +48,12 @@ import {
 } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
 import {
+  BotActionConfirmModal,
   BotBadgeIcon,
   BotDetailView,
   BotTicketDetailPanel,
   InlineBotConfirmBar,
+  type BotDangerConfirmState,
   type BotDetailTabId
 } from "./BotDetailView.js";
 import { BotEmployeeDesk, resolveBotMoodMeta } from "./BotEmployeeDesk.js";
@@ -146,6 +149,7 @@ export const BotsView: React.FC<{
   );
   const [fallbackProfile, setFallbackProfile] = useState<AdminBotProfile | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmState | null>(null);
+  const [dangerConfirm, setDangerConfirm] = useState<BotDangerConfirmState | null>(null);
 
   const reqSeqRef = useRef(0);
   const ticketReqSeqRef = useRef(0);
@@ -283,6 +287,23 @@ export const BotsView: React.FC<{
       });
       if (seq !== ticketReqSeqRef.current) return;
       const normalized = normalizePaginatedResult(res);
+      if (normalized.items.length === 0 && nextPage > 1) {
+        if (normalized.total !== null && normalized.total > 0) {
+          const fallbackPage = Math.max(1, Math.ceil(normalized.total / TICKET_PAGE_SIZE));
+          if (fallbackPage < nextPage) {
+            setTicketsPage(fallbackPage);
+            void loadTickets(fallbackPage, nextQuery, nextBotId, nextGroup, silent);
+            return;
+          }
+        } else if (normalized.total === 0) {
+          setTicketsPage(1);
+        } else {
+          const fallbackPage = Math.max(1, nextPage - 1);
+          setTicketsPage(fallbackPage);
+          void loadTickets(fallbackPage, nextQuery, nextBotId, nextGroup, silent);
+          return;
+        }
+      }
       setTickets(normalized.items);
       rememberBots(normalized.items.map((t) => ({ id: t.botId, name: t.botName })));
       setTicketsTotal(normalized.total);
@@ -417,7 +438,7 @@ export const BotsView: React.FC<{
   useEffect(() => {
     if (!autoRefresh || selectedDetail) return;
     const timer = window.setInterval(() => {
-      if (pendingConfirm) return;
+      if (pendingConfirm || dangerConfirm) return;
       void loadOverview();
       if (viewMode === "bots") {
         void loadBots(page, appliedQuery, ownerFilter, statusFilter, runtimeFilter, true);
@@ -431,6 +452,7 @@ export const BotsView: React.FC<{
     autoRefresh,
     selectedDetail,
     pendingConfirm,
+    dangerConfirm,
     viewMode,
     page,
     appliedQuery,
@@ -592,6 +614,32 @@ export const BotsView: React.FC<{
       } catch (err) {
         toast.error(err instanceof Error ? err.message : String(err));
       }
+    });
+  };
+
+  const requestStopTicketConfirm = (
+    ticket: Pick<AdminBotTicketItem, "botId" | "ticketId" | "title">
+  ) => {
+    if (!canWrite) return;
+    setDangerConfirm({
+      kind: "stop_ticket",
+      title: "确认停止任务",
+      description: `确定要强制停止任务「${ticket.title}」吗？停止后当前执行轮次将立即中断。`,
+      confirmLabel: "确认停止",
+      busyKey: `ticket:${ticket.ticketId}`,
+      onConfirm: () => handleStopTicket(ticket)
+    });
+  };
+
+  const requestDiscardEffectConfirm = (eff: AdminBotEffectItem) => {
+    if (!canWrite) return;
+    setDangerConfirm({
+      kind: "discard_effect",
+      title: "确认丢弃队列项",
+      description: `确定要永久丢弃队列项「${formatBotEffectKindLabel(eff.kind)} · ${eff.key}」吗？丢弃后不可恢复，相关投递或调度将不再重试。`,
+      confirmLabel: "确认丢弃",
+      busyKey: `effect:${eff.kind}:${eff.key}`,
+      onConfirm: () => handleDiscardEffectFromTicket(eff)
     });
   };
 
@@ -1834,7 +1882,7 @@ export const BotsView: React.FC<{
                                   size="xs"
                                   disabled={rowBusy}
                                   aria-label={`停止任务 ${t.title}`}
-                                  onClick={() => void handleStopTicket(t)}
+                                  onClick={() => requestStopTicketConfirm(t)}
                                   className="shrink-0 gap-1 whitespace-nowrap font-normal text-status-warn-fg"
                                 >
                                   <StopCircle className="h-3 w-3" />
@@ -1887,11 +1935,19 @@ export const BotsView: React.FC<{
                 ? botBusy.isBusy(`ticket:${selectedTicketDetail.ticketId}`)
                 : false
             }
-            onClose={() => setSelectedTicketDetail(null)}
-            onStop={(t) => void handleStopTicket(t)}
+            onClose={() => {
+              if (!dangerConfirm) setSelectedTicketDetail(null);
+            }}
+            onStop={(t) => requestStopTicketConfirm(t)}
             onRetry={(t) => void handleRetryTicket(t)}
             onRetryEffect={(e) => void handleRetryEffectFromTicket(e)}
-            onDiscardEffect={(e) => void handleDiscardEffectFromTicket(e)}
+            onDiscardEffect={(e) => requestDiscardEffectConfirm(e)}
+          />
+
+          <BotActionConfirmModal
+            confirm={dangerConfirm}
+            busy={dangerConfirm ? botBusy.isBusy(dangerConfirm.busyKey) : false}
+            onClose={() => setDangerConfirm(null)}
           />
         </div>
       )}
