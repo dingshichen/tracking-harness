@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, Copy, ExternalLink, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
+import { Check, Copy, Cpu, ExternalLink, Loader2, Radio, RefreshCw, Sparkles, X } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { AuthDynamicBackground, AuthThemeSwitcher, Button } from "../primitives/index.js";
@@ -111,7 +111,14 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
         data-tauri-drag-region={isDesktop ? "" : undefined}
         className="slim-scroll relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-6"
       >
-        {content}
+        <div className="auth-login-stage">
+          <div className="auth-stage-kicker" aria-hidden="true">
+            <span className="auth-stage-kicker-mark">◢</span>
+            <span>中控链路 · 节点 01</span>
+            <span>实时接入</span>
+          </div>
+          {content}
+        </div>
       </div>
     </div>
   );
@@ -214,19 +221,38 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
   const shouldShowManualUrl = showManualUrl || Boolean(waitingBrowserError);
 
   return renderShell(
-    <div
-      data-no-drag={isDesktop ? "" : undefined}
-      data-tauri-drag-region={isDesktop ? "false" : undefined}
-      className="auth-glass-card w-full max-w-md rounded-2xl p-6 border border-strong"
-    >
+    <div className="auth-command-shell" data-no-drag={isDesktop ? "" : undefined}>
+      <div
+        data-no-drag={isDesktop ? "" : undefined}
+        data-tauri-drag-region={isDesktop ? "false" : undefined}
+        className="auth-glass-card auth-command-card w-full rounded-2xl border p-6"
+      >
+        <div className="auth-card-rail" aria-hidden="true">
+          <span>TRACKING / HARNESS</span>
+          <span className="auth-card-rail-live">
+            <span className="auth-status-led" />
+            在线
+          </span>
+        </div>
+
         <div className="mb-5 flex items-center gap-3">
           <div
-            className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent-soft text-accent"
+            className="relative flex h-11 w-11 items-center justify-center rounded-xl bg-accent-soft text-accent shadow-popover"
           >
-            <Sparkles className="h-5 w-5" />
+            <Cpu className="h-5 w-5" />
+            <span className="pointer-events-none absolute inset-[-0.3rem] rounded-[0.9rem] border border-accent/30" />
           </div>
-          <h1 className="font-editorial text-lg font-semibold">Tracking Harness</h1>
+          <div className="min-w-0">
+            <h1 className="font-editorial text-lg font-semibold">Tracking Harness</h1>
+            <div className="mt-0.5 text-[11px] text-fg-secondary">智能工作台 · 中控入口</div>
+          </div>
         </div>
+
+        <div className="auth-card-status" aria-hidden="true">
+          <span><Radio className="h-3 w-3" />安全链路</span>
+          <span><span className="auth-status-led" />系统在线</span>
+        </div>
+        <div className="auth-card-divider" aria-hidden="true" />
 
         {ssoFlowState === "waiting_browser" ? (
           <div
@@ -327,7 +353,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
               data-testid="sso-browser-login-btn"
               disabled={startingSso || checkingServer}
               onClick={() => void handleStartSso()}
-              className="w-full gap-2 px-4 py-2.5 font-semibold"
+              className="auth-entry-button w-full gap-2 px-4 py-2.5 font-semibold"
             >
               {startingSso || checkingServer ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -344,6 +370,11 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             </Button>
           </div>
         )}
+        <div className="auth-card-footer" aria-hidden="true">
+          <span>端到端加密</span>
+          <span>TH // 01</span>
+        </div>
       </div>
+    </div>
   );
 };
