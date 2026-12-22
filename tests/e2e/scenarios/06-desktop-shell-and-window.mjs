@@ -580,7 +580,14 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
 
     // 13. Desktop 无边框窗口控制按钮常驻、对齐、跨壳拖拽区与双主题悬停反馈校验（Issue #37）
     await runScenario(scenarios, "13-desktop-frameless-controls", async () => {
-      const assertDesktopControlsState = async (label, expectedHostSelector, siblingSelector) => {
+      const assertDesktopControlsState = async (
+        label,
+        expectedHostSelector,
+        siblingSelector,
+        options = {}
+      ) => {
+        const minHostHeightPx = options.minHostHeightPx ?? 42;
+        const maxHostHeightPx = options.maxHostHeightPx ?? 46;
         const check = await ctx.desktopPage.evaluate(({ hostSelector, siblingSel }) => {
           const host = document.querySelector(hostSelector);
           const groups = Array.from(document.querySelectorAll('[data-testid="desktop-window-controls"]'));
@@ -646,6 +653,8 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
             maxCount: maxBtns.length,
             closeCount: closeBtns.length,
             rightEdgeGapPx: closeRect ? Math.round(window.innerWidth - closeRect.right) : 999,
+            closeWithinViewport: Boolean(closeRect && closeRect.left >= 0 && closeRect.right <= window.innerWidth + 0.5),
+            closeWithinHost: Boolean(hostRect && closeRect && closeRect.left >= hostRect.left - 0.5 && closeRect.right <= hostRect.right + 0.5),
             verticalDeltaPx: Math.round(verticalDeltaPx * 10) / 10,
             overlapWithSibling,
             minHit: centerHit(minBtns[0]),
@@ -659,13 +668,16 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
         if (
           !check.hostFound ||
           !check.hostHasDragAttr ||
-          check.hostHeightPx < 42 ||
-          check.hostHeightPx > 46 ||
+          check.hostHeightPx < minHostHeightPx ||
+          check.hostHeightPx > maxHostHeightPx ||
           check.groupCount !== 1 ||
           !check.insideHost ||
           check.minCount !== 1 ||
           check.maxCount !== 1 ||
           check.closeCount !== 1 ||
+          !check.closeWithinViewport ||
+          !check.closeWithinHost ||
+          check.rightEdgeGapPx < -1 ||
           check.rightEdgeGapPx > 24 ||
           check.verticalDeltaPx > 2.5 ||
           check.overlapWithSibling ||
@@ -703,8 +715,9 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
       }
       const expandedCheck = await assertDesktopControlsState(
         "13-expanded-inspector",
-        'aside[aria-label="右侧检查器"] > div[data-tauri-drag-region]',
-        'button[title="更多选项与设置"]'
+        'aside[aria-label="右侧检查器"] > div > div[data-tauri-drag-region]',
+        'aside[aria-label="右侧检查器"] button[title="收起右侧检查器"]',
+        { minHostHeightPx: 26, maxHostHeightPx: 32 }
       );
 
       // 13a. 浅色折叠右侧检查器 -> 控件常驻主工作区顶栏最右侧
@@ -963,8 +976,9 @@ export async function runDesktopShellAndWindowScenarios(ctx) {
       }
       const compactInspectorControlsCheck = await assertDesktopControlsState(
         "13e-compact-1024-inspector-drawer",
-        'aside[aria-label="右侧检查器"] > div[data-tauri-drag-region]',
-        'button[title="更多选项与设置"]'
+        'aside[aria-label="右侧检查器"] > div > div[data-tauri-drag-region]',
+        'aside[aria-label="右侧检查器"] button[title="收起右侧检查器"]',
+        { minHostHeightPx: 26, maxHostHeightPx: 32 }
       );
       const compactInspectorDrawerScreenshot = await snap(
         ctx.desktopPage,
