@@ -1215,13 +1215,17 @@ export class SuperagentAgentHost {
                     .map((item) => item.inputId)
                     .filter((id): id is string => Boolean(id));
                   if (ids.length > 0) {
-                    void this.callbackClient
+                    const p = this.callbackClient
                       .emitFact(state.callback, {
                         fact: "inputs.read",
                         ticketId: state.ticketId,
                         inputIds: ids
                       })
-                      .catch(() => {});
+                      .catch(() => {})
+                      .finally(() => {
+                        state.pendingFactPromises.delete(p);
+                      });
+                    state.pendingFactPromises.add(p);
                   }
                 }
               }
@@ -1597,6 +1601,9 @@ export class SuperagentAgentHost {
             if (state.browserDriver && state.browserDriver !== this.deps.driver.browser) {
               await state.browserDriver.close().catch(() => {});
               state.browserDriver = undefined;
+            }
+            if (state.pendingFactPromises.size > 0) {
+              await Promise.allSettled([...state.pendingFactPromises]);
             }
             await this.callbackClient
               .emitFact(state.callback, {

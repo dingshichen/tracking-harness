@@ -562,5 +562,17 @@ describe("superagent bot & group chat protocol contracts", () => {
 
     // 若群内存在更长前缀成员「所有人员」，按长度降序优先命中成员名而不误触发「所有人」
     expect([...extractMentionedNames("@所有人员 请确认", ["所有人员", "张三"])]).toEqual(["所有人员"]);
+
+    // Issue #676：中文顿号、连续 @、波浪号、右书名号/引号等中文边界符均可正确拆分多个点名成员
+    expect([...extractMentionedNames("@张三、@李四 请看", ["张三", "李四", "助手"])].sort()).toEqual(
+      ["张三", "李四"].sort()
+    );
+    expect([...extractMentionedNames("@张三、李四 请看", ["张三", "李四", "助手"])]).toEqual(["张三"]);
+    expect([...extractMentionedNames("@张三@李四 请看", ["张三", "李四", "助手"])].sort()).toEqual(
+      ["张三", "李四"].sort()
+    );
+    expect([...extractMentionedNames("@张三～请核对，还有「@李四」也看一下", ["张三", "李四"])].sort()).toEqual(
+      ["张三", "李四"].sort()
+    );
   });
 });

@@ -436,8 +436,17 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
   }, [connected, executionMode, hasBackgroundActiveLocalSession, refreshSessions]);
 
   useEffect(() => {
+    const isInsideVncViewport = (node: EventTarget | null): boolean =>
+      node instanceof Element && Boolean(node.closest('[data-testid="novnc-viewport-root"]'));
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[data-modal-backdrop="true"]')) return;
+      if (
+        document.querySelector('[data-modal-backdrop="true"]') ||
+        isInsideVncViewport(e.target) ||
+        isInsideVncViewport(document.activeElement)
+      ) {
+        return;
+      }
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "o") {
         e.preventDefault();

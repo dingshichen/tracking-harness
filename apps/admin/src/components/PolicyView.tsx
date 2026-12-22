@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Plus, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
 import {
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
@@ -10,7 +10,7 @@ import {
   type PermissionMode
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Input, Select } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select, Textarea } from "@tracking-harness/ui/primitives";
 import { formatPermissionModeLabel } from "../utils/labels.js";
 import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
@@ -23,15 +23,57 @@ interface PolicyDraftSnapshot {
   defaultMode: PermissionMode;
   allowedModes: PermissionMode[];
   deniedTools: string[];
-  maxSandboxes: number;
-  maxRunning: number;
-  retentionDays: number;
-  idleTimeoutMinutes: number;
-  maxBrowserSlots: number;
-  browserLeaseIdleTimeoutSec: number;
-  browserTakeoverTimeoutSec: number;
+  maxSandboxes: string;
+  maxRunning: string;
+  retentionDays: string;
+  idleTimeoutMinutes: string;
+  maxBrowserSlots: string;
+  browserLeaseIdleTimeoutSec: string;
+  browserTakeoverTimeoutSec: string;
   sandboxImage: string;
   prefix: string;
+}
+
+function parseDeniedToolPatterns(raw: string): string[] {
+  return raw
+    .split(/[\s,，]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function normalizeIntDraft(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  if (/^-?\d+$/.test(trimmed)) {
+    return String(Number(trimmed));
+  }
+  return trimmed;
+}
+
+function parseStrictIntField(
+  raw: string,
+  label: string,
+  min: number,
+  max?: number
+): { value?: number; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { error: `${label}不能为空。` };
+  }
+  if (!/^-?\d+$/.test(trimmed)) {
+    return { error: `${label}必须为整数。` };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed)) {
+    return { error: `${label}数值超出有效范围。` };
+  }
+  if (parsed < min) {
+    return { error: `${label}不能小于 ${min}。` };
+  }
+  if (max !== undefined && parsed > max) {
+    return { error: `${label}不能大于 ${max}。` };
+  }
+  return { value: parsed };
 }
 
 function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
@@ -46,13 +88,13 @@ function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
     defaultMode: safeDefault,
     allowedModes: safeAllowed,
     deniedTools: normalizeToolRulePatternList(org.deniedTools ?? []),
-    maxSandboxes: org.maxRetainedSessionSpaces ?? org.maxSandboxes ?? 50,
-    maxRunning: org.maxRunningSessionSpaces ?? org.maxRunningSandboxes ?? 20,
-    retentionDays: org.sessionSpaceRetentionDays ?? 30,
-    idleTimeoutMinutes: org.sessionSpaceIdleTimeoutMinutes ?? 30,
-    maxBrowserSlots: org.maxBrowserSlots ?? 5,
-    browserLeaseIdleTimeoutSec: org.browserLeaseIdleTimeoutSec ?? 300,
-    browserTakeoverTimeoutSec: org.browserTakeoverTimeoutSec ?? 600,
+    maxSandboxes: String(org.maxRetainedSessionSpaces ?? org.maxSandboxes ?? 50),
+    maxRunning: String(org.maxRunningSessionSpaces ?? org.maxRunningSandboxes ?? 20),
+    retentionDays: String(org.sessionSpaceRetentionDays ?? 30),
+    idleTimeoutMinutes: String(org.sessionSpaceIdleTimeoutMinutes ?? 30),
+    maxBrowserSlots: String(org.maxBrowserSlots ?? 5),
+    browserLeaseIdleTimeoutSec: String(org.browserLeaseIdleTimeoutSec ?? 300),
+    browserTakeoverTimeoutSec: String(org.browserTakeoverTimeoutSec ?? 600),
     sandboxImage: org.sandboxImage.trim(),
     prefix: org.systemInstructionsPrefix
   };
@@ -69,13 +111,13 @@ function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
     defaultMode: safeDefault,
     allowedModes: safeAllowed,
     deniedTools: normalizeToolRulePatternList(draft.deniedTools),
-    maxSandboxes: draft.maxSandboxes,
-    maxRunning: draft.maxRunning,
-    retentionDays: draft.retentionDays,
-    idleTimeoutMinutes: draft.idleTimeoutMinutes,
-    maxBrowserSlots: draft.maxBrowserSlots,
-    browserLeaseIdleTimeoutSec: draft.browserLeaseIdleTimeoutSec,
-    browserTakeoverTimeoutSec: draft.browserTakeoverTimeoutSec,
+    maxSandboxes: normalizeIntDraft(draft.maxSandboxes),
+    maxRunning: normalizeIntDraft(draft.maxRunning),
+    retentionDays: normalizeIntDraft(draft.retentionDays),
+    idleTimeoutMinutes: normalizeIntDraft(draft.idleTimeoutMinutes),
+    maxBrowserSlots: normalizeIntDraft(draft.maxBrowserSlots),
+    browserLeaseIdleTimeoutSec: normalizeIntDraft(draft.browserLeaseIdleTimeoutSec),
+    browserTakeoverTimeoutSec: normalizeIntDraft(draft.browserTakeoverTimeoutSec),
     sandboxImage: draft.sandboxImage.trim(),
     prefix: draft.prefix
   });
@@ -91,18 +133,19 @@ export const PolicyView: React.FC<{
   isPlatformAdmin?: boolean;
 }> = ({ client, canWrite, isPlatformAdmin = false }) => {
   const [org, setOrg] = useState<OrganizationSummary | null>(null);
+  const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [defaultMode, setDefaultMode] = useState<PermissionMode>("auto");
   const [allowedModes, setAllowedModes] = useState<PermissionMode[]>(ALL_MODES);
   const [deniedTools, setDeniedTools] = useState<string[]>([]);
   const [toolPatternDraft, setToolPatternDraft] = useState("");
-  const [maxSandboxes, setMaxSandboxes] = useState(50);
-  const [maxRunning, setMaxRunning] = useState(20);
-  const [retentionDays, setRetentionDays] = useState(30);
-  const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useState(30);
-  const [maxBrowserSlots, setMaxBrowserSlots] = useState(5);
-  const [browserLeaseIdleTimeoutSec, setBrowserLeaseIdleTimeoutSec] = useState(300);
-  const [browserTakeoverTimeoutSec, setBrowserTakeoverTimeoutSec] = useState(600);
+  const [maxSandboxes, setMaxSandboxes] = useState("50");
+  const [maxRunning, setMaxRunning] = useState("20");
+  const [retentionDays, setRetentionDays] = useState("30");
+  const [idleTimeoutMinutes, setIdleTimeoutMinutes] = useState("30");
+  const [maxBrowserSlots, setMaxBrowserSlots] = useState("5");
+  const [browserLeaseIdleTimeoutSec, setBrowserLeaseIdleTimeoutSec] = useState("300");
+  const [browserTakeoverTimeoutSec, setBrowserTakeoverTimeoutSec] = useState("600");
   const [sandboxImage, setSandboxImage] = useState("");
   const [prefix, setPrefix] = useState("");
 
@@ -131,13 +174,16 @@ export const PolicyView: React.FC<{
   };
 
   const load = async () => {
+    setLoading(true);
     setError(null);
     try {
       const data = await client.getOrganization();
       setOrg(data);
       applyOrgSnapshot(data);
-      } catch (err) {
+    } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -145,6 +191,16 @@ export const PolicyView: React.FC<{
     void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const pendingDeniedTools = useMemo(
+    () => parseDeniedToolPatterns(toolPatternDraft),
+    [toolPatternDraft]
+  );
+
+  const effectiveDeniedTools = useMemo(
+    () => normalizeToolRulePatternList([...deniedTools, ...pendingDeniedTools]),
+    [deniedTools, pendingDeniedTools]
+  );
 
   const savedSignature = useMemo(
     () => (org ? serializeComparableSnapshot(normalizeOrgSnapshot(org)) : ""),
@@ -155,7 +211,7 @@ export const PolicyView: React.FC<{
     name,
     defaultMode,
     allowedModes,
-    deniedTools,
+    deniedTools: effectiveDeniedTools,
     maxSandboxes,
     maxRunning,
     retentionDays,
@@ -167,7 +223,9 @@ export const PolicyView: React.FC<{
     prefix
   });
 
-  const isDirty = Boolean(org && draftSignature !== savedSignature);
+  const isDirty = Boolean(
+    org && (draftSignature !== savedSignature || toolPatternDraft.trim().length > 0)
+  );
 
   const toggleAllowedMode = (mode: PermissionMode) => {
     if (!canWrite) return;
@@ -184,10 +242,7 @@ export const PolicyView: React.FC<{
 
   const addDeniedToolPattern = (patternRaw: string) => {
     if (!canWrite) return;
-    const parts = patternRaw
-      .split(/[\s,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const parts = parseDeniedToolPatterns(patternRaw);
     if (parts.length === 0) return;
     setDeniedTools((prev) => normalizeToolRulePatternList([...prev, ...parts]));
     setToolPatternDraft("");
@@ -206,31 +261,93 @@ export const PolicyView: React.FC<{
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWrite) return;
-    setSaving(true);
+    if (!canWrite || saving) return;
     setError(null);
+
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      const msg = "组织名称不能为空。";
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    const browserSlotCap = isPlatformAdmin ? 100 : (org?.maxBrowserSlots ?? 5);
+    const maxRunningRes = parseStrictIntField(maxRunning, "最大同时运行会话空间数", 1);
+    const maxSandboxesRes = parseStrictIntField(maxSandboxes, "最大保留会话空间数", 1);
+    const retentionDaysRes = parseStrictIntField(retentionDays, "会话空间保留天数", 1);
+    const idleTimeoutRes = parseStrictIntField(idleTimeoutMinutes, "闲置自动停止（分钟）", 5, 10080);
+    const maxBrowserSlotsRes = parseStrictIntField(
+      maxBrowserSlots,
+      "最大浏览器并发槽位数",
+      0,
+      browserSlotCap
+    );
+    const browserIdleRes = parseStrictIntField(
+      browserLeaseIdleTimeoutSec,
+      "浏览器闲置回收（秒）",
+      30,
+      3600
+    );
+    const browserTakeoverRes = parseStrictIntField(
+      browserTakeoverTimeoutSec,
+      "人工接管超时（秒）",
+      60,
+      3600
+    );
+
+    const resourceError =
+      maxRunningRes.error ??
+      maxSandboxesRes.error ??
+      (maxRunningRes.value !== undefined &&
+      maxSandboxesRes.value !== undefined &&
+      maxRunningRes.value > maxSandboxesRes.value
+        ? "最大同时运行会话空间数不能大于最大保留会话空间数。"
+        : undefined) ??
+      retentionDaysRes.error ??
+      idleTimeoutRes.error ??
+      maxBrowserSlotsRes.error ??
+      browserIdleRes.error ??
+      browserTakeoverRes.error;
+
+    if (resourceError) {
+      setResourcesOpen(true);
+      setError(resourceError);
+      toast.error(resourceError);
+      return;
+    }
+
+    const baseDenied = normalizeToolRulePatternList(deniedTools);
+    const mergedDeniedTools = normalizeToolRulePatternList([...baseDenied, ...pendingDeniedTools]);
+    const autoMergedCount = mergedDeniedTools.length - baseDenied.length;
+
+    setSaving(true);
     try {
       const nextAllowed = ALL_MODES.filter((m) => allowedModes.includes(m));
       const safeAllowed = nextAllowed.length > 0 ? nextAllowed : [...ALL_MODES];
       const safeDefault = safeAllowed.includes(defaultMode) ? defaultMode : safeAllowed[0]!;
       const updated = await client.updateOrganization({
-        name: name.trim(),
+        name: trimmedName,
         defaultPermissionMode: safeDefault,
         allowedPermissionModes: safeAllowed,
-        deniedTools: normalizeToolRulePatternList(deniedTools),
-        maxRunningSessionSpaces: maxRunning,
-        maxRetainedSessionSpaces: maxSandboxes,
-        sessionSpaceRetentionDays: retentionDays,
-        sessionSpaceIdleTimeoutMinutes: idleTimeoutMinutes,
-        maxBrowserSlots,
-        browserLeaseIdleTimeoutSec,
-        browserTakeoverTimeoutSec,
+        deniedTools: mergedDeniedTools,
+        maxRunningSessionSpaces: maxRunningRes.value!,
+        maxRetainedSessionSpaces: maxSandboxesRes.value!,
+        sessionSpaceRetentionDays: retentionDaysRes.value!,
+        sessionSpaceIdleTimeoutMinutes: idleTimeoutRes.value!,
+        maxBrowserSlots: maxBrowserSlotsRes.value!,
+        browserLeaseIdleTimeoutSec: browserIdleRes.value!,
+        browserTakeoverTimeoutSec: browserTakeoverRes.value!,
         sandboxImage: sandboxImage.trim(),
         systemInstructionsPrefix: prefix
       });
       setOrg(updated);
       applyOrgSnapshot(updated);
-      toast.success("已保存组织安全策略并同步生效");
+      toast.success(
+        autoMergedCount > 0
+          ? `已自动合入 ${autoMergedCount} 条黑名单草稿并保存组织安全策略`
+          : "已保存组织安全策略并同步生效"
+      );
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(msg);
@@ -244,7 +361,7 @@ export const PolicyView: React.FC<{
     ? defaultMode
     : (visibleAllowedModes[0] ?? "auto");
 
-  const resourcesSummary = `运行上限 ${maxRunning} · 保留上限 ${maxSandboxes} · 保留 ${retentionDays} 天 · 闲置 ${idleTimeoutMinutes} 分钟 · 浏览器槽位 ${maxBrowserSlots}`;
+  const resourcesSummary = `运行上限 ${maxRunning.trim() || "—"} · 保留上限 ${maxSandboxes.trim() || "—"} · 保留 ${retentionDays.trim() || "—"} 天 · 闲置 ${idleTimeoutMinutes.trim() || "—"} 分钟 · 浏览器槽位 ${maxBrowserSlots.trim() || "—"}`;
   const trimmedImage = sandboxImage.trim();
   const trimmedPrefix = prefix.trim();
   const advancedSummary = `沙箱镜像 ${trimmedImage || "未配置"} · ${
@@ -253,7 +370,23 @@ export const PolicyView: React.FC<{
 
   return (
     <div className="space-y-4" data-testid="admin-policy-view">
-      {!org && <h1 className="font-editorial text-xl font-semibold">安全策略</h1>}
+      {!org && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="font-editorial text-xl font-semibold">安全策略</h1>
+          <Button
+            type="button"
+            variant="secondary"
+            size="md"
+            disabled={loading}
+            data-testid="policy-refresh-btn"
+            onClick={() => void load()}
+            className="gap-1.5 font-normal"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>刷新</span>
+          </Button>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
@@ -262,7 +395,7 @@ export const PolicyView: React.FC<{
       )}
 
       {org && (
-        <form onSubmit={(e) => void handleSave(e)} className="space-y-4 text-xs">
+        <form onSubmit={(e) => void handleSave(e)} noValidate className="space-y-4 text-xs">
           <div className="sticky top-0 z-20 -mx-1 bg-canvas px-1 py-1">
             <div
               data-testid="policy-save-bar"
@@ -279,22 +412,34 @@ export const PolicyView: React.FC<{
                 )}
               </div>
 
-              {canWrite && (
-                <div className="flex shrink-0 items-center gap-2">
-                  {isDirty && (
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="md"
-                      disabled={saving}
-                      data-testid="policy-discard-btn"
-                      onClick={handleDiscard}
-                      className="gap-1.5 font-normal"
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" />
-                      <span>放弃修改</span>
-                    </Button>
-                  )}
+              <div className="flex shrink-0 items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  disabled={loading || saving}
+                  data-testid="policy-refresh-btn"
+                  onClick={() => void load()}
+                  className="gap-1.5 font-normal"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+                  <span>刷新</span>
+                </Button>
+                {canWrite && isDirty && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="md"
+                    disabled={saving}
+                    data-testid="policy-discard-btn"
+                    onClick={handleDiscard}
+                    className="gap-1.5 font-normal"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>放弃修改</span>
+                  </Button>
+                )}
+                {canWrite && (
                   <Button
                     type="submit"
                     variant="primary"
@@ -305,8 +450,8 @@ export const PolicyView: React.FC<{
                     <Save className="h-3.5 w-3.5" />
                     <span>{saving ? "保存中..." : "保存组织策略"}</span>
                   </Button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
 
@@ -474,20 +619,30 @@ export const PolicyView: React.FC<{
                         <span>添加规则</span>
                       </Button>
                     </div>
+                    {pendingDeniedTools.length > 0 && (
+                      <div
+                        data-testid="policy-denied-tools-draft-hint"
+                        className="text-[11px] text-fg-muted"
+                      >
+                        保存时将自动合入 {pendingDeniedTools.length} 条待添加规则（也可按回车立即添加）
+                      </div>
+                    )}
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                       <span className="text-fg-muted">快捷添加：</span>
                       {SUGGESTED_SENSITIVE_TOOLS.map((preset) => {
                         const exists = deniedTools.includes(preset);
                         return (
-                          <button
+                          <Button
                             key={preset}
                             type="button"
+                            variant="secondary"
+                            size="xs"
                             disabled={exists}
                             onClick={() => addDeniedToolPattern(preset)}
-                            className="font-code rounded-lg bg-sidebar px-2 py-0.5 text-fg-secondary hover:bg-hover disabled:opacity-45 border border-subtle"
+                            className="font-code bg-sidebar py-0.5 font-normal text-fg-secondary"
                           >
                             + {preset}
-                          </button>
+                          </Button>
                         );
                       })}
                     </div>
@@ -550,7 +705,8 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={maxRunning}
                     onChange={(e) => {
-                      setMaxRunning(Number(e.target.value));
+                      setMaxRunning(e.target.value);
+                      if (error) setError(null);
                     }}
                     className="font-code"
                   />
@@ -572,7 +728,8 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={maxSandboxes}
                     onChange={(e) => {
-                      setMaxSandboxes(Number(e.target.value));
+                      setMaxSandboxes(e.target.value);
+                      if (error) setError(null);
                     }}
                     className="font-code"
                   />
@@ -594,7 +751,8 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={retentionDays}
                     onChange={(e) => {
-                      setRetentionDays(Number(e.target.value));
+                      setRetentionDays(e.target.value);
+                      if (error) setError(null);
                     }}
                     className="font-code"
                   />
@@ -617,7 +775,8 @@ export const PolicyView: React.FC<{
                     disabled={!canWrite}
                     value={idleTimeoutMinutes}
                     onChange={(e) => {
-                      setIdleTimeoutMinutes(Number(e.target.value));
+                      setIdleTimeoutMinutes(e.target.value);
+                      if (error) setError(null);
                     }}
                     className="font-code"
                   />
@@ -629,19 +788,21 @@ export const PolicyView: React.FC<{
                   >
                     最大浏览器并发槽位数
                   </label>
-                  <input
+                  <Input
                     id="org-policy-max-browser-slots"
                     type="number"
                     min={0}
                     max={isPlatformAdmin ? 100 : (org?.maxBrowserSlots ?? 5)}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={maxBrowserSlots}
                     onChange={(e) => {
-                      const next = Number(e.target.value);
-                      const cap = isPlatformAdmin ? 100 : (org?.maxBrowserSlots ?? 5);
-                      setMaxBrowserSlots(Math.min(cap, Math.max(0, next)));
+                      setMaxBrowserSlots(e.target.value);
+                      if (error) setError(null);
                     }}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                    className="font-code"
                   />
                   {!isPlatformAdmin && (
                     <div className="mt-1 text-[11px] text-fg-muted">
@@ -656,17 +817,21 @@ export const PolicyView: React.FC<{
                   >
                     浏览器闲置回收（秒）
                   </label>
-                  <input
+                  <Input
                     id="org-policy-browser-idle-timeout-sec"
                     type="number"
                     min={30}
                     max={3600}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={browserLeaseIdleTimeoutSec}
                     onChange={(e) => {
-                      setBrowserLeaseIdleTimeoutSec(Number(e.target.value));
+                      setBrowserLeaseIdleTimeoutSec(e.target.value);
+                      if (error) setError(null);
                     }}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                    className="font-code"
                   />
                 </div>
                 <div>
@@ -676,17 +841,21 @@ export const PolicyView: React.FC<{
                   >
                     人工接管超时（秒）
                   </label>
-                  <input
+                  <Input
                     id="org-policy-browser-takeover-timeout-sec"
                     type="number"
                     min={60}
                     max={3600}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={browserTakeoverTimeoutSec}
                     onChange={(e) => {
-                      setBrowserTakeoverTimeoutSec(Number(e.target.value));
+                      setBrowserTakeoverTimeoutSec(e.target.value);
+                      if (error) setError(null);
                     }}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 outline-none disabled:opacity-60"
+                    className="font-code"
                   />
                 </div>
               </div>
@@ -755,16 +924,18 @@ export const PolicyView: React.FC<{
                   >
                     组织强制前置系统提示词约束
                   </label>
-                  <textarea
+                  <Textarea
                     id="org-policy-system-prefix"
                     rows={4}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     disabled={!canWrite}
                     value={prefix}
                     onChange={(e) => {
                       setPrefix(e.target.value);
                     }}
                     placeholder="例如：始终遵守公司安全红线，禁止外发未授权源码..."
-                    className="w-full rounded-xl border border-subtle bg-composer p-3 outline-none disabled:opacity-60"
                   />
                 </div>
               </div>

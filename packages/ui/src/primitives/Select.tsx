@@ -294,6 +294,15 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     const prevValueRef = useRef(currentValue);
     const prevQueryRef = useRef(searchQuery);
     const listboxId = useId();
+    const listboxElRef = useRef<HTMLDivElement | null>(null);
+    const getOptionId = useCallback(
+      (index: number) => `${listboxId}-opt-${index}`,
+      [listboxId]
+    );
+    const activeDescendantId =
+      open && highlightedIndex >= 0 && highlightedIndex < visibleFlatOptions.length
+        ? getOptionId(highlightedIndex)
+        : undefined;
 
     useEffect(() => {
       if (disabled && open) {
@@ -354,6 +363,14 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       }
     }, [open, visibleFlatOptions, currentValue, searchQuery]);
 
+    useEffect(() => {
+      if (!open || highlightedIndex < 0) return;
+      const optionEl = listboxElRef.current?.querySelector<HTMLElement>(
+        `[data-option-index="${highlightedIndex}"]`
+      );
+      optionEl?.scrollIntoView?.({ block: "nearest" });
+    }, [open, highlightedIndex, visibleFlatOptions.length]);
+
     const closeMenu = useCallback(
       (restoreFocus = false) => {
         setOpen(false);
@@ -383,16 +400,10 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       [isControlled, onValueChange, onChange, name, id, closeMenu]
     );
 
-    const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (disabled) return;
-      if (!open) {
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-          e.preventDefault();
-          setOpen(true);
-        }
-        return;
-      }
-
+    const handleListNavigationKeyDown = (
+      e: React.KeyboardEvent<HTMLElement>,
+      allowSpaceSelect: boolean
+    ) => {
       if (e.key === "ArrowDown") {
         e.preventDefault();
         setHighlightedIndex((cur) => findNextEnabledOptionIndex(visibleFlatOptions, cur, 1));
@@ -412,13 +423,32 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
             break;
           }
         }
-      } else if (e.key === "Enter" || e.key === " ") {
+      } else if (e.key === "Enter" || (allowSpaceSelect && e.key === " ")) {
         const target = highlightedIndex >= 0 ? visibleFlatOptions[highlightedIndex] : undefined;
         if (target && !target.disabled) {
           e.preventDefault();
           commitSelection(target);
         }
       }
+    };
+
+    const handleTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (disabled) return;
+      if (!open) {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          setOpen(true);
+        }
+        return;
+      }
+
+      handleListNavigationKeyDown(e, true);
+    };
+
+    const handleListboxKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (disabled || !open) return;
+      if (searchInputRef.current && e.target === searchInputRef.current) return;
+      handleListNavigationKeyDown(e, true);
     };
 
     const handleSearchInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -474,6 +504,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
           aria-haspopup="listbox"
           aria-expanded={open}
           aria-controls={open ? listboxId : undefined}
+          aria-activedescendant={activeDescendantId}
           data-testid={dataTestId}
           data-select-trigger="true"
           data-value={currentValue}
@@ -515,14 +546,20 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
         >
           {({ menuRef, style: menuStyle }) => (
             <div
-              ref={menuRef}
+              ref={(node) => {
+                (menuRef as React.MutableRefObject<HTMLDivElement | null>).current = node;
+                listboxElRef.current = node;
+              }}
               id={listboxId}
               role="listbox"
+              tabIndex={-1}
+              aria-activedescendant={activeDescendantId}
               data-testid={menuTestId}
               aria-label={menuAriaLabel ?? (ariaLabel ? `${ariaLabel}列表` : "选项列表")}
               style={menuStyle}
+              onKeyDown={handleListboxKeyDown}
               onClick={(e) => e.stopPropagation()}
-              className={`${FLOATING_MENU_SURFACE_CLASS} ${
+              className={`${FLOATING_MENU_SURFACE_CLASS} outline-none ${
                 resolvedAlignWidth === "content" ? "w-max min-w-44 max-w-72" : ""
               } ${menuClassName}`.trim()}
             >
@@ -534,6 +571,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
                       ref={searchInputRef}
                       type="text"
                       aria-label={searchAriaLabel}
+                      aria-activedescendant={activeDescendantId}
                       placeholder={searchPlaceholder}
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
@@ -585,9 +623,11 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
                           return (
                             <button
                               key={`${gi}-${opt.value}`}
+                              id={getOptionId(flatIdx)}
                               type="button"
                               role="option"
                               aria-selected={selected}
+                              data-option-index={flatIdx}
                               data-value={opt.value}
                               data-highlighted={highlighted ? "true" : "false"}
                               disabled={opt.disabled}

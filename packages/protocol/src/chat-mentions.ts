@@ -40,7 +40,7 @@ export function extractMentionedNames(
     const rawName = match[1]!.toLowerCase();
     const tail = content.slice(match.index + match[0].length);
     if (
-      /^(?:$|[\s,，。！？!?:：;；)）\]】])/.test(tail) ||
+      /^(?:$|[\s,，、。！？!?:：;；~～)）\]】”’」』》…—@])/.test(tail) ||
       /^\p{Script=Han}/u.test(tail)
     ) {
       mentions.add(!hasLiteralAllParticipant && rawName === "all" ? MENTION_ALL_NAME : rawName);

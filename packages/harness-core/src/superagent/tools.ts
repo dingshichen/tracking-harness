@@ -327,7 +327,11 @@ export function createWorkerTools(deps: {
   signal?: AbortSignal;
   onToolCall?: (trace: SuperagentToolCallTrace) => void;
 }) {
-  const invoke = async (toolName: string, args: Record<string, unknown>) => {
+  const invoke = async (
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: { onSuccess?: () => void }
+  ) => {
     const startedAt = Date.now();
     try {
       const res = await deps.client.callTool(
@@ -347,6 +351,7 @@ export function createWorkerTools(deps: {
         ok: true,
         durationMs: Date.now() - startedAt
       });
+      options?.onSuccess?.();
       return formatted;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -430,9 +435,9 @@ export function createWorkerTools(deps: {
             };
           }
         }
-        const res = await invoke("sa_report", nextArgs);
-        deps.onReportSubmitted();
-        return res;
+        return invoke("sa_report", nextArgs, {
+          onSuccess: () => deps.onReportSubmitted()
+        });
       },
       {
         name: "sa_report",

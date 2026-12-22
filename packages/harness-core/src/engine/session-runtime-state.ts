@@ -43,6 +43,8 @@ export class SessionRuntimeState {
   readonly controlClaimingRuns = new Set<string>();
   /** 已经接受请求、图还没真正跑起来的会话，空闲判断时也算忙碌。 */
   readonly startingRuns = new Set<string>();
+  /** 正在执行手动上下文压缩的会话，计入会话互斥锁与运行忙碌状态，避免与新回合或后台唤醒竞态。 */
+  readonly compactingRuns = new Set<string>();
   /** 等待全部执行结束的回调，关停或测试收尾时用。 */
   readonly idleWaiters = new Set<() => void>();
   /** 每个会话串行写事件的队列，保证序号和最后序号不会被并发打乱。 */
@@ -98,6 +100,7 @@ export class SessionRuntimeState {
     return (
       this.controlClaimingRuns.has(sessionId) ||
       this.startingRuns.has(sessionId) ||
+      this.compactingRuns.has(sessionId) ||
       this.activeAbortControllers.has(sessionId)
     );
   }
@@ -267,7 +270,7 @@ export class SessionRuntimeState {
 
   getActivitySnapshot(): EngineActivitySnapshot {
     const activeRuns = this.activeAbortControllers.size;
-    const startingRuns = this.startingRuns.size;
+    const startingRuns = this.startingRuns.size + this.compactingRuns.size;
     const activeBotInvocations = this.getActiveBotCount?.() ?? 0;
     const activeBackgroundTasks = this.getActiveBackgroundTaskCount?.() ?? 0;
     const pendingInterrupts = this.getPendingInterruptCount?.() ?? 0;
@@ -291,6 +294,7 @@ export class SessionRuntimeState {
     return (
       this.activeAbortControllers.size > 0 ||
       this.startingRuns.size > 0 ||
+      this.compactingRuns.size > 0 ||
       (this.getActiveBotCount?.() ?? 0) > 0 ||
       (this.getActiveBackgroundTaskCount?.() ?? 0) > 0
     );

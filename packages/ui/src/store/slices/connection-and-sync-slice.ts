@@ -193,18 +193,22 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
     storeRuntime.clearActiveSubscription();
     const scope = getAuthScope(get());
     const cachedLocal = getValidSessionBucketCache("local-daemon", scope);
-    const hydration = buildHydrationPatchFromBucket(cachedLocal, "local-daemon", null);
+    const hydration = buildHydrationPatchFromBucket(cachedLocal, "local-daemon", null, undefined, {
+      bucketKey: "local-daemon",
+      authScope: scope
+    });
     const normalizedLocalUrl = daemonUrl.replace(/\/+$/, "");
     const nextClient = createRpcClientForTarget(normalizedLocalUrl, "local-daemon", null, get);
 
-    set({
+    set((s) => ({
       executionMode: "local-daemon",
       activeWorkspaceId: null,
       client: nextClient,
       connected: false,
       connectionError: null,
-      ...hydration.patch
-    });
+      ...hydration.patch,
+      composerDraftEpoch: s.composerDraftEpoch + 1
+    }));
     storeRuntime.inFlightInit = null;
     try {
       await get().syncLocalDaemonRuntimeContext();
@@ -1737,7 +1741,11 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       cachedBucket,
       mode,
       mode === "cloud" ? accountScopeKey : null,
-      options?.sessionId
+      options?.sessionId,
+      {
+        bucketKey: initialBucketKey,
+        authScope: scope
+      }
     );
     const targetRpcUrl = (mode === "cloud" ? controlCenterUrl : localUrl).trim().replace(/\/+$/, "");
     const nextClient = createRpcClientForTarget(
@@ -1747,7 +1755,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       get
     );
 
-    set({
+    set((s) => ({
       executionMode: mode,
       activeWorkspaceId: null,
       client: nextClient,
@@ -1776,8 +1784,9 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             imRightPanelTab: "details" as ImRightPanelTab
           }
         : {}),
-      ...initialHydration.patch
-    });
+      ...initialHydration.patch,
+      composerDraftEpoch: s.composerDraftEpoch + 1
+    }));
 
     try {
       if (mode === "cloud") {
@@ -1817,13 +1826,18 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             finalCached,
             "cloud",
             resolveAccountPrefKey(finalScope),
-            options?.sessionId
+            options?.sessionId,
+            {
+              bucketKey: finalBucketKey,
+              authScope: finalScope
+            }
           );
           hasHydratedCloudCache = reHydration.hasListCache;
-          set({
+          set((s) => ({
             activeWorkspaceId: null,
-            ...reHydration.patch
-          });
+            ...reHydration.patch,
+            composerDraftEpoch: s.composerDraftEpoch + 1
+          }));
         }
         const cloudInitOpts =
           options?.sessionId || hasHydratedCloudCache

@@ -385,9 +385,12 @@ interface MenuSurfaceProps {
   openSubmenuIdx: number | null;
   onHighlight: (idx: number) => void;
   onHoverSubmenu: (idx: number | null, rect?: DOMRect) => void;
+  onMouseEnterSurface?: () => void;
   onActivate: (item: ContextMenuItem, idx: number, rect?: DOMRect) => void;
   menuRef?: React.RefObject<HTMLDivElement | null>;
 }
+
+const SUBMENU_CLOSE_GRACE_MS = 150;
 
 const MenuSurface: React.FC<MenuSurfaceProps> = ({
   items,
@@ -399,6 +402,7 @@ const MenuSurface: React.FC<MenuSurfaceProps> = ({
   openSubmenuIdx,
   onHighlight,
   onHoverSubmenu,
+  onMouseEnterSurface,
   onActivate,
   menuRef
 }) => {
@@ -446,12 +450,21 @@ const MenuSurface: React.FC<MenuSurfaceProps> = ({
       ref={resolvedRef}
       role="menu"
       aria-label={isSubmenu ? "子菜单" : "上下文菜单"}
+      onMouseEnter={onMouseEnterSurface}
       onContextMenu={(e) => {
         e.preventDefault();
         e.stopPropagation();
       }}
-      style={{ position: "fixed", left: coords.left, top: coords.top, zIndex: isSubmenu ? 91 : 90, minWidth: isSubmenu ? 176 : 196, maxWidth: 280 }}
-      className="rounded-[14px] p-1.5 text-[13px] select-none bg-elevated border border-strong shadow-popover"
+      style={{
+        position: "fixed",
+        left: coords.left,
+        top: coords.top,
+        zIndex: isSubmenu ? 91 : 90,
+        minWidth: isSubmenu ? 176 : 196,
+        maxWidth: 280,
+        maxHeight: "calc(100vh - 16px)"
+      }}
+      className="slim-scroll overflow-y-auto rounded-[14px] p-1.5 text-[13px] select-none bg-elevated border border-strong shadow-popover"
     >
       {items.map((item, idx) => {
         const kind = item.type ?? "item";
@@ -550,12 +563,23 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const rootRef = useRef<HTMLDivElement>(null);
   const mainMenuRef = useRef<HTMLDivElement>(null);
   const subMenuRef = useRef<HTMLDivElement>(null);
+  const submenuCloseTimerRef = useRef<number | null>(null);
+
+  const clearSubmenuCloseTimer = useCallback(() => {
+    if (submenuCloseTimerRef.current !== null) {
+      window.clearTimeout(submenuCloseTimerRef.current);
+      submenuCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearSubmenuCloseTimer, [clearSubmenuCloseTimer]);
 
   const closeContextMenu = useCallback(() => {
+    clearSubmenuCloseTimer();
     setMenu(null);
     setHighlightedIdx(-1);
     setSubmenuState(null);
-  }, []);
+  }, [clearSubmenuCloseTimer]);
 
   const openContextMenuAt = useCallback(
     (x: number, y: number, items: ContextMenuItem[], anchorEl?: Element | null) => {
@@ -668,6 +692,10 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === "function") {
+          e.stopImmediatePropagation();
+        }
+        clearSubmenuCloseTimer();
         if (submenuState) {
           setSubmenuState(null);
         } else {
@@ -800,7 +828,7 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [menu, highlightedIdx, submenuState, closeContextMenu]);
+  }, [menu, highlightedIdx, submenuState, closeContextMenu, clearSubmenuCloseTimer]);
 
   const activeSubItems = submenuState
     ? menu?.items[submenuState.parentIdx]?.children ?? []
@@ -818,9 +846,19 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
         onHighlight={setHighlightedIdx}
         onHoverSubmenu={(idx, rect) => {
           if (idx === null || !rect) {
-            setSubmenuState(null);
+            if (submenuState && submenuCloseTimerRef.current === null) {
+              submenuCloseTimerRef.current = window.setTimeout(() => {
+                submenuCloseTimerRef.current = null;
+                setSubmenuState(null);
+              }, SUBMENU_CLOSE_GRACE_MS);
+            }
           } else {
-            setSubmenuState({ parentIdx: idx, rect, highlightedIdx: -1 });
+            clearSubmenuCloseTimer();
+            setSubmenuState((prev) =>
+              prev && prev.parentIdx === idx
+                ? { ...prev, rect }
+                : { parentIdx: idx, rect, highlightedIdx: -1 }
+            );
           }
         }}
         onActivate={(item, idx, rect) => {
@@ -849,6 +887,7 @@ export const ContextMenuProvider: React.FC<{ children: React.ReactNode }> = ({ c
             setSubmenuState((prev) => (prev ? { ...prev, highlightedIdx: idx } : null))
           }
           onHoverSubmenu={() => {}}
+          onMouseEnterSurface={clearSubmenuCloseTimer}
           onActivate={(item) => {
             closeContextMenu();
             item.onSelect?.();

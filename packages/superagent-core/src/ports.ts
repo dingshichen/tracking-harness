@@ -61,6 +61,8 @@ export interface Candidate {
   thread: Thread;
   /** 本批待裁决的 Trigger，按入队顺序排列。 */
   triggers: Trigger[];
+  /** 本批中授权最强、时间最新的主 Trigger ID。 */
+  primaryTriggerId?: string;
   /** 本批最强授权强度。 */
   strength: Strength;
   /** 开评时的策略版本。 */

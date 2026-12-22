@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { Film, Image, Link2, Mic, RotateCcw, Sparkles, Type, Unlink, Video, Volume2 } from "lucide-react";
 import {
   MODEL_MODALITIES,
@@ -18,7 +18,7 @@ import {
   type ReasoningEffort,
   type VideoGenerationConfig
 } from "@tracking-harness/protocol";
-import { Button, Select, Switch } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import { formatImageQualityLabel, formatReasoningEffortLabel } from "../utils/labels.js";
 
 const ALL_EFFORTS: readonly ReasoningEffort[] = REASONING_EFFORTS;
@@ -117,19 +117,70 @@ function findBestCatalogMatch(
   return undefined;
 }
 
+function parseStrictBoundedInt(
+  raw: string,
+  label: string,
+  min: number,
+  max?: number
+): { value?: number; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { error: `${label}不能为空。` };
+  }
+  if (!/^-?\d+$/.test(trimmed)) {
+    return { error: `${label}必须为整数。` };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed)) {
+    return { error: `${label}数值超出有效范围。` };
+  }
+  if (parsed < min) {
+    return { error: `${label}不能小于 ${min}。` };
+  }
+  if (max !== undefined && parsed > max) {
+    return { error: `${label}不能大于 ${max}。` };
+  }
+  return { value: parsed };
+}
+
+function parseOptionalBoundedInt(
+  raw: string,
+  label: string,
+  min: number,
+  max: number
+): { value?: number; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  return parseStrictBoundedInt(trimmed, label, min, max);
+}
+
+function parseNonNegativeNumber(
+  raw: string,
+  label: string
+): { value?: number; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { error: `${label}不能为空（免费可填 0）。` };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    return { error: `${label}必须为不小于 0 的有效数字。` };
+  }
+  return { value: parsed };
+}
+
 function buildImageGenerationConfig(draft: {
   resolution: string;
   aspectRatio: string;
   quality: string;
-  maxCount: string;
+  maxCount?: number;
 }): ImageGenerationConfig | null {
   const cfg: ImageGenerationConfig = {};
   if (draft.resolution.trim()) cfg.defaultResolution = draft.resolution.trim();
   if (draft.aspectRatio.trim()) cfg.defaultAspectRatio = draft.aspectRatio.trim();
   if (draft.quality.trim()) cfg.defaultQuality = draft.quality.trim() as ImageGenerationQuality;
-  const parsedCount = Math.floor(Number(draft.maxCount));
-  if (draft.maxCount.trim() && Number.isFinite(parsedCount) && parsedCount >= 1) {
-    cfg.maxCount = Math.min(16, parsedCount);
+  if (draft.maxCount !== undefined) {
+    cfg.maxCount = draft.maxCount;
   }
   return Object.keys(cfg).length > 0 ? cfg : null;
 }
@@ -137,19 +188,17 @@ function buildImageGenerationConfig(draft: {
 function buildVideoGenerationConfig(draft: {
   resolution: string;
   aspectRatio: string;
-  durationSeconds: string;
-  fps: string;
+  durationSeconds?: number;
+  fps?: number;
 }): VideoGenerationConfig | null {
   const cfg: VideoGenerationConfig = {};
   if (draft.resolution.trim()) cfg.defaultResolution = draft.resolution.trim();
   if (draft.aspectRatio.trim()) cfg.defaultAspectRatio = draft.aspectRatio.trim();
-  const parsedDuration = Math.floor(Number(draft.durationSeconds));
-  if (draft.durationSeconds.trim() && Number.isFinite(parsedDuration) && parsedDuration >= 1) {
-    cfg.defaultDurationSeconds = Math.min(600, parsedDuration);
+  if (draft.durationSeconds !== undefined) {
+    cfg.defaultDurationSeconds = draft.durationSeconds;
   }
-  const parsedFps = Math.floor(Number(draft.fps));
-  if (draft.fps.trim() && Number.isFinite(parsedFps) && parsedFps >= 1) {
-    cfg.defaultFps = Math.min(120, parsedFps);
+  if (draft.fps !== undefined) {
+    cfg.defaultFps = draft.fps;
   }
   return Object.keys(cfg).length > 0 ? cfg : null;
 }
@@ -234,11 +283,11 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
   );
   const [inputModalities, setInputModalities] = useState<ModelModality[]>(initialInputs);
   const [outputModalities, setOutputModalities] = useState<ModelModality[]>(initialOutputs);
-  const [contextWindowTokens, setContextWindowTokens] = useState<number>(
-    initialValue?.contextWindowTokens ?? 128_000
+  const [contextWindowInput, setContextWindowInput] = useState<string>(
+    String(initialValue?.contextWindowTokens ?? 128_000)
   );
-  const [maxOutputTokens, setMaxOutputTokens] = useState<number>(
-    initialValue?.maxOutputTokens ?? 16_384
+  const [maxOutputInput, setMaxOutputInput] = useState<string>(
+    String(initialValue?.maxOutputTokens ?? 16_384)
   );
   const [supportsReasoning, setSupportsReasoning] = useState<boolean>(initialSupportsReasoning);
   const [supportedEfforts, setSupportedEfforts] = useState<ReasoningEffort[]>(initialEfforts);
@@ -280,6 +329,8 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
     String(initialValue?.outputPricePerMtok ?? 0)
   );
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const lastAutoLabelRef = useRef<string | null>(null);
 
   const supportsVision = inputModalities.includes("image");
   const supportsImageGeneration = outputModalities.includes("image");
@@ -308,11 +359,13 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
   );
 
   const applyCatalogPreset = (entry: ModelCatalogEntry) => {
+    const prevCatalogName = linkedCatalogEntry?.name.trim() ?? "";
+    const trimmedLabel = label.trim();
     setCatalogModelId(entry.id);
     setInputModalities(resolveModelInputModalities(entry));
     setOutputModalities(resolveModelOutputModalities(entry));
-    setContextWindowTokens(entry.contextWindowTokens);
-    setMaxOutputTokens(entry.maxOutputTokens);
+    setContextWindowInput(String(entry.contextWindowTokens));
+    setMaxOutputInput(String(entry.maxOutputTokens));
     setSupportsReasoning(entry.supportsReasoning);
     const nextEfforts: ReasoningEffort[] = entry.supportsReasoning
       ? sortUniqueReasoningEfforts(
@@ -322,18 +375,22 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
         )
       : [];
     setSupportedEfforts(nextEfforts);
-    if (entry.supportsReasoning) {
-      setReasoningEffort(
-        pickDefaultReasoningEffort(nextEfforts, entry.defaultReasoningEffort) ?? "high"
-      );
-    }
-    if (entry.inputPricePerMtok > 0 || entry.outputPricePerMtok > 0) {
-      setInputPrice(String(entry.inputPricePerMtok));
-      setOutputPrice(String(entry.outputPricePerMtok));
-    }
-    if (!label.trim()) {
+    setReasoningEffort(
+      entry.supportsReasoning
+        ? (pickDefaultReasoningEffort(nextEfforts, entry.defaultReasoningEffort) ?? "high")
+        : "off"
+    );
+    setInputPrice(String(entry.inputPricePerMtok ?? 0));
+    setOutputPrice(String(entry.outputPricePerMtok ?? 0));
+    if (
+      !trimmedLabel ||
+      (lastAutoLabelRef.current !== null && trimmedLabel === lastAutoLabelRef.current) ||
+      (prevCatalogName !== "" && trimmedLabel === prevCatalogName)
+    ) {
       setLabel(entry.name);
+      lastAutoLabelRef.current = entry.name.trim();
     }
+    setFormError(null);
   };
 
   const toggleInputModality = (mod: ModelModality) => {
@@ -369,8 +426,64 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
   };
 
   const submitMetadata = async () => {
+    if (saving) return;
+    setFormError(null);
     const cleanKey = modelKey.trim();
-    if (!cleanKey || saving) return;
+    if (!cleanKey) {
+      setFormError("请输入模型 ID。");
+      return;
+    }
+
+    const contextRes = parseStrictBoundedInt(contextWindowInput, "上下文窗口长度", 1024);
+    if (contextRes.error) {
+      setFormError(contextRes.error);
+      return;
+    }
+    const maxOutputRes = parseStrictBoundedInt(maxOutputInput, "最大输出长度", 256);
+    if (maxOutputRes.error) {
+      setFormError(maxOutputRes.error);
+      return;
+    }
+    if (maxOutputRes.value! > contextRes.value!) {
+      setFormError("最大输出长度不能大于上下文窗口长度。");
+      return;
+    }
+
+    const inputPriceRes = parseNonNegativeNumber(inputPrice, "输入定价");
+    if (inputPriceRes.error) {
+      setFormError(inputPriceRes.error);
+      return;
+    }
+    const outputPriceRes = parseNonNegativeNumber(outputPrice, "输出定价");
+    if (outputPriceRes.error) {
+      setFormError(outputPriceRes.error);
+      return;
+    }
+
+    const imgMaxCountRes = supportsImageGeneration
+      ? parseOptionalBoundedInt(imgMaxCount, "单次最大生图张数", 1, 16)
+      : {};
+    if (imgMaxCountRes.error) {
+      setFormError(imgMaxCountRes.error);
+      return;
+    }
+
+    const vidDurationRes = supportsVideoGeneration
+      ? parseOptionalBoundedInt(vidDurationSeconds, "生视频默认时长", 1, 600)
+      : {};
+    if (vidDurationRes.error) {
+      setFormError(vidDurationRes.error);
+      return;
+    }
+
+    const vidFpsRes = supportsVideoGeneration
+      ? parseOptionalBoundedInt(vidFps, "生视频默认帧率", 1, 120)
+      : {};
+    if (vidFpsRes.error) {
+      setFormError(vidFpsRes.error);
+      return;
+    }
+
     setSaving(true);
     try {
       const normalizedEfforts = supportsReasoning
@@ -398,7 +511,7 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               resolution: imgResolution,
               aspectRatio: imgAspectRatio,
               quality: imgQuality,
-              maxCount: imgMaxCount
+              maxCount: imgMaxCountRes.value
             })
           : null,
         supportsVideoGeneration,
@@ -406,19 +519,19 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           ? buildVideoGenerationConfig({
               resolution: vidResolution,
               aspectRatio: vidAspectRatio,
-              durationSeconds: vidDurationSeconds,
-              fps: vidFps
+              durationSeconds: vidDurationRes.value,
+              fps: vidFpsRes.value
             })
           : null,
         supportsReasoning,
         supportedReasoningEfforts: normalizedEfforts,
         reasoningEffort: activeEffort,
-        contextWindowTokens: Math.max(1024, Math.floor(Number(contextWindowTokens) || 128_000)),
-        maxOutputTokens: Math.max(256, Math.floor(Number(maxOutputTokens) || 16_384)),
+        contextWindowTokens: contextRes.value!,
+        maxOutputTokens: maxOutputRes.value!,
         temperature: initialValue?.temperature ?? 0.2,
         fallbackModelIds: initialValue?.fallbackModelIds ?? [],
-        inputPricePerMtok: Math.max(0, Number(inputPrice) || 0),
-        outputPricePerMtok: Math.max(0, Number(outputPrice) || 0),
+        inputPricePerMtok: inputPriceRes.value!,
+        outputPricePerMtok: outputPriceRes.value!,
         currency: initialValue?.currency ?? "USD",
         visibility: initialValue?.visibility ?? "org_all",
         grantedUserIds: initialValue?.grantedUserIds
@@ -433,9 +546,13 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
     await submitMetadata();
   };
 
+  const parsedContextPreview = Number(contextWindowInput);
+  const parsedMaxOutputPreview = Number(maxOutputInput);
+
   return (
     <form
       onSubmit={(e) => void handleSubmit(e)}
+      noValidate
       data-testid={
         mode === "create"
           ? `admin-add-model-form-${providerId}`
@@ -449,27 +566,38 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
 
         <div>
           <label className="mb-1 block text-[11px] text-fg-secondary">模型 ID</label>
-          <input
+          <Input
             type="text"
+            surface="composer"
+            controlSize="md"
+            fullWidth
             aria-label={mode === "create" ? `为 ${providerId} 添加模型 ID` : `编辑模型 ID ${modelKey}`}
             placeholder="例如 my-proxy/claude-sonnet-4-5 或 gpt-4o"
             value={modelKey}
             disabled={mode === "edit"}
-            onChange={(e) => setModelKey(e.target.value)}
+            onChange={(e) => {
+              setModelKey(e.target.value);
+              if (formError) setFormError(null);
+            }}
             required
-            className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none disabled:opacity-60"
+            className="font-code"
           />
         </div>
 
         <div>
           <label className="mb-1 block text-[11px] text-fg-secondary">显示名称</label>
-          <input
+          <Input
             type="text"
+            surface="composer"
+            controlSize="md"
+            fullWidth
             aria-label={mode === "create" ? `为 ${providerId} 设置显示名称` : `编辑显示名称 ${modelKey}`}
             placeholder="留空默认与模型 ID 一致"
             value={label}
-            onChange={(e) => setLabel(e.target.value)}
-            className="w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+            onChange={(e) => {
+              setLabel(e.target.value);
+              if (formError) setFormError(null);
+            }}
           />
         </div>
       </div>
@@ -483,23 +611,27 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           </div>
           {linkedCatalogEntry && (
             <div className="flex items-center gap-1.5">
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="xs"
                 data-testid="admin-model-refill-catalog-btn"
                 onClick={() => applyCatalogPreset(linkedCatalogEntry)}
-                className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-0.5 text-[11px] hover:bg-hover"
+                className="gap-1 py-0.5 font-normal"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>从目录重新填充</span>
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="secondary"
+                size="xs"
                 onClick={() => setCatalogModelId(null)}
-                className="flex items-center gap-1 rounded-lg bg-elevated px-2 py-0.5 text-[11px] hover:bg-hover"
+                className="gap-1 py-0.5 font-normal"
               >
                 <Unlink className="h-3 w-3" />
                 <span>解除关联</span>
-              </button>
+              </Button>
             </div>
           )}
         </div>
@@ -552,17 +684,25 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             <div className="mb-1 flex items-center justify-between text-[11px] text-fg-secondary">
               <label>上下文窗口（Token）</label>
               <span className="font-code text-fg-muted">
-                {formatContextWindowTokens(contextWindowTokens)}
+                {contextWindowInput.trim() && Number.isFinite(parsedContextPreview) && parsedContextPreview > 0
+                  ? formatContextWindowTokens(parsedContextPreview)
+                  : "—"}
               </span>
             </div>
-            <input
+            <Input
               type="number"
               min={1024}
               step={1}
+              surface="composer"
+              controlSize="md"
+              fullWidth
               aria-label="最大上下文长度"
-              value={contextWindowTokens}
-              onChange={(e) => setContextWindowTokens(Number(e.target.value))}
-              className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+              value={contextWindowInput}
+              onChange={(e) => {
+                setContextWindowInput(e.target.value);
+                if (formError) setFormError(null);
+              }}
+              className="font-code"
             />
           </div>
 
@@ -570,43 +710,63 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
             <div className="mb-1 flex items-center justify-between text-[11px] text-fg-secondary">
               <label>最大输出（Token）</label>
               <span className="font-code text-fg-muted">
-                {formatContextWindowTokens(maxOutputTokens)}
+                {maxOutputInput.trim() && Number.isFinite(parsedMaxOutputPreview) && parsedMaxOutputPreview > 0
+                  ? formatContextWindowTokens(parsedMaxOutputPreview)
+                  : "—"}
               </span>
             </div>
-            <input
+            <Input
               type="number"
               min={256}
               step={1}
+              surface="composer"
+              controlSize="md"
+              fullWidth
               aria-label="最大输出长度"
-              value={maxOutputTokens}
-              onChange={(e) => setMaxOutputTokens(Number(e.target.value))}
-              className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+              value={maxOutputInput}
+              onChange={(e) => {
+                setMaxOutputInput(e.target.value);
+                if (formError) setFormError(null);
+              }}
+              className="font-code"
             />
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] text-fg-secondary">输入定价 ($/Mtok)</label>
-            <input
+            <Input
               type="number"
               step="0.01"
               min="0"
+              surface="composer"
+              controlSize="md"
+              fullWidth
               aria-label="输入$/Mtok"
               value={inputPrice}
-              onChange={(e) => setInputPrice(e.target.value)}
-              className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+              onChange={(e) => {
+                setInputPrice(e.target.value);
+                if (formError) setFormError(null);
+              }}
+              className="font-code"
             />
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] text-fg-secondary">输出定价 ($/Mtok)</label>
-            <input
+            <Input
               type="number"
               step="0.01"
               min="0"
+              surface="composer"
+              controlSize="md"
+              fullWidth
               aria-label="输出$/Mtok"
               value={outputPrice}
-              onChange={(e) => setOutputPrice(e.target.value)}
-              className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+              onChange={(e) => {
+                setOutputPrice(e.target.value);
+                if (formError) setFormError(null);
+              }}
+              className="font-code"
             />
           </div>
         </div>
@@ -625,23 +785,21 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
               const Icon = INPUT_MODALITY_ICONS[mod];
               const isOnlySelected = active && inputModalities.length <= 1;
               return (
-                <button
+                <Button
                   key={`in-${mod}`}
                   type="button"
+                  variant={active ? "primary" : "secondary"}
+                  size="xs"
                   aria-label={`输入模态：${MODEL_MODALITY_LABELS[mod]}`}
                   aria-pressed={active}
                   disabled={isOnlySelected}
                   data-testid={`admin-model-input-modality-${mod}`}
                   onClick={() => toggleInputModality(mod)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed ${
-                    active
-                      ? "bg-accent text-on-solid"
-                      : "bg-elevated text-fg-secondary hover:bg-hover"
-                  }`}
+                  className="px-2.5"
                 >
                   <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{MODEL_MODALITY_LABELS[mod]}</span>
-                </button>
+                </Button>
               );
             })}
           </div>
@@ -657,23 +815,21 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
                 const Icon = OUTPUT_MODALITY_ICONS[mod];
                 const isOnlySelected = active && outputModalities.length <= 1;
                 return (
-                  <button
+                  <Button
                     key={`out-${mod}`}
                     type="button"
+                    variant={active ? "primary" : "secondary"}
+                    size="xs"
                     aria-label={`输出模态：${MODEL_MODALITY_LABELS[mod]}`}
                     aria-pressed={active}
                     disabled={isOnlySelected}
                     data-testid={`admin-model-output-modality-${mod}`}
                     onClick={() => toggleOutputModality(mod)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed ${
-                      active
-                        ? "bg-accent text-on-solid"
-                        : "bg-elevated text-fg-secondary hover:bg-hover"
-                    }`}
+                    className="px-2.5"
                   >
                     <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{MODEL_MODALITY_LABELS[mod]}</span>
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -727,16 +883,22 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-fg-secondary">单次最大生成张数</label>
-                  <input
+                  <Input
                     type="number"
                     min={1}
                     max={16}
                     step={1}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     placeholder="1 - 16，留空默认"
                     aria-label="单次最大生图张数"
                     value={imgMaxCount}
-                    onChange={(e) => setImgMaxCount(e.target.value)}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                    onChange={(e) => {
+                      setImgMaxCount(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    className="font-code"
                   />
                 </div>
               </div>
@@ -779,30 +941,42 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认时长（秒）</label>
-                  <input
+                  <Input
                     type="number"
                     min={1}
                     max={600}
                     step={1}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     placeholder="1 - 600，留空默认"
                     aria-label="生视频默认时长"
                     value={vidDurationSeconds}
-                    onChange={(e) => setVidDurationSeconds(e.target.value)}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                    onChange={(e) => {
+                      setVidDurationSeconds(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    className="font-code"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-[11px] text-fg-secondary">生视频默认帧率（FPS）</label>
-                  <input
+                  <Input
                     type="number"
                     min={1}
                     max={120}
                     step={1}
+                    surface="composer"
+                    controlSize="md"
+                    fullWidth
                     placeholder="1 - 120，留空默认"
                     aria-label="生视频默认帧率"
                     value={vidFps}
-                    onChange={(e) => setVidFps(e.target.value)}
-                    className="font-code w-full rounded-xl border border-subtle bg-composer px-3 py-2 text-xs outline-none"
+                    onChange={(e) => {
+                      setVidFps(e.target.value);
+                      if (formError) setFormError(null);
+                    }}
+                    className="font-code"
                   />
                 </div>
               </div>
@@ -839,21 +1013,19 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
                     const active = supportedEfforts.includes(eff);
                     const isOnlySelected = active && supportedEfforts.length <= 1;
                     return (
-                      <button
+                      <Button
                         key={eff}
                         type="button"
+                        variant={active ? "primary" : "secondary"}
+                        size="xs"
                         aria-pressed={active}
                         disabled={isOnlySelected}
                         data-testid={`admin-model-effort-${eff}`}
                         onClick={() => toggleEffort(eff)}
-                        className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed ${
-                          active
-                            ? "bg-accent text-on-solid"
-                            : "bg-elevated text-fg-secondary hover:bg-hover"
-                        }`}
+                        className="px-2.5"
                       >
                         {formatReasoningEffortLabel(eff)}
-                      </button>
+                      </Button>
                     );
                   })}
                 </div>
@@ -879,16 +1051,26 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
         </div>
       </div>
 
+      {formError && (
+        <div
+          role="alert"
+          data-testid="admin-model-editor-error"
+          className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger"
+        >
+          {formError}
+        </div>
+      )}
+
       <div className="flex justify-end gap-2 border-t border-subtle pt-3">
         {onCancel && (
-          <Button variant="ghost" size="sm" onClick={onCancel} className="px-3 font-normal text-fg">
+          <Button type="button" variant="ghost" size="sm" onClick={onCancel} className="px-3 font-normal text-fg">
             取消
           </Button>
         )}
         <Button
+          type="submit"
           variant="primary"
           size="sm"
-          onClick={() => void submitMetadata()}
           disabled={saving || !modelKey.trim()}
           className="px-4"
         >

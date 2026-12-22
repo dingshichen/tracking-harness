@@ -30,23 +30,37 @@ export const InlineTodoCard: React.FC<InlineTodoCardProps> = ({
   items,
   isRunning
 }) => {
+  const completedCount = items.filter((todo) => todo.status === "completed").length;
+  const cancelledCount = items.filter((todo) => todo.status === "cancelled").length;
   const allSettled =
     items.length > 0 &&
     items.every((todo) => todo.status === "completed" || todo.status === "cancelled");
+  const allCancelled = items.length > 0 && cancelledCount === items.length;
+  const allCompleted = allSettled && completedCount > 0;
   const [expanded, setExpanded] = useState(() => !allSettled);
   const prevAllSettledRef = useRef(allSettled);
+  const prevSegmentIdRef = useRef(segmentId);
+  const userToggledRef = useRef(false);
   const contentId = React.useId();
 
   useEffect(() => {
+    if (prevSegmentIdRef.current !== segmentId) {
+      prevSegmentIdRef.current = segmentId;
+      prevAllSettledRef.current = allSettled;
+      userToggledRef.current = false;
+      setExpanded(!allSettled);
+      return;
+    }
     if (prevAllSettledRef.current !== allSettled) {
       prevAllSettledRef.current = allSettled;
-      setExpanded(!allSettled);
+      if (!userToggledRef.current) {
+        setExpanded(!allSettled);
+      }
     }
-  }, [allSettled]);
+  }, [allSettled, segmentId]);
 
   if (items.length === 0) return null;
 
-  const completedCount = items.filter((todo) => todo.status === "completed").length;
   const hasInProgress = items.some((todo) => todo.status === "in_progress");
 
   return (
@@ -54,6 +68,9 @@ export const InlineTodoCard: React.FC<InlineTodoCardProps> = ({
       aria-label="待办清单"
       data-testid="inline-todo-card"
       data-todo-segment-id={segmentId}
+      data-todo-settled-state={
+        allCompleted ? "completed" : allCancelled ? "cancelled" : "active"
+      }
       className="my-1.5 w-full min-w-0 rounded-xl border border-subtle bg-sidebar/60"
     >
       <button
@@ -61,12 +78,22 @@ export const InlineTodoCard: React.FC<InlineTodoCardProps> = ({
         aria-expanded={expanded}
         aria-controls={contentId}
         aria-label={expanded ? "收起待办清单" : "展开待办清单"}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => {
+          userToggledRef.current = true;
+          setExpanded((prev) => !prev);
+        }}
         className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-left text-xs text-fg-secondary transition hover:bg-hover/70 hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
       >
-        {allSettled ? (
+        {allCompleted ? (
           <CheckCircle2
+            data-todo-header-icon="completed"
             className="h-3.5 w-3.5 shrink-0 text-diff-add-fg"
+            aria-hidden="true"
+          />
+        ) : allCancelled ? (
+          <XCircle
+            data-todo-header-icon="cancelled"
+            className="h-3.5 w-3.5 shrink-0 text-fg-muted"
             aria-hidden="true"
           />
         ) : !expanded && hasInProgress ? (
@@ -89,7 +116,10 @@ export const InlineTodoCard: React.FC<InlineTodoCardProps> = ({
             aria-hidden="true"
           />
         )}
-        <span data-todo-title className="font-medium text-fg">
+        <span
+          data-todo-title
+          className={`font-medium ${allCancelled ? "text-fg-muted" : "text-fg"}`}
+        >
           待办清单
         </span>
         <span
@@ -98,6 +128,14 @@ export const InlineTodoCard: React.FC<InlineTodoCardProps> = ({
         >
           {completedCount}/{items.length}
         </span>
+        {allCancelled && (
+          <span
+            data-todo-cancelled-label
+            className="text-[11px] text-fg-muted"
+          >
+            已全部取消
+          </span>
+        )}
         <span className="ml-auto shrink-0 text-fg-muted" aria-hidden="true">
           {expanded ? (
             <ChevronDown className="h-3.5 w-3.5" />

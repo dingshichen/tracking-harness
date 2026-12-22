@@ -1,12 +1,16 @@
 import type {
   ArtifactRecord,
+  BotTicketAttention,
+  BotTicketCard,
   CloudSessionSpaceStatus,
   ContextSnapshot,
   EnvironmentInfo,
   FileDiffRecord,
   HarnessEventEnvelope,
+  SessionBotProfile,
   SessionControlState,
   SessionGroup,
+  SessionLibraryFileRecord,
   SessionStatus,
   SessionSummary,
   SessionUsageSummary,
@@ -16,8 +20,10 @@ import type {
 import type {
   McpRuntimeWarningItem,
   PendingInterruptState,
+  SessionDraftState,
   SessionErrorState,
   UiBackgroundTask,
+  UiBotRouterActivity,
   UiChatMessage,
   UiPlanRecord,
   UiSubagentRun,
@@ -56,6 +62,13 @@ export interface CachedActiveSessionSnapshot {
   activeArtifactId: string | null;
   spaceStatus?: CloudSessionSpaceStatus | null;
   snapshotUnavailable?: boolean;
+  sessionTickets?: BotTicketCard[];
+  pendingBotAttentions?: BotTicketAttention[];
+  botRouterStates?: UiBotRouterActivity[];
+  activeSessionBotProfile?: (SessionBotProfile & { sessionId: string }) | null;
+  sessionLibraryFiles?: SessionLibraryFileRecord[];
+  sessionLibrarySessionId?: string | null;
+  dismissedAttentionIds?: Record<string, boolean>;
   cachedAt: number;
 }
 
@@ -69,6 +82,7 @@ export interface SessionBucketCacheEntry {
   sessionGroups: SessionGroup[];
   environment: EnvironmentInfo | null;
   activeSession: CachedActiveSessionSnapshot | null;
+  sessionDrafts?: Record<string, SessionDraftState>;
   listLoadedAt: number;
   updatedAt: number;
 }
@@ -83,6 +97,15 @@ export const DEFAULT_SESSION_BUCKET_CACHE_TTL_MS = 5 * 60 * 1000;
 let sessionBucketCacheTtlMs = DEFAULT_SESSION_BUCKET_CACHE_TTL_MS;
 
 const sessionBuckets = new Map<SessionBucketKey, SessionBucketCacheEntry>();
+
+interface SessionBucketDraftsEntry {
+  scope: "local-daemon" | "cloud";
+  orgId: string | null;
+  userId: string | null;
+  drafts: Record<string, SessionDraftState>;
+}
+
+const sessionBucketDrafts = new Map<SessionBucketKey, SessionBucketDraftsEntry>();
 
 /**
  * 读取当前内存缓存有效期（毫秒）。
@@ -128,7 +151,7 @@ export function resolveSessionBucketKey(
 }
 
 function isBucketScopeValid(
-  entry: SessionBucketCacheEntry,
+  entry: Pick<SessionBucketCacheEntry, "scope" | "orgId" | "userId">,
   scope: SessionBucketAuthScope
 ): boolean {
   if (entry.scope === "cloud") {
@@ -138,6 +161,52 @@ function isBucketScopeValid(
     return false;
   }
   return true;
+}
+
+/**
+ * 按运行分桶保存未提交草稿字典，切换本机/云端模式时保留各端未发送输入与附件。
+ * @author ding.shichen
+ */
+export function upsertSessionBucketDrafts(
+  bucketKey: SessionBucketKey | null,
+  drafts: Record<string, SessionDraftState>,
+  scope: SessionBucketAuthScope
+): void {
+  if (!bucketKey) return;
+  const resolvedScope: "local-daemon" | "cloud" =
+    bucketKey === "local-daemon" ? "local-daemon" : "cloud";
+  const cloned: Record<string, SessionDraftState> = { ...drafts };
+  sessionBucketDrafts.set(bucketKey, {
+    scope: resolvedScope,
+    orgId: scope.orgId,
+    userId: scope.userId,
+    drafts: cloned
+  });
+  const existing = sessionBuckets.get(bucketKey);
+  if (existing && isBucketScopeValid(existing, scope)) {
+    sessionBuckets.set(bucketKey, {
+      ...existing,
+      sessionDrafts: cloned
+    });
+  }
+}
+
+/**
+ * 读取指定分桶保存的未提交草稿字典；账号或组织作用域不匹配时自动清理并返回空对象。
+ * @author ding.shichen
+ */
+export function getSessionBucketDrafts(
+  bucketKey: SessionBucketKey | null,
+  scope: SessionBucketAuthScope
+): Record<string, SessionDraftState> {
+  if (!bucketKey) return {};
+  const entry = sessionBucketDrafts.get(bucketKey);
+  if (!entry) return {};
+  if (!isBucketScopeValid(entry, scope)) {
+    sessionBucketDrafts.delete(bucketKey);
+    return {};
+  }
+  return { ...entry.drafts };
 }
 
 /**
@@ -216,6 +285,9 @@ export function upsertSessionBucketList(
         ? payload.environment
         : (reusableExisting?.environment ?? null),
     activeSession: nextActive,
+    ...(reusableExisting?.sessionDrafts
+      ? { sessionDrafts: { ...reusableExisting.sessionDrafts } }
+      : {}),
     listLoadedAt: nowMs,
     updatedAt: nowMs
   };
@@ -288,6 +360,9 @@ export function upsertSessionBucketActiveSession(
       ...snapshot,
       cachedAt: nowMs
     },
+    ...(reusableExisting?.sessionDrafts
+      ? { sessionDrafts: { ...reusableExisting.sessionDrafts } }
+      : {}),
     listLoadedAt: reusableExisting?.listLoadedAt ?? nowMs,
     updatedAt: nowMs
   };
@@ -340,4 +415,5 @@ export function clearCloudSessionBuckets(): void {
  */
 export function clearAllSessionBuckets(): void {
   sessionBuckets.clear();
+  sessionBucketDrafts.clear();
 }

@@ -371,13 +371,22 @@ export function relatedTickets(tickets: readonly Ticket[]) {
   };
 }
 
+/** 按 Candidate 透传的 primaryTriggerId 解析主 Trigger，缺省时回退到批次最后一条。 */
+export function resolvePrimaryTrigger(candidate: Candidate): Trigger {
+  return (
+    (candidate.primaryTriggerId
+      ? candidate.triggers.find((t) => t.id === candidate.primaryTriggerId)
+      : undefined) ?? candidate.triggers.at(-1)!
+  );
+}
+
 /** 组装送给 Router 的候选卡，含批次、交回记录和相关工单。 */
 export function buildCandidateCard(params: {
   candidate: Candidate;
   dispositions: ReadonlyMap<string, TriggerDisposition>;
   repliedTo?: Trigger;
 }) {
-  const primary = params.candidate.triggers.at(-1)!;
+  const primary = resolvePrimaryTrigger(params.candidate);
   const primaryDisp = params.dispositions.get(primary.id);
   const delivered = primaryDisp?.fanout ?? [];
   const handedBack = params.candidate.triggers.flatMap((t) =>

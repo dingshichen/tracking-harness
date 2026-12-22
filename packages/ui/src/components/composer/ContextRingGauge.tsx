@@ -62,11 +62,10 @@ export const ContextRingGauge: React.FC<{
       type="button"
       onClick={onClick}
       aria-label={label}
-      title={label}
       data-testid="context-ring-gauge"
       data-allocated-percent={allocatedPct}
       data-used-percent={activePct}
-      className="group relative inline-flex items-center justify-center rounded-md p-0.5 transition hover:bg-hover"
+      className="group relative inline-flex items-center justify-center rounded-md p-0.5 transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
     >
       <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
         <circle
@@ -83,7 +82,7 @@ export const ContextRingGauge: React.FC<{
             cy="10"
             r={r}
             fill="none"
-            stroke="#A89F91"
+            stroke="var(--text-muted)"
             strokeOpacity="0.65"
             strokeWidth="2.5"
             strokeDasharray={c}

@@ -39,7 +39,7 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
 
   const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
 
-  it("shows only mode labels and selection or policy state, without removing digit quick-select (#446)", () => {
+  it("shows mode labels with concise descriptions, focus-visible ring, policy lock state, and digit quick-select (#446, #679)", () => {
     const onValueChange = vi.fn();
     const onOpenChange = vi.fn();
 
@@ -53,29 +53,31 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
       />
     );
 
+    const trigger = screen.getByTestId("composer-permission-mode-trigger");
+    expect(trigger.title).toBe("权限模式（Shift+Tab）");
+    expect(trigger.textContent).toBe("Auto - 自动");
+    expect(trigger.className).toContain("focus-visible:ring-2");
+    expect(trigger.className).toContain("focus-visible:ring-accent");
+
     const menu = screen.getByTestId("permission-mode-menu");
-    const labels = [
-      "Auto - 自动",
-      "Manual - 手动确认",
-      "Accept Edits - 自动接受编辑",
-      "Plan - 规划",
-      "Bypass Permissions - 跳过权限（策略已锁定）"
+    const expectedModes = [
+      { value: "auto", label: "Auto - 自动", desc: "由智能体自动判断权限" },
+      { value: "manual", label: "Manual - 手动确认", desc: "变更前始终询问确认" },
+      { value: "accept_edits", label: "Accept Edits - 自动接受编辑", desc: "自动放行所有文件编辑" },
+      { value: "plan", label: "Plan - 规划", desc: "先制定计划再进行变更" },
+      { value: "bypass_permissions", label: "Bypass Permissions - 跳过权限（策略已锁定）", desc: "自动放行全部权限检查" }
     ];
-    expect(screen.getByTestId("composer-permission-mode-trigger").title).toBe("权限模式（Shift+Tab）");
-    expect(screen.getByTestId("composer-permission-mode-trigger").textContent).toBe("Auto - 自动");
-    expect(menu.textContent).toBe(labels.join(""));
 
     const options = within(menu).getAllByRole("option");
-    expect(options.map((el) => el.textContent)).toEqual(labels);
-    expect(options.map((el) => el.getAttribute("data-value"))).toEqual([
-      "auto",
-      "manual",
-      "accept_edits",
-      "plan",
-      "bypass_permissions"
-    ]);
+    expect(options.map((el) => el.getAttribute("data-value"))).toEqual(
+      expectedModes.map((m) => m.value)
+    );
+    expectedModes.forEach((m, idx) => {
+      expect(options[idx]?.textContent).toContain(m.label);
+      expect(options[idx]?.textContent).toContain(m.desc);
+    });
     const selected = within(menu).getByRole("option", { selected: true });
-    expect(selected.textContent).toBe("Auto - 自动");
+    expect(selected.textContent).toContain("Auto - 自动");
     expect(selected.querySelector("svg[aria-hidden='true']")).toBeTruthy();
 
     // 组织禁用 bypass_permissions 时应置灰禁用并展示策略已锁定

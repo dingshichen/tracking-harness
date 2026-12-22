@@ -129,6 +129,8 @@ export type AcceptMode = "off" | "observe" | "auto";
 export type MandateBasis = {
   source?: string;
   row?: string;
+  /** 授权来源会话 ID（用于 revalidate 校验 canUseBot）。 */
+  conversationId?: string;
   sender?: string;
   rules?: string[];
 } & (
@@ -436,14 +438,14 @@ export const settled = (decision: Pick<Decision, "kind" | "reason">): boolean =>
   !decision.reason.some((reason) => ["stopNotExplicit", "stopUnknown", "routed"].includes(reason.code));
 
 /**
- * 找出仍应直接处理该人类跟进的工单。
- * 非人类、已重排、已交回、只读上下文、正在评估或人工停止的都不算归属。
+ * 找出仍应直接处理该跟进（人类消息或活跃期例行任务触发）的工单。
+ * 非人类且非例行任务、已重排、已交回、只读上下文、正在评估或人工停止的都不算归属。
  */
 export async function followupOwners(
-  trigger: Pick<Trigger, "id" | "human" | "threads">,
+  trigger: Pick<Trigger, "id" | "human" | "threads"> & Partial<Pick<Trigger, "source">>,
   records: FollowupLookup
 ): Promise<string[]> {
-  if (!trigger.human) return [];
+  if (!trigger.human && trigger.source !== "routine") return [];
   const disposition = await records.triggers.disposition(trigger.id);
   if (!disposition || disposition.requeued) return [];
   const returned = new Set(disposition.handbacks?.map((item) => item.ticketId));
@@ -459,6 +461,7 @@ export async function followupOwners(
     const ticket = await records.tickets.get(id);
     if (!ticket) continue;
     const canWake =
+      trigger.human &&
       ticket.ended?.by !== "human" &&
       ticket.inputs.some(
         (input) =>

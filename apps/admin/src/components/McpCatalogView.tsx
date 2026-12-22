@@ -9,16 +9,32 @@ import {
   type OrgMcpCatalogItem
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Select } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
 import { formatMcpCategoryLabel, formatMcpTransportLabel } from "../utils/labels.js";
-import { InlineConfirmAction, PanelCard, StatusBadge, useBusyGuard } from "./AdminPrimitives.js";
+import { AdminModal, InlineConfirmAction, PanelCard, StatusBadge, useBusyGuard } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
 
 interface KvDraftRow {
+  id: string;
   key: string;
   value: string;
   secret: boolean;
   secretPinned?: boolean;
+}
+
+let kvRowSeq = 0;
+function nextKvRowId(): string {
+  kvRowSeq += 1;
+  return `mcp-kv-${kvRowSeq}`;
+}
+
+function isValidHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }
 
 const CATEGORIES: Array<{ id: McpCatalogCategory; label: string }> = [
@@ -70,6 +86,7 @@ function toKvRows(
   if (!record) return [];
   const secSet = new Set(secretKeys ?? []);
   return Object.entries(record).map(([key, value]) => ({
+    id: nextKvRowId(),
     key,
     value,
     secret: secSet.has(key) || isSensitiveMcpKey(key) || isMaskedMcpValue(value),
@@ -104,7 +121,9 @@ export const McpCatalogView: React.FC<{
 }> = ({ client, canWrite }) => {
   const [items, setItems] = useState<OrgMcpCatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const toast = useAdminToast();
 
   const [formOpen, setFormOpen] = useState(false);
@@ -133,6 +152,7 @@ export const McpCatalogView: React.FC<{
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
+      setLoaded(true);
     }
   };
 
@@ -154,6 +174,7 @@ export const McpCatalogView: React.FC<{
     setEnvRows([]);
     setHeaderRows([]);
     setEnabled(true);
+    setFormError(null);
   };
 
   const openCreateForm = () => {
@@ -172,6 +193,7 @@ export const McpCatalogView: React.FC<{
     setUrl(tpl.url ?? "");
     setEnvRows(
       tpl.recommendedEnvKeys.map((hint) => ({
+        id: nextKvRowId(),
         key: hint.key,
         value: "",
         secret: hint.secret
@@ -179,12 +201,14 @@ export const McpCatalogView: React.FC<{
     );
     setHeaderRows(
       tpl.recommendedHeaderKeys.map((hint) => ({
+        id: nextKvRowId(),
         key: hint.key,
         value: "",
         secret: hint.secret
       }))
     );
     setEnabled(true);
+    setFormError(null);
     setFormOpen(true);
   };
 
@@ -200,15 +224,33 @@ export const McpCatalogView: React.FC<{
     setEnvRows(toKvRows(item.env, item.secretEnvKeys));
     setHeaderRows(toKvRows(item.headers, item.secretHeaderKeys));
     setEnabled(item.enabled);
+    setFormError(null);
     setFormOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWrite) return;
-    setSaving(true);
+    if (!canWrite || saving) return;
     setError(null);
+    setFormError(null);
     const savedName = name.trim();
+    if (!savedName) {
+      setFormError("请输入有效的连接器名称（不能仅为空格）。");
+      return;
+    }
+    if (transport === "stdio") {
+      if (!command.trim()) {
+        setFormError("请输入启动命令。");
+        return;
+      }
+    } else {
+      const trimmedUrl = url.trim();
+      if (!trimmedUrl || !isValidHttpUrl(trimmedUrl)) {
+        setFormError("请输入合法的 http:// 或 https:// 服务 URL。");
+        return;
+      }
+    }
+    setSaving(true);
     const isEdit = Boolean(editingId);
     try {
       const envData = fromKvRows(envRows);
@@ -233,6 +275,7 @@ export const McpCatalogView: React.FC<{
       toast.success(isEdit ? `已更新 MCP 模板「${savedName}」` : `已添加 MCP 模板「${savedName}」`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
+      setFormError(msg);
       toast.error(msg);
     } finally {
       setSaving(false);
@@ -323,263 +366,320 @@ export const McpCatalogView: React.FC<{
         </div>
       )}
 
-      {canWrite && formOpen && (
-        <PanelCard title={editingId ? "编辑组织推荐 MCP" : "发布组织推荐 MCP"}>
-          <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3 text-xs">
-            {!editingId && (
-              <div className="space-y-1.5 rounded-xl p-2.5 bg-sidebar">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
-                  <Sparkles className="h-3.5 w-3.5 text-accent" />
-                  <span>从内置常用模板快速预填：</span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {BUILTIN_MCP_TEMPLATES.map((tpl) => (
-                    <Button
-                      key={tpl.id}
-                      variant="secondary"
-                      size="xs"
-                      onClick={() => applyTemplate(tpl)}
-                      className="px-2.5"
-                    >
-                      {tpl.name}
-                    </Button>
-                  ))}
-                </div>
+      <AdminModal
+        open={canWrite && formOpen}
+        title={editingId ? "编辑组织推荐 MCP" : "发布组织推荐 MCP"}
+        onClose={resetForm}
+        maxWidthClass="max-w-2xl"
+        data-testid="admin-mcp-catalog-modal"
+      >
+        <form onSubmit={(e) => void handleSubmit(e)} noValidate className="space-y-3 text-xs">
+          {!editingId && (
+            <div className="space-y-1.5 rounded-xl bg-sidebar p-2.5">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                <Sparkles className="h-3.5 w-3.5 text-accent" />
+                <span>从内置常用模板快速预填：</span>
               </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-              <div>
-                <label className="mb-1 block font-medium text-fg-secondary">
-                  连接器名称
-                </label>
-                <input
-                  type="text"
-                  required
-                  aria-label="MCP 目录名称"
-                  placeholder="例如：企业 GitHub"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-fg-secondary">
-                  分类
-                </label>
-                <Select
-                  aria-label="MCP 目录分类"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={category}
-                  onValueChange={(val) => setCategory(val as McpCatalogCategory)}
-                  options={CATEGORIES.map((c) => ({ value: c.id, label: c.label }))}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block font-medium text-fg-secondary">
-                  传输协议
-                </label>
-                <Select
-                  aria-label="MCP 目录传输协议"
-                  surface="composer"
-                  controlSize="md"
-                  fullWidth
-                  value={transport}
-                  onValueChange={(val) =>
-                    setTransport(val as "stdio" | "streamable_http" | "sse")
-                  }
-                  options={[
-                    { value: "stdio", label: "Stdio（本地子进程）" },
-                    { value: "streamable_http", label: "Streamable HTTP" },
-                    { value: "sse", label: "SSE" }
-                  ]}
-                />
+              <div className="flex flex-wrap gap-1.5">
+                {BUILTIN_MCP_TEMPLATES.map((tpl) => (
+                  <Button
+                    key={tpl.id}
+                    type="button"
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => applyTemplate(tpl)}
+                    className="px-2.5"
+                  >
+                    {tpl.name}
+                  </Button>
+                ))}
               </div>
             </div>
+          )}
 
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div>
               <label className="mb-1 block font-medium text-fg-secondary">
-                描述说明
+                连接器名称
               </label>
-              <input
+              <Input
                 type="text"
-                aria-label="MCP 目录描述"
-                placeholder="简要说明该连接器提供的能力与接入要求"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className="w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
+                required
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                aria-label="MCP 目录名称"
+                placeholder="例如：企业 GitHub"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (formError) setFormError(null);
+                }}
               />
             </div>
+            <div>
+              <label className="mb-1 block font-medium text-fg-secondary">
+                分类
+              </label>
+              <Select
+                aria-label="MCP 目录分类"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                value={category}
+                onValueChange={(val) => setCategory(val as McpCatalogCategory)}
+                options={CATEGORIES.map((c) => ({ value: c.id, label: c.label }))}
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-medium text-fg-secondary">
+                传输协议
+              </label>
+              <Select
+                aria-label="MCP 目录传输协议"
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                value={transport}
+                onValueChange={(val) => {
+                  setTransport(val as "stdio" | "streamable_http" | "sse");
+                  if (formError) setFormError(null);
+                }}
+                options={[
+                  { value: "stdio", label: "Stdio（本地子进程）" },
+                  { value: "streamable_http", label: "Streamable HTTP" },
+                  { value: "sse", label: "SSE" }
+                ]}
+              />
+            </div>
+          </div>
 
-            {transport === "stdio" ? (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <div>
-                  <label className="mb-1 block font-medium text-fg-secondary">
-                    启动命令
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    aria-label="MCP 目录命令"
-                    placeholder="npx / uvx / node"
-                    value={command}
-                    onChange={(e) => setCommand(e.target.value)}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block font-medium text-fg-secondary">
-                    启动参数
-                  </label>
-                  <input
-                    type="text"
-                    aria-label="MCP 目录参数"
-                    placeholder="-y @upstash/context7-mcp"
-                    value={argsInput}
-                    onChange={(e) => setArgsInput(e.target.value)}
-                    className="font-code w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
-                  />
-                </div>
-              </div>
-            ) : (
+          <div>
+            <label className="mb-1 block font-medium text-fg-secondary">
+              描述说明
+            </label>
+            <Input
+              type="text"
+              surface="composer"
+              controlSize="md"
+              fullWidth
+              aria-label="MCP 目录描述"
+              placeholder="简要说明该连接器提供的能力与接入要求"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+            />
+          </div>
+
+          {transport === "stdio" ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               <div>
                 <label className="mb-1 block font-medium text-fg-secondary">
-                  服务 URL
+                  启动命令
                 </label>
-                <input
-                  type="url"
+                <Input
+                  type="text"
                   required
-                  aria-label="MCP 目录 URL"
-                  placeholder="https://mcp.example.com/mcp"
-                  value={url}
-                  onChange={(e) => setUrl(e.target.value)}
-                  className="font-code w-full rounded-xl px-3 py-2 outline-none bg-composer border border-subtle"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  aria-label="MCP 目录命令"
+                  placeholder="npx / uvx / node"
+                  value={command}
+                  onChange={(e) => {
+                    setCommand(e.target.value);
+                    if (formError) setFormError(null);
+                  }}
+                  className="font-code"
                 />
               </div>
-            )}
-
-            <div className="space-y-2 rounded-xl p-3 bg-sidebar">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-medium">
-                  {transport === "stdio" ? "环境变量" : "HTTP 请求头"}
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActiveRows((prev) => [
-                      ...prev,
-                      { key: "", value: "", secret: false, secretPinned: false }
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg bg-elevated px-2 py-1 text-[11px] hover:bg-hover border border-subtle"
-                >
-                  <Plus className="h-3 w-3" />
-                  <span>{transport === "stdio" ? "添加环境变量" : "添加请求头"}</span>
-                </button>
+              <div>
+                <label className="mb-1 block font-medium text-fg-secondary">
+                  启动参数
+                </label>
+                <Input
+                  type="text"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  aria-label="MCP 目录参数"
+                  placeholder="-y @upstash/context7-mcp"
+                  value={argsInput}
+                  onChange={(e) => setArgsInput(e.target.value)}
+                  className="font-code"
+                />
               </div>
-              {activeRows.length === 0 ? (
-                <div className="text-[11px] text-fg-muted">
-                  暂无键值项。
-                </div>
-              ) : (
-                <div className="space-y-1.5">
-                  {activeRows.map((row, idx) => (
-                    <div key={idx} className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="text"
-                        aria-label={`键名 ${idx + 1}`}
-                        placeholder={transport === "stdio" ? "GITHUB_TOKEN" : "Authorization"}
-                        value={row.key}
-                        onChange={(e) => {
-                          const nextKey = e.target.value;
-                          setActiveRows((prev) =>
-                            prev.map((r, i) =>
-                              i === idx
-                                ? {
-                                    ...r,
-                                    key: nextKey,
-                                    secret: r.secretPinned ? r.secret : isSensitiveMcpKey(nextKey)
-                                  }
-                                : r
-                            )
-                          );
-                        }}
-                        className="font-code min-w-[140px] flex-1 rounded-lg px-2.5 py-1.5 outline-none bg-composer border border-subtle"
-                      />
-                      <input
-                        type={row.secret && !isMaskedMcpValue(row.value) ? "password" : "text"}
-                        aria-label={`键值 ${idx + 1}`}
-                        placeholder={row.secret ? "敏感值（可留空由成员填写）" : "值"}
-                        value={row.value}
-                        onChange={(e) => {
-                          const nextVal = e.target.value;
-                          setActiveRows((prev) =>
-                            prev.map((r, i) => (i === idx ? { ...r, value: nextVal } : r))
-                          );
-                        }}
-                        className="font-code min-w-[180px] flex-[1.5] rounded-lg px-2.5 py-1.5 outline-none bg-composer border border-subtle"
-                      />
-                      <button
-                        type="button"
-                        title={row.secret ? "标记为敏感凭据" : "标记为普通文本"}
-                        aria-label={`切换敏感标记 ${idx + 1}`}
-                        onClick={() =>
-                          setActiveRows((prev) =>
-                            prev.map((r, i) =>
-                              i === idx ? { ...r, secret: !r.secret, secretPinned: true } : r
-                            )
-                          )
-                        }
-                        className={`rounded-lg px-2 py-1.5 ${
-                          row.secret
-                            ? "bg-accent-soft text-accent"
-                            : "bg-elevated text-fg-muted hover:bg-hover"
-                        } border border-subtle`}
-                      >
-                        <Lock className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title="删除键值项"
-                        aria-label={`删除键值项 ${idx + 1}`}
-                        onClick={() =>
-                          setActiveRows((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                        className="rounded-lg p-1.5 hover:bg-danger/10 hover:text-danger"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
-
-            <label className="flex cursor-pointer items-center gap-2">
-              <input
-                type="checkbox"
-                checked={enabled}
-                onChange={(e) => setEnabled(e.target.checked)}
+          ) : (
+            <div>
+              <label className="mb-1 block font-medium text-fg-secondary">
+                服务 URL
+              </label>
+              <Input
+                type="url"
+                required
+                surface="composer"
+                controlSize="md"
+                fullWidth
+                aria-label="MCP 目录 URL"
+                placeholder="https://mcp.example.com/mcp"
+                value={url}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  if (formError) setFormError(null);
+                }}
+                className="font-code"
               />
-              <span>立即向组织成员发布并启用</span>
-            </label>
+            </div>
+          )}
 
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" size="md" onClick={resetForm} className="py-1.5 font-normal">
-                取消
-              </Button>
-              <Button type="submit" variant="primary" size="md" disabled={saving} className="px-4 py-1.5">
-                {saving ? "保存中..." : editingId ? "更新目录项" : "发布目录项"}
+          <div className="space-y-2 rounded-xl bg-sidebar p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-medium">
+                {transport === "stdio" ? "环境变量" : "HTTP 请求头"}
+              </span>
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() =>
+                  setActiveRows((prev) => [
+                    ...prev,
+                    { id: nextKvRowId(), key: "", value: "", secret: false, secretPinned: false }
+                  ])
+                }
+                className="gap-1 font-normal"
+              >
+                <Plus className="h-3 w-3" />
+                <span>{transport === "stdio" ? "添加环境变量" : "添加请求头"}</span>
               </Button>
             </div>
-          </form>
-        </PanelCard>
-      )}
+            {activeRows.length === 0 ? (
+              <div className="text-[11px] text-fg-muted">
+                暂无键值项。
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {activeRows.map((row, idx) => (
+                  <div
+                    key={row.id}
+                    data-row-id={row.id}
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    <Input
+                      type="text"
+                      surface="composer"
+                      controlSize="sm"
+                      aria-label={`键名 ${idx + 1}`}
+                      placeholder={transport === "stdio" ? "GITHUB_TOKEN" : "Authorization"}
+                      value={row.key}
+                      onChange={(e) => {
+                        const nextKey = e.target.value;
+                        setActiveRows((prev) =>
+                          prev.map((r) =>
+                            r.id === row.id
+                              ? {
+                                  ...r,
+                                  key: nextKey,
+                                  secret: r.secretPinned ? r.secret : isSensitiveMcpKey(nextKey)
+                                }
+                              : r
+                          )
+                        );
+                      }}
+                      className="font-code min-w-[140px] flex-1"
+                    />
+                    <Input
+                      type={row.secret && !isMaskedMcpValue(row.value) ? "password" : "text"}
+                      surface="composer"
+                      controlSize="sm"
+                      aria-label={`键值 ${idx + 1}`}
+                      placeholder={row.secret ? "敏感值（可留空由成员填写）" : "值"}
+                      value={row.value}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setActiveRows((prev) =>
+                          prev.map((r) => (r.id === row.id ? { ...r, value: nextVal } : r))
+                        );
+                      }}
+                      className="font-code min-w-[180px] flex-[1.5]"
+                    />
+                    <Button
+                      type="button"
+                      variant={row.secret ? "soft" : "secondary"}
+                      size="icon"
+                      aria-pressed={row.secret}
+                      title={row.secret ? "标记为敏感凭据" : "标记为普通文本"}
+                      aria-label={`切换敏感标记 ${idx + 1}`}
+                      onClick={() =>
+                        setActiveRows((prev) =>
+                          prev.map((r) =>
+                            r.id === row.id
+                              ? { ...r, secret: !r.secret, secretPinned: true }
+                              : r
+                          )
+                        )
+                      }
+                    >
+                      <Lock className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      title="删除键值项"
+                      aria-label={`删除键值项 ${idx + 1}`}
+                      onClick={() =>
+                        setActiveRows((prev) => prev.filter((r) => r.id !== row.id))
+                      }
+                      className="hover:bg-danger/10 hover:text-danger"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-      <PanelCard title={`已发布组织 MCP 连接器 (${items.length})`}>
-        {items.length === 0 ? (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-subtle bg-sidebar px-3 py-2">
+            <span className="font-medium text-fg">立即向组织成员发布并启用</span>
+            <Switch
+              aria-label="立即向组织成员发布并启用"
+              checked={enabled}
+              onCheckedChange={setEnabled}
+            />
+          </div>
+
+          {formError && (
+            <div
+              role="alert"
+              data-testid="admin-mcp-catalog-form-error"
+              className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger"
+            >
+              {formError}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-subtle pt-3">
+            <Button type="button" variant="secondary" size="md" onClick={resetForm} className="py-1.5 font-normal">
+              取消
+            </Button>
+            <Button type="submit" variant="primary" size="md" disabled={saving} className="px-4 py-1.5">
+              {saving ? "保存中..." : editingId ? "更新目录项" : "发布目录项"}
+            </Button>
+          </div>
+        </form>
+      </AdminModal>
+
+      <PanelCard title={loaded ? `已发布组织 MCP 连接器 (${items.length})` : "已发布组织 MCP 连接器"}>
+        {!loaded && loading ? (
+          <div
+            data-testid="admin-mcp-catalog-loading"
+            className="py-6 text-center text-xs text-fg-muted"
+          >
+            正在加载组织 MCP 目录...
+          </div>
+        ) : items.length === 0 ? (
           <div className="py-6 text-center text-xs text-fg-muted">
             暂无组织推荐 MCP 连接器。{canWrite ? "点击右上角「发布推荐 MCP」或从内置模板一键创建。" : ""}
           </div>
@@ -593,20 +693,33 @@ export const McpCatalogView: React.FC<{
               const envCount = Object.keys(item.env).length;
               const headerCount = Object.keys(item.headers).length;
               const rowBusy = itemBusy.isBusy(item.id);
+              const metaParts = [
+                formatMcpTransportLabel(item.transport),
+                formatMcpCategoryLabel(item.category),
+                envCount > 0 ? `${envCount} 个环境变量` : null,
+                headerCount > 0 ? `${headerCount} 个请求头` : null
+              ].filter(Boolean);
               return (
                 <div
                   key={item.id}
                   data-testid={`admin-mcp-catalog-item-${item.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs bg-sidebar"
+                  className={`flex items-center justify-between gap-3 rounded-xl bg-sidebar px-3 py-2.5 text-xs ${
+                    item.enabled ? "" : "opacity-70"
+                  }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold">{item.name}</span>
-                      <StatusBadge tone="neutral" label={formatMcpTransportLabel(item.transport)} />
-                      <StatusBadge tone="neutral" label={formatMcpCategoryLabel(item.category)} />
-                      <StatusBadge tone={item.enabled ? "success" : "neutral"} label={item.enabled ? "已发布" : "已停用"} />
-                      {envCount > 0 && <StatusBadge tone="accent" label={`${envCount} 个环境变量`} />}
-                      {headerCount > 0 && <StatusBadge tone="accent" label={`${headerCount} 个请求头`} />}
+                      <span className="font-semibold text-fg">{item.name}</span>
+                      <StatusBadge
+                        tone={item.enabled ? "success" : "neutral"}
+                        label={item.enabled ? "已发布" : "已停用"}
+                      />
+                    </div>
+                    <div
+                      data-testid={`admin-mcp-catalog-meta-${item.id}`}
+                      className="mt-0.5 truncate text-[11px] text-fg-muted"
+                    >
+                      {metaParts.join(" · ")}
                     </div>
                     {item.description && (
                       <div className="mt-1 truncate text-[11px] text-fg-secondary">
@@ -621,25 +734,28 @@ export const McpCatalogView: React.FC<{
                   </div>
 
                   {canWrite && (
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
+                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                      <Button
                         type="button"
+                        variant="secondary"
+                        size="xs"
                         disabled={rowBusy}
                         onClick={() => void handleToggleItem(item)}
-                        className="rounded-lg bg-elevated px-2.5 py-1 text-[11px] hover:bg-hover disabled:opacity-50 border border-subtle"
+                        className="whitespace-nowrap px-2.5 font-normal"
                       >
                         {item.enabled ? "停用" : "启用"}
-                      </button>
-                      <button
+                      </Button>
+                      <Button
                         type="button"
+                        variant="rowAction"
+                        size="icon"
                         title="编辑"
                         disabled={rowBusy}
                         aria-label={`编辑 MCP ${item.name}`}
                         onClick={() => openEditForm(item)}
-                        className="rounded-lg p-1.5 hover:bg-hover disabled:opacity-50"
                       >
                         <Pencil className="h-3.5 w-3.5" />
-                      </button>
+                      </Button>
                       <InlineConfirmAction
                         confirming={confirmDeleteId === item.id}
                         busy={rowBusy}

@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import type { IHarnessDriver, SandboxRuntimeStatus } from "@tracking-harness/protocol";
 import { createResilientGatewayFetch, HarnessEngine } from "@tracking-harness/harness-core";
 import { registerHarnessApi } from "./api/index.js";
-import { PtyManager } from "./pty-manager.js";
+import { PtyManager, type PtyManagerOptions } from "./pty-manager.js";
 
 export interface HarnessServerOptions {
   driver: IHarnessDriver;
@@ -12,6 +12,8 @@ export interface HarnessServerOptions {
   internalToken?: string;
   /** 是否允许在该守护进程内配置并直连本地自定义供应商（云端沙箱必须为 false）。 */
   allowLocalCustomProviders?: boolean;
+  /** 可选 PTY 数量上限与断连空闲回收 TTL 配置。 */
+  ptyOptions?: Omit<PtyManagerOptions, "driver">;
   /** 收到受保护的 POST /internal/shutdown 请求时的优雅停机回调（供桌面壳关窗清理临时会话与 WAL）。 */
   onShutdownRequested?: (options?: { drainTimeoutMs?: number }) => void | Promise<void>;
 }
@@ -102,15 +104,80 @@ export async function createHarnessServer(
         : {})
     });
 
-  const ptyManager = new PtyManager({ driver });
+  const ptyManager = new PtyManager({ driver, ...options.ptyOptions });
   const startedAtMs = Date.now();
   const startedAtIso = new Date(startedAtMs).toISOString();
   const buildVersion = process.env.SANDBOX_BUILD_VERSION?.trim() || undefined;
   let draining = false;
+  let drainGeneration = 0;
+  let lastCancelGeneration = 0;
+  let irreversibleDrain = false;
+  let drainSucceededAtGen: number | null = null;
+  const activeReversibleDrains = new Set<number>();
   let activeSseStreams = 0;
   let activeWsConnections = 0;
   let activeBotHttpRequests = 0;
+  const botHttpIdleWaiters = new Set<() => void>();
   let lastHttpActivityAtMs = startedAtMs;
+
+  const setDrainingState = (value: boolean) => {
+    drainGeneration += 1;
+    if (value) {
+      draining = true;
+      irreversibleDrain = true;
+    } else {
+      lastCancelGeneration = drainGeneration;
+      draining = false;
+      irreversibleDrain = false;
+      drainSucceededAtGen = null;
+    }
+  };
+
+  const waitForBotHttpIdle = async (timeoutMs: number): Promise<boolean> => {
+    if (activeBotHttpRequests === 0) return true;
+    if (timeoutMs <= 0) return false;
+    return new Promise<boolean>((resolve) => {
+      const onIdle = () => {
+        clearTimeout(timer);
+        resolve(true);
+      };
+      const timer = setTimeout(() => {
+        botHttpIdleWaiters.delete(onIdle);
+        resolve(activeBotHttpRequests === 0);
+      }, timeoutMs);
+      timer.unref?.();
+      botHttpIdleWaiters.add(onIdle);
+      if (activeBotHttpRequests === 0) {
+        botHttpIdleWaiters.delete(onIdle);
+        clearTimeout(timer);
+        resolve(true);
+      }
+    });
+  };
+
+  const waitForServerIdle = async (timeoutMs: number): Promise<boolean> => {
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (true) {
+      const remainingBeforeEngine = Math.max(0, deadline - Date.now());
+      const engineIdle = await engine.waitForIdle(remainingBeforeEngine);
+      if (activeBotHttpRequests === 0 && engineIdle && !engine.hasInFlightExecution()) {
+        return true;
+      }
+      const remainingBeforeBot = Math.max(0, deadline - Date.now());
+      if (remainingBeforeBot <= 0) {
+        return activeBotHttpRequests === 0 && !engine.hasInFlightExecution();
+      }
+      if (activeBotHttpRequests > 0) {
+        await waitForBotHttpIdle(remainingBeforeBot);
+      }
+      if (activeBotHttpRequests === 0 && !engine.hasInFlightExecution()) {
+        return true;
+      }
+      if (Date.now() >= deadline) {
+        return activeBotHttpRequests === 0 && !engine.hasInFlightExecution();
+      }
+    }
+  };
 
   const touchServerActivity = () => {
     lastHttpActivityAtMs = Date.now();
@@ -187,27 +254,54 @@ export async function createHarnessServer(
   const drainServer = async (
     drainOpts: SandboxDrainOptions = {}
   ): Promise<{ drained: boolean; status: SandboxRuntimeStatus }> => {
+    const myGen = ++drainGeneration;
     draining = true;
-    let status = getRuntimeStatus();
-    if (!isStatusBlockingDrain(status, drainOpts)) {
-      return { drained: true, status };
+    const isReversible = Boolean(drainOpts.revertIfBusy);
+    if (!isReversible) {
+      irreversibleDrain = true;
+    } else {
+      activeReversibleDrains.add(myGen);
     }
-    const waitMs = Math.max(0, Math.min(drainOpts.waitMs ?? 0, 600_000));
-    const canWaitForRunsOnly =
-      (drainOpts.allowPendingInterrupts || status.pendingInterrupts === 0) &&
-      (drainOpts.allowIdlePty || status.activePtys === 0);
-    if (waitMs > 0 && canWaitForRunsOnly) {
-      await engine.waitForIdle(waitMs);
-      status = getRuntimeStatus();
+
+    try {
+      let status = getRuntimeStatus();
       if (!isStatusBlockingDrain(status, drainOpts)) {
+        if (!draining || myGen <= lastCancelGeneration) {
+          return { drained: false, status: getRuntimeStatus() };
+        }
+        drainSucceededAtGen = myGen;
         return { drained: true, status };
       }
-    }
-    if (drainOpts.revertIfBusy) {
-      draining = false;
+      const waitMs = Math.max(0, Math.min(drainOpts.waitMs ?? 0, 600_000));
+      const canWaitForRunsOnly =
+        (drainOpts.allowPendingInterrupts || status.pendingInterrupts === 0) &&
+        (drainOpts.allowIdlePty || status.activePtys === 0);
+      if (waitMs > 0 && canWaitForRunsOnly) {
+        await waitForServerIdle(waitMs);
+        status = getRuntimeStatus();
+        if (!draining || myGen <= lastCancelGeneration) {
+          return { drained: false, status };
+        }
+        if (!isStatusBlockingDrain(status, drainOpts)) {
+          drainSucceededAtGen = myGen;
+          return { drained: true, status };
+        }
+      }
+      activeReversibleDrains.delete(myGen);
+      if (
+        isReversible &&
+        myGen > lastCancelGeneration &&
+        !irreversibleDrain &&
+        drainSucceededAtGen === null &&
+        activeReversibleDrains.size === 0
+      ) {
+        draining = false;
+      }
       status = getRuntimeStatus();
+      return { drained: false, status };
+    } finally {
+      activeReversibleDrains.delete(myGen);
     }
-    return { drained: false, status };
   };
 
   const app = Fastify({ logger: false, bodyLimit: 16 * 1024 * 1024 });
@@ -217,10 +311,10 @@ export async function createHarnessServer(
       return closePromise;
     }
     closePromise = (async () => {
-      draining = true;
+      setDrainingState(true);
       const drainTimeoutMs = Math.max(0, closeOpts?.drainTimeoutMs ?? 0);
       if (drainTimeoutMs > 0) {
-        await engine.waitForIdle(drainTimeoutMs);
+        await waitForServerIdle(drainTimeoutMs);
       }
       await engine.disposeBackgroundTasks().catch(() => 0);
       await engine.getSuperagentHost().shutdownAll(3_000).catch(() => {});
@@ -249,9 +343,7 @@ export async function createHarnessServer(
     buildVersion,
     getRuntimeStatus,
     isDraining: () => draining,
-    setDraining: (value) => {
-      draining = value;
-    },
+    setDraining: setDrainingState,
     drainServer,
     requestShutdown: (shutdownOpts) => {
       if (options.onShutdownRequested) {
@@ -279,6 +371,13 @@ export async function createHarnessServer(
         return await fn();
       } finally {
         activeBotHttpRequests = Math.max(0, activeBotHttpRequests - 1);
+        if (activeBotHttpRequests === 0 && botHttpIdleWaiters.size > 0) {
+          const waiters = Array.from(botHttpIdleWaiters);
+          botHttpIdleWaiters.clear();
+          for (const resolve of waiters) {
+            resolve();
+          }
+        }
       }
     }
   });

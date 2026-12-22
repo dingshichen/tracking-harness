@@ -7,7 +7,13 @@ import type {
   TokenUsageSummary,
   TurnCheckpoint
 } from "./events.js";
-import { getPermissionModeLabel, type AttachmentRef, type EnvironmentInfo } from "./models.js";
+import {
+  getPermissionModeLabel,
+  type AttachmentRef,
+  type EnvironmentInfo,
+  type MessageSender
+} from "./models.js";
+import type { SessionLibraryFileRecord } from "./library.js";
 import type { SessionDetail } from "./rpc.js";
 import type { SessionSummary } from "./state-machine.js";
 
@@ -63,12 +69,16 @@ export interface ExportedToolCallSummary {
 export interface ExportedSessionMessage {
   id: string;
   role: "user" | "assistant";
+  sender?: MessageSender;
+  isNotice?: boolean;
+  noticeReason?: string;
   content: string;
   reasoning?: string;
   attachments: AttachmentRef[];
   toolCalls: ExportedToolCallSummary[];
   diffs: FileDiffRecord[];
   artifacts: ArtifactRecord[];
+  producedFiles?: SessionLibraryFileRecord[];
   usage?: TokenUsageSummary;
   seq: number;
   timestamp: string;
@@ -85,6 +95,7 @@ export interface SessionExportJsonPayload {
   messages: ExportedSessionMessage[];
   toolCalls: ExportedToolCallSummary[];
   artifacts: ArtifactRecord[];
+  producedFiles?: SessionLibraryFileRecord[];
   todos: TodoItem[];
   diffs: FileDiffRecord[];
   checkpoints: TurnCheckpoint[];
@@ -111,8 +122,16 @@ const TODO_STATUS_ZH: Record<string, string> = {
   cancelled: "已取消"
 };
 
+const WINDOWS_RESERVED_DEVICE_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const MAX_SESSION_EXPORT_BASENAME_LENGTH = 80;
+
+function escapeWindowsReservedBaseName(base: string): string {
+  const firstSegment = base.split(".")[0] ?? base;
+  return WINDOWS_RESERVED_DEVICE_NAME_RE.test(firstSegment) ? `_${base}` : base;
+}
+
 /**
- * 为会话导出生成安全跨平台文件名（保留中文与常见字母数字，过滤系统保留字符）。
+ * 为会话导出生成安全跨平台文件名（保留中文与常见字母数字，过滤系统保留字符、截断超长标题并规避 Windows 保留设备名）。
  * @author ding.shichen
  */
 export function buildSessionExportFileName(
@@ -125,27 +144,31 @@ export function buildSessionExportFileName(
     .replace(/[<>:"/\\|?*\u0000-\u001F]+/g, "_")
     .replace(/\s+/g, " ")
     .trim()
+    .slice(0, MAX_SESSION_EXPORT_BASENAME_LENGTH)
     .replace(/[. ]+$/g, "")
-    .slice(0, 80);
+    .trim();
   const fallback = sessionId ? `会话_${sessionId.slice(0, 12)}` : "会话导出";
-  const base = cleaned || fallback;
+  const base = escapeWindowsReservedBaseName(cleaned || fallback);
   return `${base}.${ext}`;
 }
 
 /**
- * 按最后一次回退（session.rewound）裁切事件流，返回当前有效历史事件列表。
+ * 按序号排序并依据回退（session.rewound）事件裁切事件流，兼容乱序事件，返回当前有效历史事件列表。
  * @author ding.shichen
  */
 export function resolveEffectiveExportEvents(
   events: readonly HarnessEventEnvelope[]
 ): HarnessEventEnvelope[] {
-  const effective: HarnessEventEnvelope[] = [];
-  for (const env of events) {
+  const ordered = events
+    .map((env, idx) => ({ env, idx }))
+    .sort((a, b) => a.env.seq - b.env.seq || a.idx - b.idx)
+    .map((item) => item.env);
+
+  let effective: HarnessEventEnvelope[] = [];
+  for (const env of ordered) {
     if (env.event.type === "session.rewound") {
       const targetSeq = env.event.toSeq;
-      while (effective.length > 0 && effective[effective.length - 1]!.seq > targetSeq) {
-        effective.pop();
-      }
+      effective = effective.filter((item) => item.seq <= targetSeq);
       continue;
     }
     effective.push(env);
@@ -163,6 +186,33 @@ export function reconstructExportMessages(
   const effective = resolveEffectiveExportEvents(events);
   const messages: ExportedSessionMessage[] = [];
   const toolOutputs = new Map<string, string[]>();
+  const subagentToolCallIds = new Set<string>();
+
+  const mergeAttachments = (target: AttachmentRef[], incoming: readonly AttachmentRef[]) => {
+    for (const att of incoming) {
+      const exists = target.some(
+        (cur) =>
+          (att.id && cur.id === att.id) ||
+          (cur.path === att.path && cur.name === att.name)
+      );
+      if (!exists) {
+        target.push(att);
+      }
+    }
+  };
+
+  const pushProducedFile = (msg: ExportedSessionMessage, file: SessionLibraryFileRecord) => {
+    if (file.deliveryRole === "intermediate") return;
+    if (!msg.producedFiles) {
+      msg.producedFiles = [];
+    }
+    const existingIdx = msg.producedFiles.findIndex((item) => item.fileId === file.fileId);
+    if (existingIdx >= 0) {
+      msg.producedFiles[existingIdx] = file;
+    } else {
+      msg.producedFiles.push(file);
+    }
+  };
 
   const ensureAssistant = (
     messageId: string,
@@ -197,7 +247,7 @@ export function reconstructExportMessages(
 
   const ensureLatestAssistant = (seq: number, timestamp: string): ExportedSessionMessage => {
     const last = messages[messages.length - 1];
-    if (last && last.role === "assistant") {
+    if (last && last.role === "assistant" && !last.isNotice) {
       return last;
     }
     const created: ExportedSessionMessage = {
@@ -222,6 +272,7 @@ export function reconstructExportMessages(
         messages.push({
           id: ev.messageId,
           role: "user",
+          ...(ev.sender ? { sender: ev.sender } : {}),
           content: ev.content,
           attachments: ev.attachments ?? [],
           toolCalls: [],
@@ -238,12 +289,21 @@ export function reconstructExportMessages(
       }
       case "token.delta": {
         const msg = ensureAssistant(ev.messageId, env.seq, env.timestamp);
+        if (ev.sender && !msg.sender) {
+          msg.sender = ev.sender;
+        }
         msg.content += ev.delta;
         break;
       }
       case "message.completed": {
         const msg = ensureAssistant(ev.messageId, env.seq, env.timestamp);
         msg.content = ev.content;
+        if (ev.sender) {
+          msg.sender = ev.sender;
+        }
+        if (ev.attachments && ev.attachments.length > 0) {
+          mergeAttachments(msg.attachments, ev.attachments);
+        }
         if (ev.reasoning) {
           msg.reasoning = ev.reasoning;
         }
@@ -251,6 +311,31 @@ export function reconstructExportMessages(
           msg.usage = ev.usage;
         }
         msg.timestamp = env.timestamp;
+        break;
+      }
+      case "bot.notice": {
+        messages.push({
+          id: ev.noticeId,
+          role: "assistant",
+          ...(ev.botName
+            ? {
+                sender: {
+                  kind: "bot" as const,
+                  id: ev.botId ?? ev.noticeId,
+                  name: ev.botName
+                }
+              }
+            : {}),
+          isNotice: true,
+          noticeReason: ev.reason,
+          content: ev.content,
+          attachments: [],
+          toolCalls: [],
+          diffs: [],
+          artifacts: [],
+          seq: env.seq,
+          timestamp: env.timestamp
+        });
         break;
       }
       case "usage.recorded": {
@@ -263,6 +348,10 @@ export function reconstructExportMessages(
         break;
       }
       case "tool.started": {
+        if (ev.parentToolCallId) {
+          subagentToolCallIds.add(ev.toolCallId);
+          break;
+        }
         let existingTc: ExportedToolCallSummary | undefined;
         for (let i = messages.length - 1; i >= 0; i -= 1) {
           const m = messages[i]!;
@@ -294,6 +383,10 @@ export function reconstructExportMessages(
         break;
       }
       case "tool.updated": {
+        if (ev.parentToolCallId || subagentToolCallIds.has(ev.toolCallId)) {
+          subagentToolCallIds.add(ev.toolCallId);
+          break;
+        }
         for (let i = messages.length - 1; i >= 0; i -= 1) {
           const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
           if (tc) {
@@ -307,6 +400,9 @@ export function reconstructExportMessages(
         break;
       }
       case "tool.output": {
+        if (subagentToolCallIds.has(ev.toolCallId)) {
+          break;
+        }
         if (ev.chunk) {
           const list = toolOutputs.get(ev.toolCallId) ?? [];
           list.push(ev.chunk);
@@ -315,6 +411,10 @@ export function reconstructExportMessages(
         break;
       }
       case "tool.completed": {
+        if (ev.parentToolCallId || subagentToolCallIds.has(ev.toolCallId)) {
+          subagentToolCallIds.add(ev.toolCallId);
+          break;
+        }
         let matched = false;
         const resolvedResult = ev.result || (toolOutputs.get(ev.toolCallId)?.join("") ?? "");
         const updateMatchingToolCalls = (stopAtUser: boolean) => {
@@ -368,6 +468,24 @@ export function reconstructExportMessages(
         }
         const msg = ensureLatestAssistant(env.seq, env.timestamp);
         msg.artifacts.push(ev.artifact);
+        break;
+      }
+      case "file.produced": {
+        if (ev.file.deliveryRole === "intermediate") {
+          break;
+        }
+        const msg = ev.messageId
+          ? ensureAssistant(ev.messageId, env.seq, env.timestamp)
+          : ensureLatestAssistant(env.seq, env.timestamp);
+        pushProducedFile(msg, ev.file);
+        break;
+      }
+      case "bot.file.produced": {
+        if (ev.file.deliveryRole === "intermediate") {
+          break;
+        }
+        const msg = ensureLatestAssistant(env.seq, env.timestamp);
+        pushProducedFile(msg, ev.file);
         break;
       }
       case "session.status": {
@@ -442,6 +560,7 @@ export function formatSessionExport(
   const exportedArtifacts = detail.artifacts.filter(
     (artifact) => artifact.deliveryRole !== "intermediate"
   );
+  const allProducedFiles = messages.flatMap((m) => m.producedFiles ?? []);
   if (format === "json") {
     const payload: SessionExportJsonPayload = {
       schemaVersion: 1,
@@ -450,6 +569,7 @@ export function formatSessionExport(
       messages,
       toolCalls: allToolCalls,
       artifacts: exportedArtifacts,
+      ...(allProducedFiles.length > 0 ? { producedFiles: allProducedFiles } : {}),
       todos: detail.todos,
       diffs: detail.diffs,
       checkpoints: detail.checkpoints ?? [],
@@ -498,7 +618,17 @@ export function formatSessionExport(
   } else {
     for (let idx = 0; idx < messages.length; idx += 1) {
       const msg = messages[idx]!;
-      const roleLabel = msg.role === "user" ? "用户" : "助手";
+      const roleLabel = msg.sender?.name
+        ? msg.isNotice
+          ? `${msg.sender.name}（系统通知）`
+          : msg.sender.kind === "bot"
+            ? `${msg.sender.name}（Bot）`
+            : msg.sender.name
+        : msg.isNotice
+          ? "系统通知"
+          : msg.role === "user"
+            ? "用户"
+            : "助手";
       lines.push(`### ${idx + 1}. ${roleLabel}（${msg.timestamp}）`);
       lines.push("");
       if (msg.attachments.length > 0) {
@@ -552,15 +682,24 @@ export function formatSessionExport(
         }
         lines.push("");
       }
+      if (msg.producedFiles && msg.producedFiles.length > 0) {
+        lines.push("#### 交付文件");
+        lines.push("");
+        for (const file of msg.producedFiles) {
+          const metaParts = [file.path, file.mimeType].filter(Boolean).join(" · ");
+          lines.push(`- \`${file.name}\`${metaParts ? `（${metaParts}）` : ""}`);
+        }
+        lines.push("");
+      }
     }
   }
 
-  if (detail.artifacts.length > 0) {
-    lines.push("## Artifact 索引");
+  if (exportedArtifacts.length > 0) {
+    lines.push("## 产物索引");
     lines.push("");
     lines.push("| 标题 | 类型 | 版本 | 语言 / 路径 | 字符数 | 生成时间 |");
     lines.push("| --- | --- | --- | --- | --- | --- |");
-    for (const art of detail.artifacts) {
+    for (const art of exportedArtifacts) {
       const kindLabel = ARTIFACT_KIND_ZH[art.kind] ?? art.kind;
       const langOrPath = [art.language, art.filePath].filter(Boolean).join(" · ") || "-";
       lines.push(

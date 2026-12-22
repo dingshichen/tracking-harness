@@ -15,6 +15,7 @@ interface AdminToastItem {
   message: string;
   tone: AdminToastTone;
   durationMs: number;
+  count: number;
 }
 
 export interface AdminToastContextValue {
@@ -52,7 +53,8 @@ interface TimerEntry {
   timerId: ReturnType<typeof setTimeout> | null;
   remainingMs: number;
   startedAtMs: number;
-  paused: boolean;
+  hovered: boolean;
+  focused: boolean;
 }
 
 const TONE_STYLES: Record<
@@ -88,6 +90,7 @@ const TONE_STYLES: Record<
  */
 export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [toasts, setToasts] = useState<AdminToastItem[]>([]);
+  const toastsRef = useRef<AdminToastItem[]>([]);
   const seqRef = useRef(0);
   const timersRef = useRef<Map<number, TimerEntry>>(new Map());
 
@@ -102,17 +105,31 @@ export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const dismiss = useCallback(
     (id: number) => {
       clearTimer(id);
-      setToasts((prev) => prev.filter((item) => item.id !== id));
+      const next = toastsRef.current.filter((item) => item.id !== id);
+      toastsRef.current = next;
+      setToasts(next);
     },
     [clearTimer]
   );
 
   const scheduleAutoDismiss = useCallback(
-    (id: number, delayMs: number) => {
+    (id: number, delayMs: number, preserveFlags?: { hovered: boolean; focused: boolean }) => {
       if (delayMs <= 0) return;
       const existing = timersRef.current.get(id);
       if (existing?.timerId != null) {
         clearTimeout(existing.timerId);
+      }
+      const hovered = preserveFlags?.hovered ?? existing?.hovered ?? false;
+      const focused = preserveFlags?.focused ?? existing?.focused ?? false;
+      if (hovered || focused) {
+        timersRef.current.set(id, {
+          timerId: null,
+          remainingMs: delayMs,
+          startedAtMs: Date.now(),
+          hovered,
+          focused
+        });
+        return;
       }
       const timerId = setTimeout(() => {
         dismiss(id);
@@ -121,33 +138,48 @@ export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         timerId,
         remainingMs: delayMs,
         startedAtMs: Date.now(),
-        paused: false
+        hovered: false,
+        focused: false
       });
     },
     [dismiss]
   );
 
-  const pauseTimer = useCallback((id: number) => {
-    const entry = timersRef.current.get(id);
-    if (!entry || entry.paused) return;
-    if (entry.timerId != null) {
-      clearTimeout(entry.timerId);
-    }
-    const elapsed = Math.max(0, Date.now() - entry.startedAtMs);
-    const remainingMs = Math.max(400, entry.remainingMs - elapsed);
-    timersRef.current.set(id, {
-      timerId: null,
-      remainingMs,
-      startedAtMs: entry.startedAtMs,
-      paused: true
-    });
-  }, []);
-
-  const resumeTimer = useCallback(
-    (id: number) => {
+  const updatePauseState = useCallback(
+    (id: number, reason: "hover" | "focus", active: boolean) => {
       const entry = timersRef.current.get(id);
-      if (!entry || !entry.paused) return;
-      scheduleAutoDismiss(id, entry.remainingMs);
+      if (!entry) return;
+      const wasPaused = entry.hovered || entry.focused;
+      const nextHovered = reason === "hover" ? active : entry.hovered;
+      const nextFocused = reason === "focus" ? active : entry.focused;
+      const nowPaused = nextHovered || nextFocused;
+
+      if (!wasPaused && nowPaused) {
+        if (entry.timerId != null) {
+          clearTimeout(entry.timerId);
+        }
+        const elapsed = Math.max(0, Date.now() - entry.startedAtMs);
+        const remainingMs = Math.max(400, entry.remainingMs - elapsed);
+        timersRef.current.set(id, {
+          timerId: null,
+          remainingMs,
+          startedAtMs: entry.startedAtMs,
+          hovered: nextHovered,
+          focused: nextFocused
+        });
+        return;
+      }
+
+      if (wasPaused && !nowPaused) {
+        scheduleAutoDismiss(id, entry.remainingMs, { hovered: false, focused: false });
+        return;
+      }
+
+      timersRef.current.set(id, {
+        ...entry,
+        hovered: nextHovered,
+        focused: nextFocused
+      });
     },
     [scheduleAutoDismiss]
   );
@@ -156,6 +188,7 @@ export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     for (const id of Array.from(timersRef.current.keys())) {
       clearTimer(id);
     }
+    toastsRef.current = [];
     setToasts([]);
   }, [clearTimer]);
 
@@ -175,20 +208,43 @@ export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       const tone: AdminToastTone = normalized.tone ?? "info";
       const durationMs = normalized.durationMs ?? DEFAULT_DURATION_BY_TONE[tone];
-      const id = ++seqRef.current;
 
-      setToasts((prev) => {
-        const next = [...prev, { id, message: cleanMessage, tone, durationMs }];
-        if (next.length <= MAX_TOAST_COUNT) return next;
-        const dropped = next.slice(0, next.length - MAX_TOAST_COUNT);
+      // 合并相同 tone + message 的活跃通知并刷新计时，避免并发报错刷屏堆叠
+      const existing = toastsRef.current.find(
+        (item) => item.tone === tone && item.message === cleanMessage
+      );
+      if (existing) {
+        const next = toastsRef.current.map((item) =>
+          item.id === existing.id
+            ? { ...item, durationMs, count: item.count + 1 }
+            : item
+        );
+        toastsRef.current = next;
+        setToasts(next);
+        if (durationMs > 0) {
+          scheduleAutoDismiss(existing.id, durationMs);
+        }
+        return existing.id;
+      }
+
+      const id = ++seqRef.current;
+      const appended: AdminToastItem[] = [
+        ...toastsRef.current,
+        { id, message: cleanMessage, tone, durationMs, count: 1 }
+      ];
+      let next = appended;
+      if (appended.length > MAX_TOAST_COUNT) {
+        const dropped = appended.slice(0, appended.length - MAX_TOAST_COUNT);
         for (const item of dropped) {
           clearTimer(item.id);
         }
-        return next.slice(next.length - MAX_TOAST_COUNT);
-      });
+        next = appended.slice(appended.length - MAX_TOAST_COUNT);
+      }
+      toastsRef.current = next;
+      setToasts(next);
 
       if (durationMs > 0) {
-        scheduleAutoDismiss(id, durationMs);
+        scheduleAutoDismiss(id, durationMs, { hovered: false, focused: false });
       }
       return id;
     },
@@ -226,14 +282,28 @@ export const AdminToastProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               data-toast-tone={item.tone}
               role={isError ? "alert" : "status"}
               aria-live={isError ? "assertive" : "polite"}
-              onMouseEnter={() => pauseTimer(item.id)}
-              onMouseLeave={() => resumeTimer(item.id)}
-              onFocus={() => pauseTimer(item.id)}
-              onBlur={() => resumeTimer(item.id)}
+              onMouseEnter={() => updatePauseState(item.id, "hover", true)}
+              onMouseLeave={() => updatePauseState(item.id, "hover", false)}
+              onFocus={() => updatePauseState(item.id, "focus", true)}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  updatePauseState(item.id, "focus", false);
+                }
+              }}
               className={`pointer-events-auto flex items-start gap-2.5 rounded-2xl border bg-elevated px-3.5 py-2.5 text-xs text-fg shadow-popover ${borderClass}`}
             >
               <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${iconClass}`} aria-hidden="true" />
-              <div className="min-w-0 flex-1 leading-relaxed break-words">{item.message}</div>
+              <div className="min-w-0 flex-1 leading-relaxed break-words">
+                <span>{item.message}</span>
+                {item.count > 1 && (
+                  <span
+                    data-testid="admin-toast-count"
+                    className="font-code ml-1.5 inline-flex items-center rounded-md bg-sidebar px-1.5 py-0.5 text-[10px] font-medium text-fg-secondary"
+                  >
+                    ×{item.count}
+                  </span>
+                )}
+              </div>
               <button
                 type="button"
                 aria-label="关闭通知"

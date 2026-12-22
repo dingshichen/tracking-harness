@@ -319,6 +319,8 @@ export class SessionAgentBuilder {
       runId?: string;
       activeSkillId?: string;
       onToolArgsEdited?: ToolPermissionMiddlewareOptions["onToolArgsEdited"];
+      /** 是否将本次构建的代理实例注册为会话活跃缓存；手动压缩等一次性检查点读写应传 false。 */
+      registerActiveAgent?: boolean;
     }
   ): Promise<{
     agent: DeepAgent;
@@ -1297,7 +1299,9 @@ export class SessionAgentBuilder {
 
     const finalMcpToolset = mcpToolset;
     const finalDisposeGitProxy = disposeSessionGitProxy;
-    this.runtimeState.activeAgents.set(session.id, agent as unknown as DeepAgent);
+    if (options?.registerActiveAgent !== false) {
+      this.runtimeState.activeAgents.set(session.id, agent as unknown as DeepAgent);
+    }
     return {
       agent: agent as unknown as DeepAgent,
       model,

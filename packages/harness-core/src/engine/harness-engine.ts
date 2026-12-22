@@ -729,6 +729,8 @@ export class HarnessEngine {
   compactSession(input: {
     sessionId: string;
     focus?: string;
+    clientId?: string;
+    deviceLabel?: string;
   }): Promise<{
     compacted: boolean;
     beforeTokens: number;
