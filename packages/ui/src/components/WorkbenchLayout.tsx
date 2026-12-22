@@ -66,6 +66,7 @@ import { FilePreviewModal } from "./FilePreviewModal.js";
 import { FileTreePane } from "./FileTreePane.js";
 import { LeftSidebar } from "./LeftSidebar.js";
 import { LoginView } from "./LoginView.js";
+import { PlanPreviewPane } from "./PlanPreviewPane.js";
 import {
   CustomizeModal,
   RoutinesModal,
@@ -603,7 +604,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     showArtifact,
     showTrace,
     showSubagent,
-    showBackground
+    showBackground,
+    showPlan
   } = resolveRightPaneVisibility(openPanels, activeArtifactId, {
     disableWorkbenchPanels: isImSession,
     activeArtifactFile
@@ -702,7 +704,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       showBrowser ||
       showTrace ||
       showSubagent ||
-      showBackground);
+      showBackground ||
+      showPlan);
   const finalArtifacts = useMemo(() => filterFinalArtifacts(artifacts), [artifacts]);
   const hasArtifactContent = Boolean(
     (activeArtifactId && finalArtifacts.length > 0) || activeArtifactFile
@@ -729,7 +732,8 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       showArtifact,
       showTrace,
       showSubagent,
-      showBackground
+      showBackground,
+      showPlan
     },
     hasArtifactContent
   });
@@ -946,6 +950,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     showTrace,
     showSubagent,
     showBackground,
+    showPlan,
     renderLeftSidebarInline,
     leftSidebarVisibleAnywhere,
     leftSidebarOpen,
@@ -1812,6 +1817,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
               {showTrace && <TraceInspectorPane />}
               {showSubagent && <SubagentInspectorPane />}
               {showBackground && <BackgroundTaskInspectorPane />}
+              {showPlan && <PlanPreviewPane />}
             </div>
 
             {showTerminal && (

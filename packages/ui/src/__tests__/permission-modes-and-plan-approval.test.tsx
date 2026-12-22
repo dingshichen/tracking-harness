@@ -10,8 +10,11 @@ import {
   REAL_INIT,
   REAL_SHOW_TOAST,
   registerUiWorkbenchHooks,
+  selectCustomSelectOption,
   setComposerInputValue
 } from "./helpers/ui-test-helpers.js";
+import { buildMessagesFromEvents } from "../store/helpers/history-event-replay.js";
+import type { HarnessEventEnvelope } from "@tracking-harness/protocol";
 
 registerUiWorkbenchHooks();
 
@@ -253,7 +256,7 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
     });
   });
 
-  it("renders PlanApprovalCard with Markdown plan content, target execution mode selection, and revision rejection", async () => {
+  it("renders compact PlanApprovalCard with restrained styling, target mode dropdown, WYSIWYG feedback guard, and Enter submit", async () => {
     const submitApproval = vi.fn(async () => {});
     const interrupt: PendingInterruptState = {
       kind: "approval",
@@ -264,7 +267,7 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
       description: "请审阅实施计划",
       planTitle: "权限系统重构",
       planFilePath: "/plans/permissions.md",
-      planContent: "## 实施步骤\n\n- 升级协议枚举\n- 落地分类器",
+      planContent: "## 实施步骤\n\n- 升级协议枚举\n- 落地分类器\n- 补充回归测试\n- 灰度验收\n- 文档更新",
       canAllowForSession: false,
       suggestSwitchMode: "auto",
       availableTargetModes: ["auto", "accept_edits", "manual"]
@@ -279,14 +282,24 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
     render(<PendingInterruptCard platformBridge={bridge} />);
 
     const card = screen.getByTestId("chat-plan-approval-card");
-    expect(within(card).getByText("实施计划待确认：权限系统重构")).toBeTruthy();
+    // 外观收敛：不使用强调色外框
+    expect(card.className).toContain("border-subtle");
+    expect(card.className).not.toContain("border-accent");
+    expect(within(card).getByTestId("plan-approval-title").textContent).toBe("权限系统重构");
     expect(within(card).getByTestId("plan-approval-file-path").textContent).toBe("/plans/permissions.md");
     expect(within(card).getByTestId("plan-approval-content").textContent).toContain("升级协议枚举");
 
     // 切换批准后的执行模式为「自动接受编辑」并批准
-    fireEvent.click(within(card).getByTestId("plan-target-mode-accept_edits"));
-    const approveBtn = within(card).getByTestId("plan-approve-btn");
-    expect(approveBtn.textContent).toContain("自动接受编辑");
+    const modeSelect = within(card).getByTestId("plan-target-mode-select");
+    selectCustomSelectOption(modeSelect, "accept_edits");
+    expect(modeSelect.textContent).toContain("自动接受编辑");
+
+    const rejectBtn = within(card).getByTestId("plan-reject-btn");
+    const approveBtn = within(card).getByTestId("plan-approve-btn") as HTMLButtonElement;
+    expect(rejectBtn.textContent).toBe("直接退回");
+    expect(approveBtn.textContent).toBe("批准执行");
+    expect(approveBtn.disabled).toBe(false);
+
     fireEvent.click(approveBtn);
     await waitFor(() => {
       expect(submitApproval).toHaveBeenCalledWith("approve", {
@@ -294,13 +307,293 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
       });
     });
 
-    // 输入修改意见后退回继续规划
-    fireEvent.change(within(card).getByTestId("plan-revision-feedback-input"), {
+    // 输入修改意见后：退回按钮变为「发送修改意见」，批准按钮暂禁防误触，按 Enter 提交退回
+    const feedbackInput = within(card).getByTestId("plan-revision-feedback-input") as HTMLInputElement;
+    fireEvent.change(feedbackInput, {
       target: { value: "请补充数据库回滚方案" }
     });
-    fireEvent.click(within(card).getByTestId("plan-reject-btn"));
+    expect(within(card).getByTestId("plan-reject-btn").textContent).toBe("发送修改意见");
+    expect((within(card).getByTestId("plan-approve-btn") as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.keyDown(feedbackInput, { key: "Enter" });
     await waitFor(() => {
       expect(submitApproval).toHaveBeenCalledWith("reject", { note: "请补充数据库回滚方案" });
     });
+
+    // 点击清空图标后恢复「直接退回」并重新启用「批准执行」
+    fireEvent.click(within(card).getByTestId("plan-clear-feedback-btn"));
+    expect(feedbackInput.value).toBe("");
+    expect(within(card).getByTestId("plan-reject-btn").textContent).toBe("直接退回");
+    expect((within(card).getByTestId("plan-approve-btn") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("opens PlanPreviewPane on right side with bidirectional draft sync, source toggle, expand/exit on approve, and revision auto-refresh", async () => {
+    const rpcCall = vi
+      .spyOn(realClient, "call")
+      .mockImplementation((async (method: string) => {
+        if (method === "session.resumeApproval") return { ok: true };
+        return {};
+      }) as typeof realClient.call);
+
+    try {
+    const planInterruptV1: PendingInterruptState = {
+      kind: "approval",
+      approvalKind: "plan",
+      interruptId: "int_plan_v1",
+      toolName: "exit_plan_mode",
+      args: { title: "搜索索引升级", plan_file_path: "/plans/search-index.md" },
+      description: "请审阅实施计划",
+      planTitle: "搜索索引升级",
+      planFilePath: "/plans/search-index.md",
+      planContent: "# 搜索索引升级\n\n## 第一阶段\n- 建立倒排索引\n\n## 第二阶段\n- 双写切换与灰度验证",
+      canAllowForSession: false,
+      suggestSwitchMode: "auto",
+      availableTargetModes: ["auto", "accept_edits", "manual"]
+    };
+
+    useHarnessStore.setState({
+      client: realClient,
+      init: vi.fn(async () => {}),
+      authStatus: "authenticated",
+      currentUser: {
+        id: "u_plan",
+        email: "plan@test.local",
+        displayName: "PlanUser",
+        platformRole: "user",
+        status: "active",
+        createdAt: "2026-12-22T00:00:00.000Z"
+      },
+      sessions: [
+        {
+          id: "sess_plan_flow",
+          title: "搜索索引升级会话",
+          status: "awaiting_approval",
+          permissionMode: "plan",
+          workspaceRoot: "/workspace",
+          createdAt: "2026-12-22T00:00:00.000Z",
+          updatedAt: "2026-12-22T00:00:00.000Z",
+          lastSeq: 3
+        }
+      ],
+      activeSessionId: "sess_plan_flow",
+      activeSessionStatus: "awaiting_approval",
+      messages: [
+        {
+          id: "msg_ast_plan_1",
+          role: "assistant",
+          text: "已完成调研并整理实施计划。",
+          toolCalls: [
+            {
+              toolCallId: "tc_plan_1",
+              toolName: "exit_plan_mode",
+              args: { title: "搜索索引升级", plan_file_path: "/plans/search-index.md" },
+              category: "system",
+              status: "running"
+            }
+          ],
+          diffs: [],
+          artifacts: [],
+          createdAt: "2026-12-22T00:00:01.000Z"
+        }
+      ],
+      pendingInterrupt: planInterruptV1,
+      rightInspectorOpen: false
+    });
+
+    render(<WorkbenchLayout platformBridge={bridge} />);
+
+    // 默认不自动弹开右侧分屏，点击对话内预览区后才在右侧展示更大阅读窗口
+    expect(screen.queryByTestId("plan-preview-pane")).toBeNull();
+    fireEvent.click(screen.getByTestId("plan-approval-preview-trigger"));
+
+    const pane = screen.getByTestId("plan-preview-pane");
+    expect(within(pane).getByTestId("plan-pane-title").textContent).toBe("搜索索引升级");
+    expect(within(pane).getByTestId("plan-pane-status-badge").textContent).toBe("待确认");
+    expect(within(pane).getByTestId("plan-pane-markdown").textContent).toContain("双写切换与灰度验证");
+
+    // 预览 / 源码切换
+    fireEvent.click(within(pane).getByTestId("plan-pane-mode-source"));
+    expect(within(pane).getByTestId("plan-pane-source").textContent).toContain("# 搜索索引升级");
+    fireEvent.click(within(pane).getByTestId("plan-pane-mode-rendered"));
+    expect(within(pane).getByTestId("plan-pane-markdown")).toBeTruthy();
+
+    // 左右双向状态同步：在右侧修改执行模式与意见，左侧紧凑卡片同步反映
+    selectCustomSelectOption(within(pane).getByTestId("plan-pane-target-mode-select"), "manual");
+    expect(screen.getByTestId("plan-target-mode-select").textContent).toContain("手动确认");
+
+    fireEvent.change(within(pane).getByTestId("plan-pane-revision-feedback-input"), {
+      target: { value: "请补充降级开关设计" }
+    });
+    expect(
+      (screen.getByTestId("plan-revision-feedback-input") as HTMLInputElement).value
+    ).toBe("请补充降级开关设计");
+
+    // 在右侧点击「发送修改意见」退回：右侧保持打开并转为「修订中」只读态，底部审批栏隐藏
+    fireEvent.click(within(pane).getByTestId("plan-pane-reject-btn"));
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith("session.resumeApproval", {
+        sessionId: "sess_plan_flow",
+        interruptId: "int_plan_v1",
+        decision: "reject",
+        note: "请补充降级开关设计"
+      });
+    });
+
+    await waitFor(() => {
+      const updatedPane = screen.getByTestId("plan-preview-pane");
+      expect(updatedPane.getAttribute("data-plan-status")).toBe("revising");
+      expect(within(updatedPane).getByTestId("plan-pane-status-badge").textContent).toBe("修订中");
+      expect(within(updatedPane).queryByTestId("plan-pane-approval-footer")).toBeNull();
+    });
+
+    // 新版计划到达时，右侧分屏原地自动刷新为 v2 并恢复底部审批栏
+    act(() => {
+      useHarnessStore.getState().applyEventEnvelope({
+        sessionId: "sess_plan_flow",
+        runId: "run_plan_1",
+        seq: 10,
+        timestamp: "2026-12-22T00:01:00.000Z",
+        event: {
+          type: "approval.requested",
+          interruptId: "int_plan_v2",
+          toolName: "exit_plan_mode",
+          kind: "plan",
+          args: { title: "搜索索引升级 v2" },
+          description: "请审阅修订后的实施计划",
+          allowedDecisions: ["approve", "reject"],
+          planTitle: "搜索索引升级 v2",
+          planFilePath: "/plans/search-index.md",
+          planContent: "# 搜索索引升级 v2\n\n- 新增降级开关\n- 分阶段双写上线",
+          suggestSwitchMode: "accept_edits",
+          availableTargetModes: ["auto", "accept_edits", "manual"]
+        }
+      });
+    });
+
+    await waitFor(() => {
+      const refreshedPane = screen.getByTestId("plan-preview-pane");
+      expect(within(refreshedPane).getByTestId("plan-pane-title").textContent).toBe("搜索索引升级 v2");
+      expect(within(refreshedPane).getByTestId("plan-pane-status-badge").textContent).toBe("待确认");
+      expect(within(refreshedPane).getByTestId("plan-pane-markdown").textContent).toContain("新增降级开关");
+      expect(within(refreshedPane).getByTestId("plan-pane-approval-footer")).toBeTruthy();
+    });
+
+    // 将右侧分屏展开至全宽后点击「批准执行」：自动退出全宽退回分屏并保持「已批准」只读对照
+    fireEvent.click(screen.getByTestId("pane-expand-toggle-plan"));
+    expect(screen.getByTestId("plan-preview-pane").getAttribute("data-pane-expanded")).toBe("true");
+
+    fireEvent.click(screen.getByTestId("plan-pane-approve-btn"));
+    await waitFor(() => {
+      expect(rpcCall).toHaveBeenCalledWith("session.resumeApproval", {
+        sessionId: "sess_plan_flow",
+        interruptId: "int_plan_v2",
+        decision: "approve",
+        switchPermissionMode: "accept_edits"
+      });
+    });
+
+    await waitFor(() => {
+      const approvedPane = screen.getByTestId("plan-preview-pane");
+      expect(approvedPane.getAttribute("data-pane-expanded")).toBe("false");
+      expect(approvedPane.getAttribute("data-plan-status")).toBe("approved");
+      expect(within(approvedPane).getByTestId("plan-pane-status-badge").textContent).toBe("已批准");
+      expect(within(approvedPane).getByTestId("plan-pane-approved-mode").textContent).toContain(
+        "自动接受编辑"
+      );
+      expect(within(approvedPane).queryByTestId("plan-pane-approval-footer")).toBeNull();
+    });
+
+    // 关闭右侧分屏后，仍可通过助手消息底部的轻量「已批准」回看入口一键重新打开
+    fireEvent.click(screen.getByTestId("plan-pane-close-btn"));
+    expect(screen.queryByTestId("plan-preview-pane")).toBeNull();
+
+    const reopenBtn = screen.getByTestId("chat-plan-reopen-int_plan_v2");
+    expect(reopenBtn.textContent).toContain("搜索索引升级 v2");
+    expect(reopenBtn.textContent).toContain("已批准");
+    fireEvent.click(reopenBtn);
+
+    const reopenedPane = screen.getByTestId("plan-preview-pane");
+    expect(within(reopenedPane).getByTestId("plan-pane-title").textContent).toBe("搜索索引升级 v2");
+    expect(reopenedPane.getAttribute("data-plan-status")).toBe("approved");
+    } finally {
+      rpcCall.mockRestore();
+    }
+  });
+
+  it("reconstructs approved plan records from history replay for post-session reopening", () => {
+    const events: HarnessEventEnvelope[] = [
+      {
+        sessionId: "sess_hist_plan",
+        runId: "run_hist_1",
+        seq: 1,
+        timestamp: "2026-12-22T00:00:00.000Z",
+        event: { type: "message.user", messageId: "u1", content: "规划重构方案", attachments: [] }
+      },
+      {
+        sessionId: "sess_hist_plan",
+        runId: "run_hist_1",
+        seq: 2,
+        timestamp: "2026-12-22T00:00:01.000Z",
+        event: {
+          type: "tool.started",
+          toolCallId: "tc_exit_1",
+          toolName: "exit_plan_mode",
+          args: { title: "认证服务拆分", plan_file_path: "/plans/auth-split.md", summary: "摘要" },
+          category: "system"
+        }
+      },
+      {
+        sessionId: "sess_hist_plan",
+        runId: "run_hist_1",
+        seq: 3,
+        timestamp: "2026-12-22T00:00:02.000Z",
+        event: {
+          type: "approval.requested",
+          interruptId: "int_hist_1",
+          toolName: "exit_plan_mode",
+          kind: "plan",
+          args: { title: "认证服务拆分" },
+          description: "请审阅计划",
+          allowedDecisions: ["approve", "reject"],
+          planTitle: "认证服务拆分",
+          planFilePath: "/plans/auth-split.md",
+          planContent: "## 拆分步骤\n1. 抽离签发模块\n2. 灰度切流"
+        }
+      },
+      {
+        sessionId: "sess_hist_plan",
+        runId: "run_hist_1",
+        seq: 4,
+        timestamp: "2026-12-22T00:00:05.000Z",
+        event: {
+          type: "tool.completed",
+          toolCallId: "tc_exit_1",
+          toolName: "exit_plan_mode",
+          result: "计划「认证服务拆分」已获用户批准，当前执行模式已切换为「自动」（auto）。",
+          durationMs: 1200,
+          isError: false
+        }
+      },
+      {
+        sessionId: "sess_hist_plan",
+        runId: "run_hist_1",
+        seq: 5,
+        timestamp: "2026-12-22T00:00:08.000Z",
+        event: { type: "session.status", status: "idle" }
+      }
+    ];
+
+    const built = buildMessagesFromEvents(events, "idle");
+    expect(built.pendingInterrupt).toBeNull();
+    expect(built.planRecords).toHaveLength(1);
+    expect(built.planRecords[0]).toMatchObject({
+      planId: "int_hist_1",
+      toolCallId: "tc_exit_1",
+      title: "认证服务拆分",
+      filePath: "/plans/auth-split.md",
+      status: "approved",
+      approvedMode: "auto"
+    });
+    expect(built.planRecords[0]?.messageId).toBeTruthy();
   });
 });

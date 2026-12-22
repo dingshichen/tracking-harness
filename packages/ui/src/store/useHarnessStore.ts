@@ -18,6 +18,13 @@ import { createEventStreamSlice } from "./slices/event-stream-slice.js";
 export * from "./types.js";
 export * from "./selectors.js";
 export {
+  isPlanApprovalInterrupt,
+  resolvePlanTargetModes,
+  resolveDefaultPlanTargetMode,
+  resolveDisplayPlanRecord,
+  resolveApprovedPlansForMessage
+} from "./helpers/plan-records.js";
+export {
   isUnifiedDesktopMode,
   resolveSessionOrigin,
   resolveGroupOrigin,

@@ -390,6 +390,14 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
           : "抓取了网页";
     case "write_todos":
       return active ? "正在更新执行计划" : "更新了执行计划";
+    case "exit_plan_mode":
+      return active
+        ? title
+          ? `正在提交实施计划：${truncateInline(title, 28)}`
+          : "正在提交实施计划"
+        : title
+          ? `提交了实施计划：${truncateInline(title, 28)}`
+          : "提交了实施计划";
     case "request_clarification":
       return active ? "正在请求需求澄清" : "已完成需求澄清";
     case "browser_request_takeover":
@@ -488,6 +496,8 @@ export function formatToolCompactCompletedAction(tc: UiToolCallRecord): string {
       return host ? `抓取了 ${host}` : "抓取了网页";
     case "write_todos":
       return "更新了执行计划";
+    case "exit_plan_mode":
+      return "提交了实施计划";
     case "request_clarification":
       return "已完成需求澄清";
     case "browser_request_takeover":
@@ -535,6 +545,8 @@ function formatToolFailedSummary(tc: UiToolCallRecord): string {
       return host ? `抓取 ${host} 失败` : "抓取网页失败";
     case "browser_navigate":
       return host ? `访问 ${host} 失败` : "访问网页失败";
+    case "exit_plan_mode":
+      return "提交实施计划失败";
     default:
       if (tc.toolName.startsWith("browser_")) return "操作浏览器失败";
       if (tc.toolName.includes("__")) {
@@ -563,6 +575,8 @@ function formatToolPendingSummary(tc: UiToolCallRecord): string {
       return host ? `抓取 ${host}` : "抓取网页";
     case "browser_navigate":
       return host ? `访问 ${host}` : "访问网页";
+    case "exit_plan_mode":
+      return "提交实施计划";
     default:
       if (tc.toolName.startsWith("browser_")) return "操作浏览器";
       if (tc.toolName.includes("__")) {
@@ -820,6 +834,9 @@ export const AgentActivityBar: React.FC<AgentActivityBarProps> = ({
     if (activeRunningTool) {
       if (isAwaitingMessage) {
         if (pendingInterruptKind === "approval") {
+          if (pendingInterrupt?.kind === "approval" && pendingInterrupt.approvalKind === "plan") {
+            return "等待确认实施计划";
+          }
           return `等待审批 · ${formatToolPendingSummary(activeRunningTool)}`;
         }
         if (pendingInterruptKind === "clarification") {

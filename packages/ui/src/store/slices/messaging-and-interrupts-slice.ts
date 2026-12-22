@@ -44,6 +44,11 @@ import {
   buildSessionPoolUpdatePatch,
   resolveSessionOrigin
 } from "../helpers/unified-desktop.js";
+import {
+  isPlanApprovalInterrupt,
+  markPlanRecordDecision,
+  resolveDefaultPlanTargetMode
+} from "../helpers/plan-records.js";
 
 type MessagingAndInterruptsSliceKeys =
   | "sideChatOpen"
@@ -53,6 +58,7 @@ type MessagingAndInterruptsSliceKeys =
   | "messages"
   | "subagentRuns"
   | "backgroundTasks"
+  | "planRecords"
   | "pendingAttachments"
   | "pendingComposerInsertion"
   | "compactions"
@@ -101,6 +107,8 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
   subagentRuns: [],
 
   backgroundTasks: [],
+
+  planRecords: [],
 
   pendingAttachments: [],
 
@@ -635,6 +643,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           ),
           subagentRuns: built.subagentRuns,
           backgroundTasks: built.backgroundTasks,
+          planRecords: built.planRecords,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -660,11 +669,27 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
               ? s.activeSubagentId
               : null,
-          openPanels:
-            s.activeSubagentId &&
-            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
-              ? s.openPanels
-              : s.openPanels.filter((p) => p !== "subagent")
+          activePlanId:
+            s.activePlanId &&
+            built.planRecords.some((p) => p.planId === s.activePlanId)
+              ? s.activePlanId
+              : null,
+          planApprovalDraft: null,
+          openPanels: s.openPanels.filter((p) => {
+            if (
+              p === "subagent" &&
+              !(s.activeSubagentId && built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId))
+            ) {
+              return false;
+            }
+            if (
+              p === "plan" &&
+              !(s.activePlanId && built.planRecords.some((pl) => pl.planId === s.activePlanId))
+            ) {
+              return false;
+            }
+            return true;
+          })
         }));
       }
 
@@ -733,6 +758,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           ),
           subagentRuns: built.subagentRuns,
           backgroundTasks: built.backgroundTasks,
+          planRecords: built.planRecords,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -758,11 +784,27 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
               ? s.activeSubagentId
               : null,
-          openPanels:
-            s.activeSubagentId &&
-            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
-              ? s.openPanels
-              : s.openPanels.filter((p) => p !== "subagent")
+          activePlanId:
+            s.activePlanId &&
+            built.planRecords.some((p) => p.planId === s.activePlanId)
+              ? s.activePlanId
+              : null,
+          planApprovalDraft: null,
+          openPanels: s.openPanels.filter((p) => {
+            if (
+              p === "subagent" &&
+              !(s.activeSubagentId && built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId))
+            ) {
+              return false;
+            }
+            if (
+              p === "plan" &&
+              !(s.activePlanId && built.planRecords.some((pl) => pl.planId === s.activePlanId))
+            ) {
+              return false;
+            }
+            return true;
+          })
         }));
       }
 
@@ -859,6 +901,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           ),
           subagentRuns: built.subagentRuns,
           backgroundTasks: built.backgroundTasks,
+          planRecords: built.planRecords,
           todos: res.detail.todos,
           diffs: res.detail.diffs,
           artifacts: visibleArtifacts,
@@ -883,11 +926,27 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
             built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
               ? s.activeSubagentId
               : null,
-          openPanels:
-            s.activeSubagentId &&
-            built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId)
-              ? s.openPanels
-              : s.openPanels.filter((p) => p !== "subagent")
+          activePlanId:
+            s.activePlanId &&
+            built.planRecords.some((p) => p.planId === s.activePlanId)
+              ? s.activePlanId
+              : null,
+          planApprovalDraft: null,
+          openPanels: s.openPanels.filter((p) => {
+            if (
+              p === "subagent" &&
+              !(s.activeSubagentId && built.subagentRuns.some((r) => r.toolCallId === s.activeSubagentId))
+            ) {
+              return false;
+            }
+            if (
+              p === "plan" &&
+              !(s.activePlanId && built.planRecords.some((pl) => pl.planId === s.activePlanId))
+            ) {
+              return false;
+            }
+            return true;
+          })
         }));
       }
 
@@ -1048,6 +1107,9 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
   submitApproval: async (decision, options) => {
     const state = get();
     if (!assertControllerForAction(state)) return;
+    const targetPlanInterrupt = isPlanApprovalInterrupt(state.pendingInterrupt)
+      ? state.pendingInterrupt
+      : null;
     await submitInterruptAction(get, set, "approval", async (client, sessionId, interruptId) => {
       await client.call("session.resumeApproval", {
         sessionId,
@@ -1060,6 +1122,38 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           ? { switchPermissionMode: options.switchPermissionMode }
           : {})
       });
+      if (targetPlanInterrupt && targetPlanInterrupt.interruptId === interruptId) {
+        const resolvedMode =
+          decision !== "reject"
+            ? (options?.switchPermissionMode ?? resolveDefaultPlanTargetMode(targetPlanInterrupt))
+            : undefined;
+        set((s) => {
+          const nextPlanRecords = markPlanRecordDecision(
+            s.planRecords,
+            targetPlanInterrupt.interruptId,
+            decision,
+            {
+              switchPermissionMode: resolvedMode,
+              fallbackInterrupt: targetPlanInterrupt,
+              messages: s.messages
+            }
+          );
+          const isPlanPaneOpen =
+            s.activeArtifactId === null &&
+            s.activeArtifactFile === null &&
+            s.openPanels.includes("plan");
+          const shouldExitExpanded =
+            decision !== "reject" && s.expandedWorkbenchPane === "plan";
+          return {
+            planRecords: nextPlanRecords,
+            ...(isPlanPaneOpen ? { activePlanId: targetPlanInterrupt.interruptId } : {}),
+            ...(s.planApprovalDraft?.interruptId === targetPlanInterrupt.interruptId
+              ? { planApprovalDraft: null }
+              : {}),
+            ...(shouldExitExpanded ? { expandedWorkbenchPane: null } : {})
+          };
+        });
+      }
       if (decision !== "reject" && options?.switchPermissionMode) {
         const nextMode = options.switchPermissionMode;
         set((s) => ({

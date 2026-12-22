@@ -56,6 +56,7 @@ import {
 } from "./history-event-replay.js";
 import { reduceSubagentRunsEvent } from "./subagent-runs.js";
 import { reduceBackgroundTasksEvent } from "./background-tasks.js";
+import { reducePlanRecordsEvent } from "./plan-records.js";
 
 /**
  * 单条实时 SSE/WS 事件的纯状态归约函数（与历史回放共享 Segment/Superagent 归约语义）。
@@ -85,6 +86,8 @@ export function reduceLiveMessageAndStatusEvent(
       let nextSessionUsage = s.sessionUsage;
       let nextOpenPanels = s.openPanels;
       let nextActiveArtifactId = s.activeArtifactId;
+      let nextActivePlanId = s.activePlanId;
+      let nextPlanApprovalDraft = s.planApprovalDraft;
       let nextTakeoverSurface = s.takeoverSurface;
       let nextAutoOpened = s.browserAutoOpenedForTakeover;
       let nextSessionControl = s.activeSessionControl;
@@ -589,6 +592,19 @@ export function reduceLiveMessageAndStatusEvent(
             nextInterruptSubmitting = false;
             nextInterruptError = null;
           }
+          if (ev.kind === "plan" || ev.toolName === "exit_plan_mode") {
+            if (
+              !isImActiveSession &&
+              nextOpenPanels.includes("plan") &&
+              nextActiveArtifactId === null &&
+              s.activeArtifactFile === null
+            ) {
+              nextActivePlanId = ev.interruptId;
+            }
+            if (nextPlanApprovalDraft && nextPlanApprovalDraft.interruptId !== ev.interruptId) {
+              nextPlanApprovalDraft = null;
+            }
+          }
           nextInterrupt = {
             kind: "approval",
             interruptId: ev.interruptId,
@@ -779,6 +795,10 @@ export function reduceLiveMessageAndStatusEvent(
           break;
       }
 
+      const nextPlanRecords = reducePlanRecordsEvent(s.planRecords, env, {
+        messages: nextMsgs
+      });
+
       // 同步追加打开中的话题面板增量事件
       if (s.activeThreadRootId) {
         const matchesThread =
@@ -815,6 +835,11 @@ export function reduceLiveMessageAndStatusEvent(
         ...(nextSubagentRuns !== s.subagentRuns ? { subagentRuns: nextSubagentRuns } : {}),
         ...(nextBackgroundTasks !== s.backgroundTasks
           ? { backgroundTasks: nextBackgroundTasks }
+          : {}),
+        ...(nextPlanRecords !== s.planRecords ? { planRecords: nextPlanRecords } : {}),
+        ...(nextActivePlanId !== s.activePlanId ? { activePlanId: nextActivePlanId } : {}),
+        ...(nextPlanApprovalDraft !== s.planApprovalDraft
+          ? { planApprovalDraft: nextPlanApprovalDraft }
           : {}),
         activeSessionStatus: nextStatus,
         ...(s.activeEphemeralSession?.id === env.sessionId &&

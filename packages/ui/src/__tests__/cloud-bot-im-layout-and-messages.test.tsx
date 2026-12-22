@@ -141,7 +141,7 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
     // #307 协议可见性断言：disableWorkbenchPanels=true 时 showArtifact 必须为 false
     expect(
       resolveRightPaneVisibility(
-        ["files", "diff", "browser", "trace", "subagent", "background", "terminal"],
+        ["files", "diff", "browser", "trace", "subagent", "background", "plan", "terminal"],
         "art_any",
         {
           disableWorkbenchPanels: true
@@ -155,7 +155,8 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       showBrowser: false,
       showTrace: false,
       showSubagent: false,
-      showBackground: false
+      showBackground: false,
+      showPlan: false
     });
     expect(resolveRightPaneVisibility([], "art_any").showArtifact).toBe(true);
 

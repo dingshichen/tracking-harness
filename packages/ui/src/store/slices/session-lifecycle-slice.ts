@@ -826,6 +826,16 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         built.backgroundTasks.some((t) => t.taskId === s.activeBackgroundTaskId)
           ? s.activeBackgroundTaskId
           : null;
+      const nextActivePlanId = !isImTargetSession && isSameSession
+        ? s.activePlanId &&
+          built.planRecords.some((p) => p.planId === s.activePlanId)
+          ? s.activePlanId
+          : s.openPanels.includes("plan") &&
+              built.pendingInterrupt?.kind === "approval" &&
+              built.pendingInterrupt.approvalKind === "plan"
+            ? built.pendingInterrupt.interruptId
+            : null
+        : null;
 
       const preserveOptimisticTurn =
         storeRuntime.inFlightOptimisticTurn !== null &&
@@ -888,6 +898,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       const nextOpenPanels = rawNextOpenPanels.filter((p) => {
         if (p === "subagent" && nextActiveSubagentId === null) return false;
         if (p === "background" && nextActiveBackgroundTaskId === null) return false;
+        if (p === "plan" && nextActivePlanId === null) return false;
         return true;
       });
       const nextAutoOpenedForTakeover = isImTarget
@@ -927,7 +938,17 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
               ),
         subagentRuns: built.subagentRuns,
         backgroundTasks: built.backgroundTasks,
+        planRecords: built.planRecords,
         activeBackgroundTaskId: nextActiveBackgroundTaskId,
+        activePlanId: nextActivePlanId,
+        planApprovalDraft:
+          isSameSession &&
+          s.planApprovalDraft &&
+          built.pendingInterrupt?.kind === "approval" &&
+          built.pendingInterrupt.approvalKind === "plan" &&
+          s.planApprovalDraft.interruptId === built.pendingInterrupt.interruptId
+            ? s.planApprovalDraft
+            : null,
         stoppingBackgroundTaskIds: isSameSession ? s.stoppingBackgroundTaskIds : [],
         pendingAttachments: targetDraft.pendingAttachments,
         todos: detail.todos,

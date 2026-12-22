@@ -8,8 +8,10 @@ import {
 } from "@assistant-ui/react";
 import {
   Activity,
+  ChevronRight,
   CornerUpLeft,
   FileDiff,
+  FileText,
   GitBranch,
   MessageSquare,
   MessageSquarePlus,
@@ -37,7 +39,9 @@ import {
 import {
   isAwaitingInterruptStatus,
   isBotOrGroupSession,
+  resolveApprovedPlansForMessage,
   resolveMessageTimelineSegments,
+  resolveRightPaneVisibility,
   useHarnessStore,
   type UiChatMessage,
   type UiTimelineSegment,
@@ -206,6 +210,12 @@ export const AssistantMessageRow: React.FC = () => {
   const openDiff = useHarnessStore((s) => s.openDiff);
   const openArtifact = useHarnessStore((s) => s.openArtifact);
   const openArtifactFile = useHarnessStore((s) => s.openArtifactFile);
+  const openPlanPanel = useHarnessStore((s) => s.openPlanPanel);
+  const planRecords = useHarnessStore((s) => s.planRecords);
+  const activePlanId = useHarnessStore((s) => s.activePlanId);
+  const openPanels = useHarnessStore((s) => s.openPanels);
+  const activeArtifactId = useHarnessStore((s) => s.activeArtifactId);
+  const activeArtifactFile = useHarnessStore((s) => s.activeArtifactFile);
   const openImLibraryArtifact = useHarnessStore((s) => s.openImLibraryArtifact);
   const openImLibraryFile = useHarnessStore((s) => s.openImLibraryFile);
   const openTracePanel = useHarnessStore((s) => s.openTracePanel);
@@ -939,14 +949,52 @@ export const AssistantMessageRow: React.FC = () => {
           (wf) => !coveredPaths.has(normalizeLibraryFilePath(wf.path))
         );
 
+        const approvedPlans =
+          !isImSession && storeMsg
+            ? resolveApprovedPlansForMessage(planRecords, storeMsg, pendingInterrupt)
+            : [];
+        const { showPlan } = resolveRightPaneVisibility(openPanels, activeArtifactId, {
+          disableWorkbenchPanels: isImSession,
+          activeArtifactFile
+        });
         const hasCards =
           finalArtifacts.length > 0 ||
           openableAssistantAttachments.length > 0 ||
           writableFileCards.length > 0;
-        if (visibleDiffs.length === 0 && !hasCards) return null;
+        if (visibleDiffs.length === 0 && approvedPlans.length === 0 && !hasCards) return null;
 
         return (
           <div className="mt-2.5 flex w-full flex-col items-start gap-2" data-message-pills>
+            {approvedPlans.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {approvedPlans.map((plan) => {
+                  const isPlanOpen = showPlan && activePlanId === plan.planId;
+                  return (
+                    <button
+                      key={`plan:${plan.planId}`}
+                      type="button"
+                      data-testid={`chat-plan-reopen-${plan.planId}`}
+                      data-pill-kind="plan"
+                      aria-pressed={isPlanOpen}
+                      aria-label={`查看已批准实施计划：${plan.title}`}
+                      onClick={() => openPlanPanel(plan.planId)}
+                      className={`inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition ${
+                        isPlanOpen
+                          ? "border-strong bg-active text-fg"
+                          : "border-subtle bg-sidebar text-fg-secondary hover:border-strong hover:bg-hover hover:text-fg"
+                      }`}
+                    >
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+                      <span className="max-w-[260px] truncate font-medium text-fg">
+                        {plan.title}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-fg-muted">已批准</span>
+                      <ChevronRight className="h-3 w-3 shrink-0 text-fg-muted" aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             {visibleDiffs.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {visibleDiffs.slice(-3).map((d) => (

@@ -49,6 +49,10 @@ import {
   applyBackgroundTaskOutputPage,
   reconcileBackgroundTasksWithLiveSnapshot
 } from "../helpers/background-tasks.js";
+import {
+  isPlanApprovalInterrupt,
+  resolveDefaultPlanTargetMode
+} from "../helpers/plan-records.js";
 
 type UiLayoutAndPanelsSliceKeys =
   | "themePreference"
@@ -79,6 +83,8 @@ type UiLayoutAndPanelsSliceKeys =
   | "activeDiffId"
   | "activeSubagentId"
   | "activeBackgroundTaskId"
+  | "activePlanId"
+  | "planApprovalDraft"
   | "stoppingBackgroundTaskIds"
   | "browserPaneMode"
   | "takeoverSurface"
@@ -148,6 +154,9 @@ type UiLayoutAndPanelsSliceKeys =
   | "closeSubagentPanel"
   | "openBackgroundTaskPanel"
   | "closeBackgroundTaskPanel"
+  | "openPlanPanel"
+  | "closePlanPanel"
+  | "setPlanApprovalDraft"
   | "refreshBackgroundTasks"
   | "loadBackgroundTaskOutput"
   | "stopBackgroundTask"
@@ -222,6 +231,10 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
   activeSubagentId: null,
 
   activeBackgroundTaskId: null,
+
+  activePlanId: null,
+
+  planApprovalDraft: null,
 
   stoppingBackgroundTaskIds: [],
 
@@ -792,12 +805,27 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
                   null)
             : s.activeBackgroundTaskId;
 
+        const nextPlanId =
+          panel === "plan"
+            ? isCurrentlyVisible
+              ? s.activePlanId
+              : s.activePlanId &&
+                  (s.planRecords.some((p) => p.planId === s.activePlanId) ||
+                    (isPlanApprovalInterrupt(s.pendingInterrupt) &&
+                      s.pendingInterrupt.interruptId === s.activePlanId))
+                ? s.activePlanId
+                : (isPlanApprovalInterrupt(s.pendingInterrupt)
+                    ? s.pendingInterrupt.interruptId
+                    : s.planRecords[s.planRecords.length - 1]?.planId ?? null)
+            : s.activePlanId;
+
         return {
           openPanels: nextPanels,
           activeArtifactId: null,
           activeArtifactFile: null,
           ...(panel === "subagent" ? { activeSubagentId: nextSubagentId } : {}),
           ...(panel === "background" ? { activeBackgroundTaskId: nextBackgroundTaskId } : {}),
+          ...(panel === "plan" ? { activePlanId: nextPlanId } : {}),
           ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
           ...(isTakeoverState && wasBrowserVisible && !willShowBrowser
             ? clearConsumedCloudVncTicketOnHide(s)
@@ -1191,6 +1219,72 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
       openPanels: s.openPanels.filter((p) => p !== "background"),
       ...(s.expandedWorkbenchPane === "background" ? { expandedWorkbenchPane: null } : {})
     })),
+
+  openPlanPanel: (planId?: string) =>
+    set((s) => {
+      if (isBotOrGroupSession(resolveActiveSession(s))) {
+        return {};
+      }
+      const wasBrowserVisible =
+        s.activeArtifactId === null &&
+        s.activeArtifactFile === null &&
+        s.openPanels.includes("browser");
+      const isTakeoverState =
+        s.pendingInterrupt?.kind === "takeover" ||
+        s.activeSessionStatus === "awaiting_takeover";
+      const shouldClearExpanded =
+        s.expandedWorkbenchPane !== null && s.expandedWorkbenchPane !== "plan";
+      const pendingPlanId = isPlanApprovalInterrupt(s.pendingInterrupt)
+        ? s.pendingInterrupt.interruptId
+        : null;
+      const resolvedPlanId =
+        planId ??
+        pendingPlanId ??
+        (s.activePlanId && s.planRecords.some((p) => p.planId === s.activePlanId)
+          ? s.activePlanId
+          : (s.planRecords[s.planRecords.length - 1]?.planId ?? null));
+      return {
+        activePlanId: resolvedPlanId,
+        activeArtifactId: null,
+        activeArtifactFile: null,
+        ...(shouldClearExpanded ? { expandedWorkbenchPane: null } : {}),
+        openPanels: [...stripRightSplitPanels(s.openPanels), "plan"],
+        ...(wasBrowserVisible && isTakeoverState
+          ? clearConsumedCloudVncTicketOnHide(s)
+          : {})
+      };
+    }),
+
+  closePlanPanel: () =>
+    set((s) => ({
+      activePlanId: null,
+      openPanels: s.openPanels.filter((p) => p !== "plan"),
+      ...(s.expandedWorkbenchPane === "plan" ? { expandedWorkbenchPane: null } : {})
+    })),
+
+  setPlanApprovalDraft: (draft) =>
+    set((s) => {
+      const fallbackMode =
+        isPlanApprovalInterrupt(s.pendingInterrupt) &&
+        s.pendingInterrupt.interruptId === draft.interruptId
+          ? resolveDefaultPlanTargetMode(s.pendingInterrupt)
+          : "auto";
+      const base =
+        s.planApprovalDraft && s.planApprovalDraft.interruptId === draft.interruptId
+          ? s.planApprovalDraft
+          : {
+              interruptId: draft.interruptId,
+              selectedMode: fallbackMode,
+              feedback: ""
+            };
+      return {
+        planApprovalDraft: {
+          interruptId: draft.interruptId,
+          selectedMode: draft.selectedMode ?? base.selectedMode,
+          feedback: draft.feedback ?? base.feedback
+        }
+      };
+    }),
 
   refreshBackgroundTasks: async (sessionId?: string) => {
     const targetSessionId = sessionId ?? get().activeSessionId;

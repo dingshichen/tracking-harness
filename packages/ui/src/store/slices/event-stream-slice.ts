@@ -166,9 +166,15 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             built.backgroundTasks.some((t) => t.taskId === s.activeBackgroundTaskId)
               ? s.activeBackgroundTaskId
               : null;
+          const nextActivePlanId =
+            s.activePlanId &&
+            built.planRecords.some((p) => p.planId === s.activePlanId)
+              ? s.activePlanId
+              : null;
           const nextOpenPanelsAfterRewind = s.openPanels.filter((p) => {
             if (p === "subagent" && nextActiveSubagentId === null) return false;
             if (p === "background" && nextActiveBackgroundTaskId === null) return false;
+            if (p === "plan" && nextActivePlanId === null) return false;
             return true;
           });
           return {
@@ -178,6 +184,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             messages: built.messages,
             subagentRuns: built.subagentRuns,
             backgroundTasks: built.backgroundTasks,
+            planRecords: built.planRecords,
             todos: aux.todos,
             diffs: aux.diffs,
             artifacts: aux.artifacts,
@@ -201,9 +208,12 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
                 : null,
             activeSubagentId: nextActiveSubagentId,
             activeBackgroundTaskId: nextActiveBackgroundTaskId,
+            activePlanId: nextActivePlanId,
+            planApprovalDraft: null,
             openPanels: nextOpenPanelsAfterRewind,
             ...((nextActiveSubagentId === null && s.expandedWorkbenchPane === "subagent") ||
-            (nextActiveBackgroundTaskId === null && s.expandedWorkbenchPane === "background")
+            (nextActiveBackgroundTaskId === null && s.expandedWorkbenchPane === "background") ||
+            (nextActivePlanId === null && s.expandedWorkbenchPane === "plan")
               ? { expandedWorkbenchPane: null }
               : {})
           };
@@ -219,13 +229,19 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
           messages: trimmedMessages,
           subagentRuns: ev.toSeq === 0 ? [] : s.subagentRuns,
           backgroundTasks: ev.toSeq === 0 ? [] : s.backgroundTasks,
+          planRecords: ev.toSeq === 0 ? [] : s.planRecords,
           ...(ev.toSeq === 0
             ? {
                 activeSubagentId: null,
                 activeBackgroundTaskId: null,
-                openPanels: s.openPanels.filter((p) => p !== "subagent" && p !== "background"),
+                activePlanId: null,
+                planApprovalDraft: null,
+                openPanels: s.openPanels.filter(
+                  (p) => p !== "subagent" && p !== "background" && p !== "plan"
+                ),
                 ...(s.expandedWorkbenchPane === "subagent" ||
-                s.expandedWorkbenchPane === "background"
+                s.expandedWorkbenchPane === "background" ||
+                s.expandedWorkbenchPane === "plan"
                   ? { expandedWorkbenchPane: null }
                   : {})
               }

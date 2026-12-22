@@ -54,6 +54,13 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
   );
   const openSubagentPanel = useHarnessStore((s) => s.openSubagentPanel);
   const openBackgroundTaskPanel = useHarnessStore((s) => s.openBackgroundTaskPanel);
+  const openPlanPanel = useHarnessStore((s) => s.openPlanPanel);
+  const matchedPlan = useHarnessStore((s) =>
+    toolName === "exit_plan_mode"
+      ? s.planRecords.find((p) => p.toolCallId === toolCallId)
+      : undefined
+  );
+  const canOpenPlanDetail = Boolean(allowSummaryHide && toolName === "exit_plan_mode" && matchedPlan);
   const matchedBgTask = useHarnessStore((s) => {
     const byToolCall = s.backgroundTasks.find((t) => t.toolCallId === toolCallId);
     if (byToolCall) return byToolCall;
@@ -464,6 +471,16 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
                     className="text-[10.5px] font-medium text-accent hover:underline"
                   >
                     查看后台任务
+                  </button>
+                )}
+                {canOpenPlanDetail && matchedPlan && (
+                  <button
+                    type="button"
+                    data-testid={`tool-open-plan-btn-${toolCallId}`}
+                    onClick={() => openPlanPanel(matchedPlan.planId)}
+                    className="text-[10.5px] font-medium text-accent hover:underline"
+                  >
+                    查看实施计划
                   </button>
                 )}
                 <button

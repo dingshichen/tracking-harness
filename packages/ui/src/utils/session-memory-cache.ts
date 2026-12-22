@@ -19,6 +19,7 @@ import type {
   SessionErrorState,
   UiBackgroundTask,
   UiChatMessage,
+  UiPlanRecord,
   UiSubagentRun,
   UiCompactionRecord
 } from "../store/types.js";
@@ -38,6 +39,7 @@ export interface CachedActiveSessionSnapshot {
   messages: UiChatMessage[];
   subagentRuns?: UiSubagentRun[];
   backgroundTasks?: UiBackgroundTask[];
+  planRecords?: UiPlanRecord[];
   checkpoints: TurnCheckpoint[];
   todos: TodoItem[];
   diffs: FileDiffRecord[];

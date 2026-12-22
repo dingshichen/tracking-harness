@@ -39,8 +39,10 @@ import {
   type SessionBucketCacheEntry
 } from "../../utils/session-memory-cache.js";
 import type {
+  PlanApprovalDraftState,
   UiBackgroundTask,
   UiChatMessage,
+  UiPlanRecord,
   UiSubagentRun,
   UiBotRouterActivity,
   SessionErrorState,
@@ -67,6 +69,7 @@ import {
 } from "../runtime-context.js";
 import { reconstructSubagentRunsFromEvents } from "./subagent-runs.js";
 import { reconstructBackgroundTasksFromEvents } from "./background-tasks.js";
+import { reconstructPlanRecordsFromEvents } from "./plan-records.js";
 import {
   buildSessionPoolUpdatePatch,
   isUnifiedDesktopMode,
@@ -109,6 +112,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   messages: [] as UiChatMessage[],
   subagentRuns: [] as UiSubagentRun[],
   backgroundTasks: [] as UiBackgroundTask[],
+  planRecords: [] as UiPlanRecord[],
   pendingAttachments: [] as AttachmentRef[],
   todos: [] as TodoItem[],
   diffs: [] as FileDiffRecord[],
@@ -154,6 +158,8 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   activeDiffId: null as string | null,
   activeSubagentId: null as string | null,
   activeBackgroundTaskId: null as string | null,
+  activePlanId: null as string | null,
+  planApprovalDraft: null as PlanApprovalDraftState | null,
   stoppingBackgroundTaskIds: [] as string[],
   expandedWorkbenchPane: null as ExpandedWorkbenchPane | null,
   activePresetId: null as string | null,
@@ -254,6 +260,7 @@ export function buildCachedActiveSnapshotFromState(
     messages: state.messages,
     subagentRuns: state.subagentRuns,
     backgroundTasks: state.backgroundTasks,
+    planRecords: state.planRecords,
     checkpoints: state.checkpoints,
     todos: state.todos,
     diffs: state.diffs,
@@ -500,6 +507,9 @@ export function buildHydrationPatchFromBucket(
             backgroundTasks: Array.isArray(activeSnap.backgroundTasks)
               ? [...activeSnap.backgroundTasks]
               : reconstructBackgroundTasksFromEvents(activeSnap.events),
+            planRecords: Array.isArray(activeSnap.planRecords)
+              ? [...activeSnap.planRecords]
+              : reconstructPlanRecordsFromEvents(activeSnap.events, activeSnap.messages),
             checkpoints: [...activeSnap.checkpoints],
             todos: [...activeSnap.todos],
             diffs: [...activeSnap.diffs],

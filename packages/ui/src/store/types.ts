@@ -162,6 +162,33 @@ export interface UiToolCallRecord {
 
 export type UiSubagentStatus = "running" | "completed" | "error" | "aborted";
 
+export type UiPlanStatus = "pending" | "approved" | "revising";
+
+export interface UiPlanRecord {
+  /** 计划快照唯一 ID（默认复用审批中断 ID） */
+  planId: string;
+  /** 关联的计划审批中断 ID */
+  interruptId: string;
+  /** 关联的主助手消息 ID（用于该消息底部呈现轻量回看入口） */
+  messageId?: string;
+  /** 关联的 exit_plan_mode 工具调用 ID */
+  toolCallId?: string;
+  title: string;
+  filePath?: string;
+  content: string;
+  status: UiPlanStatus;
+  /** 批准时选定的执行模式 */
+  approvedMode?: PermissionMode;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface PlanApprovalDraftState {
+  interruptId: string;
+  selectedMode: PermissionMode;
+  feedback: string;
+}
+
 export type UiSubagentTimelineEntry =
   | {
       id: string;
@@ -343,7 +370,8 @@ export type AuxPanelKind =
   | "files"
   | "trace"
   | "subagent"
-  | "background";
+  | "background"
+  | "plan";
 
 /**
  * 工作台右侧与资料库查看面统一展开目标枚举。
@@ -355,6 +383,7 @@ export type ExpandedWorkbenchPane =
   | "trace"
   | "subagent"
   | "background"
+  | "plan"
   | "diff"
   | "terminal"
   | "artifact"
@@ -369,6 +398,7 @@ export interface RightPaneVisibility {
   showTrace: boolean;
   showSubagent: boolean;
   showBackground: boolean;
+  showPlan: boolean;
 }
 
 export type ForwardArtifactSource =
@@ -603,6 +633,8 @@ export interface HarnessUiState {
   activeDiffId: string | null;
   activeSubagentId: string | null;
   activeBackgroundTaskId: string | null;
+  activePlanId: string | null;
+  planApprovalDraft: PlanApprovalDraftState | null;
   stoppingBackgroundTaskIds: string[];
   browserPaneMode: "preview" | "desktop";
   takeoverSurface: "browser" | "desktop";
@@ -678,6 +710,7 @@ export interface HarnessUiState {
   messages: UiChatMessage[];
   subagentRuns: UiSubagentRun[];
   backgroundTasks: UiBackgroundTask[];
+  planRecords: UiPlanRecord[];
   pendingAttachments: AttachmentRef[];
   pendingComposerInsertion: { text: string; mode: "append" | "replace"; seq: number } | null;
   toastMessage: { id: number; text: string } | null;
@@ -880,6 +913,13 @@ export interface HarnessUiState {
   closeSubagentPanel: () => void;
   openBackgroundTaskPanel: (taskId?: string) => void;
   closeBackgroundTaskPanel: () => void;
+  openPlanPanel: (planId?: string) => void;
+  closePlanPanel: () => void;
+  setPlanApprovalDraft: (draft: {
+    interruptId: string;
+    selectedMode?: PermissionMode;
+    feedback?: string;
+  }) => void;
   refreshBackgroundTasks: (sessionId?: string) => Promise<void>;
   loadBackgroundTaskOutput: (
     taskId: string,

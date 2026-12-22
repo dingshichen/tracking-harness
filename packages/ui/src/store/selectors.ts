@@ -84,7 +84,8 @@ export const RIGHT_SPLIT_PANELS: ReadonlySet<AuxPanelKind> = new Set([
   "browser",
   "trace",
   "subagent",
-  "background"
+  "background",
+  "plan"
 ]);
 
 /**
@@ -155,7 +156,8 @@ export function resolveRightPaneVisibility(
       showBrowser: false,
       showTrace: false,
       showSubagent: false,
-      showBackground: false
+      showBackground: false,
+      showPlan: false
     };
   }
   return {
@@ -166,7 +168,8 @@ export function resolveRightPaneVisibility(
     showBrowser: !showArtifact && openPanels.includes("browser"),
     showTrace: !showArtifact && openPanels.includes("trace"),
     showSubagent: !showArtifact && openPanels.includes("subagent"),
-    showBackground: !showArtifact && openPanels.includes("background")
+    showBackground: !showArtifact && openPanels.includes("background"),
+    showPlan: !showArtifact && openPanels.includes("plan")
   };
 }
 
@@ -219,6 +222,8 @@ export function resolveActiveExpandedPane(input: {
       return input.visibility.showSubagent ? "subagent" : null;
     case "background":
       return input.visibility.showBackground ? "background" : null;
+    case "plan":
+      return input.visibility.showPlan ? "plan" : null;
     case "terminal":
       return input.visibility.showTerminal ? "terminal" : null;
     default:

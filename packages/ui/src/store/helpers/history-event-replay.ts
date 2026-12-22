@@ -29,6 +29,7 @@ import {
 } from "../../utils/token-usage.js";
 import type {
   UiChatMessage,
+  UiPlanRecord,
   UiSubagentRun,
   UiBotRouterActivity,
   SuperagentEventSlice,
@@ -45,6 +46,7 @@ import {
   reduceBackgroundTasksEvent,
   type UiBackgroundTask
 } from "./background-tasks.js";
+import { reducePlanRecordsEvent } from "./plan-records.js";
 import {
   reduceSuperagentEvent,
   canAdoptAssistantPlaceholder,
@@ -206,6 +208,7 @@ export function buildMessagesFromEvents(
   messages: UiChatMessage[];
   subagentRuns: UiSubagentRun[];
   backgroundTasks: UiBackgroundTask[];
+  planRecords: UiPlanRecord[];
   checkpoints: TurnCheckpoint[];
   compactions: UiCompactionRecord[];
   pendingInterrupt: PendingInterruptState | null;
@@ -226,6 +229,7 @@ export function buildMessagesFromEvents(
   let messages: UiChatMessage[] = [];
   let subagentRuns: UiSubagentRun[] = [];
   let backgroundTasks: UiBackgroundTask[] = [];
+  let planRecords: UiPlanRecord[] = [];
   const checkpoints: TurnCheckpoint[] = [];
   const compactions: UiCompactionRecord[] = [];
   let pendingInterrupt: PendingInterruptState | null = null;
@@ -764,6 +768,7 @@ export function buildMessagesFromEvents(
         }
         break;
     }
+    planRecords = reducePlanRecordsEvent(planRecords, env, { messages });
   }
 
   if (fallbackStatus === "error") {
@@ -787,6 +792,7 @@ export function buildMessagesFromEvents(
     messages,
     subagentRuns,
     backgroundTasks,
+    planRecords,
     checkpoints,
     compactions,
     pendingInterrupt,
