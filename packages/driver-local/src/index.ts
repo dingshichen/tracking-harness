@@ -18,6 +18,7 @@ export * from "./browser-driver.js";
 export * from "./env-driver.js";
 export * from "./git-worktree.js";
 export * from "./memory-loader.js";
+export * from "./session-plan-storage.js";
 export * from "./skills-loader.js";
 export * from "./storage-stats.js";
 export * from "./workspace-mcp-loader.js";
@@ -39,9 +40,10 @@ export interface LocalDriverOptions {
 
 export function createLocalDriver(options: LocalDriverOptions = {}): IHarnessDriver {
   const workspaceRoot = path.resolve(options.workspaceRoot ?? process.cwd());
+  const effectiveHomeDir = options.homeDir ?? os.homedir();
   const dbPath =
     options.dbPath ??
-    path.join(os.homedir(), ".tracking-harness", "harness.db");
+    path.join(effectiveHomeDir, ".tracking-harness", "harness.db");
   const dataDir =
     options.dataDir ??
     (dbPath !== ":memory:" ? path.dirname(path.resolve(dbPath)) : undefined);
@@ -49,7 +51,7 @@ export function createLocalDriver(options: LocalDriverOptions = {}): IHarnessDri
   const fs = new LocalFileSystemDriver(workspaceRoot);
   const shell = new LocalShellDriver(workspaceRoot);
   const persistence = new SqlitePersistenceDriver(dbPath);
-  const env = new LocalEnvMetadataDriver(options.homeDir, dbPath, dataDir, {
+  const env = new LocalEnvMetadataDriver(effectiveHomeDir, dbPath, dataDir, {
     hostLabel: options.hostLabel,
     mode: options.environmentMode,
     sandboxId: options.sandboxId

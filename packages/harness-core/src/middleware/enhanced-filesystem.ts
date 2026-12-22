@@ -47,7 +47,7 @@ const DEFAULT_GREP_LIMIT = 200;
 
 // Deep Agents 虚拟后端用字符串而非错误码返回文件不存在。
 function isMissingFileError(error: string): boolean {
-  return /^(?:ENOENT\b|(?:Error: )?(?:File '[^']+'|File) not found(?:$|:)|(?:Memory|Skill) file not found:)/i.test(error);
+  return /^(?:ENOENT\b|(?:Error: )?(?:File '[^']+'|File) not found(?:$|:)|(?:Memory|Skill|Plan) file not found:)/i.test(error);
 }
 
 function normalizeFilePathInput(input: unknown): unknown {
@@ -513,8 +513,12 @@ export function createEnhancedFilesystemMiddleware(
             };
           });
           if (result.error) return makeToolError(runtime.toolCall?.id, "write_file", result.error);
+          const { routedBackend: writeRoutedBackend } = resolveRouteTarget(resolvedBackend, normalizedPath);
+          const writtenEventPath = resolveDriverSandboxBackend(writeRoutedBackend)
+            ? (result.path ?? normalizedPath)
+            : normalizedPath;
           options.onFileWritten?.({
-            path: result.path ?? normalizedPath,
+            path: writtenEventPath,
             sizeBytes: Buffer.byteLength(input.content, "utf8"),
             deliveryRole: input.delivery_role ?? "intermediate",
             ...(input.deliverable_id?.trim()
@@ -588,8 +592,12 @@ export function createEnhancedFilesystemMiddleware(
           });
           if (result.error) return makeToolError(runtime.toolCall?.id, "edit_file", result.error);
           if (options.onFileWritten) {
+            const { routedBackend: editRoutedBackend } = resolveRouteTarget(resolvedBackend, normalizedPath);
+            const editedEventPath = resolveDriverSandboxBackend(editRoutedBackend)
+              ? (result.path ?? normalizedPath)
+              : normalizedPath;
             options.onFileWritten({
-              path: result.path ?? normalizedPath,
+              path: editedEventPath,
               sizeBytes,
               deliveryRole: input.delivery_role ?? "intermediate",
               ...(input.deliverable_id?.trim()

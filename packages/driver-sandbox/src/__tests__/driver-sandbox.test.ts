@@ -622,4 +622,43 @@ describe("driver-sandbox", () => {
       /Sandbox path traversal denied/
     );
   });
+
+  it("stores session plans under persistent sandbox dataDir instead of workspace and cleans up on deleteSessionPlans", async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-plan-"));
+    tmpDirs.push(base);
+
+    const ws = path.join(base, "workspace");
+    const dataDir = path.join(base, "data");
+    const fakeHome = path.join(base, "home");
+    await fs.mkdir(ws, { recursive: true });
+    await fs.mkdir(dataDir, { recursive: true });
+    await fs.mkdir(fakeHome, { recursive: true });
+
+    const driver = createSandboxDriver({
+      sandboxId: "sbx-plan-test",
+      workspaceRoot: ws,
+      dataDir,
+      dbPath: path.join(dataDir, "harness.db"),
+      homeDir: fakeHome,
+      enableDesktop: false
+    });
+    cleanups.push(() => driver.close());
+
+    const planStorage = driver.env.getSessionPlanStorage?.("sess_sbx_1", ws);
+    expect(planStorage).toBeDefined();
+
+    const writeRes = await planStorage!.fs.write("/deploy.md", "# Sandbox Plan\n");
+    expect(writeRes.error).toBeUndefined();
+    expect(
+      await fs.readFile(path.join(dataDir, "plans", "sess_sbx_1", "deploy.md"), "utf8")
+    ).toBe("# Sandbox Plan\n");
+    await expect(fs.access(path.join(ws, "plans"))).rejects.toThrow();
+    await expect(fs.access(path.join(fakeHome, ".tracking-harness", "plans"))).rejects.toThrow();
+    expect(planStorage!.formatDisplayPath("/plans/deploy.md")).toBe(
+      `${dataDir.replaceAll("\\", "/")}/plans/sess_sbx_1/deploy.md`
+    );
+
+    expect(await driver.env.deleteSessionPlans?.("sess_sbx_1")).toBe(true);
+    await expect(fs.access(path.join(dataDir, "plans", "sess_sbx_1"))).rejects.toThrow();
+  });
 });

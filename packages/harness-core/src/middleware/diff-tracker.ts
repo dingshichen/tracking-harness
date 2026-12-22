@@ -51,6 +51,19 @@ export function createDiffTrackerMiddleware(
       const targetPath = await normalizeWorkspaceVirtualPath(rawPath, fsDriver, {
         allowWorkspaceAlias: name === "edit_file"
       });
+      // `/plans/**`、`/memories/**`、`/scratch/**`、`/skills/**` 属于工作区外虚拟挂载路由，不记入工作区代码 Diff
+      if (
+        targetPath === "/plans" ||
+        targetPath.startsWith("/plans/") ||
+        targetPath === "/memories" ||
+        targetPath.startsWith("/memories/") ||
+        targetPath === "/scratch" ||
+        targetPath.startsWith("/scratch/") ||
+        targetPath === "/skills" ||
+        targetPath.startsWith("/skills/")
+      ) {
+        return handler(request);
+      }
       const beforeSnap = await readFullFileSnapshot(fsDriver, targetPath);
       const beforeContent = beforeSnap.content;
 

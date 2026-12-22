@@ -1254,6 +1254,395 @@ export class MemoryVirtualBackend implements BackendProtocolV2 {
   }
 }
 
+function toRelativePlanRoutePath(rawPath: string): string {
+  const normalized = normalizePosixPath(rawPath);
+  if (normalized === "/" || normalized === "" || normalized === "/plans") {
+    return "/";
+  }
+  const stripped = normalized.replace(/^\/+/, "");
+  const withoutPrefix = stripped.startsWith("plans/")
+    ? stripped.slice("plans/".length)
+    : stripped;
+  const clean = withoutPrefix.replace(/^\/+/, "");
+  return clean ? `/${clean}` : "/";
+}
+
+/**
+ * 纯内存测试或无持久化目录驱动使用的会话级 Plan 文件系统实现，
+ * 将 `/plans/**` 隔离在当前会话专属的内存 Map 中，避免写入用户工作区。
+ *
+ * @author ding.shichen
+ */
+export class InMemoryPlanFileSystemDriver implements IFileSystemDriver {
+  readonly id = "mem-plan-fs";
+
+  constructor(private readonly files: Map<string, string>) {}
+
+  getRootPath(): string {
+    return "/plans";
+  }
+
+  async setRootPath(): Promise<void> {}
+
+  withRootPath(): IFileSystemDriver {
+    return new InMemoryPlanFileSystemDriver(this.files);
+  }
+
+  private normalizePath(rawPath: string): string {
+    const normalized = normalizePosixPath(rawPath);
+    if (escapesRootViaDotDot(normalized)) {
+      throw new Error(`Path traversal denied outside plan directory: ${rawPath}`);
+    }
+    return normalized;
+  }
+
+  async lsInfo(dirPath: string): Promise<FileEntryInfo[]> {
+    const base = this.normalizePath(dirPath || "/");
+    const basePrefix = base === "/" ? "/" : `${base.replace(/\/+$/, "")}/`;
+    const dirs = new Set<string>();
+    const entries: FileEntryInfo[] = [];
+
+    for (const [filePath, body] of this.files.entries()) {
+      if (!filePath.startsWith(basePrefix)) continue;
+      const rest = filePath.slice(basePrefix.length);
+      if (!rest) continue;
+      const slashIdx = rest.indexOf("/");
+      if (slashIdx === -1) {
+        entries.push({
+          path: filePath,
+          name: rest,
+          isDir: false,
+          size: Buffer.byteLength(body, "utf8")
+        });
+      } else {
+        const dirName = rest.slice(0, slashIdx);
+        const dirFullPath = `${basePrefix}${dirName}/`;
+        if (!dirs.has(dirFullPath)) {
+          dirs.add(dirFullPath);
+          entries.push({
+            path: dirFullPath,
+            name: dirName,
+            isDir: true,
+            size: 0
+          });
+        }
+      }
+    }
+    return entries;
+  }
+
+  async read(filePath: string, offset = 0, limit = 500): Promise<string> {
+    const norm = this.normalizePath(filePath);
+    const content = this.files.get(norm);
+    if (content === undefined) {
+      throw new Error(`File '${norm}' not found`);
+    }
+    return content.split("\n").slice(offset, offset + limit).join("\n");
+  }
+
+  async readRaw(
+    filePath: string
+  ): Promise<{ content: string[]; createdAt: string; modifiedAt: string }> {
+    const norm = this.normalizePath(filePath);
+    const content = this.files.get(norm);
+    if (content === undefined) {
+      throw new Error(`File '${norm}' not found`);
+    }
+    const now = new Date().toISOString();
+    return { content: content.split("\n"), createdAt: now, modifiedAt: now };
+  }
+
+  async write(filePath: string, content: string) {
+    try {
+      const norm = this.normalizePath(filePath);
+      this.files.set(norm, content);
+      return { path: norm };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async edit(filePath: string, oldString: string, newString: string, replaceAll = false) {
+    try {
+      const norm = this.normalizePath(filePath);
+      const prev = this.files.get(norm);
+      if (prev === undefined) {
+        return { error: `Error: File '${norm}' not found` };
+      }
+      if (oldString === "" && prev !== "") {
+        return { error: `Error: old_string cannot be empty when '${norm}' already has content.` };
+      }
+      const parts = prev.split(oldString);
+      const occurrences = prev === "" && oldString === "" ? 0 : parts.length - 1;
+      if (occurrences === 0 && !(prev === "" && oldString === "")) {
+        return { error: `Error: String not found in '${norm}'.` };
+      }
+      if (occurrences > 1 && !replaceAll) {
+        return {
+          error: `Error: String has multiple occurrences (appears ${occurrences} times) in '${norm}'.`
+        };
+      }
+      const updated = prev === "" && oldString === "" ? newString : parts.join(newString);
+      this.files.set(norm, updated);
+      return { path: norm, occurrences };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async globInfo(pattern: string, dirPath = "/"): Promise<FileEntryInfo[]> {
+    const base = this.normalizePath(dirPath || "/").replace(/\/+$/, "");
+    const regex = globToRegExp(pattern);
+    const out: FileEntryInfo[] = [];
+    for (const [filePath, body] of this.files.entries()) {
+      if (base && filePath !== base && !filePath.startsWith(`${base}/`)) continue;
+      if (regex.test(filePath) || regex.test(filePath.replace(/^\/+/, ""))) {
+        out.push({
+          path: filePath,
+          name: filePath.split("/").pop() ?? filePath,
+          isDir: false,
+          size: Buffer.byteLength(body, "utf8")
+        });
+      }
+    }
+    return out;
+  }
+
+  async grepRaw(pattern: string, dirPath = "/", glob?: string): Promise<GrepMatch[]> {
+    const base = this.normalizePath(dirPath || "/").replace(/\/+$/, "");
+    const regex = compileVirtualGrepRegex(pattern);
+    const globRegex = glob ? globToRegExp(glob) : null;
+    const matches: GrepMatch[] = [];
+    for (const [filePath, body] of this.files.entries()) {
+      if (base && filePath !== base && !filePath.startsWith(`${base}/`)) continue;
+      if (globRegex && !globRegex.test(filePath) && !globRegex.test(filePath.replace(/^\/+/, ""))) {
+        continue;
+      }
+      const lines = body.split("\n");
+      for (let i = 0; i < lines.length; i += 1) {
+        const text = lines[i] ?? "";
+        if (regex.test(text)) {
+          matches.push({ path: filePath, line: i + 1, text });
+        }
+      }
+    }
+    return matches;
+  }
+
+  async exists(filePath: string): Promise<boolean> {
+    try {
+      return this.files.has(this.normalizePath(filePath));
+    } catch {
+      return false;
+    }
+  }
+
+  async delete(filePath: string) {
+    try {
+      const norm = this.normalizePath(filePath);
+      this.files.delete(norm);
+      return { path: norm };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async tree() {
+    return Array.from(this.files.keys()).map((p) => ({
+      name: p.split("/").pop() ?? p,
+      path: p,
+      kind: "file" as const
+    }));
+  }
+}
+
+/**
+ * 虚拟 `/plans/` 后端：将模型在规划与执行阶段对 `/plans/**` 的读写、列举与搜索透明映射到
+ * 会话专属的外部计划存储目录（本地 `~/.tracking-harness/plans/<sessionId>/` 或沙箱 `/data/plans/<sessionId>/`），
+ * 避免在用户当前工作区根目录创建 `plans/` 文件。
+ *
+ * @author ding.shichen
+ */
+export class PlanVirtualBackend implements BackendProtocolV2 {
+  private readonly encoder = new TextEncoder();
+  private readonly decoder = new TextDecoder();
+
+  constructor(private readonly fsDriver: IFileSystemDriver) {}
+
+  async ls(dirPath: string): Promise<LsResult> {
+    try {
+      const rel = toRelativePlanRoutePath(dirPath);
+      const entries = await this.fsDriver.lsInfo(rel);
+      const files: FileInfo[] = entries.map((entry) => ({
+        path: normalizePosixPath(entry.path),
+        is_dir: entry.isDir,
+        size: entry.size,
+        modified_at: entry.modifiedAt
+      }));
+      return { files };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
+    try {
+      const rel = toRelativePlanRoutePath(filePath);
+      const text = await this.fsDriver.read(rel, offset, limit);
+      const lines = text ? text.split("\n") : [];
+      return {
+        content: text,
+        mimeType: inferWorkspaceReadMimeType(rel),
+        startLine: offset + 1,
+        endLine: offset + lines.length
+      };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async readRaw(filePath: string): Promise<ReadRawResult> {
+    try {
+      const rel = toRelativePlanRoutePath(filePath);
+      const raw = await this.fsDriver.readRaw(rel);
+      return {
+        data: {
+          content: raw.content.join("\n"),
+          mimeType: inferWorkspaceReadMimeType(rel),
+          created_at: raw.createdAt,
+          modified_at: raw.modifiedAt
+        }
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if ((err as NodeJS.ErrnoException)?.code === "ENOENT" || /ENOENT|not found/i.test(msg)) {
+        return { error: `Error: File '${toRelativePlanRoutePath(filePath)}' not found` };
+      }
+      return { error: msg };
+    }
+  }
+
+  async write(filePath: string, content: string): Promise<WriteResult> {
+    const rel = toRelativePlanRoutePath(filePath);
+    const res = await this.fsDriver.write(rel, content);
+    if (res.error) {
+      return { error: res.error, path: rel, filesUpdate: null };
+    }
+    return { path: res.path ?? rel, filesUpdate: null };
+  }
+
+  async edit(
+    filePath: string,
+    oldString: string,
+    newString: string,
+    replaceAll = false
+  ): Promise<EditResult> {
+    const rel = toRelativePlanRoutePath(filePath);
+    const res = await this.fsDriver.edit(rel, oldString, newString, replaceAll);
+    if (res.error) {
+      return { error: res.error, path: rel, occurrences: 0, filesUpdate: null };
+    }
+    return { path: res.path ?? rel, occurrences: res.occurrences ?? 1, filesUpdate: null };
+  }
+
+  async grep(
+    pattern: string,
+    targetPath?: string | null,
+    glob?: string | null,
+    maxCount?: number | null
+  ): Promise<GrepResult> {
+    try {
+      const rel = targetPath ? toRelativePlanRoutePath(targetPath) : "/";
+      if (this.fsDriver.grepDetailed) {
+        const detailed = await this.fsDriver.grepDetailed(
+          pattern,
+          rel,
+          glob ?? undefined,
+          maxCount ? { maxMatches: maxCount } : undefined
+        );
+        if (detailed.error) {
+          return { error: detailed.error };
+        }
+        return {
+          matches: detailed.matches.map((m) => ({
+            path: normalizePosixPath(m.path),
+            line: m.line,
+            text: m.text
+          })),
+          ...(detailed.truncated ? { truncated: true } : {})
+        };
+      }
+      const matches = await this.fsDriver.grepRaw(pattern, rel, glob ?? undefined);
+      if (typeof matches === "string") {
+        return { error: matches };
+      }
+      const sliced = maxCount && matches.length > maxCount ? matches.slice(0, maxCount) : matches;
+      return {
+        matches: sliced.map((m) => ({
+          path: normalizePosixPath(m.path),
+          line: m.line,
+          text: m.text
+        })),
+        ...(maxCount && matches.length > maxCount ? { truncated: true } : {})
+      };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async glob(pattern: string, targetPath = "/"): Promise<GlobResult> {
+    try {
+      const rel = toRelativePlanRoutePath(targetPath);
+      const entries = await this.fsDriver.globInfo(pattern, rel);
+      return {
+        files: entries.map((entry) => ({
+          path: normalizePosixPath(entry.path),
+          is_dir: entry.isDir,
+          size: entry.size,
+          modified_at: entry.modifiedAt
+        }))
+      };
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async downloadFiles(paths: string[]): Promise<FileDownloadResponse[]> {
+    return Promise.all(
+      paths.map(async (rawPath): Promise<FileDownloadResponse> => {
+        try {
+          const raw = await this.readRaw(rawPath);
+          if (raw.error || !raw.data) {
+            return { path: rawPath, content: null, error: "file_not_found" };
+          }
+          const contentStr = Array.isArray(raw.data.content)
+            ? raw.data.content.join("\n")
+            : String(raw.data.content);
+          return { path: rawPath, content: this.encoder.encode(contentStr), error: null };
+        } catch {
+          return { path: rawPath, content: null, error: "invalid_path" };
+        }
+      })
+    );
+  }
+
+  async uploadFiles(files: Array<[string, Uint8Array]>): Promise<FileUploadResponse[]> {
+    return Promise.all(
+      files.map(async ([rawPath, bytes]): Promise<FileUploadResponse> => {
+        try {
+          const res = await this.write(rawPath, this.decoder.decode(bytes));
+          if (res.error) {
+            return { path: rawPath, error: "permission_denied" };
+          }
+          return { path: rawPath, error: null };
+        } catch {
+          return { path: rawPath, error: "invalid_path" };
+        }
+      })
+    );
+  }
+}
+
 const DRIVER_SANDBOX_BACKEND_MAP = new WeakMap<object, DriverSandboxBackend>();
 
 /**
@@ -1278,6 +1667,7 @@ export function resolveDriverSandboxBackend(backend: unknown): DriverSandboxBack
  * - /memories/：托管记忆文件与持久化 LangGraph StoreBackend（跨线程记忆和 AGENTS.md）
  * - /scratch/：线程级临时 StateBackend
  * - /skills/：聚合发现的只读虚拟技能目录（可选）
+ * - /plans/：隔离于工作区外的会话级计划方案目录（可选，默认落在 `~/.tracking-harness/plans/<sessionId>/` 或 `/data/plans/<sessionId>/`）
  */
 export function createHarnessCompositeBackend(
   fsDriver: IFileSystemDriver,
@@ -1285,7 +1675,8 @@ export function createHarnessCompositeBackend(
   store?: BaseStore,
   skillsSource?: SkillsBackendSource,
   memoriesSource?: MemoriesBackendSource,
-  options?: DriverSandboxBackendOptions
+  options?: DriverSandboxBackendOptions,
+  plansBackend?: BackendProtocolV2
 ): CompositeBackend {
   const workspaceBackend = new DriverSandboxBackend(fsDriver, shellDriver, options);
   const storeBackend = store
@@ -1306,6 +1697,10 @@ export function createHarnessCompositeBackend(
 
   if (skillsSource) {
     routes["/skills/"] = new SkillVirtualBackend(skillsSource);
+  }
+
+  if (plansBackend) {
+    routes["/plans/"] = plansBackend;
   }
 
   const composite = new CompositeBackend(workspaceBackend, routes);

@@ -49,7 +49,7 @@ export const PLAN_SUBAGENT_DESCRIPTION = [
 /** 规划模式下追加给主代理的工作流提醒，区分调研、写计划和退出规划。 */
 export const PLAN_MODE_SUBAGENT_GUIDANCE = [
   "[Plan Mode Research Workflow]",
-  "- You are currently in planning (`plan`) mode: business code modifications, browser interactions, and external mutating MCP tools are blocked; file writes are strictly restricted to `/plans/**` and `execute` requires explicit user approval.",
+  "- You are currently in planning (`plan`) mode: business code modifications, browser interactions, and external mutating MCP tools are blocked; file writes are strictly restricted to `/plans/**` (a session-scoped virtual plan directory stored outside the user's workspace) and `execute` requires explicit user approval.",
   "- Before authoring or revising a plan, when you need to understand the repository or collect design evidence, dispatch the read-only `plan` subagent via `task` (`subagent_type: \"plan\"`) so multi-step `ls`/`glob`/`grep`/`read_file` searches stay isolated in its own context and return concise, plan-ready conclusions.",
   "- Distinguish subagents clearly: use `explore` for general codebase exploration, use `plan` for research supporting a plan, keep authoring/updating `/plans/**` plan files in the main agent (never delegate writing plans to `plan`), and do NOT use `plan` when you need to edit business code or run shell commands.",
   "- Once your implementation plan is ready (optionally saved under `/plans/<name>.md`), call `exit_plan_mode` with a clear `title`, `summary`, and optional `plan_file_path` to present the plan for explicit user approval. Wait for approval to automatically transition into an execution mode before modifying workspace files."
