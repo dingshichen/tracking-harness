@@ -248,10 +248,10 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
             <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
           {platformBridge?.isDesktop && showWindowControls && (
-            <>
-              <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
-              <DesktopWindowControls platformBridge={platformBridge} />
-            </>
+            <DesktopWindowControls
+              platformBridge={platformBridge}
+              className="ml-2 border-l border-strong pl-2"
+            />
           )}
         </div>
       </div>

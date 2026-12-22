@@ -369,7 +369,7 @@ export const DropdownButton = React.forwardRef<HTMLButtonElement, DropdownButton
                                 if (item.disabled) return;
                                 item.onSelect();
                                 if (closeOnSelect) {
-                                  closeMenu(true);
+                                  closeMenu(false);
                                 }
                               }}
                               className={getFloatingOptionItemClass({

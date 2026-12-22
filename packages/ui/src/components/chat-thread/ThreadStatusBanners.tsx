@@ -6,8 +6,10 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  Minimize2,
   Plug,
-  SlidersHorizontal,
+  RotateCcw,
+  Settings,
   X
 } from "lucide-react";
 import {
@@ -163,23 +165,102 @@ export const BotActivityStatusBar: React.FC = () => {
  */
 export const SessionErrorCard: React.FC = () => {
   const sessionError = useHarnessStore((s) => s.sessionError);
+  const messages = useHarnessStore((s) => s.messages);
+  const composerText = useHarnessStore((s) => s.composerText);
+  const activeSessionId = useHarnessStore((s) => s.activeSessionId);
+  const compactingSessionId = useHarnessStore((s) => s.compactingSessionId);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const clearSessionError = useHarnessStore((s) => s.clearSessionError);
+  const sendMessage = useHarnessStore((s) => s.sendMessage);
+  const regenerateMessage = useHarnessStore((s) => s.regenerateMessage);
+  const editAndResendMessage = useHarnessStore((s) => s.editAndResendMessage);
+  const compactSession = useHarnessStore((s) => s.compactSession);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [actionBusy, setActionBusy] = useState(false);
 
   useEffect(() => {
     setDetailOpen(false);
+    setActionBusy(false);
   }, [sessionError?.code, sessionError?.message]);
 
   if (!sessionError) return null;
 
   const formatted = formatSessionErrorDisplay(sessionError);
+  const lastUserMessage = [...messages].reverse().find((m) => m.role === "user");
+  const lastAssistantForTurn = lastUserMessage
+    ? [...messages]
+        .reverse()
+        .find(
+          (m) =>
+            m.role === "assistant" &&
+            !m.optimistic &&
+            (m.turnUserMessageId === lastUserMessage.id ||
+              messages.indexOf(m) > messages.indexOf(lastUserMessage))
+        )
+    : undefined;
+  const retryTextFallback = composerText.trim();
+  const canRetryInPlace = Boolean(lastUserMessage || retryTextFallback);
+  const isCompacting = Boolean(activeSessionId && compactingSessionId === activeSessionId);
+
+  const handleRetry = async () => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    try {
+      clearSessionError();
+      if (
+        !lastUserMessage ||
+        lastUserMessage.optimistic ||
+        sessionError.code === "SEND_MESSAGE_ERROR"
+      ) {
+        const textToSend = (lastUserMessage?.text || retryTextFallback).trim();
+        if (textToSend) {
+          await sendMessage(textToSend);
+        }
+        return;
+      }
+      if (lastAssistantForTurn) {
+        await regenerateMessage({
+          messageId: lastAssistantForTurn.id,
+          userMessageId: lastUserMessage.id,
+          restoreFiles: false
+        });
+      } else {
+        await editAndResendMessage({
+          messageId: lastUserMessage.id,
+          content: lastUserMessage.text,
+          attachments: lastUserMessage.attachments,
+          restoreFiles: false
+        });
+      }
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCompact = async () => {
+    if (actionBusy || isCompacting) return;
+    setActionBusy(true);
+    try {
+      const ok = await compactSession();
+      if (ok) {
+        clearSessionError();
+      }
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const primaryActionBtnClass =
+    "inline-flex items-center gap-1.5 rounded-lg border border-diff-del-fg/35 bg-diff-del-fg/15 px-2.5 py-1 text-[11px] font-medium text-fg outline-none transition hover:bg-diff-del-fg/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:cursor-not-allowed disabled:opacity-50";
+  const secondaryActionBtnClass =
+    "inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-fg-secondary outline-none transition hover:bg-diff-del-fg/15 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70";
 
   return (
     <div
       role="alert"
       data-testid="session-error-card"
-      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl border border-diff-del-fg bg-diff-del-bg px-4 py-3 text-xs text-fg"
+      data-primary-action={formatted.primaryAction}
+      className="mx-auto my-3 w-full max-w-[740px] rounded-2xl border border-diff-del-fg/45 bg-diff-del-bg px-4 py-3 text-xs text-fg"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-start gap-2.5">
@@ -187,7 +268,7 @@ export const SessionErrorCard: React.FC = () => {
             className="mt-0.5 h-4 w-4 shrink-0 text-diff-del-fg"
             aria-hidden="true"
           />
-          <div className="min-w-0 flex-1 space-y-1">
+          <div className="min-w-0 flex-1 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[13px] font-semibold text-diff-del-fg">
                 {formatted.title}
@@ -199,25 +280,72 @@ export const SessionErrorCard: React.FC = () => {
             >
               {formatted.summary}
             </p>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <span className="text-[11px] text-fg-secondary">
-                {formatted.guidance}
-              </span>
-              <button
-                type="button"
-                onClick={() => openSettings("providers")}
-                className="inline-flex items-center gap-1 rounded-lg border border-strong bg-elevated px-2 py-1 text-[11px] font-medium text-fg transition hover:bg-hover"
-              >
-                <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
-                <span>打开设置</span>
-              </button>
+            <p
+              data-testid="session-error-guidance"
+              className="text-[11.5px] leading-relaxed text-fg-secondary"
+            >
+              {formatted.guidance}
+            </p>
+            <div
+              data-testid="session-error-actions"
+              className="flex flex-wrap items-center gap-2 pt-1"
+            >
+              {formatted.primaryAction === "retry" && canRetryInPlace && (
+                <button
+                  type="button"
+                  data-testid="session-error-retry-btn"
+                  disabled={actionBusy}
+                  onClick={() => void handleRetry()}
+                  className={primaryActionBtnClass}
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  <span>重试</span>
+                </button>
+              )}
+              {formatted.primaryAction === "compact" && (
+                <button
+                  type="button"
+                  data-testid="session-error-compact-btn"
+                  disabled={actionBusy || isCompacting || !activeSessionId}
+                  onClick={() => void handleCompact()}
+                  className={primaryActionBtnClass}
+                >
+                  <Minimize2 className="h-3 w-3" aria-hidden="true" />
+                  <span>{isCompacting ? "压缩中…" : "压缩上下文"}</span>
+                </button>
+              )}
+              {formatted.primaryAction === "settings" ? (
+                <button
+                  type="button"
+                  data-testid="session-error-settings-btn"
+                  onClick={() => openSettings("providers")}
+                  className={primaryActionBtnClass}
+                >
+                  <Settings className="h-3 w-3" aria-hidden="true" />
+                  <span>打开设置</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="session-error-settings-btn"
+                  onClick={() => openSettings("providers")}
+                  className={
+                    formatted.primaryAction === "retry" && !canRetryInPlace
+                      ? primaryActionBtnClass
+                      : secondaryActionBtnClass
+                  }
+                >
+                  <Settings className="h-3 w-3" aria-hidden="true" />
+                  <span>打开设置</span>
+                </button>
+              )}
               {formatted.hasDetail && (
                 <button
                   type="button"
                   data-testid="session-error-detail-toggle"
                   aria-expanded={detailOpen}
                   onClick={() => setDetailOpen((prev) => !prev)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  className={secondaryActionBtnClass}
                 >
                   {detailOpen ? (
                     <ChevronDown className="h-3 w-3" aria-hidden="true" />
@@ -333,9 +461,9 @@ export const McpRuntimeWarningCard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openSettings("mcp")}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition hover:bg-hover bg-elevated border border-strong text-fg"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium outline-none transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 bg-elevated border border-strong text-fg"
               >
-                <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                <Settings className="h-3 w-3" aria-hidden="true" />
                 <span>打开设置</span>
               </button>
             </div>

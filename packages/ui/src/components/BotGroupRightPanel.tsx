@@ -813,10 +813,10 @@ export const BotGroupRightPanel: React.FC<{
             <div data-tauri-drag-region className="flex h-7 items-center justify-end gap-1.5">
               {collapseButton}
               {showWindowControls && (
-                <>
-                  <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-subtle" />
-                  <DesktopWindowControls platformBridge={platformBridge} />
-                </>
+                <DesktopWindowControls
+                  platformBridge={platformBridge}
+                  className="ml-2 border-l border-strong pl-2"
+                />
               )}
             </div>
             {tabListElement}

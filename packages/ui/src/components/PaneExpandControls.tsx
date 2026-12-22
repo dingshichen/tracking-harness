@@ -132,9 +132,9 @@ export const ExpandedPaneWindowControls: React.FC<{
   if (!isExpanded || !desktopPlatformBridge) return null;
 
   return (
-    <>
-      <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-subtle" />
-      <DesktopWindowControls platformBridge={desktopPlatformBridge} />
-    </>
+    <DesktopWindowControls
+      platformBridge={desktopPlatformBridge}
+      className="ml-2 border-l border-strong pl-2"
+    />
   );
 };

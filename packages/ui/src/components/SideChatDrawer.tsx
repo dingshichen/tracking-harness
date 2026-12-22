@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Copy, CornerUpLeft, MessageSquareDashed, PanelRightClose, Trash2 } from "lucide-react";
+import { ArrowUp, Copy, CornerUpLeft, MessageSquareDashed, Trash2, X } from "lucide-react";
 import { getEnabledModels } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button } from "../primitives/index.js";
@@ -209,20 +209,17 @@ export const SideChatDrawer: React.FC<{
             size="iconXs"
             title="收起侧边对话"
             aria-label="收起侧边对话"
-            data-icon="panel-right-close"
+            data-icon="close"
             onClick={() => setModalOpen("sideChat", false)}
             className="h-6 w-6 rounded"
           >
-            <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
           {platformBridge?.isDesktop && (
-            <>
-              <span
-                aria-hidden="true"
-                className="mx-1 h-3.5 w-px bg-subtle"
-              />
-              <DesktopWindowControls platformBridge={platformBridge} />
-            </>
+            <DesktopWindowControls
+              platformBridge={platformBridge}
+              className="ml-2 border-l border-strong pl-2"
+            />
           )}
         </div>
       </header>

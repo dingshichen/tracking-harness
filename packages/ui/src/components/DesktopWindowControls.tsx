@@ -1,5 +1,5 @@
 import React from "react";
-import { Maximize2, Minus, X } from "lucide-react";
+import { Minus, Square, X } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 
 /**
@@ -25,27 +25,27 @@ export const DesktopWindowControls: React.FC<{
         aria-label="最小化"
         title="最小化"
         onClick={() => void platformBridge.minimizeWindow?.()}
-        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-hover hover:text-fg"
+        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary outline-none transition hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
       >
-        <Minus className="h-3.5 w-3.5" />
+        <Minus className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
       <button
         type="button"
         aria-label="最大化"
         title="最大化"
         onClick={() => void platformBridge.toggleMaximizeWindow?.()}
-        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-hover hover:text-fg"
+        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary outline-none transition hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
       >
-        <Maximize2 className="h-3 w-3" />
+        <Square className="h-3 w-3" aria-hidden="true" />
       </button>
       <button
         type="button"
         aria-label="关闭窗口"
         title="关闭窗口"
         onClick={() => void platformBridge.closeWindow?.()}
-        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary transition hover:bg-danger/20 hover:text-danger"
+        className="flex h-6 w-6 items-center justify-center rounded text-fg-secondary outline-none transition hover:bg-danger/20 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
       >
-        <X className="h-3.5 w-3.5" />
+        <X className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
   );

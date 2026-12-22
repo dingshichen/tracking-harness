@@ -16,7 +16,7 @@ export const CONTROL_SIZE_CLASSES: Record<ControlSize, string> = {
 };
 
 export const BASE_CONTROL_CLASSES =
-  "border border-subtle text-fg outline-none transition focus:border-accent disabled:cursor-not-allowed disabled:opacity-60";
+  "border border-strong text-fg outline-none transition focus:border-accent focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-60";
 
 export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
   surface?: ControlSurface;

@@ -2567,7 +2567,7 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
       fireEvent.click(worktreeBtn);
       expect(createNewSessionSpy).toHaveBeenCalledTimes(3);
 
-      // 1b) 切到云端模式：顶栏「新建对话」旁不再常驻「新建临时会话」和「从环境预设新建对话」(#383)
+      // 1b) 切到云端模式：顶栏「新建对话」旁保留可见的「新建临时会话」入口（#691），仍收敛「从环境预设新建对话」
       act(() => {
         useHarnessStore.setState({
           executionMode: "cloud",
@@ -2587,7 +2587,7 @@ describe("#182 技能列表与详情使用 frontmatter name 作为显示名", ()
           <LeftSidebar />
         </ContextMenuProvider>
       );
-      expect(within(sidebar).queryByTestId("sidebar-new-ephemeral-session-btn")).toBeNull();
+      expect(within(sidebar).getByTestId("sidebar-new-ephemeral-session-btn")).toBeTruthy();
       expect(within(sidebar).queryByRole("button", { name: "从环境预设新建对话" })).toBeNull();
       fireEvent.click(within(sidebar).getByRole("button", { name: /^新建对话$/ }));
       expect(createNewSessionSpy).toHaveBeenCalledTimes(4);

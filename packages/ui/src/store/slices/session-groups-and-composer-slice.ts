@@ -12,6 +12,11 @@ import {
   storeRuntime
 } from "../runtime-context.js";
 import {
+  inferWorkbenchToastTone,
+  WORKBENCH_TOAST_DURATION_MS,
+  type WorkbenchToastTone
+} from "../../utils/toast-format.js";
+import {
   syncCurrentBucketMetaToCache,
   writeSessionDraft,
   resolveCurrentDraftOwnerId
@@ -49,6 +54,9 @@ type SessionGroupsAndComposerSliceKeys =
   | "setComposerTextDraft"
   | "setComposerReplyTarget"
   | "showToast"
+  | "dismissToast"
+  | "pauseToastTimer"
+  | "resumeToastTimer"
   | "navigateBack"
   | "navigateForward";
 
@@ -274,16 +282,66 @@ export const createSessionGroupsAndComposerSlice: HarnessStoreSlice<SessionGroup
       };
     }),
 
-  showToast: (text: string) => {
+  showToast: (
+    text: string,
+    options?: { tone?: WorkbenchToastTone; durationMs?: number }
+  ) => {
     storeRuntime.toastSeq += 1;
     const currentId = storeRuntime.toastSeq;
-    if (storeRuntime.toastTimer) clearTimeout(storeRuntime.toastTimer);
-    set({ toastMessage: { id: currentId, text } });
+    if (storeRuntime.toastTimer) {
+      clearTimeout(storeRuntime.toastTimer);
+      storeRuntime.toastTimer = null;
+    }
+    const tone = options?.tone ?? inferWorkbenchToastTone(text);
+    const durationMs = options?.durationMs ?? WORKBENCH_TOAST_DURATION_MS[tone];
+    storeRuntime.toastRemainingMs = durationMs;
+    storeRuntime.toastStartedAtMs = Date.now();
+    storeRuntime.toastPaused = false;
+    set({ toastMessage: { id: currentId, text, tone } });
+    if (durationMs > 0) {
+      storeRuntime.toastTimer = setTimeout(() => {
+        storeRuntime.toastTimer = null;
+        if (get().toastMessage?.id === currentId) {
+          set({ toastMessage: null });
+        }
+      }, durationMs);
+    }
+  },
+
+  dismissToast: () => {
+    if (storeRuntime.toastTimer) {
+      clearTimeout(storeRuntime.toastTimer);
+      storeRuntime.toastTimer = null;
+    }
+    storeRuntime.toastRemainingMs = 0;
+    storeRuntime.toastPaused = false;
+    set({ toastMessage: null });
+  },
+
+  pauseToastTimer: () => {
+    if (!get().toastMessage || storeRuntime.toastPaused) return;
+    if (storeRuntime.toastTimer) {
+      clearTimeout(storeRuntime.toastTimer);
+      storeRuntime.toastTimer = null;
+    }
+    const elapsed = Math.max(0, Date.now() - storeRuntime.toastStartedAtMs);
+    storeRuntime.toastRemainingMs = Math.max(400, storeRuntime.toastRemainingMs - elapsed);
+    storeRuntime.toastPaused = true;
+  },
+
+  resumeToastTimer: () => {
+    const activeToast = get().toastMessage;
+    if (!activeToast || !storeRuntime.toastPaused) return;
+    storeRuntime.toastPaused = false;
+    const delayMs = Math.max(400, storeRuntime.toastRemainingMs || 2000);
+    storeRuntime.toastStartedAtMs = Date.now();
+    const currentId = activeToast.id;
     storeRuntime.toastTimer = setTimeout(() => {
+      storeRuntime.toastTimer = null;
       if (get().toastMessage?.id === currentId) {
         set({ toastMessage: null });
       }
-    }, 2200);
+    }, delayMs);
   },
 
   navigateBack: async () => {

@@ -382,7 +382,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
     );
 
     const commitSelection = useCallback(
-      (opt: SelectOption) => {
+      (opt: SelectOption, restoreFocus = false) => {
         if (opt.disabled) return;
         if (!isControlled) {
           setUncontrolledValue(opt.value);
@@ -395,7 +395,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
             id
           }
         });
-        closeMenu(true);
+        closeMenu(restoreFocus);
       },
       [isControlled, onValueChange, onChange, name, id, closeMenu]
     );
@@ -427,7 +427,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
         const target = highlightedIndex >= 0 ? visibleFlatOptions[highlightedIndex] : undefined;
         if (target && !target.disabled) {
           e.preventDefault();
-          commitSelection(target);
+          commitSelection(target, true);
         }
       }
     };
@@ -465,7 +465,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
         const target = highlightedIndex >= 0 ? visibleFlatOptions[highlightedIndex] : undefined;
         if (target && !target.disabled) {
           e.preventDefault();
-          commitSelection(target);
+          commitSelection(target, true);
         }
       }
     };
@@ -485,10 +485,10 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
       variant === "field"
         ? `${BASE_CONTROL_CLASSES} ${SURFACE_CLASSES[surface]} ${CONTROL_SIZE_CLASSES[controlSize]} hover:bg-hover/60`
         : variant === "soft"
-          ? "rounded-md bg-accent-soft px-1.5 py-0.5 text-accent outline-none transition hover:opacity-90"
+          ? "rounded-md bg-accent-soft px-1.5 py-0.5 text-accent outline-none transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
           : variant === "subtle"
-            ? "rounded-md bg-sidebar px-1.5 py-0.5 text-fg-secondary outline-none transition hover:text-fg"
-            : "rounded-md bg-transparent px-1.5 py-0.5 text-fg-secondary outline-none transition hover:bg-hover hover:text-fg";
+            ? "rounded-md bg-sidebar px-1.5 py-0.5 text-fg-secondary outline-none transition hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70"
+            : "rounded-md bg-transparent px-1.5 py-0.5 text-fg-secondary outline-none transition hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70";
 
     return (
       <>
@@ -565,7 +565,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
             >
               {searchable && (
                 <div className="sticky top-0 z-10 mb-1 border-b border-subtle bg-elevated px-1 pb-1.5 pt-0.5">
-                  <div className="flex items-center gap-1.5 rounded-xl border border-subtle bg-composer px-2.5 py-1.5">
+                  <div className="flex items-center gap-1.5 rounded-xl border border-strong bg-composer px-2.5 py-1.5">
                     <Search className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
                     <input
                       ref={searchInputRef}
@@ -637,7 +637,7 @@ export const Select = React.forwardRef<HTMLButtonElement, SelectProps>(
                               }}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                commitSelection(opt);
+                                commitSelection(opt, false);
                               }}
                               className={getFloatingOptionItemClass({
                                 disabled: opt.disabled,

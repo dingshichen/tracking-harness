@@ -134,6 +134,13 @@ export const SidebarListRow: React.FC<SidebarListRowProps> = ({
       onContextMenu={onContextMenu}
       className={`group/row relative flex items-center rounded-lg transition ${ROW_HEIGHT_CLASSES[size]} ${surfaceClass} ${className}`.trim()}
     >
+      {active && !isEditing && (
+        <span
+          aria-hidden="true"
+          data-testid="sidebar-row-active-indicator"
+          className="pointer-events-none absolute left-0 top-1/2 h-4 w-[2.5px] -translate-y-1/2 rounded-r-full bg-accent"
+        />
+      )}
       {isEditing ? (
         <div className="w-full px-1 py-0.5">{editingContent}</div>
       ) : (
@@ -146,7 +153,7 @@ export const SidebarListRow: React.FC<SidebarListRowProps> = ({
             title={title}
             onClick={onClick}
             onKeyDown={onKeyDown}
-            className={`flex min-w-0 flex-1 ${alignClass} ${gapClass} rounded-lg ${mainPaddingClass} text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${MAIN_TEXT_CLASSES[size]} ${TONE_CLASSES[tone]} ${mainClassName}`.trim()}
+            className={`flex min-w-0 flex-1 ${alignClass} ${gapClass} rounded-lg ${mainPaddingClass} text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${MAIN_TEXT_CLASSES[size]} ${active ? "font-medium text-fg" : TONE_CLASSES[tone]} ${mainClassName}`.trim()}
           >
             {leading}
             {children}

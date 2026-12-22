@@ -200,7 +200,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     vi.restoreAllMocks();
   });
 
-  it("resolveWorkspacePaneLayout 在多面板并发宽度不足时按优先级收敛左侧栏与 FileTreePane (#145)", () => {
+  it("resolveWorkspacePaneLayout 在多面板并发宽度不足时按优先级收敛左侧栏与 FileTreePane (#145 #688)", () => {
     // 1440px 下 Left(264) + Right(308) + Files(288) + Main(420) + Diff(>=260) 需 1540px：
     // 优先收敛左侧导航栏（保留顶栏展开入口），可用主宽升至 1132px >= 968px，保全 Files + Main + Diff 共存
     expect(
@@ -217,6 +217,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       renderLeftSidebarInline: false,
       renderRightInspectorInline: true,
       renderFilesPane: true,
+      renderRightSplit: true,
       availableMainWidthPx: 1132
     });
 
@@ -235,6 +236,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       renderLeftSidebarInline: false,
       renderRightInspectorInline: false,
       renderFilesPane: true,
+      renderRightSplit: true,
       availableMainWidthPx: 1080
     });
 
@@ -253,6 +255,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       renderLeftSidebarInline: true,
       renderRightInspectorInline: false,
       renderFilesPane: true,
+      renderRightSplit: false,
       availableMainWidthPx: 816
     });
 
@@ -271,6 +274,7 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       renderLeftSidebarInline: true,
       renderRightInspectorInline: true,
       renderFilesPane: false,
+      renderRightSplit: true,
       availableMainWidthPx: 868
     });
 
@@ -289,10 +293,11 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
       renderLeftSidebarInline: false,
       renderRightInspectorInline: false,
       renderFilesPane: false,
+      renderRightSplit: true,
       availableMainWidthPx: 920
     });
 
-    // 1024px 紧凑屏：侧边对话覆盖层不占宽，打开前后均保留文件树与 Diff (#464)
+    // 1024px 紧凑屏：文件树与右侧主分屏互斥以保障主对话 >= 520px，打开侧边对话覆盖抽屉时自动避让底层右分屏 (#688)
     expect(
       resolveWorkspacePaneLayout({
         viewportWidth: 1024,
@@ -306,46 +311,67 @@ describe("packages/ui 多面板 Diff 宽度协调与 1024px 空会话欢迎页�
     ).toEqual({
       renderLeftSidebarInline: false,
       renderRightInspectorInline: false,
-      renderFilesPane: true,
+      renderFilesPane: false,
+      renderRightSplit: true,
       availableMainWidthPx: 1024
     });
 
-      expect(
-        resolveWorkspacePaneLayout({
-          viewportWidth: 1024,
-          compactWorkspace: true,
-          leftSidebarOpen: false,
-          rightInspectorOpen: false,
-          sideChatOpen: true,
-          showFiles: true,
-          hasRightSplit: true
-        })
-      ).toEqual({
-        renderLeftSidebarInline: false,
-        renderRightInspectorInline: false,
-        renderFilesPane: true,
-        availableMainWidthPx: 1024
-      });
-
-      // 1280px 下同时打开 ThreadPanel(340) 与右侧栏(308) 时：自动收敛左侧栏，主列 632px >= 420px 与双侧栏并存 (#330)
-      expect(
-        resolveWorkspacePaneLayout({
-          viewportWidth: 1280,
-          compactWorkspace: false,
-          leftSidebarOpen: true,
-          rightInspectorOpen: true,
-          sideChatOpen: false,
-          threadOpen: true,
-          showFiles: false,
-          hasRightSplit: false
-        })
-      ).toEqual({
-        renderLeftSidebarInline: false,
-        renderRightInspectorInline: true,
-        renderFilesPane: false,
-        availableMainWidthPx: 632
-      });
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1024,
+        compactWorkspace: true,
+        leftSidebarOpen: false,
+        rightInspectorOpen: false,
+        sideChatOpen: false,
+        showFiles: true,
+        hasRightSplit: false
+      })
+    ).toEqual({
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: false,
+      renderFilesPane: true,
+      renderRightSplit: false,
+      availableMainWidthPx: 1024
     });
+
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1024,
+        compactWorkspace: true,
+        leftSidebarOpen: false,
+        rightInspectorOpen: false,
+        sideChatOpen: true,
+        showFiles: true,
+        hasRightSplit: true
+      })
+    ).toEqual({
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: false,
+      renderFilesPane: false,
+      renderRightSplit: false,
+      availableMainWidthPx: 744
+    });
+
+    // 1280px 下同时打开 ThreadPanel(340) 与右侧栏(308) 时：自动收敛左侧栏，主列 632px >= 420px 与双侧栏并存 (#330)
+    expect(
+      resolveWorkspacePaneLayout({
+        viewportWidth: 1280,
+        compactWorkspace: false,
+        leftSidebarOpen: true,
+        rightInspectorOpen: true,
+        sideChatOpen: false,
+        threadOpen: true,
+        showFiles: false,
+        hasRightSplit: false
+      })
+    ).toEqual({
+      renderLeftSidebarInline: false,
+      renderRightInspectorInline: true,
+      renderFilesPane: false,
+      renderRightSplit: false,
+      availableMainWidthPx: 632
+    });
+  });
 
   it("1440px 与 1280px Code 模式多面板下 Diff 顶栏保持单行不折字、自动按优先级收敛面板且可按需呼出 (#145)", async () => {
     const originalWidth = window.innerWidth;
