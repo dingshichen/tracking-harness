@@ -155,6 +155,20 @@ export function resolveEffectiveReasoningEffort(
   )[0]!;
 }
 
+/**
+ * 计算上报给中控网关流水记录的推理强度档位：
+ * - 非思考模型返回 null（网关落库 NULL，界面展示「—」）；
+ * - 支持思考但显式关闭返回 "off"（界面展示「关闭」）；
+ * - 其余返回经支持列表裁剪后的实际生效档位。
+ * @author ding.shichen
+ */
+export function resolveReportedReasoningEffort(config: ModelConfig): ReasoningEffort | null {
+  if (!config.supportsReasoning) {
+    return null;
+  }
+  return resolveEffectiveReasoningEffort(config) ?? "off";
+}
+
 function normalizeBaseUrl(baseUrl?: string): string | undefined {
   const trimmed = baseUrl?.trim().replace(/\/+$/, "");
   return trimmed || undefined;

@@ -1,5 +1,10 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import { LlmProviderIdSchema, type LlmProviderId } from "@tracking-harness/protocol";
+import {
+  LlmProviderIdSchema,
+  ReasoningEffortSchema,
+  type LlmProviderId,
+  type ReasoningEffort
+} from "@tracking-harness/protocol";
 import {
   buildOpenAIPromptCacheKey,
   isOfficialOpenAIEndpoint,
@@ -562,6 +567,11 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
     const requestId = newId("llmr");
     const method = req.method.toUpperCase();
     const hasBody = method !== "GET" && method !== "HEAD";
+    const reasoningEffort = resolveGatewayReasoningEffort(
+      req.headers["x-harness-reasoning-effort"],
+      protocol,
+      hasBody ? req.body : undefined
+    );
     const inboundContentType =
       typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : undefined;
 
@@ -648,6 +658,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         modelId: resolved.model.id,
         providerType: protocol,
         modelKey: resolved.model.modelKey,
+        reasoningEffort,
         billingSource,
         callSource,
         estimatedInputTokens: budgetEstimate.estimatedInputTokens,
@@ -674,6 +685,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             providerId: resolved.provider.id,
             providerType: protocol,
             modelKey: resolved.model.modelKey,
+            reasoningEffort,
             billingSource,
             callSource,
             httpStatus: httpErr?.statusCode ?? 500,
@@ -769,6 +781,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           modelId: resolved.model.id,
           providerType: protocol,
           modelKey: resolved.model.modelKey,
+          reasoningEffort,
           billingSource,
           callSource,
           inputTokens: 0,
@@ -798,6 +811,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               providerId: resolved.provider.id,
               providerType: protocol,
               modelKey: resolved.model.modelKey,
+              reasoningEffort,
               billingSource,
               callSource,
               latencyMs,
@@ -924,6 +938,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             runId,
             protocol,
             modelKey: resolved.model.modelKey,
+            reasoningEffort,
             status: isError ? "error" : "ok",
             httpStatus: upstream.status,
             errorCode,
@@ -946,6 +961,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
               modelId: resolved.model.id,
               providerType: protocol,
               modelKey: resolved.model.modelKey,
+              reasoningEffort,
               billingSource,
               callSource,
               inputTokens: usage.inputTokens,
@@ -983,6 +999,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
                 providerId: resolved.provider.id,
                 providerType: protocol,
                 modelKey: resolved.model.modelKey,
+                reasoningEffort,
                 billingSource,
                 callSource,
                 inputTokens: usage.inputTokens,
@@ -1035,6 +1052,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         runId,
         protocol,
         modelKey: resolved.model.modelKey,
+        reasoningEffort,
         status: upstream.ok ? "ok" : "error",
         httpStatus: upstream.status,
         latencyMs,
@@ -1057,6 +1075,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           modelId: resolved.model.id,
           providerType: protocol,
           modelKey: resolved.model.modelKey,
+          reasoningEffort,
           billingSource,
           callSource,
           inputTokens: extracted.inputTokens,
@@ -1094,6 +1113,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             providerId: resolved.provider.id,
             providerType: protocol,
             modelKey: resolved.model.modelKey,
+            reasoningEffort,
             billingSource,
             callSource,
             inputTokens: extracted.inputTokens,
@@ -1148,12 +1168,81 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
   });
 }
 
+function parseReasoningEffortValue(raw: unknown): ReasoningEffort | null {
+  if (typeof raw !== "string") return null;
+  const parsed = ReasoningEffortSchema.safeParse(raw.trim().toLowerCase());
+  return parsed.success ? parsed.data : null;
+}
+
+/**
+ * 提取本次请求生效的推理强度：优先校验 `x-harness-reasoning-effort` 内部头（非法值忽略为 null，不阻断请求）；
+ * 仅在内部头缺失时，按协议从 JSON 请求体保守推断明确的白名单值。
+ * @author ding.shichen
+ */
+function resolveGatewayReasoningEffort(
+  headerValue: string | string[] | undefined,
+  protocol: LlmProviderId,
+  body: unknown
+): ReasoningEffort | null {
+  const rawHeader = typeof headerValue === "string" ? headerValue.trim() : "";
+  if (rawHeader.length > 0) {
+    return parseReasoningEffortValue(rawHeader);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body) || Buffer.isBuffer(body)) {
+    return null;
+  }
+  const obj = body as Record<string, unknown>;
+  if (protocol === "openai" || protocol === "openai-responses" || protocol === "deepseek") {
+    const direct = parseReasoningEffortValue(obj.reasoning_effort);
+    if (direct) return direct;
+    if (obj.reasoning && typeof obj.reasoning === "object" && !Array.isArray(obj.reasoning)) {
+      return parseReasoningEffortValue((obj.reasoning as Record<string, unknown>).effort);
+    }
+    return null;
+  }
+  if (protocol === "anthropic") {
+    if (obj.thinking && typeof obj.thinking === "object" && !Array.isArray(obj.thinking)) {
+      if ((obj.thinking as Record<string, unknown>).type === "disabled") {
+        return "off";
+      }
+    }
+    if (
+      obj.output_config &&
+      typeof obj.output_config === "object" &&
+      !Array.isArray(obj.output_config)
+    ) {
+      return parseReasoningEffortValue((obj.output_config as Record<string, unknown>).effort);
+    }
+    return null;
+  }
+  if (protocol === "google-genai") {
+    const genCfg =
+      obj.generationConfig &&
+      typeof obj.generationConfig === "object" &&
+      !Array.isArray(obj.generationConfig)
+        ? (obj.generationConfig as Record<string, unknown>)
+        : null;
+    const thinkingCfg =
+      genCfg?.thinkingConfig &&
+      typeof genCfg.thinkingConfig === "object" &&
+      !Array.isArray(genCfg.thinkingConfig)
+        ? (genCfg.thinkingConfig as Record<string, unknown>)
+        : null;
+    if (!thinkingCfg) return null;
+    const level = parseReasoningEffortValue(thinkingCfg.thinkingLevel);
+    if (level) return level;
+    if (thinkingCfg.thinkingBudget === 0) return "off";
+  }
+  return null;
+}
+
 function logGatewayTrace(fields: {
   requestId: string;
   sessionId: string | null;
   runId: string | null;
   protocol: string;
   modelKey: string;
+  reasoningEffort: ReasoningEffort | null;
   status: string;
   httpStatus: number;
   errorCode?: string | null;
@@ -1180,6 +1269,7 @@ function logGatewayTrace(fields: {
     ...(fields.runId ? [`run=${fields.runId}`] : []),
     `protocol=${fields.protocol}`,
     `model=${fields.modelKey}`,
+    ...(fields.reasoningEffort ? [`effort=${fields.reasoningEffort}`] : []),
     `status=${fields.status}`,
     `http=${fields.httpStatus}`,
     ...(fields.errorCode ? [`errorCode=${fields.errorCode}`] : []),

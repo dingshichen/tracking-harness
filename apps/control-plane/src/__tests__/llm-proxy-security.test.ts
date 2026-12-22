@@ -257,4 +257,286 @@ describe("LLM proxy security: model identity locking, endpoint allowlist & strea
     expect(errLogs.rows[0]!.output_tokens).toBeGreaterThan(0);
     expect(errLogs.rows[0]!.total_tokens).toBeGreaterThan(0);
   }, 30_000);
+
+  it("captures, validates, strips x-harness-reasoning-effort and persists it across all usage log paths (#733)", async () => {
+    const capturedUpstreamHeaders: Array<Record<string, string | string[] | undefined>> = [];
+    const upstreamServer = http.createServer((req, res) => {
+      capturedUpstreamHeaders.push({ ...req.headers });
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const bodyText = Buffer.concat(chunks).toString("utf8");
+        const parsed = bodyText ? (JSON.parse(bodyText) as { stream?: boolean; model?: string }) : {};
+        if (parsed.stream) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.write(
+            `data: ${JSON.stringify({
+              id: "chatcmpl-stream-733",
+              choices: [{ delta: { content: "hi" } }],
+              usage: { prompt_tokens: 12, completion_tokens: 6, total_tokens: 18 }
+            })}\n\n`
+          );
+          res.write("data: [DONE]\n\n");
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "chatcmpl-ok-733",
+            model: parsed.model,
+            choices: [{ message: { role: "assistant", content: "ok" } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+          })
+        );
+      });
+    });
+
+    await new Promise<void>((resolve) => upstreamServer.listen(0, "127.0.0.1", resolve));
+    const addr = upstreamServer.address() as { port: number };
+    const upstreamBaseUrl = `http://127.0.0.1:${addr.port}/v1`;
+    cleanups.push(() => new Promise<void>((resolve) => upstreamServer.close(() => resolve())));
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-effort-733-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Effort Lab",
+          email: "admin@effort.test",
+          displayName: "Admin",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const adminHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${boot.accessToken}`
+    };
+
+    const provider = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          name: "Effort OpenAI",
+          type: "openai",
+          baseUrl: upstreamBaseUrl,
+          apiKey: "sk-effort-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const model = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          providerId: provider.id,
+          modelKey: "gpt-5",
+          label: "GPT-5",
+          inputPricePerMtok: 1,
+          outputPricePerMtok: 2,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const anthropicProvider = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          name: "Effort Anthropic",
+          type: "anthropic",
+          baseUrl: upstreamBaseUrl,
+          apiKey: "sk-ant-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const anthropicModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          providerId: anthropicProvider.id,
+          modelKey: "claude-sonnet-4",
+          label: "Claude Sonnet 4",
+          inputPricePerMtok: 1,
+          outputPricePerMtok: 2,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const unreachableProvider = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          name: "Unreachable OpenAI",
+          type: "openai",
+          baseUrl: "http://127.0.0.1:1/v1",
+          apiKey: "sk-dead-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const unreachableModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          providerId: unreachableProvider.id,
+          modelKey: "gpt-5-dead",
+          label: "GPT-5 Dead",
+          inputPricePerMtok: 1,
+          outputPricePerMtok: 2,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const rtCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${rtCtx.llmToken}`
+    };
+
+    // 1. 非流式 + 合法 header：落库 high 且剥离不透传上游
+    const r1 = await fetch(`${baseUrl}/llm/openai/${model.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-reasoning-effort": "HIGH", "x-harness-session-id": "s-1" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] })
+    });
+    expect(r1.status).toBe(200);
+    expect(capturedUpstreamHeaders[0]?.["x-harness-reasoning-effort"]).toBeUndefined();
+
+    // 2. 流式 SSE + 合法 header：落库 xhigh
+    const r2 = await fetch(`${baseUrl}/llm/openai/${model.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-reasoning-effort": "xhigh", "x-harness-session-id": "s-2" },
+      body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "stream" }] })
+    });
+    expect(r2.status).toBe(200);
+    await r2.text();
+    expect(capturedUpstreamHeaders[1]?.["x-harness-reasoning-effort"]).toBeUndefined();
+
+    // 3. 非法 header：不阻断请求，落库 null
+    const r3 = await fetch(`${baseUrl}/llm/openai/${model.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-reasoning-effort": "ultra", "x-harness-session-id": "s-3" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "bad header" }] })
+    });
+    expect(r3.status).toBe(200);
+    expect(capturedUpstreamHeaders[2]?.["x-harness-reasoning-effort"]).toBeUndefined();
+
+    // 4. 缺失 header + 请求体兜底推断（OpenAI reasoning_effort 与 Anthropic thinking.disabled）
+    const r4 = await fetch(`${baseUrl}/llm/openai/${model.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-session-id": "s-4" },
+      body: JSON.stringify({ reasoning_effort: "medium", messages: [{ role: "user", content: "fallback" }] })
+    });
+    expect(r4.status).toBe(200);
+
+    const r5 = await fetch(`${baseUrl}/llm/anthropic/${anthropicModel.id}/v1/messages`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-session-id": "s-5" },
+      body: JSON.stringify({
+        thinking: { type: "disabled" },
+        messages: [{ role: "user", content: "no think" }]
+      })
+    });
+    expect(r5.status).toBe(200);
+
+    // 5. 上游连接失败（UPSTREAM_FETCH_ERROR）：落库 low
+    const r6 = await fetch(`${baseUrl}/llm/openai/${unreachableModel.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-reasoning-effort": "low", "x-harness-session-id": "s-6" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "dead" }] })
+    });
+    expect(r6.status).toBe(502);
+
+    // 6. 配额拒绝（quota_rejected）：落库 max
+    const quotaRes = await fetch(`${baseUrl}/api/admin/quotas`, {
+      method: "POST",
+      headers: adminHeaders,
+      body: JSON.stringify({
+        targetType: "org",
+        targetId: boot.activeOrg.id,
+        period: "daily",
+        maxTotalTokens: 1,
+        enabled: true
+      })
+    });
+    expect(quotaRes.status).toBe(200);
+
+    const r7 = await fetch(`${baseUrl}/llm/openai/${model.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-reasoning-effort": "max", "x-harness-session-id": "s-7" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "over quota" }] })
+    });
+    expect(r7.status).toBe(402);
+
+    await new Promise((r) => setTimeout(r, 100));
+
+    const logs = await cp.db.query<{
+      session_id: string | null;
+      reasoning_effort: string | null;
+      status: string;
+      error_code: string | null;
+    }>(
+      `SELECT session_id, reasoning_effort, status, error_code
+       FROM cc_llm_usage_logs
+       WHERE session_id IN ('s-1','s-2','s-3','s-4','s-5','s-6','s-7')`
+    );
+    const bySession = new Map(logs.rows.map((row) => [row.session_id, row]));
+    expect(bySession.get("s-1")?.reasoning_effort).toBe("high");
+    expect(bySession.get("s-2")?.reasoning_effort).toBe("xhigh");
+    expect(bySession.get("s-3")?.reasoning_effort).toBeNull();
+    expect(bySession.get("s-4")?.reasoning_effort).toBe("medium");
+    expect(bySession.get("s-5")?.reasoning_effort).toBe("off");
+    expect(bySession.get("s-6")?.reasoning_effort).toBe("low");
+    expect(bySession.get("s-6")?.error_code).toBe("UPSTREAM_FETCH_ERROR");
+    expect(bySession.get("s-7")?.reasoning_effort).toBe("max");
+    expect(bySession.get("s-7")?.status).toBe("quota_rejected");
+
+    // 7. 审计日志 detail_json 中同步记录 reasoningEffort
+    const auditRows = await cp.db.query<{
+      detail_json: { sessionId?: string; reasoningEffort?: string | null };
+    }>(`SELECT detail_json FROM cc_audit_logs WHERE action = 'llm.invoke'`);
+    const auditBySession = new Map(
+      auditRows.rows.map((r) => [r.detail_json.sessionId, r.detail_json.reasoningEffort])
+    );
+    expect(auditBySession.get("s-1")).toBe("high");
+    expect(auditBySession.get("s-7")).toBe("max");
+
+    // 8. 历史存量 NULL 记录在 API 查询中正常映射返回
+    const listRes = await fetch(`${baseUrl}/api/admin/usage/logs?limit=20`, {
+      headers: adminHeaders
+    });
+    expect(listRes.status).toBe(200);
+    const listBody = (await listRes.json()) as {
+      items: Array<{ sessionId: string | null; reasoningEffort?: string | null }>;
+    };
+    const apiBySession = new Map(listBody.items.map((item) => [item.sessionId, item.reasoningEffort]));
+    expect(apiBySession.get("s-1")).toBe("high");
+    expect(apiBySession.get("s-3")).toBeNull();
+  }, 30_000);
 });

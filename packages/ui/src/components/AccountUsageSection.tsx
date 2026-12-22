@@ -15,7 +15,11 @@ import { isUnifiedDesktopMode, useHarnessStore } from "../store/useHarnessStore.
 import { Badge, Button, Card, Input, Select } from "../primitives/index.js";
 import { BotAvatarPicker, ParticipantAvatarView, toBotAvatarInput } from "./BotAvatar.js";
 import { UsageHeatmapSection } from "./UsageHeatmapSection.js";
-import { formatLlmLogStatusLabel, formatOrgRoleLabel } from "../utils/labels.js";
+import {
+  formatLlmLogStatusLabel,
+  formatOrgRoleLabel,
+  formatReasoningEffortLabel
+} from "../utils/labels.js";
 import {
   formatTokenCount,
   formatUsageDateTime,
@@ -824,24 +828,33 @@ export const AccountUsageSection: React.FC<{
                 <table className="w-full border-collapse text-left text-[11px]">
                   <thead>
                     <tr className="border-b border-subtle text-fg-muted">
-                      <th className="py-1.5 pr-2 font-medium">时间</th>
-                      <th className="py-1.5 pr-2 font-medium">模型</th>
-                      <th className="py-1.5 pr-2 font-medium">来源</th>
-                      <th className="py-1.5 pr-2 text-right font-medium">Token</th>
-                      <th className="py-1.5 pr-2 text-right font-medium">费用</th>
-                      <th className="py-1.5 text-right font-medium">状态</th>
+                      <th className="whitespace-nowrap py-1.5 pr-2 font-medium">时间</th>
+                      <th className="whitespace-nowrap py-1.5 pr-2 font-medium">模型</th>
+                      <th className="whitespace-nowrap py-1.5 pr-2 font-medium">推理强度</th>
+                      <th className="whitespace-nowrap py-1.5 pr-2 font-medium">来源</th>
+                      <th className="whitespace-nowrap py-1.5 pr-2 text-right font-medium">Token</th>
+                      <th className="whitespace-nowrap py-1.5 pr-2 text-right font-medium">费用</th>
+                      <th className="whitespace-nowrap py-1.5 text-right font-medium">状态</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {displayedLogs.map((log) => (
+                    {displayedLogs.map((log) => {
+                      const rawEffort = log.reasoningEffort;
+                      const effortLabel = rawEffort ? formatReasoningEffortLabel(rawEffort) : "—";
+                      const displayReasoningEffort =
+                        rawEffort && effortLabel === rawEffort ? "—" : effortLabel;
+                      return (
                       <tr key={log.id} className="border-b border-subtle last:border-b-0">
                         <td className="font-code whitespace-nowrap py-1.5 pr-2 text-[10px] text-fg-secondary">
                           {formatUsageDateTime(log.createdAt)}
                         </td>
-                        <td className="font-code py-1.5 pr-2 text-fg">
+                        <td className="font-code whitespace-nowrap py-1.5 pr-2 text-fg">
                           {log.modelKey}
                         </td>
-                        <td className="py-1.5 pr-2">
+                        <td className="whitespace-nowrap py-1.5 pr-2 text-[10px] text-fg-secondary">
+                          {displayReasoningEffort}
+                        </td>
+                        <td className="whitespace-nowrap py-1.5 pr-2">
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] ${
                               log.billingSource === "org"
@@ -852,13 +865,13 @@ export const AccountUsageSection: React.FC<{
                             {log.billingSource === "org" ? "组织模型" : "个人 BYOK"}
                           </span>
                         </td>
-                        <td className="font-code py-1.5 pr-2 text-right text-fg">
+                        <td className="font-code whitespace-nowrap py-1.5 pr-2 text-right text-fg">
                           {formatTokenCount(log.totalTokens)}
                         </td>
-                        <td className="font-code py-1.5 pr-2 text-right text-fg">
+                        <td className="font-code whitespace-nowrap py-1.5 pr-2 text-right text-fg">
                           {formatUsdAmount(log.costUsd)}
                         </td>
-                        <td className="py-1.5 text-right">
+                        <td className="whitespace-nowrap py-1.5 text-right">
                           <span
                             className={`font-code text-[10px] ${log.status === "ok" ? "text-fg-secondary" : "text-danger"}`}
                           >
@@ -866,7 +879,8 @@ export const AccountUsageSection: React.FC<{
                           </span>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

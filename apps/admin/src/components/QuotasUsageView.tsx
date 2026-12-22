@@ -15,7 +15,8 @@ import {
   formatBillingSourceLabel,
   formatLlmLogStatusLabel,
   formatQuotaPeriodLabel,
-  formatQuotaTargetTypeLabel
+  formatQuotaTargetTypeLabel,
+  formatReasoningEffortLabel
 } from "../utils/labels.js";
 import {
   AdminModal,
@@ -980,6 +981,7 @@ export const QuotasUsageView: React.FC<{
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">用户</th>
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">来源</th>
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">模型</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">推理强度</th>
                   <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">Token (入/出)</th>
                   <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">费用</th>
                   <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">耗时</th>
@@ -991,6 +993,9 @@ export const QuotasUsageView: React.FC<{
                   const friendlyModelName =
                     modelLabelByKey.get(l.modelId) ?? modelLabelByKey.get(l.modelKey) ?? l.modelKey;
                   const errorSummary = formatLogErrorSummary(l);
+                  const rawEffort = l.reasoningEffort;
+                  const effortLabel = rawEffort ? formatReasoningEffortLabel(rawEffort) : "—";
+                  const displayReasoningEffort = rawEffort && effortLabel === rawEffort ? "—" : effortLabel;
                   return (
                     <tr key={l.id} data-testid={`usage-log-row-${l.id}`} className="border-b border-subtle">
                       <td className="whitespace-nowrap py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
@@ -1015,6 +1020,9 @@ export const QuotasUsageView: React.FC<{
                         >
                           {friendlyModelName}
                         </div>
+                      </td>
+                      <td className="whitespace-nowrap py-2 pr-3 text-[11px] text-fg-secondary">
+                        {displayReasoningEffort}
                       </td>
                       <td
                         className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums"

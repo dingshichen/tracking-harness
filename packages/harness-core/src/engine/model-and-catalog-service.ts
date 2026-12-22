@@ -12,6 +12,7 @@ import {
   type ModelCatalogResponse,
   type ModelCatalogSyncStatus,
   type ModelConfig,
+  type ReasoningEffort,
   type SessionSummary
 } from "@tracking-harness/protocol";
 import { BUILTIN_MODEL_CATALOG } from "../models/builtin-model-catalog.js";
@@ -24,6 +25,7 @@ import {
 import {
   buildOpenAIPromptCacheKey,
   fetchProviderModels,
+  resolveReportedReasoningEffort,
   type ModelFactoryOptions
 } from "../models/provider-factory.js";
 import type { GatewayTokenResolver } from "../utils/gateway-token.js";
@@ -177,7 +179,8 @@ export class ModelAndCatalogService {
     callSource: "interactive" | "routine",
     isEphemeral = false,
     traceRunId?: string,
-    resolveGatewayToken?: GatewayTokenResolver
+    resolveGatewayToken?: GatewayTokenResolver,
+    reasoningEffort?: ReasoningEffort | null
   ): ModelFactoryOptions {
     const promptCacheKey = buildOpenAIPromptCacheKey(sessionId);
     if (!target.viaControlPlaneGateway) {
@@ -186,6 +189,10 @@ export class ModelAndCatalogService {
         ...(promptCacheKey ? { promptCacheKey } : {})
       };
     }
+    const effectiveReasoningEffort =
+      reasoningEffort === undefined
+        ? resolveReportedReasoningEffort(target.config)
+        : reasoningEffort;
     return {
       ...this.modelFactoryOptions,
       ...(promptCacheKey ? { promptCacheKey } : {}),
@@ -199,7 +206,10 @@ export class ModelAndCatalogService {
         "x-harness-session-id": sessionId,
         "x-harness-call-source": callSource,
         ...(traceRunId ? { "x-harness-run-id": traceRunId } : {}),
-        ...(isEphemeral ? { "x-harness-session-ephemeral": "true" } : {})
+        ...(isEphemeral ? { "x-harness-session-ephemeral": "true" } : {}),
+        ...(effectiveReasoningEffort
+          ? { "x-harness-reasoning-effort": effectiveReasoningEffort }
+          : {})
       }
     };
   }
