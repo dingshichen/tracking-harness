@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Check, Copy, Cpu, ExternalLink, Loader2, Radio, RefreshCw, Sparkles, X } from "lucide-react";
+import { Check, Copy, Cpu, ExternalLink, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { AuthDynamicBackground, AuthThemeSwitcher, Button } from "../primitives/index.js";
@@ -112,11 +112,6 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
         className="slim-scroll relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto p-6"
       >
         <div className="auth-login-stage">
-          <div className="auth-stage-kicker" aria-hidden="true">
-            <span className="auth-stage-kicker-mark">◢</span>
-            <span>中控链路 · 节点 01</span>
-            <span>实时接入</span>
-          </div>
           {content}
         </div>
       </div>
@@ -227,14 +222,6 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
         data-tauri-drag-region={isDesktop ? "false" : undefined}
         className="auth-glass-card auth-command-card w-full rounded-2xl border p-6"
       >
-        <div className="auth-card-rail" aria-hidden="true">
-          <span>TRACKING / HARNESS</span>
-          <span className="auth-card-rail-live">
-            <span className="auth-status-led" />
-            在线
-          </span>
-        </div>
-
         <div className="mb-5 flex items-center gap-3">
           <div
             className="relative flex h-11 w-11 items-center justify-center rounded-xl bg-accent-soft text-accent shadow-popover"
@@ -244,14 +231,9 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
           </div>
           <div className="min-w-0">
             <h1 className="font-editorial text-lg font-semibold">Tracking Harness</h1>
-            <div className="mt-0.5 text-[11px] text-fg-secondary">智能工作台 · 中控入口</div>
           </div>
         </div>
 
-        <div className="auth-card-status" aria-hidden="true">
-          <span><Radio className="h-3 w-3" />安全链路</span>
-          <span><span className="auth-status-led" />系统在线</span>
-        </div>
         <div className="auth-card-divider" aria-hidden="true" />
 
         {ssoFlowState === "waiting_browser" ? (
@@ -370,10 +352,6 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
             </Button>
           </div>
         )}
-        <div className="auth-card-footer" aria-hidden="true">
-          <span>端到端加密</span>
-          <span>TH // 01</span>
-        </div>
       </div>
     </div>
   );
