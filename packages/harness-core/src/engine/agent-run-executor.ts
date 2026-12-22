@@ -36,7 +36,7 @@ import {
   serializeTodosSignature
 } from "../middleware/todo-sync.js";
 import type { ToolApprovalResumePayload } from "../middleware/tool-permissions.js";
-import { createChatModel } from "../models/provider-factory.js";
+import { createChatModel, resolveReportedReasoningEffort } from "../models/provider-factory.js";
 import { createId, nowIso } from "../utils/id.js";
 import {
   extractGeneratedImagesFromMessage,
@@ -555,7 +555,10 @@ export class AgentRunExecutor {
         target,
         input.sessionId,
         "interactive",
-        Boolean(session.isEphemeral)
+        Boolean(session.isEphemeral),
+        undefined,
+        undefined,
+        resolveReportedReasoningEffort(sideModelConfig)
       )
     );
 

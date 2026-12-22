@@ -259,6 +259,7 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
             modelId: "m-1",
             providerType: "openai",
             modelKey: "gpt-5-heatmap",
+            reasoningEffort: "medium",
             billingSource: "org",
             callSource: "interactive",
             inputTokens: 10_000,
@@ -409,7 +410,9 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
       expect(screen.queryByTestId("heatmap-selected-date-banner")).toBeNull();
       expect(screen.getByTestId("gateway-usage-logs-title").textContent).toContain("当日请求");
       expect(screen.getByTestId("gateway-usage-logs-title").textContent).toContain("2026年12月6日");
+      expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("推理强度");
       expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("gpt-5-heatmap");
+      expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("中");
     });
 
     // 清除日期后恢复范围驱动的请求列表
@@ -417,6 +420,7 @@ describe("Tokens 消耗热力图 UI、筛选联动与左下角快捷菜单 (#418
     expect(screen.queryByTestId("heatmap-selected-date-banner")).toBeNull();
     expect(screen.getByTestId("gateway-usage-logs-title").textContent).toBe("请求列表");
     expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("claude-recent-fallback");
+    expect(screen.getByTestId("gateway-usage-logs-card").textContent).toContain("—");
 
     // 切到云端模式时，来源切换条自动隐藏；无更早历史时不渲染展开入口
     act(() => {

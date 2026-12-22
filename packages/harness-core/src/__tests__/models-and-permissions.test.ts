@@ -8,7 +8,8 @@ import {
   fetchExternalModelCatalog,
   HarnessEngine,
   matchCatalogModels,
-  resolveEffectiveReasoningEffort
+  resolveEffectiveReasoningEffort,
+  resolveReportedReasoningEffort
 } from "../index.js";
 import { createInMemoryDriver, waitForStatus } from "./helpers/harness-core-helpers.js";
 
@@ -323,6 +324,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
             modelKey: "gpt-4o",
             label: "GPT-4o (Managed)",
             enabled: true,
+            supportsReasoning: true,
             reasoningEffort: "high",
             contextWindowTokens: 128_000,
             maxOutputTokens: 16_384,
@@ -403,8 +405,9 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       expect(directChatReq.headers.authorization).toBe("Bearer sk-local-secret-999");
       expect(directChatReq.headers["x-harness-session-id"]).toBeUndefined();
       expect(directChatReq.headers["x-harness-call-source"]).toBeUndefined();
+      expect(directChatReq.headers["x-harness-reasoning-effort"]).toBeUndefined();
 
-      // 4. 调用组织托管模型：走中控网关，携带短时 llmToken 与 x-harness-* 头
+      // 4. 调用组织托管模型：走中控网关，携带短时 llmToken 与 x-harness-* 头（含生效推理强度）
       const orgSess = await engine.createSession({ modelId: "mdl_org_1" });
       const orgRes = await engine.runSideChat({
         sessionId: orgSess.id,
@@ -416,6 +419,50 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       expect(gatewayStub.requests[0]!.url).toContain("/llm/openai/mdl_org_1/chat/completions");
       expect(gatewayStub.requests[0]!.headers.authorization).toBe("Bearer cc-short-token-xyz");
       expect(gatewayStub.requests[0]!.headers["x-harness-session-id"]).toBe(orgSess.id);
+      expect(gatewayStub.requests[0]!.headers["x-harness-reasoning-effort"]).toBe("high");
+
+      // 5. 会话覆盖为 off 时，上报 x-harness-reasoning-effort: off
+      await engine.updateSessionMode({ sessionId: orgSess.id, reasoningEffort: "off" });
+      await engine.runSideChat({
+        sessionId: orgSess.id,
+        sideChatId: "sc_org_off",
+        prompt: "hello org fast"
+      });
+      expect(gatewayStub.requests).toHaveLength(2);
+      expect(gatewayStub.requests[1]!.headers["x-harness-reasoning-effort"]).toBe("off");
+
+      // 6. 非思考模型返回 null（不上报），支持思考但超范围档位按裁剪后实际档位上报
+      expect(
+        resolveReportedReasoningEffort({
+          id: "mdl_non_reason",
+          provider: "openai",
+          model: "gpt-4o-mini",
+          label: "GPT-4o Mini",
+          enabled: true,
+          supportsReasoning: false,
+          reasoningEffort: "high",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModels: []
+        })
+      ).toBeNull();
+      expect(
+        resolveReportedReasoningEffort({
+          id: "mdl_clamped",
+          provider: "openai",
+          model: "o3-mini",
+          label: "o3-mini",
+          enabled: true,
+          supportsReasoning: true,
+          supportedReasoningEfforts: ["off", "low", "medium"],
+          reasoningEffort: "xhigh",
+          contextWindowTokens: 128_000,
+          maxOutputTokens: 16_384,
+          temperature: 0.2,
+          fallbackModels: []
+        })
+      ).toBe("medium");
     } finally {
       await Promise.all([gatewayStub.close(), customUpstreamStub.close()]);
     }

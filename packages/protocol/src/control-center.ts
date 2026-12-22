@@ -914,6 +914,7 @@ export const UsageLogRecordSchema = z.object({
   modelId: z.string(),
   providerType: LlmProviderIdSchema,
   modelKey: z.string(),
+  reasoningEffort: ReasoningEffortSchema.nullable().optional(),
   billingSource: BillingSourceSchema,
   callSource: z.enum(["interactive", "routine"]),
   inputTokens: z.number().int().nonnegative(),

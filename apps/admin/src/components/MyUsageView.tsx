@@ -8,7 +8,7 @@ import type {
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button } from "@tracking-harness/ui/primitives";
-import { formatLlmLogStatusLabel } from "../utils/labels.js";
+import { formatLlmLogStatusLabel, formatReasoningEffortLabel } from "../utils/labels.js";
 import {
   PanelCard,
   SegmentedControl,
@@ -355,6 +355,7 @@ export const MyUsageView: React.FC<{
                 <tr className="text-fg-muted border-b border-subtle">
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">时间</th>
                   <th className="whitespace-nowrap py-2 pr-3 font-medium">模型</th>
+                  <th className="whitespace-nowrap py-2 pr-3 font-medium">推理强度</th>
                   <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">Token (入/出)</th>
                   <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">费用</th>
                   <th className="whitespace-nowrap py-2 pr-3 text-right font-medium">耗时</th>
@@ -364,6 +365,9 @@ export const MyUsageView: React.FC<{
               <tbody>
                 {logs.map((l) => {
                   const displayModel = resolveFriendlyModelName(l.modelId, l.modelKey);
+                  const rawEffort = l.reasoningEffort;
+                  const effortLabel = rawEffort ? formatReasoningEffortLabel(rawEffort) : "—";
+                  const displayReasoningEffort = rawEffort && effortLabel === rawEffort ? "—" : effortLabel;
                   return (
                     <tr key={l.id} className="border-b border-subtle">
                       <td className="whitespace-nowrap py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
@@ -371,6 +375,9 @@ export const MyUsageView: React.FC<{
                         <div className="max-w-[200px] truncate text-xs font-medium text-fg" title={l.modelKey}>
                           {displayModel}
                         </div>
+                      </td>
+                      <td className="whitespace-nowrap py-2 pr-3 text-[11px] text-fg-secondary">
+                        {displayReasoningEffort}
                       </td>
                       <td className="font-code whitespace-nowrap py-2 pr-3 text-right text-[11px] tabular-nums">
                         {l.inputTokens} / {l.outputTokens}

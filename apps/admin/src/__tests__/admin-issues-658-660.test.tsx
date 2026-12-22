@@ -754,6 +754,7 @@ describe("Issue #660: QuotasUsageView range race guard, byUser/byModel rankings 
       items: [
         makeUsageLog({
           id: "ul-ok",
+          reasoningEffort: "high",
           inputTokens: 12_500,
           outputTokens: 1_500_000,
           totalTokens: 1_512_500,
@@ -767,6 +768,7 @@ describe("Issue #660: QuotasUsageView range race guard, byUser/byModel rankings 
           userId: "u-bob",
           userEmail: "bob@acme.dev",
           modelKey: "claude-3-7-sonnet",
+          reasoningEffort: null,
           inputTokens: 2_000,
           outputTokens: 0,
           totalTokens: 2_000,
@@ -882,12 +884,15 @@ describe("Issue #660: QuotasUsageView range race guard, byUser/byModel rankings 
     });
     expect(screen.getByTestId("usage-logs-active-filter-bar").textContent).toContain("GPT-4o Enterprise");
 
-    // 2. 流水表紧凑格式化 Token、展示耗时与失败/超限错误码摘要
+    // 2. 流水表紧凑格式化 Token、展示推理强度中文档位与「—」兜底、耗时及失败/超限错误码摘要
+    expect(screen.getByTestId("usage-logs-table").textContent).toContain("推理强度");
     const okRow = screen.getByTestId("usage-log-row-ul-ok");
+    expect(okRow.textContent).toContain("高");
     expect(okRow.textContent).toContain("12.5K / 1.50M");
     expect(okRow.textContent).toContain("842 ms");
 
     const rejRow = screen.getByTestId("usage-log-row-ul-rejected");
+    expect(rejRow.textContent).toContain("—");
     expect(rejRow.textContent).toContain("2.0K / 0");
     expect(rejRow.textContent).toContain("45 ms");
     expect(within(rejRow).getByTestId("usage-log-error-ul-rejected").textContent).toBe(

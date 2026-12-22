@@ -48,7 +48,7 @@ import type {
   TraceStorageStats
 } from "@tracking-harness/protocol";
 import type { DeepAgent } from "deepagents/browser";
-import { createChatModel } from "../models/provider-factory.js";
+import { createChatModel, resolveReportedReasoningEffort } from "../models/provider-factory.js";
 import { SuperagentAgentHost } from "../superagent/agent-host.js";
 import { HarnessTraceLogger } from "../trace/trace-logger.js";
 import { GitHubGitProxy } from "../mcp/github-git-proxy.js";
@@ -298,7 +298,8 @@ export class HarnessEngine {
             input.callSource,
             false,
             input.runId,
-            input.resolveGatewayToken
+            input.resolveGatewayToken,
+            resolveReportedReasoningEffort(cfg)
           )
         );
         return { model, contextWindowTokens: cfg.contextWindowTokens };

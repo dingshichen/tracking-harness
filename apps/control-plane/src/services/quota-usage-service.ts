@@ -9,6 +9,7 @@ import type {
   QuotaRuleUpsertInput,
   QuotaTargetType,
   QuotaWarningItem,
+  ReasoningEffort,
   UsageBreakdownItem,
   UsageDashboardStats,
   UsageHeatmapDay,
@@ -47,6 +48,7 @@ interface UsageLogRow extends Record<string, unknown> {
   model_id: string;
   provider_type: LlmProviderId;
   model_key: string;
+  reasoning_effort?: ReasoningEffort | null;
   billing_source: BillingSource;
   call_source: "interactive" | "routine";
   input_tokens: number;
@@ -93,6 +95,7 @@ function mapUsageLogRow(row: UsageLogRow): UsageLogRecord {
     modelId: row.model_id,
     providerType: row.provider_type,
     modelKey: row.model_key,
+    reasoningEffort: row.reasoning_effort ?? null,
     billingSource: row.billing_source,
     callSource: row.call_source,
     inputTokens: Number(row.input_tokens),
@@ -270,6 +273,7 @@ export interface QuotaReservationInput {
   modelId: string;
   providerType: LlmProviderId;
   modelKey: string;
+  reasoningEffort?: ReasoningEffort | null;
   billingSource: BillingSource;
   callSource: "interactive" | "routine";
   /** 请求估算的输入 Token 数（至少 1） */
@@ -301,6 +305,7 @@ export interface RecordUsageInput {
   modelId: string;
   providerType: LlmProviderId;
   modelKey: string;
+  reasoningEffort?: ReasoningEffort | null;
   billingSource: BillingSource;
   callSource: "interactive" | "routine";
   inputTokens: number;
@@ -762,6 +767,7 @@ export class QuotaUsageService {
         modelId: input.modelId,
         providerType: input.providerType,
         modelKey: input.modelKey,
+        reasoningEffort: input.reasoningEffort ?? null,
         billingSource: input.billingSource,
         callSource: input.callSource,
         inputTokens: 0,
@@ -874,9 +880,9 @@ export class QuotaUsageService {
       const res = await tx.query<UsageLogRow>(
         `INSERT INTO cc_llm_usage_logs
          (id, request_id, org_id, user_id, workspace_id, session_id, run_id, provider_id, model_id,
-          provider_type, model_key, billing_source, call_source, input_tokens, output_tokens,
+          provider_type, model_key, reasoning_effort, billing_source, call_source, input_tokens, output_tokens,
           cached_input_tokens, cache_creation_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, ttft_ms, http_status, status, error_code)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
          ON CONFLICT (request_id) DO NOTHING
          RETURNING *`,
         [
@@ -891,6 +897,7 @@ export class QuotaUsageService {
           input.modelId,
           input.providerType,
           input.modelKey,
+          input.reasoningEffort ?? null,
           input.billingSource,
           input.callSource,
           inputTokens,

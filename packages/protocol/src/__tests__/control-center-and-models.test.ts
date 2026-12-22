@@ -33,6 +33,7 @@ import {
   SsoAuthorizeResponseSchema,
   SsoExchangeRequestSchema,
   UpdateMyProfileInputSchema,
+  UsageLogRecordSchema,
   validateCronExpression,
   validateCronTimezone
 } from "../index.js";
@@ -495,5 +496,42 @@ describe("protocol control center, models, routines & permissions schemas", () =
     });
     expect(tokenOnly.maxTotalTokens).toBe(50000);
     expect(tokenOnly.enabled).toBe(true);
+  });
+
+  it("validates optional nullable reasoningEffort in UsageLogRecordSchema (#733)", () => {
+    const baseLog = {
+      id: "ul_1",
+      requestId: "req_1",
+      orgId: "org_1",
+      userId: "u_1",
+      workspaceId: "ws_1",
+      providerId: "prov_1",
+      modelId: "mdl_1",
+      providerType: "openai" as const,
+      modelKey: "gpt-5",
+      billingSource: "org" as const,
+      callSource: "interactive" as const,
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedInputTokens: 0,
+      reasoningTokens: 10,
+      totalTokens: 150,
+      costUsd: 0.01,
+      latencyMs: 120,
+      httpStatus: 200,
+      status: "ok" as const,
+      createdAt: "2026-12-21T00:00:00.000Z"
+    };
+
+    for (const effort of ["off", "low", "medium", "high", "xhigh", "max"] as const) {
+      expect(UsageLogRecordSchema.parse({ ...baseLog, reasoningEffort: effort }).reasoningEffort).toBe(
+        effort
+      );
+    }
+    expect(UsageLogRecordSchema.parse({ ...baseLog, reasoningEffort: null }).reasoningEffort).toBeNull();
+    expect(UsageLogRecordSchema.parse(baseLog).reasoningEffort).toBeUndefined();
+    expect(UsageLogRecordSchema.safeParse({ ...baseLog, reasoningEffort: "ultra" }).success).toBe(
+      false
+    );
   });
 });

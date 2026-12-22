@@ -83,7 +83,7 @@ import {
   type ToolPermissionMiddlewareOptions
 } from "../middleware/tool-permissions.js";
 import { createWebToolsMiddleware } from "../middleware/web-tools.js";
-import { createChatModel } from "../models/provider-factory.js";
+import { createChatModel, resolveReportedReasoningEffort } from "../models/provider-factory.js";
 import type { BuildWorkerAgentInput, BuiltWorkerAgent } from "../superagent/agent-host.js";
 import { buildWorkerGitHubConnectionSection } from "../superagent/prompts.js";
 import { createId, nowIso } from "../utils/id.js";
@@ -235,18 +235,22 @@ export class SessionAgentBuilder {
       return null;
     }
 
+    const auxModelConfig = {
+      ...baseConfig,
+      reasoningEffort: "off" as const,
+      temperature: 0,
+      maxOutputTokens: Math.min(baseConfig.maxOutputTokens, 256)
+    };
     return createChatModel(
-      {
-        ...baseConfig,
-        reasoningEffort: "off",
-        temperature: 0,
-        maxOutputTokens: Math.min(baseConfig.maxOutputTokens, 256)
-      },
+      auxModelConfig,
       this.modelService.createModelFactoryOptionsForTarget(
         target,
         input.session.id,
         input.callSource,
-        input.isEphemeral
+        input.isEphemeral,
+        undefined,
+        undefined,
+        resolveReportedReasoningEffort(auxModelConfig)
       )
     );
   }
@@ -336,7 +340,9 @@ export class SessionAgentBuilder {
         session.id,
         callSource,
         isEphemeral,
-        options?.runId
+        options?.runId,
+        undefined,
+        resolveReportedReasoningEffort(modelConfig)
       )
     );
     await this.runtimeState.flushEmits(session.id);
@@ -500,17 +506,24 @@ export class SessionAgentBuilder {
         }
       })
       .filter((m): m is ResolvedModelExecutionTarget => Boolean(m))
-      .map((target) =>
-        createChatModel(
-          this.modelService.resolveSessionModelConfig(target.config, session),
+      .map((target) => {
+        const fallbackModelConfig = this.modelService.resolveSessionModelConfig(
+          target.config,
+          session
+        );
+        return createChatModel(
+          fallbackModelConfig,
           this.modelService.createModelFactoryOptionsForTarget(
             target,
             session.id,
             callSource,
-            isEphemeral
+            isEphemeral,
+            undefined,
+            undefined,
+            resolveReportedReasoningEffort(fallbackModelConfig)
           )
-        )
-      );
+        );
+      });
 
     const emitForRun = (event: HarnessEvent) => {
       void this.runtimeState.emitEvent(session.id, "telemetry", event);
@@ -812,7 +825,9 @@ export class SessionAgentBuilder {
                     session.id,
                     callSource,
                     isEphemeral,
-                    bgRunId
+                    bgRunId,
+                    undefined,
+                    resolveReportedReasoningEffort(modelConfig)
                   )
                 );
                 const { shellDriver: bgShellDriver, disposeProxy: disposeBgGitProxy } =
@@ -1050,7 +1065,9 @@ export class SessionAgentBuilder {
               session.id,
               callSource,
               isEphemeral,
-              options?.runId
+              options?.runId,
+              undefined,
+              null
             )
           };
         },
@@ -1091,7 +1108,9 @@ export class SessionAgentBuilder {
               session.id,
               callSource,
               isEphemeral,
-              options?.runId
+              options?.runId,
+              undefined,
+              null
             )
           };
         },
@@ -1389,7 +1408,8 @@ export class SessionAgentBuilder {
         input.callSource,
         false,
         input.runId,
-        effectiveTokenResolver
+        effectiveTokenResolver,
+        resolveReportedReasoningEffort(modelConfig)
       )
     );
 
@@ -1565,7 +1585,8 @@ export class SessionAgentBuilder {
               input.callSource,
               false,
               undefined,
-              effectiveTokenResolver
+              effectiveTokenResolver,
+              null
             )
           };
         },
@@ -1600,7 +1621,8 @@ export class SessionAgentBuilder {
               input.callSource,
               false,
               undefined,
-              effectiveTokenResolver
+              effectiveTokenResolver,
+              null
             )
           };
         },

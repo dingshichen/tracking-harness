@@ -250,12 +250,18 @@ describe("apps/admin issues #604 #605 #607 #612 #615", () => {
     fireEvent.click(screen.getByRole("button", { name: "今日" }));
     fastToday.resolve({
       dashboard: makeUsageDashboard("today", 25, 2500),
-      logs: Array.from({ length: 20 }, (_, i) => makeUsageLog(`log-today-${i}`, `gpt-today-${i}`)),
+      logs: Array.from({ length: 20 }, (_, i) => ({
+        ...makeUsageLog(`log-today-${i}`, `gpt-today-${i}`),
+        reasoningEffort: i === 0 ? ("xhigh" as const) : null
+      })),
       logsTotal: 25
     });
 
     expect(await screen.findByText("近期个人调用流水 · 共 25 条")).toBeTruthy();
     expect(screen.getByText("gpt-today-0")).toBeTruthy();
+    expect(screen.getByText("推理强度")).toBeTruthy();
+    expect(screen.getByText("极高")).toBeTruthy();
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(1);
 
     // 迟到的 30d 响应不能覆盖当前的「今日」视图
     slow30d.resolve({
