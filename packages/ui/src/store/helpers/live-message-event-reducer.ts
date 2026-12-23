@@ -193,6 +193,7 @@ export function reduceLiveMessageAndStatusEvent(
             nextInterrupt = null;
             nextInterruptSubmitting = false;
             nextInterruptError = null;
+            nextTakenOverBy = null;
             nextTakeoverVncBaseUrl = null;
             nextTakeoverVncConnecting = false;
             nextTakeoverVncDisconnected = false;

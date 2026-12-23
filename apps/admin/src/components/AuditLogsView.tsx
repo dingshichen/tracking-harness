@@ -522,8 +522,12 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
 
                   return (
                     <React.Fragment key={row.id}>
-                      <tr className={`${isExpanded ? "" : "border-b border-subtle"}`}>
-                        <td className="whitespace-nowrap py-2.5 pr-2 text-[11px] text-fg-secondary xl:pr-3">
+                      <tr
+                        className={`hover:bg-hover/40 transition-colors ${
+                          isExpanded ? "" : "border-b border-subtle last:border-b-0"
+                        }`}
+                      >
+                        <td className="whitespace-nowrap py-2.5 pr-2 text-[11px] tabular-nums text-fg-secondary xl:pr-3">
                           {formatDateTime(row.createdAt)}
                         </td>
                         <td className="py-2.5 pr-2 xl:pr-3">

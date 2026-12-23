@@ -428,7 +428,7 @@ describe("#223 会话列表与点开对话过渡骨架加载态（云端与本�
       expect(loadErrorCard.textContent).toContain("无法加载该会话");
       expect(loadErrorCard.textContent).toContain("连接超时 (504)");
       expect(loadErrorCard.textContent).not.toContain("同步失败");
-      expect(useHarnessStore.getState().toastMessage?.text).not.toContain("同步失败");
+      expect(useHarnessStore.getState().toastMessage).toBeNull();
 
       failS2Once = false;
       mockClient.call.mockImplementation(async (method: string, params?: { sessionId?: string }) => {

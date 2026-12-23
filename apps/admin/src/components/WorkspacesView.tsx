@@ -670,7 +670,7 @@ export const WorkspacesView: React.FC<{
                     <tr
                       key={sp.sessionId}
                       data-testid={`admin-workspace-row-${sp.sessionId}`}
-                      className="border-b border-subtle"
+                      className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
                     >
                       <td className="py-2.5 pr-3">
                         <div className="flex items-center gap-1.5 font-medium text-fg">
@@ -692,10 +692,18 @@ export const WorkspacesView: React.FC<{
                           </button>
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3">
-                        <div className="font-medium text-fg">{sp.ownerDisplayName || sp.ownerUserId}</div>
+                      <td className="max-w-[180px] py-2.5 pr-4">
+                        <div
+                          className="truncate font-medium text-fg"
+                          title={sp.ownerDisplayName || sp.ownerUserId}
+                        >
+                          {sp.ownerDisplayName || sp.ownerUserId}
+                        </div>
                         {sp.ownerEmail && (
-                          <div className="font-code text-[11px] text-fg-muted">
+                          <div
+                            className="font-code truncate text-[11px] text-fg-muted"
+                            title={sp.ownerEmail}
+                          >
                             {sp.ownerEmail}
                           </div>
                         )}
@@ -753,7 +761,7 @@ export const WorkspacesView: React.FC<{
                           </div>
                         )}
                       </td>
-                      <td className="py-2.5 pr-3 whitespace-nowrap text-[11px] text-fg-secondary">
+                      <td className="py-2.5 pr-4 whitespace-nowrap text-[11px] tabular-nums text-fg-secondary">
                         {formatDateTime(sp.lastActiveAt)}
                       </td>
                       <td className="py-2.5 text-right whitespace-nowrap">
@@ -971,7 +979,10 @@ export const WorkspacesView: React.FC<{
                             : "neutral";
                     const busy = spaceBusy.isBusy(`slot:${slot.slotId}`);
                     return (
-                      <tr key={slot.slotId} className="border-b border-subtle last:border-b-0">
+                      <tr
+                        key={slot.slotId}
+                        className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
+                      >
                         <td className="font-code py-2 pr-3 text-fg">{slot.slotId}</td>
                         <td className="py-2 pr-3">
                           <StatusBadge
@@ -983,10 +994,10 @@ export const WorkspacesView: React.FC<{
                           {formatBrowserScopeKindLabel(slot.scopeKind)}
                           {slot.scopeId ? ` · ${slot.scopeId.slice(0, 12)}` : ""}
                         </td>
-                        <td className="font-code py-2 pr-3 text-fg-secondary">
+                        <td className="font-code py-2 pr-3 tabular-nums text-fg-secondary">
                           {slot.sessionsServed}
                         </td>
-                        <td className="py-2 pr-3 text-fg-muted">
+                        <td className="whitespace-nowrap py-2 pr-4 tabular-nums text-fg-muted">
                           {slot.expiresAt ? formatDateTime(slot.expiresAt) : "—"}
                         </td>
                         {canWrite && (

@@ -2021,7 +2021,7 @@ export async function runCloudBotsCoreAndUnattendedScenarios(ctx) {
           !cardAudit30.buttons.includes("同意继续") ||
           !cardAudit30.buttons.includes("暂不执行") ||
           !cardAudit30.buttons.includes("发送") ||
-          cardAudit30.inputPlaceholder !== null ||
+          cardAudit30.inputPlaceholder !== "输入补充回复…" ||
           cardAudit30.inputFullWidthRatio < 0.9 ||
           !cardAudit30.buttonsBelowInput ||
           /已同步|健康|如何审批|收起卡片不会拒绝任务|输入回复或点击操作后将继续执行/.test(cardAudit30.text)

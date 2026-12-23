@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import {
   Check,
   ChevronLeft,
@@ -170,7 +170,7 @@ export const InterruptErrorAlert: React.FC<{ message: string | null }> = ({ mess
 };
 
 export const InterruptActionButton: React.FC<{
-  variant: "primary" | "secondary";
+  variant: "primary" | "secondary" | "ghost";
   disabled?: boolean;
   loading?: boolean;
   muted?: boolean;
@@ -189,7 +189,13 @@ export const InterruptActionButton: React.FC<{
   children
 }) => {
   const buttonVariant =
-    variant === "primary" ? (muted ? "secondary" : "primary") : "secondary";
+    variant === "primary"
+      ? muted
+        ? "secondary"
+        : "primary"
+      : variant === "ghost"
+        ? "ghost"
+        : "secondary";
   const stateClasses =
     variant === "primary" && muted
       ? "bg-hover text-fg-muted border border-subtle"
@@ -245,11 +251,13 @@ export const ClarificationCard: React.FC<{
   storeError: string | null;
   readOnly?: boolean;
   onSubmit: (answers: Record<string, string | string[]>) => Promise<void>;
-}> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit }) => {
+  onCancel?: () => Promise<void>;
+}> = ({ interrupt, storeSubmitting, storeError, readOnly = false, onSubmit, onCancel }) => {
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [freeText, setFreeText] = useState<Record<string, string>>({});
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const freeTextInputId = useId();
   const { isSubmitting, submittingAction, displayError, clearError, runAction } =
     useInterruptSubmit(interrupt.interruptId, storeSubmitting, storeError);
 
@@ -506,26 +514,43 @@ export const ClarificationCard: React.FC<{
             })}
           </div>
           {currentQuestion.allowFreeText && (
-            <input
-              type="text"
-              aria-label={`${currentQuestion.question} 的自定义回答`}
-              placeholder="或输入自定义偏好..."
-              disabled={isDisabled}
-              value={freeText[currentQuestion.id] ?? ""}
-              onChange={(e) => handleFreeTextChange(currentQuestion, e.target.value)}
-              onKeyDown={(e) => {
-                if (isDisabled) return;
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  if (!isLastStep) {
-                    handleNext();
-                  } else {
-                    void handleContinue();
+            <div
+              data-testid="clarification-freetext-section"
+              className="mt-2.5 space-y-1.5 border-t border-subtle pt-2.5"
+            >
+              <label
+                htmlFor={freeTextInputId}
+                className="flex items-center justify-between gap-2 text-[11px] font-medium text-fg-secondary"
+              >
+                <span>{currentQuestion.multiSelect ? "补充自定义说明" : "或自定义回答"}</span>
+                {!currentQuestion.multiSelect && (
+                  <span className="font-normal text-fg-muted">
+                    {hasFreeText ? "已启用自定义回答" : "输入后将替代上方选项"}
+                  </span>
+                )}
+              </label>
+              <input
+                id={freeTextInputId}
+                type="text"
+                aria-label={`${currentQuestion.question} 的自定义回答`}
+                placeholder="或输入自定义偏好..."
+                disabled={isDisabled}
+                value={freeText[currentQuestion.id] ?? ""}
+                onChange={(e) => handleFreeTextChange(currentQuestion, e.target.value)}
+                onKeyDown={(e) => {
+                  if (isDisabled) return;
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    if (!isLastStep) {
+                      handleNext();
+                    } else {
+                      void handleContinue();
+                    }
                   }
-                }
-              }}
-              className={`w-full rounded-lg px-2.5 py-1.5 text-xs outline-none transition disabled:cursor-not-allowed disabled:opacity-65 bg-sidebar text-fg border ${hasFreeText ? "border-accent" : "border-subtle"}`}
-            />
+                }}
+                className={`w-full rounded-lg border bg-composer px-3 py-2 text-xs text-fg placeholder:text-fg-muted outline-none transition focus:border-accent disabled:cursor-not-allowed disabled:opacity-65 ${hasFreeText ? "border-accent" : "border-subtle"}`}
+              />
+            </div>
           )}
         </div>
       </div>
@@ -541,45 +566,60 @@ export const ClarificationCard: React.FC<{
         </div>
       )}
 
-      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-        {totalQuestions > 1 && !isFirstStep && (
-          <InterruptActionButton
-            variant="secondary"
-            data-testid="clarification-prev-btn"
-            disabled={isDisabled}
-            onClick={handlePrev}
-          >
-            <span className="inline-flex items-center gap-1">
-              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>上一题</span>
-            </span>
-          </InterruptActionButton>
-        )}
-        {!isLastStep ? (
-          <InterruptActionButton
-            variant="primary"
-            data-testid="clarification-next-btn"
-            disabled={!currentQuestionAnswered || isDisabled}
-            muted={!currentQuestionAnswered && !isDisabled}
-            onClick={handleNext}
-          >
-            <span className="inline-flex items-center gap-1">
-              <span>下一题</span>
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </span>
-          </InterruptActionButton>
-        ) : (
-          <InterruptActionButton
-            variant="primary"
-            data-testid="clarification-submit-btn"
-            disabled={!canSubmit || isDisabled}
-            loading={submittingAction === "clarify"}
-            muted={!canSubmit && !isDisabled}
-            onClick={() => void handleContinue()}
-          >
-            继续
-          </InterruptActionButton>
-        )}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          {onCancel && (
+            <InterruptActionButton
+              variant="ghost"
+              data-testid="clarification-cancel-btn"
+              disabled={isDisabled}
+              loading={submittingAction === "cancel"}
+              onClick={() => void runAction("cancel", onCancel)}
+            >
+              取消
+            </InterruptActionButton>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {totalQuestions > 1 && !isFirstStep && (
+            <InterruptActionButton
+              variant="secondary"
+              data-testid="clarification-prev-btn"
+              disabled={isDisabled}
+              onClick={handlePrev}
+            >
+              <span className="inline-flex items-center gap-1">
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>上一题</span>
+              </span>
+            </InterruptActionButton>
+          )}
+          {!isLastStep ? (
+            <InterruptActionButton
+              variant="primary"
+              data-testid="clarification-next-btn"
+              disabled={!currentQuestionAnswered || isDisabled}
+              muted={!currentQuestionAnswered && !isDisabled}
+              onClick={handleNext}
+            >
+              <span className="inline-flex items-center gap-1">
+                <span>下一题</span>
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </span>
+            </InterruptActionButton>
+          ) : (
+            <InterruptActionButton
+              variant="primary"
+              data-testid="clarification-submit-btn"
+              disabled={!canSubmit || isDisabled}
+              loading={submittingAction === "clarify"}
+              muted={!canSubmit && !isDisabled}
+              onClick={() => void handleContinue()}
+            >
+              继续
+            </InterruptActionButton>
+          )}
+        </div>
       </div>
     </div>
   );

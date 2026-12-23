@@ -437,7 +437,7 @@ export async function runSuperagentTasksAndThreadsScenarios(ctx) {
         await threadPanel.waitFor({ state: "visible", timeout: 8_000 });
         await page34.locator(`[data-testid="thread-ticket-pill-${tkt34.ticketId}"]`).waitFor({ state: "visible", timeout: 8_000 });
 
-        // 2) #330 校验：打开话题后右侧栏保持挂载且同时可见；展示真实 Bot 头像/名字且无「助手」兜底；输入框 fullWidth 无 placeholder
+        // 2) #330/#713 校验：打开话题后右侧栏保持挂载且同时可见；展示真实 Bot 头像/名字且无「助手」兜底；输入框 fullWidth 且带引导 placeholder
         const layoutAudit34 = await page34.evaluate(() => {
           const threadEl = document.querySelector('[data-testid="im-thread-panel"]');
           const rightEl = document.querySelector('[data-testid="im-right-panel"]');
@@ -478,10 +478,10 @@ export async function runSuperagentTasksAndThreadsScenarios(ctx) {
           !layoutAudit34.hasBotAvatar ||
           !layoutAudit34.hasRealBotName ||
           layoutAudit34.hasGenericAssistantFallback ||
-          layoutAudit34.inputPlaceholder !== null ||
+          layoutAudit34.inputPlaceholder !== "回复此话题…" ||
           layoutAudit34.inputFullWidthRatio < 0.9
         ) {
-          throw new Error(`34 话题抽屉并发共存与 IM 样式校验失败 (#330): ${JSON.stringify(layoutAudit34)}`);
+          throw new Error(`34 话题抽屉并发共存与 IM 样式校验失败 (#330/#713): ${JSON.stringify(layoutAudit34)}`);
         }
 
         // 点击话题头部的任务胶囊 -> 右侧栏切换任务详情，且话题抽屉保持打开 (#330/#334)

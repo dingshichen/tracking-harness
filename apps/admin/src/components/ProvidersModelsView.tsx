@@ -788,7 +788,7 @@ export const ProvidersModelsView: React.FC<{
     <div className="space-y-4" data-testid="admin-providers-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="font-editorial text-xl font-semibold">供应商与模型目录</h1>
+          <h1 className="font-editorial text-xl font-semibold">供应商与模型</h1>
           <div
             role="tablist"
             aria-label="模型管理视图切换"

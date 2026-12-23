@@ -243,8 +243,8 @@ describe("apps/admin auth, SSO & member portal", () => {
       expect(screen.getByTestId("portal-my-usage-view")).toBeTruthy();
     });
     expect(screen.queryByTestId("admin-forbidden-view")).toBeNull();
-    // #345: 侧栏左下角收起角色徽章，通过账户菜单显示用户邮箱、组织名与退出登录
-    expect(screen.queryByText("普通成员")).toBeNull();
+    // #719: 侧栏左下角以首字母头像 + 次行中文角色名展示当前身份，菜单内展示邮箱、组织名与退出登录
+    expect(screen.getByTestId("sidebar-account-role").textContent).toBe("普通成员");
     const accountTrigger = screen.getByTestId("sidebar-account-trigger");
     expect(accountTrigger.textContent).toContain("Carl Member");
     fireEvent.click(accountTrigger);

@@ -285,7 +285,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
         </div>
       )}
 
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3 text-xs slim-scroll">
+      <div className="min-h-0 flex flex-1 flex-col space-y-3 overflow-y-auto px-3 py-3 text-xs slim-scroll">
         {activeThreadLoading ? (
           <div className="flex items-center justify-center gap-2 py-8 text-fg-muted">
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -331,10 +331,10 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
                       size="sm"
                     />
                   )}
-                  <span className="min-w-0 flex-1 truncate font-medium text-fg">
+                  <span className="truncate font-medium text-fg">
                     {rootMsg.senderName}
                   </span>
-                  <span className="shrink-0 text-[10px] text-fg-muted">
+                  <span className="shrink-0 text-[10px] tabular-nums text-fg-muted">
                     {formatThreadTime(rootMsg.timestamp)}
                   </span>
                 </div>
@@ -359,7 +359,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
                     >
                       {msg.isSelf ? (
                         <>
-                          <span className="shrink-0 text-[10px] text-fg-muted">
+                          <span className="shrink-0 text-[10px] tabular-nums text-fg-muted">
                             {formatThreadTime(msg.timestamp)}
                           </span>
                           <span className="truncate font-medium text-fg">
@@ -393,7 +393,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
                           <span className="truncate font-medium text-fg">
                             {msg.senderName}
                           </span>
-                          <span className="shrink-0 text-[10px] text-fg-muted">
+                          <span className="shrink-0 text-[10px] tabular-nums text-fg-muted">
                             {formatThreadTime(msg.timestamp)}
                           </span>
                         </>
@@ -413,6 +413,16 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
               </div>
             )}
 
+            {rootMsg && replyMsgs.length === 0 && activeRunningTickets.length === 0 && (
+              <div
+                data-testid="im-thread-empty-replies"
+                className="flex flex-1 flex-col items-center justify-center gap-1.5 py-8 text-center text-fg-muted"
+              >
+                <MessageSquare className="h-4 w-4 opacity-50" aria-hidden="true" />
+                <span>暂无回复，在下方输入内容开始讨论</span>
+              </div>
+            )}
+
             {activeRunningTickets.length > 0 && (
               <div
                 data-testid="im-thread-running-status"
@@ -429,27 +439,27 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
       </div>
 
       <div className="shrink-0 border-t border-subtle p-2.5">
-        <Textarea
-          fullWidth
-          surface="composer"
-          rows={2}
-          aria-label="回复当前话题"
-          placeholder={
-            activeThreadError ? "话题加载失败，请重试后再回复" : "在话题中回复…"
-          }
-          data-testid="im-thread-reply-input"
-          disabled={sending || isSessionReadOnly || activeThreadLoading || Boolean(activeThreadError)}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void handleSend();
+        <div className="relative">
+          <Textarea
+            fullWidth
+            surface="composer"
+            rows={2}
+            aria-label="回复当前话题"
+            placeholder={
+              activeThreadError ? "话题加载失败，请重试后再回复" : "回复此话题…"
             }
-          }}
-          className="min-h-0 resize-none text-xs"
-        />
-        <div className="mt-2 flex items-center justify-end">
+            data-testid="im-thread-reply-input"
+            disabled={sending || isSessionReadOnly || activeThreadLoading || Boolean(activeThreadError)}
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void handleSend();
+              }
+            }}
+            className="min-h-0 resize-none pr-16 text-xs"
+          />
           <Button
             type="button"
             variant="primary"
@@ -464,6 +474,7 @@ export const ThreadPanel: React.FC<ThreadPanelProps> = ({
               !draft.trim()
             }
             onClick={() => void handleSend()}
+            className="absolute bottom-1.5 right-1.5"
           >
             {sending ? (
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />

@@ -1085,6 +1085,22 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         } else if (res?.reason) {
           get().showToast(res.reason);
         }
+      } else if (res?.aborted) {
+        set((s) => {
+          if (s.activeSessionId !== activeSessionId) return {};
+          const wasAwaiting =
+            s.pendingInterrupt !== null ||
+            s.activeSessionStatus === "awaiting_clarification" ||
+            s.activeSessionStatus === "awaiting_approval" ||
+            s.activeSessionStatus === "awaiting_takeover";
+          if (!wasAwaiting) return {};
+          return {
+            pendingInterrupt: null,
+            interruptSubmitting: false,
+            interruptError: null,
+            activeSessionStatus: "idle"
+          };
+        });
       }
     } catch (err) {
       if (isCloudImSession) {

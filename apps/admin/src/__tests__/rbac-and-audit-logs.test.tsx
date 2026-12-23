@@ -49,7 +49,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
 
     const nav = screen.getByLabelText("中控台导航");
     expect(within(nav).queryByText("安全策略")).toBeNull();
-    expect(screen.queryByText("审计员（只读）")).toBeNull();
+    expect(screen.getByTestId("sidebar-account-role").textContent).toBe("审计员（只读）");
     expect(screen.getByTestId("sidebar-account-trigger").textContent).toContain("Bob Auditor");
 
     fireEvent.click(within(nav).getByText("用户与角色"));

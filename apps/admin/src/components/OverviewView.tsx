@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ArrowUpRight, RefreshCw } from "lucide-react";
+import { Activity, ArrowUpRight, CheckCircle2, RefreshCw } from "lucide-react";
 import type { AdminOverviewStats } from "@tracking-harness/protocol";
 import { Button } from "@tracking-harness/ui/primitives";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
@@ -54,7 +54,7 @@ export const OverviewView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-overview-view">
       <div className="flex items-center justify-between">
-        <h1 className="font-editorial text-xl font-semibold">平台总览</h1>
+        <h1 className="font-editorial text-xl font-semibold">总览</h1>
         <Button
           variant="secondary"
           size="md"
@@ -75,15 +75,16 @@ export const OverviewView: React.FC<{
 
       {data && (() => {
         const errorSpacesCount = data.errorSessionSpaces ?? data.errorSandboxes;
+        const retainedSpacesCount = data.retainedSessionSpaces ?? data.totalWorkspaces;
         return (
         <>
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
             <StatCard
               testId="overview-stat-users"
               label="活跃用户 / 总成员"
               value={`${data.activeUsers} / ${data.totalUsers}`}
               hint={`在线登录会话: ${data.activeLoginSessions}`}
-              tone="accent"
+              tone="default"
               onClick={
                 onNavigateUsers
                   ? () => onNavigateUsers({ statusFilter: "active" })
@@ -93,9 +94,15 @@ export const OverviewView: React.FC<{
             <StatCard
               testId="overview-stat-spaces"
               label="运行中 / 保留会话空间"
-              value={`${data.runningSessionSpaces ?? data.runningSandboxes} / ${data.retainedSessionSpaces ?? data.totalWorkspaces}`}
-              hint={errorSpacesCount > 0 ? `异常空间: ${errorSpacesCount}` : undefined}
-              tone={errorSpacesCount > 0 ? "danger" : "success"}
+              value={`${data.runningSessionSpaces ?? data.runningSandboxes} / ${retainedSpacesCount}`}
+              hint={
+                errorSpacesCount > 0
+                  ? `异常空间: ${errorSpacesCount}`
+                  : retainedSpacesCount === 0
+                    ? "暂无保留空间"
+                    : "空间状态正常"
+              }
+              tone={errorSpacesCount > 0 ? "danger" : "default"}
               onClick={
                 onNavigateWorkspaces
                   ? () =>
@@ -125,7 +132,11 @@ export const OverviewView: React.FC<{
             />
           </div>
 
-          {data.botsSummary && (
+          {data.botsSummary && (() => {
+            const bs = data.botsSummary;
+            const botAlertCount =
+              bs.errorBots + bs.offlineBots + bs.errorTickets + bs.failedEffects;
+            return (
             <PanelCard
               data-testid="admin-overview-bots-card"
               title="Bot 运行态势"
@@ -143,63 +154,61 @@ export const OverviewView: React.FC<{
                 ) : undefined
               }
             >
-              <div className="grid grid-cols-2 divide-y divide-subtle overflow-hidden rounded-xl border border-subtle bg-sidebar lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+              <div
+                data-testid="admin-overview-bots-grid"
+                className="grid grid-cols-2 divide-y divide-subtle xl:grid-cols-4 xl:divide-x xl:divide-y-0"
+              >
                 {[
                   {
                     key: "working",
                     label: "工作中 / 启用 Bot",
-                    value: `${data.botsSummary.workingBots} / ${data.botsSummary.activeBots}`,
-                    hint: `共 ${data.botsSummary.totalBots} 只`,
-                    tone:
-                      data.botsSummary.workingBots > 0 ? "text-status-accent-fg" : "text-fg",
+                    value: `${bs.workingBots} / ${bs.activeBots}`,
+                    hint: `共 ${bs.totalBots} 只`,
+                    tone: bs.workingBots > 0 ? "text-status-accent-fg" : "text-fg",
                     onClick: () => onNavigateBots?.({ viewMode: "bots", runtimeFilter: "working" })
                   },
                   {
                     key: "active-tickets",
                     label: "进行中任务",
-                    value: data.botsSummary.runningTickets + data.botsSummary.queuedTickets,
-                    hint: `执行中 ${data.botsSummary.runningTickets} · 排队中 ${data.botsSummary.queuedTickets}`,
-                    tone:
-                      data.botsSummary.runningTickets > 0 ? "text-status-accent-fg" : "text-fg",
+                    value: bs.runningTickets + bs.queuedTickets,
+                    hint: `执行中 ${bs.runningTickets} · 排队中 ${bs.queuedTickets}`,
+                    tone: bs.runningTickets > 0 ? "text-status-accent-fg" : "text-fg",
                     onClick: () =>
                       onNavigateBots?.({ viewMode: "tickets", ticketStateGroup: "active" })
                   },
                   {
                     key: "attention-tickets",
                     label: "待你回答 / 待验收",
-                    value: data.botsSummary.attentionTickets,
+                    value: bs.attentionTickets,
                     hint: undefined,
-                    tone:
-                      data.botsSummary.attentionTickets > 0 ? "text-status-warn-fg" : "text-fg",
+                    tone: bs.attentionTickets > 0 ? "text-status-warn-fg" : "text-fg",
                     onClick: () =>
                       onNavigateBots?.({ viewMode: "tickets", ticketStateGroup: "attention" })
                   },
                   {
                     key: "alerts",
                     label: "异常 Bot / 故障告警",
-                    value: `${data.botsSummary.errorBots + data.botsSummary.offlineBots} / ${data.botsSummary.errorTickets + data.botsSummary.failedEffects}`,
+                    value: `${bs.errorBots + bs.offlineBots} / ${bs.errorTickets + bs.failedEffects}`,
                     hint:
-                      data.botsSummary.errorTickets + data.botsSummary.failedEffects > 0
-                        ? `异常任务 ${data.botsSummary.errorTickets} · 失败队列 ${data.botsSummary.failedEffects}`
+                      bs.errorTickets + bs.failedEffects > 0
+                        ? `异常任务 ${bs.errorTickets} · 失败队列 ${bs.failedEffects}`
                         : undefined,
                     tone:
-                      data.botsSummary.errorBots +
-                        data.botsSummary.offlineBots +
-                        data.botsSummary.errorTickets +
-                        data.botsSummary.failedEffects >
-                      0
+                      botAlertCount > 0
                         ? "text-danger"
-                        : "text-status-success-fg",
+                        : bs.totalBots > 0
+                          ? "text-status-success-fg"
+                          : "text-fg",
                     onClick: () =>
                       onNavigateBots?.(
-                        data.botsSummary!.errorTickets + data.botsSummary!.failedEffects > 0
+                        bs.errorTickets + bs.failedEffects > 0
                           ? { viewMode: "tickets", ticketStateGroup: "error" }
                           : { viewMode: "bots", runtimeFilter: "error" }
                       ),
                     splitActions:
                       onNavigateBots &&
-                      data.botsSummary.errorBots + data.botsSummary.offlineBots > 0 &&
-                      data.botsSummary.errorTickets + data.botsSummary.failedEffects > 0
+                      bs.errorBots + bs.offlineBots > 0 &&
+                      bs.errorTickets + bs.failedEffects > 0
                         ? [
                             {
                               label: "异常 Bot",
@@ -221,14 +230,14 @@ export const OverviewView: React.FC<{
                     <div
                       key={metric.key}
                       data-testid={`overview-bot-metric-${metric.key}`}
-                      className="flex h-full flex-col justify-between p-3.5 text-left"
+                      className="flex h-full flex-col justify-between px-3.5 py-2.5 text-left"
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2 text-xs font-medium text-fg-secondary">
                           <span className="truncate">{metric.label}</span>
                         </div>
                         <div
-                          className={`font-code mt-2 text-2xl font-semibold tracking-tight tabular-nums ${metric.tone}`}
+                          className={`font-ui mt-2 text-2xl font-semibold tracking-tight tabular-nums ${metric.tone}`}
                         >
                           {metric.value}
                         </div>
@@ -260,9 +269,9 @@ export const OverviewView: React.FC<{
                       disabled={!onNavigateBots}
                       data-testid={`overview-bot-metric-${metric.key}`}
                       onClick={metric.onClick}
-                      className={`group flex h-full flex-col justify-between p-3.5 text-left transition ${
+                      className={`group flex h-full flex-col justify-between rounded-lg px-3.5 py-2.5 text-left transition ${
                         onNavigateBots
-                          ? "cursor-pointer hover:bg-hover/70"
+                          ? "cursor-pointer hover:bg-hover/50"
                           : "cursor-default"
                       }`}
                     >
@@ -272,18 +281,20 @@ export const OverviewView: React.FC<{
                           {onNavigateBots && (
                             <ArrowUpRight
                               aria-hidden="true"
-                              className="h-3.5 w-3.5 shrink-0 text-fg-muted transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent"
+                              className="h-3.5 w-3.5 shrink-0 text-fg-muted opacity-0 transition group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-accent group-hover:opacity-100 group-focus-visible:opacity-100"
                             />
                           )}
                         </div>
                         <div
-                          className={`font-code mt-2 text-2xl font-semibold tracking-tight tabular-nums ${metric.tone}`}
+                          className={`font-ui mt-2 text-2xl font-semibold tracking-tight tabular-nums ${metric.tone}`}
                         >
                           {metric.value}
                         </div>
                       </div>
                       {metric.hint ? (
-                        <div className="mt-1.5 text-[11px] text-fg-muted">{metric.hint}</div>
+                        <div className="mt-1.5 truncate text-[11px] text-fg-muted" title={metric.hint}>
+                          {metric.hint}
+                        </div>
                       ) : (
                         <div className="mt-1.5 h-4" aria-hidden="true" />
                       )}
@@ -292,7 +303,8 @@ export const OverviewView: React.FC<{
                 )}
               </div>
             </PanelCard>
-          )}
+            );
+          })()}
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <PanelCard
@@ -306,9 +318,10 @@ export const OverviewView: React.FC<{
               {data.modelHealth.length === 0 ? (
                 <div
                   data-testid="admin-overview-model-health-empty"
-                  className="py-3 text-xs text-fg-muted"
+                  className="flex items-center gap-2 py-3 text-xs text-fg-muted"
                 >
-                  {data.modelHealthPeriod === "month" ? "本月暂无调用记录" : "今日暂无调用记录"}
+                  <Activity className="h-4 w-4 shrink-0 opacity-50" aria-hidden="true" />
+                  <span>{data.modelHealthPeriod === "month" ? "本月暂无调用记录" : "今日暂无调用记录"}</span>
                 </div>
               ) : (
                 <div className="overflow-x-auto">
@@ -368,9 +381,10 @@ export const OverviewView: React.FC<{
               {data.quotaWarnings.length === 0 ? (
                 <div
                   data-testid="admin-overview-quota-warnings-empty"
-                  className="py-3 text-xs text-fg-muted"
+                  className="flex items-center gap-2 py-3 text-xs font-medium text-status-success-fg"
                 >
-                  配额使用正常
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>配额使用正常</span>
                 </div>
               ) : (
                 <div className="divide-y divide-subtle">

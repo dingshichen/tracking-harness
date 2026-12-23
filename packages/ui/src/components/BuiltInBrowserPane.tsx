@@ -1,5 +1,7 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowUpRight,
   Check,
   Copy,
@@ -119,6 +121,8 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
 
   const [urlInput, setUrlInput] = useState("");
   const [activeUrl, setActiveUrl] = useState<string | null>(null);
+  const [navHistory, setNavHistory] = useState<string[]>([]);
+  const [navIndex, setNavIndex] = useState(-1);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -256,6 +260,44 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
     setUrlError(null);
     setUrlInput(safeUrl);
     setActiveUrl(safeUrl);
+    setNavHistory((prev) => {
+      const base = navIndex >= 0 ? prev.slice(0, navIndex + 1) : [];
+      if (base[base.length - 1] === safeUrl) {
+        return base;
+      }
+      const next = [...base, safeUrl];
+      setNavIndex(next.length - 1);
+      return next;
+    });
+    setReloadNonce((n) => n + 1);
+    setIsLoading(true);
+  };
+
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1;
+
+  const handleGoBack = () => {
+    if (!canGoBack) return;
+    const targetIdx = navIndex - 1;
+    const targetUrl = navHistory[targetIdx];
+    if (!targetUrl) return;
+    setUrlError(null);
+    setNavIndex(targetIdx);
+    setUrlInput(targetUrl);
+    setActiveUrl(targetUrl);
+    setReloadNonce((n) => n + 1);
+    setIsLoading(true);
+  };
+
+  const handleGoForward = () => {
+    if (!canGoForward) return;
+    const targetIdx = navIndex + 1;
+    const targetUrl = navHistory[targetIdx];
+    if (!targetUrl) return;
+    setUrlError(null);
+    setNavIndex(targetIdx);
+    setUrlInput(targetUrl);
+    setActiveUrl(targetUrl);
     setReloadNonce((n) => n + 1);
     setIsLoading(true);
   };
@@ -272,9 +314,31 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
     setUrlError(null);
     setUrlInput("");
     setActiveUrl(null);
+    setNavHistory([]);
+    setNavIndex(-1);
     setIsLoading(false);
     addressInputRef.current?.focus();
   };
+
+  const visiblePreviewPresets = useMemo(() => {
+    const isCloud = executionMode === "cloud" || environment?.mode === "sandbox";
+    const currentOrigin =
+      typeof window !== "undefined" && window.location?.origin
+        ? window.location.origin.replace(/\/+$/, "")
+        : "";
+    return LOCAL_PREVIEW_PRESETS.filter((preset) => {
+      const normalizedPreset = preset.url.replace(/\/+$/, "");
+      if (normalizedPreset === "http://127.0.0.1:17723" && (isCloud || currentOrigin === normalizedPreset)) {
+        return false;
+      }
+      if (currentOrigin && normalizedPreset === currentOrigin) {
+        return false;
+      }
+      return true;
+    });
+  }, [executionMode, environment?.mode]);
+
+  const hasUrlInput = urlInput.trim().length > 0;
 
   const handleCopyTakeoverUrl = async () => {
     if (!takeoverUrl) return;
@@ -524,7 +588,29 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
           }}
           className="flex flex-col gap-1 px-2.5 py-1.5 border-b border-subtle"
         >
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="browser-back-btn"
+              disabled={!canGoBack}
+              title="后退"
+              aria-label="后退"
+              onClick={handleGoBack}
+              className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              data-testid="browser-forward-btn"
+              disabled={!canGoForward}
+              title="前进"
+              aria-label="前进"
+              onClick={handleGoForward}
+              className="shrink-0 rounded-lg p-1.5 transition enabled:hover:bg-hover disabled:cursor-not-allowed disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent text-fg-secondary"
+            >
+              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
             <label htmlFor={addressInputId} className="sr-only">
               浏览器地址
             </label>
@@ -545,8 +631,9 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             />
             <button
               type="submit"
+              disabled={!hasUrlInput}
               title="访问地址"
-              className="shrink-0 rounded-lg px-2.5 py-1 text-[11px] text-on-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent bg-accent"
+              className="shrink-0 rounded-lg border border-subtle bg-sidebar px-2 py-1 text-[11px] font-medium text-fg-secondary transition enabled:hover:bg-hover enabled:hover:text-fg disabled:cursor-not-allowed disabled:opacity-40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
             >
               前往
             </button>
@@ -642,9 +729,9 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
           ) : takeoverVncDisconnected && canReconnectTakeoverVnc ? (
             <div
               data-testid="takeover-vnc-disconnected"
-              className="slim-scroll flex h-full flex-col gap-3 overflow-y-auto p-3.5"
+              className="slim-scroll flex h-full flex-col items-center justify-center gap-3 overflow-y-auto p-5"
             >
-              <div className="rounded-xl border border-strong bg-elevated p-3 text-xs">
+              <div className="w-full max-w-[340px] rounded-xl border border-strong bg-elevated p-3.5 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold text-fg">
                   <MonitorPlay className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                   <span>noVNC · 已断开</span>
@@ -694,11 +781,11 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
           ) : (
             <div
               data-testid="takeover-fallback-view"
-              className="slim-scroll flex h-full flex-col gap-3 overflow-y-auto p-3.5"
+              className="slim-scroll flex h-full flex-col items-center justify-center gap-3 overflow-y-auto p-5"
             >
               <div
                 data-testid="takeover-fallback-guidance"
-                className="rounded-xl border border-strong bg-elevated p-3 text-xs"
+                className="w-full max-w-[340px] rounded-xl border border-strong bg-elevated p-3.5 text-xs"
               >
                 <div className="flex items-center gap-1.5 font-semibold text-fg">
                   {takeoverSurface === "desktop" ? (
@@ -838,7 +925,7 @@ export const BuiltInBrowserPane: React.FC<{ platformBridge: IPlatformBridge }> =
             <h2 className="text-sm font-medium text-fg">预览本地服务或网页</h2>
 
             <div className="mt-5 flex w-full max-w-[320px] flex-col gap-2">
-              {LOCAL_PREVIEW_PRESETS.map((preset) => (
+              {visiblePreviewPresets.map((preset) => (
                 <button
                   key={preset.url}
                   type="button"

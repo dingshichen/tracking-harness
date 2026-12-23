@@ -184,9 +184,11 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
     render(<WorkbenchLayout platformBridge={bridge} />);
 
-    // 运行状态只出现在对话记录行中，不在顶部重复展示
+    // 运行状态只出现在对话记录行中，不在顶部重复展示；胶囊保持精简不截断，完整接管态放 title (#717)
     expect(screen.queryByTestId("sidebar-running-sessions")).toBeNull();
-    expect(screen.getByTestId("session-status-badge-sess-remote-1").textContent).toContain("运行中 · 可接管");
+    const remoteBadge = screen.getByTestId("session-status-badge-sess-remote-1");
+    expect(remoteBadge.textContent?.trim()).toBe("运行中");
+    expect(remoteBadge.getAttribute("title")).toContain("运行中 · 可接管");
 
     // 观察者横幅可见，未确认前不弹出危险控制按钮
     expect(screen.getByTestId("remote-control-observer-banner")).toBeTruthy();
@@ -465,7 +467,9 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     expect(screen.queryByTestId("sidebar-running-sessions")).toBeNull();
     expect(screen.queryByTestId("desktop-session-source-switch")).toBeNull();
     expect(screen.getByTestId("session-cloud-icon-sess-cloud-run-1")).toBeTruthy();
-    expect(screen.getByTestId("session-status-badge-sess-cloud-run-1").textContent).toContain("可接管");
+    const cloudRunBadge = screen.getByTestId("session-status-badge-sess-cloud-run-1");
+    expect(cloudRunBadge.textContent?.trim()).toBe("运行中");
+    expect(cloudRunBadge.getAttribute("title")).toContain("可接管");
     fireEvent.click(screen.getByText("云端后台分析任务"));
     expect(selectSession).toHaveBeenCalledWith("sess-cloud-run-1", true);
 
@@ -564,8 +568,9 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     render(<WorkbenchLayout platformBridge={bridge} />);
 
     const statusBadge = screen.getByTestId(`session-status-badge-${closedSession.id}`);
-    expect(statusBadge.textContent).toContain("运行中 · 未开放接管");
-    expect(statusBadge.textContent).not.toContain("可接管");
+    expect(statusBadge.textContent?.trim()).toBe("运行中");
+    expect(statusBadge.getAttribute("title")).toContain("运行中 · 未开放接管");
+    expect(statusBadge.getAttribute("title")).not.toContain("可接管");
 
     const observerBanner = screen.getByTestId("remote-control-observer-banner");
     expect(observerBanner.textContent).toContain("未开放远程接管");
@@ -575,7 +580,7 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     expect(screen.queryByRole("button", { name: "停止" })).toBeNull();
 
     const composerInput = screen.getByTestId("composer-input");
-    expect(composerInput.getAttribute("data-placeholder")).toBe("正在其他设备运行，未开放远程接管");
+    expect(composerInput.getAttribute("data-placeholder")).toBe("当前为只读跟随态");
     setComposerInputValue(composerInput, "禁止跨端发送");
     expect((screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement).disabled).toBe(true);
 
@@ -819,15 +824,20 @@ describe("#170 远程接管正在运行的云端 Agent：跨端同步、互斥�
     expect(call).not.toHaveBeenCalledWith("session.steer", expect.anything());
     expect(call).not.toHaveBeenCalledWith("session.abort", expect.anything());
 
-    // 即使会话回落 idle 但仍处于 taken_over 只读态，sendMessage 也必须被控制权守卫拦截
+    // 会话处于 paused 被接管只读态时，sendMessage 仍被控制权守卫拦截；回合完结进入 idle 后自动解除强制只读锁 (#717)
+    act(() => {
+      useHarnessStore.setState({ activeSessionStatus: "paused" });
+    });
+    let sentWhilePausedTakenOver = true;
+    await act(async () => {
+      sentWhilePausedTakenOver = await useHarnessStore.getState().sendMessage("被接管只读态非法发送");
+    });
+    expect(sentWhilePausedTakenOver).toBe(false);
+
     act(() => {
       useHarnessStore.setState({ activeSessionStatus: "idle" });
     });
-    let sentWhileTakenOver = true;
-    await act(async () => {
-      sentWhileTakenOver = await useHarnessStore.getState().sendMessage("被接管只读态非法发送");
-    });
-    expect(sentWhileTakenOver).toBe(false);
+    expect(screen.queryByTestId("remote-control-taken-over-banner")).toBeNull();
     expect(useHarnessStore.getState().toastMessage?.text).toBe("当前会话正由其他设备控制，请先接管此会话。");
     expect(call).not.toHaveBeenCalledWith("session.send", expect.anything());
   });

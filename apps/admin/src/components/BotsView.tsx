@@ -1416,8 +1416,8 @@ export const BotsView: React.FC<{
                       <th className="py-2 pr-3 font-medium">运行与任务</th>
                       <th className="py-2 pr-3 font-medium">成果 / 产物</th>
                       <th className="py-2 pr-3 font-medium">所属人 Bot 数</th>
-                      <th className="py-2 pr-3 font-medium">创建时间</th>
-                      <th className="py-2 font-medium">操作</th>
+                      <th className="py-2 pr-4 font-medium whitespace-nowrap">创建时间</th>
+                      <th className="py-2 text-right font-medium whitespace-nowrap">操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1442,7 +1442,7 @@ export const BotsView: React.FC<{
                           <tr
                             data-testid={`admin-bot-row-${b.id}`}
                             data-layout="table"
-                            className="border-b border-subtle"
+                            className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
                           >
                             <td className="py-2.5 pr-3">
                               <div className="flex flex-wrap items-center gap-2">
@@ -1474,9 +1474,16 @@ export const BotsView: React.FC<{
                                 )}
                               </div>
                             </td>
-                            <td className="py-2.5 pr-3">
-                              <div className="font-medium">{b.ownerDisplayName}</div>
-                              <div className="font-code text-[11px] text-fg-muted">{b.ownerEmail}</div>
+                            <td className="max-w-[180px] py-2.5 pr-4">
+                              <div className="truncate font-medium" title={b.ownerDisplayName}>
+                                {b.ownerDisplayName}
+                              </div>
+                              <div
+                                className="font-code truncate text-[11px] text-fg-muted"
+                                title={b.ownerEmail}
+                              >
+                                {b.ownerEmail}
+                              </div>
                             </td>
                             <td className="max-w-xs py-2.5 pr-3">
                               {hasRuntimeActivity && rt ? (
@@ -1544,11 +1551,11 @@ export const BotsView: React.FC<{
                                 <ArrowUpRight className="h-3 w-3 opacity-75" aria-hidden="true" />
                               </button>
                             </td>
-                            <td className="py-2.5 pr-3 whitespace-nowrap text-[11px] text-fg-secondary">
+                            <td className="py-2.5 pr-4 whitespace-nowrap text-[11px] tabular-nums text-fg-secondary">
                               {formatDateTime(b.createdAt)}
                             </td>
-                            <td className="py-2.5 whitespace-nowrap">
-                              <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                            <td className="py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex shrink-0 items-center justify-end gap-1.5 whitespace-nowrap">
                                 <Button
                                   variant="secondary"
                                   size="xs"
@@ -1797,8 +1804,8 @@ export const BotsView: React.FC<{
                       <th className="py-2 pr-3 font-medium">所属 Bot</th>
                       <th className="py-2 pr-3 font-medium">状态</th>
                       <th className="py-2 pr-3 font-medium">进展 / 报错</th>
-                      <th className="py-2 pr-3 font-medium">更新时间</th>
-                      <th className="py-2 font-medium">操作</th>
+                      <th className="py-2 pr-4 font-medium whitespace-nowrap">更新时间</th>
+                      <th className="py-2 text-right font-medium whitespace-nowrap">操作</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1808,7 +1815,7 @@ export const BotsView: React.FC<{
                         <tr
                           key={`${t.botId}:${t.ticketId}`}
                           data-testid={`admin-ticket-row-${t.ticketId}`}
-                          className="border-b border-subtle"
+                          className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
                         >
                           <td className="py-2.5 pr-3">
                             <button
@@ -1863,11 +1870,11 @@ export const BotsView: React.FC<{
                               <span className="text-fg-muted">—</span>
                             )}
                           </td>
-                          <td className="py-2.5 pr-3 text-[11px] text-fg-secondary">
+                          <td className="whitespace-nowrap py-2.5 pr-4 text-[11px] tabular-nums text-fg-secondary">
                             {formatDateTime(t.updatedAt)}
                           </td>
-                          <td className="py-2.5 whitespace-nowrap">
-                            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                          <td className="py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex shrink-0 items-center justify-end gap-1.5 whitespace-nowrap">
                               <Button
                                 variant="secondary"
                                 size="xs"

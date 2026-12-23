@@ -670,6 +670,38 @@ export const TakeoverCard: React.FC<{
       : `data:image/png;base64,${interrupt.screenshotBase64}`
     : null;
 
+  if (showBrowser) {
+    return (
+      <div
+        data-testid="chat-takeover-card"
+        data-takeover-compact="true"
+        className="mx-auto my-3 flex w-full max-w-[740px] flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/40 bg-elevated px-3.5 py-2 text-xs"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {interrupt.target === "desktop" ? (
+            <Monitor className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          ) : (
+            <MonitorPlay className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+          )}
+          <span className="truncate font-medium text-fg">
+            需要人工接管（{formatTakeoverReasonLabel(interrupt.reason)}）
+          </span>
+          <span className="hidden truncate text-fg-muted sm:inline">
+            请在右侧接管面板完成操作后交还继续
+          </span>
+        </div>
+        {readOnly && (
+          <span
+            data-testid="interrupt-remote-readonly-notice"
+            className="shrink-0 text-[11px] text-fg-secondary"
+          >
+            其他设备控制中
+          </span>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       data-testid="chat-takeover-card"
@@ -766,7 +798,8 @@ const PendingInterruptBody: React.FC<PendingInterruptBodyProps> = ({
     effectiveCatalog,
     submitClarification,
     submitApproval,
-    submitTakeover
+    submitTakeover,
+    abortRun
   } = useHarnessStore(
     useShallow((s) => ({
       interruptSubmitting: s.interruptSubmitting,
@@ -778,7 +811,8 @@ const PendingInterruptBody: React.FC<PendingInterruptBodyProps> = ({
       effectiveCatalog: s.effectiveCatalog,
       submitClarification: s.submitClarification,
       submitApproval: s.submitApproval,
-      submitTakeover: s.submitTakeover
+      submitTakeover: s.submitTakeover,
+      abortRun: s.abortRun
     }))
   );
 
@@ -799,6 +833,7 @@ const PendingInterruptBody: React.FC<PendingInterruptBodyProps> = ({
         storeError={interruptError}
         readOnly={isRemoteReadOnly}
         onSubmit={submitClarification}
+        onCancel={abortRun}
       />
     );
   }

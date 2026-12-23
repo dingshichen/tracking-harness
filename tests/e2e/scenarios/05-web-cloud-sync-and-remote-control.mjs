@@ -604,24 +604,15 @@ export async function runWebCloudSyncAndRemoteControlScenarios(ctx) {
         });
 
         await sidebar.locator("[data-session-id] button").first().click();
-        const errBanner = page.getByTestId("session-sync-banner");
-        await errBanner.waitFor({ state: "visible", timeout: 8_000 });
-        if ((await errBanner.getAttribute("data-sync-kind")) !== "error") {
-          throw new Error(`10i 失败横幅类型异常: ${await errBanner.getAttribute("data-sync-kind")}`);
+        const errCard = page.getByTestId("chat-session-load-error");
+        await errCard.waitFor({ state: "visible", timeout: 8_000 });
+        if ((await page.getByTestId("session-sync-banner").count()) !== 0) {
+          throw new Error("10i #717 居中加载失败主卡出现时应抑制顶部重复红横幅");
         }
-        const errBannerText = (await errBanner.textContent()) ?? "";
-        if (
-          errBannerText.includes("同步失败") ||
-          errBannerText.includes("在本机继续") ||
-          errBannerText.includes("云端同步")
-        ) {
-          throw new Error(`10i 失败横幅残留禁止文案: ${errBannerText}`);
+        if ((await page.getByTestId("workbench-toast").count()) !== 0) {
+          throw new Error("10i #717 居中加载失败主卡出现时应抑制重复 Toast");
         }
-        await page.getByTestId("sync-banner-retry-btn").waitFor({ state: "visible", timeout: 3_000 });
-        if ((await page.getByTestId("sync-banner-continue-local-btn").count()) !== 0) {
-          throw new Error("10i #222 不得再渲染 sync-banner-continue-local-btn");
-        }
-        await page.getByTestId("sync-banner-defer-btn").waitFor({ state: "visible", timeout: 3_000 });
+        await page.getByTestId("chat-session-load-retry-btn").waitFor({ state: "visible", timeout: 3_000 });
 
         await setWorkbenchTheme(page, "dark");
         await page.waitForTimeout(200);
@@ -630,8 +621,8 @@ export async function runWebCloudSyncAndRemoteControlScenarios(ctx) {
 
         syncFailInterceptActive = false;
         await page.unroute("**/rpc");
-        await page.getByTestId("sync-banner-retry-btn").click();
-        await errBanner.waitFor({ state: "hidden", timeout: 8_000 });
+        await page.getByTestId("chat-session-load-retry-btn").click();
+        await errCard.waitFor({ state: "hidden", timeout: 8_000 });
         await page.waitForFunction(
           () => document.querySelector('[data-testid="sidebar-cloud-sync-bar"]') === null,
           undefined,

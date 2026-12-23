@@ -1723,11 +1723,18 @@ export const WebToolsView: React.FC<{
               </thead>
               <tbody>
                 {usageLogs.map((log) => (
-                  <tr key={log.id} className="border-b border-subtle">
-                    <td className="py-2 pr-3 whitespace-nowrap text-fg-secondary">
+                  <tr
+                    key={log.id}
+                    className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
+                  >
+                    <td className="py-2 pr-4 whitespace-nowrap tabular-nums text-fg-secondary">
                       {formatDateTime(log.createdAt)}
                     </td>
-                    <td className="py-2 pr-3">{log.userEmail ?? log.userId}</td>
+                    <td className="max-w-[180px] py-2 pr-3">
+                      <div className="truncate" title={log.userEmail ?? log.userId}>
+                        {log.userEmail ?? log.userId}
+                      </div>
+                    </td>
                     <td className="py-2 pr-3">
                       <span className="inline-flex items-center gap-1">
                         {log.toolName === "web_fetch" ? (
@@ -1742,7 +1749,7 @@ export const WebToolsView: React.FC<{
                     <td className="font-code max-w-[220px] truncate py-2 pr-3" title={log.queryOrDomain}>
                       {log.queryOrDomain}
                     </td>
-                    <td className="font-code py-2 pr-3">{log.resultCount}</td>
+                    <td className="font-code py-2 pr-3 tabular-nums">{log.resultCount}</td>
                     <td className="py-2 pr-3">
                       <StatusBadge
                         tone={
@@ -1755,7 +1762,7 @@ export const WebToolsView: React.FC<{
                         label={formatWebToolLogStatusLabel(log.status)}
                       />
                     </td>
-                    <td className="font-code py-2 text-right">{log.latencyMs}ms</td>
+                    <td className="font-code py-2 text-right tabular-nums">{log.latencyMs}ms</td>
                   </tr>
                 ))}
               </tbody>

@@ -1730,11 +1730,12 @@ describe("云端会话跨设备续用、深链与 Desktop 云端入口 (#169)", 
         sessionSyncById: {}
       });
 
-      // 1. 云端 selectSession 失败提示不得含「同步失败」
+      // 1. 云端 selectSession 失败写入 sessionLoadError 且不得含「同步失败」，并抑制重复 Toast (#222/#717)
       await useHarnessStore.getState().selectSession(cloudSess.id, false);
       expect(useHarnessStore.getState().cloudSyncStatus).toBe("error");
-      expect(useHarnessStore.getState().toastMessage?.text).toBe("无法加载云端会话：请求超时");
-      expect(useHarnessStore.getState().toastMessage?.text).not.toContain("同步失败");
+      expect(useHarnessStore.getState().sessionLoadError?.message).toBe("请求超时");
+      expect(useHarnessStore.getState().cloudSyncError).not.toContain("同步失败");
+      expect(useHarnessStore.getState().toastMessage?.text ?? "").not.toContain("无法加载云端会话");
 
       // 2. 云端离线时上传附件应被拦截且不含「在本机继续」
       act(() => {

@@ -1047,10 +1047,10 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
     expect(userBubbleWrapper?.className).toContain("items-end");
     expect(within(threadPanel).getByTestId("im-thread-running-status").textContent).toContain("发布管家");
 
-    // 3. 输入框设置 fullWidth，不渲染占位引导语
+    // 3. 输入框设置 fullWidth 且具备「回复此话题…」引导占位符 (#713)
     const threadInput = within(threadPanel).getByTestId("im-thread-reply-input") as HTMLTextAreaElement;
     expect(threadInput.className).toContain("w-full");
-    expect(threadInput.getAttribute("placeholder")).toBe("在话题中回复…");
+    expect(threadInput.getAttribute("placeholder")).toBe("回复此话题…");
 
     // 4. 点击任务状态胶囊：右侧栏切到「任务」并请求工单详情，话题抽屉保持打开
     fireEvent.click(within(threadPanel).getByTestId("thread-ticket-pill-tkt_330"));
@@ -1145,8 +1145,8 @@ describe("cloud bot right panel, library & Super-agent tasks panel UI", () => {
       expect(detailEl.querySelector(".font-code")).toBeNull();
 
       const openButtons = screen.getAllByRole("button", { name: "打开话题" });
-      expect(openButtons.length).toBeGreaterThanOrEqual(2);
-      fireEvent.click(openButtons[openButtons.length - 1]!);
+      expect(openButtons).toHaveLength(1);
+      fireEvent.click(openButtons[0]!);
       expect(openThreadSpy).toHaveBeenCalledWith("msg_root_99");
 
       // 验证有姓名和已知/未知结束原因时的呈现

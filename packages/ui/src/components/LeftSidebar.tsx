@@ -1114,21 +1114,22 @@ export const LeftSidebar: React.FC = () => {
               const isRemoteControlled = Boolean(
                 item.control?.controllerClientId && item.control.controllerClientId !== clientId
               );
-              const statusLabel =
+              const baseLabel = formatSessionStatusLabel(item.status);
+              const statusTitle =
                 item.control?.allowRemoteControl === false
                   ? item.status === "awaiting_takeover"
-                    ? formatSessionStatusLabel(item.status)
-                    : `${formatSessionStatusLabel(item.status)} · 未开放接管`
+                    ? baseLabel
+                    : `${baseLabel} · 未开放接管`
                   : isRemoteControlled
-                    ? `${formatSessionStatusLabel(item.status)} · 可接管`
-                    : formatSessionStatusLabel(item.status);
+                    ? `${baseLabel} · 可接管`
+                    : baseLabel;
               return (
                 <span
                   data-testid={`session-status-badge-${item.id}`}
-                  title={statusLabel}
-                  className="ml-auto max-w-[96px] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg"
+                  title={statusTitle}
+                  className="ml-auto shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium bg-status-accent-bg text-status-accent-fg"
                 >
-                  {statusLabel}
+                  {baseLabel}
                 </span>
               );
             })()}

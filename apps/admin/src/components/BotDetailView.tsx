@@ -1606,8 +1606,8 @@ export const BotDetailView: React.FC<{
                             <th className="py-2 pr-3 font-medium">类型 / 键值</th>
                             <th className="py-2 pr-3 font-medium">重试进度</th>
                             <th className="py-2 pr-3 font-medium">最新报错</th>
-                            <th className="py-2 pr-3 font-medium">下次调度</th>
-                            {canWrite && <th className="py-2 font-medium">操作</th>}
+                            <th className="py-2 pr-4 font-medium whitespace-nowrap">下次调度</th>
+                            {canWrite && <th className="py-2 text-right font-medium whitespace-nowrap">操作</th>}
                           </tr>
                         </thead>
                         <tbody>
@@ -1617,7 +1617,7 @@ export const BotDetailView: React.FC<{
                               <tr
                                 key={`${eff.kind}:${eff.key}`}
                                 data-testid={`bot-effect-row-${eff.kind}-${eff.key}`}
-                                className="border-b border-subtle"
+                                className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
                               >
                                 <td className="py-2 pr-3">
                                   <div className="flex items-center gap-1.5">
@@ -1646,12 +1646,12 @@ export const BotDetailView: React.FC<{
                                     <span className="text-fg-muted">—</span>
                                   )}
                                 </td>
-                                <td className="py-2 pr-3 text-[11px] text-fg-secondary">
+                                <td className="whitespace-nowrap py-2 pr-4 text-[11px] tabular-nums text-fg-secondary">
                                   {formatDateTime(eff.dueAt)}
                                 </td>
                                 {canWrite && (
-                                  <td className="py-2 whitespace-nowrap">
-                                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
+                                  <td className="py-2 text-right whitespace-nowrap">
+                                    <div className="inline-flex shrink-0 items-center justify-end gap-1.5 whitespace-nowrap">
                                       <Button
                                         variant="secondary"
                                         size="xs"
@@ -2017,8 +2017,11 @@ export const BotDetailView: React.FC<{
                         </thead>
                         <tbody>
                           {pagedLlmLogs.map((log) => (
-                            <tr key={log.requestId} className="border-b border-subtle">
-                              <td className="py-2 pr-3 text-[11px] text-fg-secondary">
+                            <tr
+                              key={log.requestId}
+                              className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
+                            >
+                              <td className="whitespace-nowrap py-2 pr-4 text-[11px] tabular-nums text-fg-secondary">
                                 {formatDateTime(log.createdAt)}
                               </td>
                               <td className="font-code py-2 pr-3 text-fg">{log.modelKey}</td>
@@ -2034,10 +2037,10 @@ export const BotDetailView: React.FC<{
                                   label={formatLlmLogStatusLabel(log.status)}
                                 />
                               </td>
-                              <td className="font-code py-2 pr-3 text-fg-secondary">
+                              <td className="font-code whitespace-nowrap py-2 pr-3 tabular-nums text-fg-secondary">
                                 {formatTokens(log.totalTokens)}
                               </td>
-                              <td className="font-code py-2 pr-3 text-fg-secondary">
+                              <td className="font-code whitespace-nowrap py-2 pr-3 tabular-nums text-fg-secondary">
                                 {Math.round(log.latencyMs)} ms
                               </td>
                               <td className="max-w-md py-2">

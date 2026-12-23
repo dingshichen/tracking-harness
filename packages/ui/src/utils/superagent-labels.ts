@@ -100,6 +100,22 @@ export function getTicketStateDisplay(state: BotTicketState): TicketStateDisplay
   return TICKET_STATE_MAP[state];
 }
 
+/**
+ * 为非终态工单返回准确的结束动作文案：
+ * 运行中或等待人工答复/验收的工单使用「停止」；失败、受阻或投递异常等非运行态工单使用「关闭任务」。
+ * @author ding.shichen
+ */
+export function getTicketStopActionLabel(state: BotTicketState): "停止" | "关闭任务" {
+  if (
+    state === "person/failed" ||
+    state === "person/blocked" ||
+    state === "person/delivery"
+  ) {
+    return "关闭任务";
+  }
+  return "停止";
+}
+
 export function formatTicketGroupLabel(group: TicketGroupKey): string {
   switch (group) {
     case "attention":
