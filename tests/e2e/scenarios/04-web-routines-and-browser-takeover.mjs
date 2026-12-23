@@ -100,13 +100,13 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         if (!webhookPrompt.includes("Trigger CI check on external POST")) {
           throw new Error(`Webhook Routine 列表行未显示提示词摘要: ${webhookPrompt}`);
         }
-        // 成功添加后表单自动收起，重开时 Enable Webhook Trigger 应重置为默认不勾选 (#555)
+        // 成功添加后表单自动收起，重开时 Enable Webhook Trigger 应重置为默认不勾选 (#555)，且表单展开时不展示冗余顶栏收起按钮 (#703)
         await dialog.locator('[data-testid="routine-editor-form"]').waitFor({ state: "hidden", timeout: 5_000 });
         await dialog.locator('[data-testid="routine-toggle-form-btn"]').click();
         if (await webhookCheckbox.isChecked()) {
           throw new Error("成功添加 Routine 后，Enable Webhook Trigger 应重置为默认不勾选");
         }
-        await dialog.locator('[data-testid="routine-toggle-form-btn"]').click();
+        await dialog.locator('button[aria-label="取消新建例行任务"]').click();
         await dialog.locator('[data-testid="routine-editor-form"]').waitFor({ state: "hidden", timeout: 5_000 });
 
         const routineListRes = await fetch(`${controlPlaneUrl}/rpc`, {
@@ -288,7 +288,7 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         const dialog = page.locator('div[role="dialog"][aria-label="后台例行任务与自动化"]');
         await dialog.waitFor({ state: "visible", timeout: 8_000 });
         const toggleFormBtn10b = dialog.locator('[data-testid="routine-toggle-form-btn"]');
-        if ((await toggleFormBtn10b.getAttribute("aria-expanded")) !== "true") {
+        if (await toggleFormBtn10b.isVisible().catch(() => false)) {
           await toggleFormBtn10b.click();
           await dialog.locator('[data-testid="routine-editor-form"]').waitFor({ state: "visible", timeout: 5_000 });
         }
@@ -300,10 +300,13 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         const cronInput = dialog.locator('input[aria-label="Cron 表达式"]');
         await cronInput.fill("not a cron at all");
         await dialog.locator('textarea[aria-label="例行任务提示词"]').fill("Should be blocked");
-        await dialog.locator('button:has-text("添加例行任务")').click();
 
         const cronErr = dialog.locator('[data-testid="routine-cron-error"]');
         await cronErr.waitFor({ state: "visible", timeout: 5_000 });
+        const submitBtn10b = dialog.locator('button:has-text("添加例行任务")');
+        if (!(await submitBtn10b.isDisabled())) {
+          throw new Error("非法 Cron 报错态下，提交按钮应保持禁用 (#703)");
+        }
         const cronErrText = (await cronErr.textContent()) || "";
         if (
           !cronErrText.includes("Cron 表达式格式无效") ||
@@ -346,7 +349,8 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
             promptWidth: Math.round(promptRect.width),
             errWidth: Math.round(errRect.width),
             errOverflowsX: errEl.scrollWidth > errEl.clientWidth + 1,
-            insideHalfGrid: Boolean(errEl.closest(".grid-cols-2"))
+            insideHalfGrid: Boolean(errEl.closest(".grid-cols-2")),
+            alignedWithCronLeft: Math.abs(errRect.left - cronRect.left) <= 2
           };
         });
         if (
@@ -354,12 +358,11 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
           !layoutCheck.labelsValid ||
           !layoutCheck.topAligned ||
           !layoutCheck.heightAligned ||
-          layoutCheck.insideHalfGrid ||
-          layoutCheck.errOverflowsX ||
-          layoutCheck.errWidth < layoutCheck.promptWidth - 2 ||
-          layoutCheck.errWidth <= layoutCheck.cronWidth + 20
+          !layoutCheck.insideHalfGrid ||
+          !layoutCheck.alignedWithCronLeft ||
+          layoutCheck.errOverflowsX
         ) {
-          throw new Error(`非法 Cron 错误提示布局未占满表单宽度或破坏两列对齐: ${JSON.stringify(layoutCheck)}`);
+          throw new Error(`非法 Cron 错误提示应紧贴右列 Cron 输入框下方且左缘对齐 (#703): ${JSON.stringify(layoutCheck)}`);
         }
         if ((await dialog.locator("text=例行任务已添加。").count()) > 0) {
           throw new Error("非法 Cron 提交后不应展示 Routine added.");
@@ -1162,8 +1165,8 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await page.locator('button[aria-label="添加上下文"]').click();
         const plusMenu = page.locator('[data-testid="composer-plus-menu"]');
         await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
-        if ((await plusMenu.getByRole("menuitem", { name: /连接器/ }).count()) !== 0) {
-          throw new Error("云端无一键连接时，+ 菜单不应展示「连接器」(#375)");
+        if ((await plusMenu.getByRole("menuitem", { name: /^连接$/ }).count()) === 0) {
+          throw new Error("云端无一键连接时，+ 菜单应保留「连接」入口引导前往设置授权 (#706)");
         }
         await plusMenu.getByRole("menuitem", { name: /插件/ }).click();
         await page.locator('[data-testid="composer-plus-submenu-plugins"]').waitFor({ state: "visible", timeout: 3_000 });
@@ -1219,11 +1222,12 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.waitForTimeout(250);
 
-        // D. 纯键盘导航完整闭环（Web 云端无「添加文件夹」与无连接时「连接器」，2 次 ArrowDown 直达插件）
+        // D. 纯键盘导航完整闭环（Web 云端无「添加文件夹」，保留「连接」入口 (#706)，3 次 ArrowDown 直达插件）
         const composerInput = page.locator('[data-testid="composer-input"]');
         await page.locator('button[aria-label="添加上下文"]').click();
         await plusMenu.waitFor({ state: "visible", timeout: 3_000 });
         await composerInput.focus();
+        await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowDown");
         await composerInput.press("ArrowRight");
@@ -1231,7 +1235,7 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         const plgSub = page.locator('[data-testid="composer-plus-submenu-plugins"]');
         await plgSub.waitFor({ state: "visible", timeout: 3_000 });
         await composerInput.press("ArrowDown");
-        const secondPlg = plgSub.locator('button[role="menuitem"]').nth(1);
+        const secondPlg = plgSub.locator('button[role="menuitemcheckbox"]').nth(1);
         if ((await secondPlg.getAttribute("data-highlighted")) !== "true") {
           throw new Error("Plugins 子菜单按 ArrowDown 后第 2 项未获得键盘高亮");
         }
@@ -1239,14 +1243,14 @@ export async function runWebRoutinesAndBrowserTakeoverScenarios(ctx) {
         await page.waitForFunction(
           () =>
             document
-              .querySelectorAll('[data-testid="composer-plus-submenu-plugins"] button[role="menuitem"]')[1]
-              ?.textContent?.includes("已启用"),
+              .querySelectorAll('[data-testid="composer-plus-submenu-plugins"] button[role="menuitemcheckbox"]')[1]
+              ?.getAttribute("aria-checked") === "true",
           undefined,
           { timeout: 5_000 }
         );
 
         await composerInput.press("ArrowUp");
-        if ((await plgSub.locator('button[role="menuitem"]').nth(0).getAttribute("data-highlighted")) !== "true") {
+        if ((await plgSub.locator('button[role="menuitemcheckbox"]').nth(0).getAttribute("data-highlighted")) !== "true") {
           throw new Error("Plugins 子菜单按 ArrowUp 后未回到第 1 项高亮");
         }
 

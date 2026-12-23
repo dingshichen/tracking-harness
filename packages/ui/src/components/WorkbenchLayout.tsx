@@ -1286,6 +1286,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                     avatar={headerPeerMember?.avatar ?? headerPeerUser?.avatar}
                     name={headerTitle}
                     size="md"
+                    className={activeSession.readOnly ? "opacity-60 grayscale" : undefined}
                     testId="header-im-user-avatar"
                   />
                 )}
@@ -1307,6 +1308,14 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 </span>
                 {activeSession?.kind === "bot_dm" && (
                   <BotIdentityTag testId="header-im-bot-badge" />
+                )}
+                {activeSession?.kind === "user_dm" && activeSession.readOnly && (
+                  <span
+                    data-testid="header-im-disabled-badge"
+                    className="inline-flex shrink-0 items-center rounded bg-status-neutral-bg px-1.5 py-0.5 text-[10px] font-medium leading-none text-fg-muted"
+                  >
+                    已停用
+                  </span>
                 )}
               </button>
             ) : (
@@ -1397,38 +1406,50 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
                 pill
                 data-testid="header-group-members-btn"
                 title="成员"
-                aria-label="群成员"
+                aria-label={
+                  activeSession.participants && activeSession.participants.length > 0
+                    ? `群成员（${activeSession.participants.length}）`
+                    : "群成员"
+                }
                 onClick={() => {
                   openImRightPanelTab("members");
                   void refreshCloudBotsAndMembers();
                 }}
-                className="px-2 py-1 font-normal"
+                className="gap-1.5 px-2 py-1 font-normal"
               >
                 {activeSession.participants && activeSession.participants.length > 0 ? (
-                  <span className="flex items-center -space-x-1.5" aria-hidden="true">
-                    {activeSession.participants.slice(0, 4).map((part) => {
-                      const liveBot =
-                        part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
-                      const liveUser =
-                        part.type === "user" ? orgMembersById.get(part.id) : undefined;
-                      const partName = liveBot?.name || liveUser?.displayName || part.name;
-                      const partAvatar =
-                        part.type === "bot"
-                          ? (liveBot?.avatar ?? part.avatar)
-                          : (liveUser?.avatar ?? part.avatar);
-                      return (
-                        <ParticipantAvatarView
-                          key={`${part.type}:${part.id}`}
-                          type={part.type}
-                          seed={part.type === "user" ? part.id : undefined}
-                          avatar={partAvatar}
-                          name={partName}
-                          size="xs"
-                          className="ring-1 ring-canvas"
-                        />
-                      );
-                    })}
-                  </span>
+                  <>
+                    <span className="flex items-center -space-x-0.5" aria-hidden="true">
+                      {activeSession.participants.slice(0, 4).map((part) => {
+                        const liveBot =
+                          part.type === "bot" ? bots.find((b) => b.id === part.id) : undefined;
+                        const liveUser =
+                          part.type === "user" ? orgMembersById.get(part.id) : undefined;
+                        const partName = liveBot?.name || liveUser?.displayName || part.name;
+                        const partAvatar =
+                          part.type === "bot"
+                            ? (liveBot?.avatar ?? part.avatar)
+                            : (liveUser?.avatar ?? part.avatar);
+                        return (
+                          <ParticipantAvatarView
+                            key={`${part.type}:${part.id}`}
+                            type={part.type}
+                            seed={part.type === "user" ? part.id : undefined}
+                            avatar={partAvatar}
+                            name={partName}
+                            size="xs"
+                            className="ring-1 ring-canvas"
+                          />
+                        );
+                      })}
+                    </span>
+                    <span
+                      data-testid="header-group-member-count"
+                      className="text-[11px] font-medium text-fg-secondary tabular-nums"
+                    >
+                      {activeSession.participants.length}
+                    </span>
+                  </>
                 ) : (
                   <Users className="h-3.5 w-3.5" aria-hidden="true" />
                 )}

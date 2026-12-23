@@ -52,7 +52,8 @@ import {
   isAgentActivityBarVisible
 } from "../AgentActivityBar.js";
 import {
-  BotAvatarView
+  BotAvatarView,
+  BotIdentityTag
 } from "../BotAvatar.js";
 import {
   copyTextToClipboard,
@@ -79,6 +80,7 @@ import {
   formatImMessageTime,
   formatReplySnippet,
   resolveImDayDividerForMessage,
+  shouldGroupImMessageWithPrevious,
   findPrecedingUserMessageId,
   isLastAssistantInTurn
 } from "./chat-thread-helpers.js";
@@ -400,6 +402,11 @@ export const AssistantMessageRow: React.FC = () => {
   const dayDivider = isImSession
     ? resolveImDayDividerForMessage(messages, message.id, message.createdAt)
     : null;
+  const isGroupedWithPrevious = Boolean(
+    isImSession &&
+      !dayDivider &&
+      shouldGroupImMessageWithPrevious(messages, message.id, currentUser?.id)
+  );
   const imTimeText = isImSession
     ? formatImMessageTime(storeMsg?.createdAt ?? message.createdAt)
     : "";
@@ -447,18 +454,15 @@ export const AssistantMessageRow: React.FC = () => {
       <div
         className={
           isImSession
-            ? `group flex flex-col items-start rounded-2xl py-2 transition-colors duration-300 ${
-                highlighted ? "bg-accent-soft px-3 ring-1 ring-accent" : ""
-              }`
-            : `group rounded-2xl py-3 transition-colors duration-300 ${
-                highlighted ? "bg-accent-soft px-3 ring-1 ring-accent" : ""
-              }`
+            ? `group flex flex-col items-start rounded-2xl ${isGroupedWithPrevious ? "py-0.5" : "py-2"} transition-colors duration-300`
+            : "group rounded-2xl py-3 transition-colors duration-300"
         }
         data-message-id={message.id}
         data-message-role="assistant"
         data-checkpoint-id={resolvedCheckpointId ?? undefined}
         data-turn-user-message-id={turnUserMsgId ?? undefined}
         data-search-highlighted={highlighted ? "true" : undefined}
+        data-im-grouped={isGroupedWithPrevious ? "true" : undefined}
         onContextMenu={(e) => {
           if (!ctxMenu) return;
           const selected = window.getSelection()?.toString().trim() ?? "";
@@ -609,50 +613,52 @@ export const AssistantMessageRow: React.FC = () => {
         ctxMenu.openContextMenu(e, menuItems);
       }}
     >
-      {isCloudImSession && botSenderName ? (
-        <div className="mb-1 flex items-center gap-1.5 px-1">
-          <div
-            data-testid={
-              isGroupChat
-                ? `group-msg-sender-${message.id}`
-                : `bot-msg-sender-${message.id}`
-            }
-            data-bot-sender-id={botSenderId}
-            className="flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary"
-          >
-            {canOpenBotCustomize ? (
-              <button
-                type="button"
-                data-testid={`msg-bot-avatar-btn-${message.id}`}
-                aria-label={`自定义 ${botSenderName}`}
-                title="自定义"
-                onClick={() => openCustomizeForBot(botSenderId!)}
-                className="inline-flex shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
-              </button>
-            ) : (
-              <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
-            )}
-            <span className="truncate font-medium text-fg">{botSenderName}</span>
-          </div>
-          {imTimeText && (
-            <span
-              data-testid={`im-msg-time-${message.id}`}
-              className="shrink-0 text-[10px] text-fg-muted tabular-nums"
+      {!isGroupedWithPrevious &&
+        (isCloudImSession && botSenderName ? (
+          <div className="mb-1 flex items-center gap-1.5 px-1">
+            <div
+              data-testid={
+                isGroupChat
+                  ? `group-msg-sender-${message.id}`
+                  : `bot-msg-sender-${message.id}`
+              }
+              data-bot-sender-id={botSenderId}
+              className="flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary"
             >
-              {imTimeText}
-            </span>
-          )}
-        </div>
-      ) : (
-        isImSession &&
-        imTimeText && (
-          <div className="mb-1 flex items-center px-1 text-[10px] text-fg-muted tabular-nums">
-            <span data-testid={`im-msg-time-${message.id}`}>{imTimeText}</span>
+              {canOpenBotCustomize ? (
+                <button
+                  type="button"
+                  data-testid={`msg-bot-avatar-btn-${message.id}`}
+                  aria-label={`自定义 ${botSenderName}`}
+                  title="自定义"
+                  onClick={() => openCustomizeForBot(botSenderId!)}
+                  className="inline-flex shrink-0 rounded-full transition hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                >
+                  <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
+                </button>
+              ) : (
+                <BotAvatarView avatar={botSenderAvatar} name={botSenderName} size="sm" />
+              )}
+              <span className="truncate font-medium text-fg">{botSenderName}</span>
+              <BotIdentityTag testId={`msg-bot-badge-${message.id}`} />
+            </div>
+            {imTimeText && (
+              <span
+                data-testid={`im-msg-time-${message.id}`}
+                className="shrink-0 text-[10px] text-fg-muted tabular-nums"
+              >
+                {imTimeText}
+              </span>
+            )}
           </div>
-        )
-      )}
+        ) : (
+          isImSession &&
+          imTimeText && (
+            <div className="mb-1 flex items-center px-1 text-[10px] text-fg-muted tabular-nums">
+              <span data-testid={`im-msg-time-${message.id}`}>{imTimeText}</span>
+            </div>
+          )
+        ))}
 
       {isImSession ? (
         storeMsg ? (
@@ -716,7 +722,7 @@ export const AssistantMessageRow: React.FC = () => {
                     <div
                       key={block.id}
                       data-testid="im-bot-message-bubble"
-                      className={`flex min-w-0 max-w-[88%] flex-col gap-2 break-words rounded-2xl border bg-sidebar px-4 py-2.5 leading-relaxed text-fg text-chat-user transition-shadow duration-300 ${
+                      className={`flex min-w-0 max-w-[88%] flex-col gap-2 break-words rounded-2xl border bg-elevated px-4 py-2.5 leading-relaxed text-fg text-chat-user transition-shadow duration-300 ${
                         highlighted ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
                       }`}
                     >
@@ -762,7 +768,7 @@ export const AssistantMessageRow: React.FC = () => {
                 {showBubble && (
                   <div
                     data-testid="im-bot-message-bubble"
-                    className={`flex min-w-0 max-w-[88%] flex-col gap-2 break-words rounded-2xl border bg-sidebar px-4 py-2.5 leading-relaxed text-fg text-chat-user transition-shadow duration-300 ${
+                    className={`flex min-w-0 max-w-[88%] flex-col gap-2 break-words rounded-2xl border bg-elevated px-4 py-2.5 leading-relaxed text-fg text-chat-user transition-shadow duration-300 ${
                       highlighted ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
                     }`}
                   >
@@ -782,7 +788,12 @@ export const AssistantMessageRow: React.FC = () => {
           })()
         )
       ) : storeMsg ? (
-        <div className="space-y-2" data-testid="assistant-timeline-segments">
+        <div
+          className={`space-y-2 transition-colors duration-300 ${
+            highlighted ? "rounded-xl bg-accent-soft px-3 py-2 ring-1 ring-accent" : ""
+          }`}
+          data-testid="assistant-timeline-segments"
+        >
           {timelineSegments.map((seg, segIdx) => {
             if (seg.kind === "activity") {
               const segTools = seg.toolCallIds
@@ -839,7 +850,11 @@ export const AssistantMessageRow: React.FC = () => {
           const hasActivity =
             fallback.reasoning.trim().length > 0 || fallback.toolCalls.length > 0;
           return (
-            <div className="space-y-2">
+            <div
+              className={`space-y-2 transition-colors duration-300 ${
+                highlighted ? "rounded-xl bg-accent-soft px-3 py-2 ring-1 ring-accent" : ""
+              }`}
+            >
               {hasActivity && (
                 <AgentActivityBar
                   segmentId={`${message.id}_fb_act`}

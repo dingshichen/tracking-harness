@@ -7,6 +7,7 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import { Check, Copy, ImageOff } from "lucide-react";
+import { findHighlightRanges, MENTION_ALL_NAME } from "@tracking-harness/protocol";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 
@@ -30,6 +31,127 @@ export interface CodeBlockProps {
   language?: string;
   compact?: boolean;
   hideCopyButton?: boolean;
+  highlightQuery?: string | null;
+}
+
+/**
+ * 将文本中的搜索关键词渲染为高亮 mark 标签；无查询词或无命中时原样返回。
+ * @author ding.shichen
+ */
+export function renderHighlightedPlainText(
+  text: string,
+  highlightQuery: string | null | undefined,
+  keyPrefix: string
+): React.ReactNode {
+  const q = highlightQuery?.trim();
+  if (!text || !q) return text;
+  const ranges = findHighlightRanges(text, q);
+  if (ranges.length === 0) return text;
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  ranges.forEach(([start, end], idx) => {
+    const safeStart = Math.max(cursor, Math.min(start, text.length));
+    const safeEnd = Math.max(safeStart, Math.min(end, text.length));
+    if (safeStart > cursor) {
+      nodes.push(
+        <React.Fragment key={`${keyPrefix}-t-${idx}`}>{text.slice(cursor, safeStart)}</React.Fragment>
+      );
+    }
+    if (safeEnd > safeStart) {
+      nodes.push(
+        <mark
+          key={`${keyPrefix}-m-${idx}`}
+          data-testid="search-keyword-highlight"
+          className="rounded-sm bg-accent-soft px-0.5 font-medium text-accent"
+        >
+          {text.slice(safeStart, safeEnd)}
+        </mark>
+      );
+    }
+    cursor = safeEnd;
+  });
+  if (cursor < text.length) {
+    nodes.push(<React.Fragment key={`${keyPrefix}-tail`}>{text.slice(cursor)}</React.Fragment>);
+  }
+  return nodes;
+}
+
+const MENTION_PRECEDING_DISALLOWED_RE = /[a-z0-9._+-]/i;
+const MENTION_AFTER_BOUNDARY_RE = /^(?:$|[\s,，。！？!?:：;；)）\]】])|^\p{Script=Han}/u;
+
+function renderPlainWithMentionsAndHighlight(
+  text: string,
+  keyPrefix: string,
+  opts?: {
+    highlightQuery?: string | null;
+    mentionRegex?: RegExp | null;
+  }
+): React.ReactNode {
+  const mentionRegex = opts?.mentionRegex ?? null;
+  const highlightQuery = opts?.highlightQuery;
+  if (!mentionRegex || !text.includes("@")) {
+    return renderHighlightedPlainText(text, highlightQuery, keyPrefix);
+  }
+  mentionRegex.lastIndex = 0;
+  const nodes: React.ReactNode[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+  while ((match = mentionRegex.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (start > 0 && MENTION_PRECEDING_DISALLOWED_RE.test(text[start - 1]!)) {
+      continue;
+    }
+    if (!MENTION_AFTER_BOUNDARY_RE.test(text.slice(end))) {
+      continue;
+    }
+    if (start > cursor) {
+      nodes.push(
+        <React.Fragment key={`${keyPrefix}-mt-${idx}`}>
+          {renderHighlightedPlainText(text.slice(cursor, start), highlightQuery, `${keyPrefix}-mt-${idx}`)}
+        </React.Fragment>
+      );
+    }
+    nodes.push(
+      <span
+        key={`${keyPrefix}-mn-${idx}`}
+        data-testid="im-mention-highlight"
+        className="mx-[1px] inline-flex items-center rounded-md border border-accent/20 bg-accent-soft px-1.5 py-[1px] align-baseline text-[0.92em] font-medium leading-[1.35] text-status-accent-fg"
+      >
+        {renderHighlightedPlainText(match[0], highlightQuery, `${keyPrefix}-mn-${idx}`)}
+      </span>
+    );
+    cursor = end;
+    idx += 1;
+  }
+  if (idx === 0) {
+    return renderHighlightedPlainText(text, highlightQuery, keyPrefix);
+  }
+  if (cursor < text.length) {
+    nodes.push(
+      <React.Fragment key={`${keyPrefix}-mtail`}>
+        {renderHighlightedPlainText(text.slice(cursor), highlightQuery, `${keyPrefix}-mtail`)}
+      </React.Fragment>
+    );
+  }
+  return nodes;
+}
+
+function buildMentionHighlightRegex(mentionNames?: readonly string[]): RegExp | null {
+  if (!mentionNames || mentionNames.length === 0) return null;
+  const normalized = Array.from(
+    new Set(
+      [...mentionNames, MENTION_ALL_NAME]
+        .map((n) => n.trim())
+        .filter(Boolean)
+    )
+  ).sort((a, b) => b.length - a.length);
+  if (normalized.length === 0) return null;
+  const escaped = normalized
+    .map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  return new RegExp(`@(${escaped})`, "gi");
 }
 
 /**
@@ -39,7 +161,8 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
   code,
   language = "",
   compact = false,
-  hideCopyButton = false
+  hideCopyButton = false,
+  highlightQuery
 }) => {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -138,7 +261,7 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({
             ? "calc(11.5px * var(--prose-font-scale, 0.875))"
             : "calc(12.5px * var(--prose-font-scale, 0.875))" }}
       >
-        <code>{code}</code>
+        <code>{renderHighlightedPlainText(code, highlightQuery, "codeblock")}</code>
       </pre>
     </div>
   );
@@ -253,17 +376,43 @@ function InlineLink({ href, children }: { href: string; children: React.ReactNod
   );
 }
 
-export function LinkifiedText({ text }: { text: string }) {
+export function LinkifiedText({
+  text,
+  highlightQuery
+}: {
+  text: string;
+  highlightQuery?: string | null;
+}) {
   const parts: React.ReactNode[] = [];
   let end = 0;
+  let linkIdx = 0;
   for (const { index } of text.matchAll(WEBSITE_START_RE)) {
     if (index < end) continue;
     const link = parseWebsiteAt(text, index);
     if (!link) continue;
-    parts.push(text.slice(end, index), <InlineLink key={index} href={link.href}>{link.label}</InlineLink>);
+    const before = text.slice(end, index);
+    if (before) {
+      parts.push(
+        <React.Fragment key={`lt-${linkIdx}`}>
+          {renderHighlightedPlainText(before, highlightQuery, `lt-${linkIdx}`)}
+        </React.Fragment>
+      );
+    }
+    parts.push(
+      <InlineLink key={`la-${index}`} href={link.href}>
+        {renderHighlightedPlainText(link.label, highlightQuery, `la-${linkIdx}`)}
+      </InlineLink>
+    );
     end = link.endIdx;
+    linkIdx += 1;
   }
-  return <>{parts}{text.slice(end)}</>;
+  const tail = text.slice(end);
+  return (
+    <>
+      {parts}
+      {tail ? renderHighlightedPlainText(tail, highlightQuery, "lt-tail") : null}
+    </>
+  );
 }
 
 function findClosingDelimiter(
@@ -366,11 +515,21 @@ function parseLinkAt(
   return { label, url: urlOnly, endIdx: urlEnd };
 }
 
+interface RenderInlineOptions {
+  highlightQuery?: string | null;
+  mentionRegex?: RegExp | null;
+}
+
 /**
  * Parses inline Markdown (inline code, links, bold, italic, strikethrough, escapes, line breaks)
  * into React nodes without using innerHTML.
  */
-function renderInline(text: string, keyPrefix: string, allowLinks = true): React.ReactNode[] {
+function renderInline(
+  text: string,
+  keyPrefix: string,
+  allowLinks = true,
+  inlineOpts?: RenderInlineOptions
+): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   let plain = "";
   let i = 0;
@@ -378,7 +537,13 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
 
   const flushPlain = () => {
     if (plain) {
-      out.push(plain);
+      const k = `${keyPrefix}-p-${nodeKey++}`;
+      const rendered = renderPlainWithMentionsAndHighlight(plain, k, inlineOpts);
+      if (typeof rendered === "string") {
+        out.push(rendered);
+      } else {
+        out.push(<React.Fragment key={k}>{rendered}</React.Fragment>);
+      }
       plain = "";
     }
   };
@@ -412,12 +577,13 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
           codeText = codeText.slice(1, -1);
         }
         flushPlain();
+        const k = `${keyPrefix}-code-${nodeKey++}`;
         out.push(
           <code
-            key={`${keyPrefix}-code-${nodeKey++}`}
+            key={k}
             className="font-code rounded-md px-1.5 py-0.5 text-[0.84em] bg-hover border border-subtle text-fg"
           >
-            {codeText}
+            {renderHighlightedPlainText(codeText, inlineOpts?.highlightQuery, k)}
           </code>
         );
         i = closeIdx + tickCount;
@@ -464,7 +630,7 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
         if (safeHref) {
           flushPlain();
           const k = `${keyPrefix}-a-${nodeKey++}`;
-          out.push(<InlineLink key={k} href={safeHref}>{renderInline(link.label, k, false)}</InlineLink>);
+          out.push(<InlineLink key={k} href={safeHref}>{renderInline(link.label, k, false, inlineOpts)}</InlineLink>);
           i = link.endIdx;
           continue;
         }
@@ -476,7 +642,12 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
       const link = parseWebsiteAt(text, angled ? i + 1 : i);
       if (link && (!angled || text[link.endIdx] === ">")) {
         flushPlain();
-        out.push(<InlineLink key={`${keyPrefix}-a-${nodeKey++}`} href={link.href}>{link.label}</InlineLink>);
+        const k = `${keyPrefix}-a-${nodeKey++}`;
+        out.push(
+          <InlineLink key={k} href={link.href}>
+            {renderHighlightedPlainText(link.label, inlineOpts?.highlightQuery, k)}
+          </InlineLink>
+        );
         i = link.endIdx + Number(angled);
         continue;
       }
@@ -488,7 +659,7 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
       if (closeIdx >= 0) {
         flushPlain();
         const k = `${keyPrefix}-del-${nodeKey++}`;
-        out.push(<del key={k}>{renderInline(text.slice(i + 2, closeIdx), k, allowLinks)}</del>);
+        out.push(<del key={k}>{renderInline(text.slice(i + 2, closeIdx), k, allowLinks, inlineOpts)}</del>);
         i = closeIdx + 2;
         continue;
       }
@@ -502,7 +673,7 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
         const k = `${keyPrefix}-bi-${nodeKey++}`;
         out.push(
           <strong key={k} className="font-semibold">
-            <em>{renderInline(text.slice(i + 3, closeIdx), k, allowLinks)}</em>
+            <em>{renderInline(text.slice(i + 3, closeIdx), k, allowLinks, inlineOpts)}</em>
           </strong>
         );
         i = closeIdx + 3;
@@ -521,7 +692,7 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
         const k = `${keyPrefix}-bi-${nodeKey++}`;
         out.push(
           <strong key={k} className="font-semibold">
-            <em>{renderInline(text.slice(i + 3, closeIdx), k, allowLinks)}</em>
+            <em>{renderInline(text.slice(i + 3, closeIdx), k, allowLinks, inlineOpts)}</em>
           </strong>
         );
         i = closeIdx + 3;
@@ -537,7 +708,7 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
         const k = `${keyPrefix}-b-${nodeKey++}`;
         out.push(
           <strong key={k} className="font-semibold">
-            {renderInline(text.slice(i + 2, closeIdx), k, allowLinks)}
+            {renderInline(text.slice(i + 2, closeIdx), k, allowLinks, inlineOpts)}
           </strong>
         );
         i = closeIdx + 2;
@@ -556,7 +727,7 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
         const k = `${keyPrefix}-b-${nodeKey++}`;
         out.push(
           <strong key={k} className="font-semibold">
-            {renderInline(text.slice(i + 2, closeIdx), k, allowLinks)}
+            {renderInline(text.slice(i + 2, closeIdx), k, allowLinks, inlineOpts)}
           </strong>
         );
         i = closeIdx + 2;
@@ -572,7 +743,7 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
         const k = `${keyPrefix}-i-${nodeKey++}`;
         out.push(
           <em key={k} className="italic">
-            {renderInline(text.slice(i + 1, closeIdx), k, allowLinks)}
+            {renderInline(text.slice(i + 1, closeIdx), k, allowLinks, inlineOpts)}
           </em>
         );
         i = closeIdx + 1;
@@ -592,7 +763,7 @@ function renderInline(text: string, keyPrefix: string, allowLinks = true): React
         const k = `${keyPrefix}-i-${nodeKey++}`;
         out.push(
           <em key={k} className="italic">
-            {renderInline(text.slice(i + 1, closeIdx), k, allowLinks)}
+            {renderInline(text.slice(i + 1, closeIdx), k, allowLinks, inlineOpts)}
           </em>
         );
         i = closeIdx + 1;
@@ -936,7 +1107,12 @@ const HEADING_CLASSES: Record<1 | 2 | 3 | 4 | 5 | 6, string> = {
   6: "font-editorial text-[0.9em] font-semibold uppercase tracking-wide leading-[1.45]"
 };
 
-function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string): React.ReactNode[] {
+function renderBlocks(
+  blocks: BlockNode[],
+  compact: boolean,
+  keyPrefix: string,
+  inlineOpts?: RenderInlineOptions
+): React.ReactNode[] {
   return blocks.map((block, idx) => {
     const k = `${keyPrefix}-${idx}`;
     switch (block.type) {
@@ -947,7 +1123,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
             key={k}
             className={`${HEADING_CLASSES[block.level]} text-fg`}
           >
-            {renderInline(block.text, k)}
+            {renderInline(block.text, k, true, inlineOpts)}
           </Tag>
         );
       }
@@ -957,11 +1133,19 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
             key={k}
             className={`font-editorial ${compact ? "leading-relaxed" : "leading-[1.72]"} text-fg`}
           >
-            {renderInline(block.text, k)}
+            {renderInline(block.text, k, true, inlineOpts)}
           </p>
         );
       case "code":
-        return <CodeBlock key={k} code={block.code} language={block.lang} compact={compact} />;
+        return (
+          <CodeBlock
+            key={k}
+            code={block.code}
+            language={block.lang}
+            compact={compact}
+            highlightQuery={inlineOpts?.highlightQuery}
+          />
+        );
       case "hr":
         return (
           <hr
@@ -975,7 +1159,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
             key={k}
             className="font-editorial space-y-2 border-l-[3px] border-l-accent py-0.5 pl-3.5 text-fg-secondary"
           >
-            {renderBlocks(block.blocks, compact, k)}
+            {renderBlocks(block.blocks, compact, k, inlineOpts)}
           </blockquote>
         );
       case "list": {
@@ -1007,15 +1191,15 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
                         {item.checked && <Check className="h-2.5 w-2.5 stroke-[3]" aria-hidden="true" />}
                       </span>
                       <span className={item.checked ? "text-fg-secondary" : undefined}>
-                        {renderInline(item.text, itemKey)}
+                        {renderInline(item.text, itemKey, true, inlineOpts)}
                       </span>
                     </span>
                   ) : (
-                    renderInline(item.text, itemKey)
+                    renderInline(item.text, itemKey, true, inlineOpts)
                   )}
                   {item.children.length > 0 && (
                     <div className="mt-1.5 space-y-1.5">
-                      {renderBlocks(item.children, compact, itemKey)}
+                      {renderBlocks(item.children, compact, itemKey, inlineOpts)}
                     </div>
                   )}
                 </li>
@@ -1042,7 +1226,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
                       className="px-3 py-2 font-semibold text-fg border-b border-subtle"
                       style={{ textAlign: block.alignments[hIdx] ?? "left" }}
                     >
-                      {renderInline(h, `${k}-th-${hIdx}`)}
+                      {renderInline(h, `${k}-th-${hIdx}`, true, inlineOpts)}
                     </th>
                   ))}
                 </tr>
@@ -1059,7 +1243,7 @@ function renderBlocks(blocks: BlockNode[], compact: boolean, keyPrefix: string):
                         className="px-3 py-2 text-fg"
                         style={{ textAlign: block.alignments[cIdx] ?? "left" }}
                       >
-                        {renderInline(row[cIdx] ?? "", `${k}-td-${rIdx}-${cIdx}`)}
+                        {renderInline(row[cIdx] ?? "", `${k}-td-${rIdx}-${cIdx}`, true, inlineOpts)}
                       </td>
                     ))}
                   </tr>
@@ -1076,6 +1260,8 @@ export interface MarkdownContentProps {
   content: string;
   compact?: boolean;
   className?: string;
+  highlightQuery?: string | null;
+  mentionNames?: readonly string[];
 }
 
 /**
@@ -1085,13 +1271,22 @@ export interface MarkdownContentProps {
 export const MarkdownContent: React.FC<MarkdownContentProps> = ({
   content,
   compact = false,
-  className = ""
+  className = "",
+  highlightQuery,
+  mentionNames
 }) => {
   if (!content.trim()) return null;
   const blocks = parseBlocks(content);
+  const inlineOpts: RenderInlineOptions | undefined =
+    highlightQuery?.trim() || (mentionNames && mentionNames.length > 0)
+      ? {
+          highlightQuery: highlightQuery?.trim() || null,
+          mentionRegex: buildMentionHighlightRegex(mentionNames)
+        }
+      : undefined;
   return (
     <div className={`${compact ? "space-y-2" : "space-y-3"} ${className}`.trim()}>
-      {renderBlocks(blocks, compact, "md")}
+      {renderBlocks(blocks, compact, "md", inlineOpts)}
     </div>
   );
 };

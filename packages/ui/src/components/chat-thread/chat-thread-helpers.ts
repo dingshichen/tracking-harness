@@ -336,3 +336,58 @@ export function isLastAssistantInTurn(messages: UiChatMessage[], messageId: stri
   const next = messages[idx + 1];
   return !next || next.role === "user";
 }
+
+function getLocalMinuteBucket(input?: string | Date): string | null {
+  if (!input) return null;
+  const date = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(date.getTime())) return null;
+  return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}-${date.getHours()}-${date.getMinutes()}`;
+}
+
+function isSimplePlainImMessage(msg: UiChatMessage): boolean {
+  if (msg.isNotice) return false;
+  if (msg.replyToMessageId) return false;
+  if ((msg.attachments?.length ?? 0) > 0) return false;
+  if ((msg.artifacts?.length ?? 0) > 0) return false;
+  if ((msg.toolCalls?.length ?? 0) > 0) return false;
+  if ((msg.diffs?.length ?? 0) > 0) return false;
+  return Boolean(msg.text?.trim());
+}
+
+function resolveImSenderGroupingKey(msg: UiChatMessage, currentUserId?: string): string | null {
+  if (msg.role === "user") {
+    const uid = msg.sender?.id || currentUserId;
+    return uid ? `user:${uid}` : "user:self";
+  }
+  if (msg.role === "assistant") {
+    const botId = msg.sender?.id || "bot:default";
+    return `bot:${botId}`;
+  }
+  return null;
+}
+
+/**
+ * 判断 IM 消息是否应与紧邻的上一条同发言者、同分钟纯文本消息合并（折叠重复头像、姓名与时间戳）。
+ *
+ * @author ding.shichen
+ */
+export function shouldGroupImMessageWithPrevious(
+  messages: readonly UiChatMessage[],
+  messageId: string,
+  currentUserId?: string
+): boolean {
+  const idx = messages.findIndex((m) => m.id === messageId);
+  if (idx <= 0) return false;
+  const current = messages[idx]!;
+  const prev = messages[idx - 1]!;
+  if (!isSimplePlainImMessage(current) || !isSimplePlainImMessage(prev)) {
+    return false;
+  }
+  if (current.role !== prev.role) return false;
+  const currentKey = resolveImSenderGroupingKey(current, currentUserId);
+  const prevKey = resolveImSenderGroupingKey(prev, currentUserId);
+  if (!currentKey || currentKey !== prevKey) return false;
+  const curMinute = getLocalMinuteBucket(current.createdAt);
+  const prevMinute = getLocalMinuteBucket(prev.createdAt);
+  return Boolean(curMinute && curMinute === prevMinute);
+}

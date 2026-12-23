@@ -649,9 +649,17 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
             discoveredAt: result.testedAt
           };
         }
+        const nextWarnings = result.ok
+          ? s.mcpWarnings.filter((w) => w.serverId !== targetId)
+          : result.error
+            ? s.mcpWarnings.map((w) =>
+                w.serverId === targetId ? { ...w, error: result.error! } : w
+              )
+            : s.mcpWarnings;
         return {
           ...(latestSettings ? buildScopedAssetsPatch(s, targetMode, { settings: latestSettings }) : {}),
-          mcpCapabilitiesByServer: nextCaps
+          mcpCapabilitiesByServer: nextCaps,
+          mcpWarnings: nextWarnings
         };
       });
       if (!isUnifiedDesktopMode(get()) || get().executionMode === targetMode) {

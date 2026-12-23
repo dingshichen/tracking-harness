@@ -72,11 +72,11 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   { cmd: "/compact", desc: "压缩历史对话为摘要", group: "general" },
   { cmd: "/side ", desc: "打开侧边对话", group: "general" },
   { cmd: "/routines", desc: "打开后台例行任务管理", group: "general" },
-  { cmd: "/auto", desc: "切换至自动模式", group: "mode" },
-  { cmd: "/manual", desc: "切换至手动确认模式", group: "mode" },
-  { cmd: "/accept_edits", desc: "切换至自动接受编辑模式", group: "mode" },
-  { cmd: "/plan", desc: "切换至规划模式", group: "mode" },
-  { cmd: "/bypass_permissions", desc: "切换至跳过权限模式", group: "mode" }
+  { cmd: "/auto", desc: "常规读写自动执行，高危操作确认", group: "mode" },
+  { cmd: "/manual", desc: "每次写入与命令执行前均需批准", group: "mode" },
+  { cmd: "/accept_edits", desc: "自动接受文件编辑，仅命令需确认", group: "mode" },
+  { cmd: "/plan", desc: "只读调研并先输出计划供审批", group: "mode" },
+  { cmd: "/bypass_permissions", desc: "跳过权限确认直接执行", group: "mode" }
 ];
 
 export const MODE_SLASH_RE =
@@ -119,12 +119,21 @@ export type PlusItem = (typeof PLUS_ITEMS)[number];
 
 export type SlashPaletteItem =
   | { kind: "command"; key: string; cmd: string; label?: string; group?: "general" | "mode"; desc: string }
-  | { kind: "skill"; key: string; skillId: string; displayName?: string; cmd: string; desc: string };
+  | {
+      kind: "skill";
+      key: string;
+      skillId: string;
+      displayName?: string;
+      cmd: string;
+      desc: string;
+      allowedTools?: string[];
+    };
 
 export interface AtCandidateItem {
   key: string;
   insertName: string;
   label: string;
+  description?: string;
   isDirectory?: boolean;
   avatarKind?: "user" | "bot" | "all";
   seed?: string;
@@ -189,7 +198,7 @@ export function computePlusSubMenuPosition(
   subSize: { width: number; height: number },
   viewport: { width: number; height: number },
   margin = 8,
-  gap = 4
+  gap = 8
 ): { left: number; top: number; maxHeight: number } {
   const width = subSize.width > 0 ? subSize.width : 224;
   const height = subSize.height > 0 ? subSize.height : 84;
@@ -209,9 +218,10 @@ export function computePlusSubMenuPosition(
   const safeBottomLimit = Math.max(margin, Math.min(viewport.height - margin, mainRect.bottom));
   const maxHeight = Math.max(64, Math.floor(safeBottomLimit - margin));
   const effectiveHeight = Math.min(height, maxHeight);
-  const baseTop = (triggerRect ? triggerRect.top : mainRect.top) - 6;
+  const alignedTop = triggerRect ? triggerRect.top - 6 : mainRect.top;
   const maxTop = Math.max(margin, safeBottomLimit - effectiveHeight);
-  const top = Math.max(margin, Math.min(baseTop, maxTop));
+  // 若子菜单在触发项下方会被夹紧，贴齐主菜单底边并避免超出主菜单顶边造成视觉错位
+  const top = Math.max(margin, Math.min(alignedTop, maxTop));
   return { left, top, maxHeight };
 }
 

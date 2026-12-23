@@ -26,7 +26,7 @@ import {
   buildEditableContextMenuItems,
   useOptionalContextMenu
 } from "../ContextMenu.js";
-import { ParticipantAvatarView } from "../BotAvatar.js";
+import { BotIdentityTag, ParticipantAvatarView } from "../BotAvatar.js";
 import { FileTypeIcon } from "../FileTypeIcon.js";
 import type { AtCandidateItem, SlashPaletteItem } from "./composer-command-utils.js";
 import { splitFilePathForDisplay } from "./composer-inline-tokens.js";
@@ -613,8 +613,24 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                     avatar={cand.avatar}
                     name={cand.label}
                     size="sm"
+                    className={cand.description ? "mt-0.5 self-start" : undefined}
                   />
-                  <span className="truncate text-fg">{cand.label}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span className="truncate font-medium text-fg">{cand.label}</span>
+                      {cand.avatarKind === "bot" && (
+                        <BotIdentityTag testId={`group-mention-bot-badge-${cand.insertName}`} />
+                      )}
+                    </span>
+                    {cand.description && (
+                      <span
+                        data-testid={`group-mention-bot-desc-${cand.insertName}`}
+                        className="mt-0.5 block truncate text-[11px] text-fg-muted"
+                      >
+                        {cand.description}
+                      </span>
+                    )}
+                  </span>
                 </>
               ) : (
                 <>
@@ -695,8 +711,21 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                 >
                   {primaryText}
                 </span>
-                <span className="min-w-0 truncate text-[11px] text-fg-muted">
-                  {c.kind === "skill" && c.displayName ? `${c.displayName} · ${c.desc}` : c.desc}
+                <span className="flex min-w-0 items-center justify-end gap-1.5">
+                  {c.kind === "skill" && c.allowedTools && c.allowedTools.length > 0 && (
+                    <span
+                      data-testid={`slash-skill-tools-${c.skillId}`}
+                      title={`allowed-tools: ${c.allowedTools.join(", ")}`}
+                      className="font-code shrink-0 rounded border border-subtle bg-sidebar px-1 py-0.5 text-[10px] text-fg-secondary"
+                    >
+                      {c.allowedTools.length <= 2
+                        ? c.allowedTools.join(", ")
+                        : `${c.allowedTools.slice(0, 2).join(", ")} +${c.allowedTools.length - 2}`}
+                    </span>
+                  )}
+                  <span className="min-w-0 truncate text-[11px] text-fg-muted">
+                    {c.kind === "skill" && c.displayName ? `${c.displayName} · ${c.desc}` : c.desc}
+                  </span>
                 </span>
               </button>
             </React.Fragment>

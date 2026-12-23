@@ -6,7 +6,9 @@ import {
   AlertTriangle,
   Loader2,
   Play,
-  RotateCcw
+  RotateCcw,
+  Search,
+  X
 } from "lucide-react";
 import type {
   AttachmentRef
@@ -88,6 +90,8 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
   const selectSession = useHarnessStore((s) => s.selectSession);
   const clearSessionLoadError = useHarnessStore((s) => s.clearSessionLoadError);
   const pendingSearchTarget = useHarnessStore((s) => s.pendingSearchTarget);
+  const activeSearchHighlightQuery = useHarnessStore((s) => s.activeSearchHighlightQuery);
+  const clearSearchHighlight = useHarnessStore((s) => s.clearSearchHighlight);
   const suppressViewportAutoScroll = useHarnessStore((s) => s.suppressViewportAutoScroll);
   const clearPendingSearchTarget = useHarnessStore((s) => s.clearPendingSearchTarget);
   const highlightMessageTemporarily = useHarnessStore((s) => s.highlightMessageTemporarily);
@@ -515,6 +519,30 @@ export const ChatThread: React.FC<{ platformBridge: IPlatformBridge }> = ({
       }}
       className="flex h-full flex-col overflow-hidden"
     >
+      {activeSearchHighlightQuery && (
+        <div
+          role="status"
+          data-testid="search-highlight-bar"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-subtle bg-sidebar px-4 py-1.5 text-xs text-fg-secondary"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Search className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+            <span className="truncate">
+              正在高亮搜索词：
+              <strong className="font-medium text-fg">「{activeSearchHighlightQuery}」</strong>
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid="clear-search-highlight-btn"
+            onClick={clearSearchHighlight}
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-subtle bg-elevated px-2 py-0.5 text-[11px] font-medium text-fg-secondary transition hover:bg-hover hover:text-fg"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+            <span>关闭高亮</span>
+          </button>
+        </div>
+      )}
       <ThreadPrimitive.Viewport
         ref={viewportRef}
         autoScroll={allowViewportAutoScroll}

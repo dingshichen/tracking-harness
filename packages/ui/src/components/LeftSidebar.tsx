@@ -1050,7 +1050,7 @@ export const LeftSidebar: React.FC = () => {
                   avatar={peerOrgMemberForRow?.avatar ?? peerUserForRow?.avatar}
                   name={displayTitle}
                   size="sm"
-                  className="mt-0.5"
+                  className={`mt-0.5 ${item.readOnly ? "opacity-60 grayscale" : ""}`}
                   testId={`sidebar-user-avatar-${item.id}`}
                 />
               )
@@ -1100,8 +1100,12 @@ export const LeftSidebar: React.FC = () => {
                 )}
                 {item.isUnread && (
                   <span
+                    data-testid={`im-session-unread-dot-${item.id}`}
+                    data-muted-unread={item.isMuted ? "true" : "false"}
                     aria-label="未读"
-                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent"
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      item.isMuted ? "bg-fg-muted/55" : "bg-accent"
+                    }`}
                   />
                 )}
               </span>
@@ -1157,6 +1161,16 @@ export const LeftSidebar: React.FC = () => {
             <span className="flex min-w-0 items-center gap-1.5">
               <span className="truncate">{displayTitle}</span>
               <BotIdentityTag testId={`sidebar-bot-badge-${item.id}`} />
+            </span>
+          ) : item.kind === "user_dm" && item.readOnly ? (
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-fg-muted">{displayTitle}</span>
+              <span
+                data-testid={`sidebar-user-disabled-badge-${item.id}`}
+                className="inline-flex shrink-0 items-center rounded bg-status-neutral-bg px-1 py-0.5 text-[10px] font-medium leading-none text-fg-muted"
+              >
+                已停用
+              </span>
             </span>
           ) : (
             <span className="truncate">{displayTitle}</span>
@@ -1940,66 +1954,24 @@ export const LeftSidebar: React.FC = () => {
           <>
             {showCloudImSections && (
               <>
-                {(cloudUserDmSessions.length > 0 || cloudUserDmArchivedSessions.length > 0) && (() => {
-                  const hasOverflow = cloudUserDmSessions.length > CLOUD_DIRECT_IM_PREVIEW_LIMIT;
-                  const visibleDirectIm = cloudDirectImExpanded || !hasOverflow
-                    ? cloudUserDmSessions
-                    : cloudUserDmSessions.slice(0, CLOUD_DIRECT_IM_PREVIEW_LIMIT);
-                  return (
-                    <div
-                      data-testid="sidebar-cloud-direct-im-section"
-                      className={`mb-3 space-y-0.5 ${
-                        !isUnifiedDesktop && pinnedSessions.length > 0 ? "pt-2.5 border-t border-subtle" : ""
-                      }`}
-                    >
-                      {visibleDirectIm.map((item) => renderSessionRow(item))}
-                      {hasOverflow && (
-                        <button
-                          type="button"
-                          data-testid="sidebar-direct-im-expand-btn"
-                          aria-label={
-                            cloudDirectImExpanded ? "收起私聊列表" : "展开全部私聊"
-                          }
-                          onClick={() => setCloudDirectImExpanded((v) => !v)}
-                          className="w-full rounded-lg pl-9 pr-2.5 py-1.5 text-left text-xs text-fg-muted transition hover:bg-hover hover:text-fg"
-                        >
-                          {cloudDirectImExpanded ? "收起" : "展开"}
-                        </button>
-                      )}
-                      {cloudUserDmArchivedSessions.length > 0 && (
-                        <div data-testid="sidebar-cloud-direct-im-archived" className="pt-1">
-                          <SidebarListRow
-                            tone="muted"
-                            ariaExpanded={!(collapsedGroups.__cloud_user_dm_archived__ ?? true)}
-                            onClick={() =>
-                              setCollapsedGroups((p) => ({
-                                ...p,
-                                __cloud_user_dm_archived__: !(p.__cloud_user_dm_archived__ ?? true)
-                              }))
-                            }
-                            mainGapClassName="gap-1.5"
-                            leading={<Archive className="h-3 w-3 shrink-0" />}
-                          >
-                            <span>归档</span>
-                            <ChevronDown
-                              className={`h-3 w-3 shrink-0 transition-transform ${
-                                (collapsedGroups.__cloud_user_dm_archived__ ?? true) ? "-rotate-90" : ""
-                              }`}
-                            />
-                            <span className="ml-auto text-[11px] opacity-60">
-                              {cloudUserDmArchivedSessions.length}
-                            </span>
-                          </SidebarListRow>
-                          {!(collapsedGroups.__cloud_user_dm_archived__ ?? true) && (
-                            <div className="space-y-0.5">
-                              {cloudUserDmArchivedSessions.map((item) => renderSessionRow(item))}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
+                {(cloudUserDmSessions.length > 0 || cloudUserDmArchivedSessions.length > 0) &&
+                  renderCloudSection({
+                    testId: "sidebar-cloud-direct-im-section",
+                    groupKey: "__cloud_user_dm__",
+                    title: "私聊",
+                    items: cloudUserDmSessions,
+                    archivedItems: cloudUserDmArchivedSessions,
+                    archivedGroupKey: "__cloud_user_dm_archived__",
+                    archivedTestId: "sidebar-cloud-direct-im-archived",
+                    previewLimit: CLOUD_DIRECT_IM_PREVIEW_LIMIT,
+                    expanded: cloudDirectImExpanded,
+                    onToggleExpanded: () => setCloudDirectImExpanded((v) => !v),
+                    expandBtnTestId: "sidebar-direct-im-expand-btn",
+                    expandAriaLabel: "展开全部私聊",
+                    collapseAriaLabel: "收起私聊列表",
+                    expandButtonIndentClass: "pl-9 pr-2.5",
+                    hasTopDivider: !isUnifiedDesktop && pinnedSessions.length > 0
+                  })}
 
                 {renderCloudSection({
                   testId: "sidebar-cloud-bots-section",

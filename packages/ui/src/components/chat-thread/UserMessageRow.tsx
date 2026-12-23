@@ -37,7 +37,8 @@ import {
   MessageActionsContext,
   formatImMessageTime,
   formatReplySnippet,
-  resolveImDayDividerForMessage
+  resolveImDayDividerForMessage,
+  shouldGroupImMessageWithPrevious
 } from "./chat-thread-helpers.js";
 import {
   UserMessageTextPart,
@@ -143,6 +144,21 @@ export const UserMessageRow: React.FC = () => {
   const dayDivider = isImSession
     ? resolveImDayDividerForMessage(messages, message.id, message.createdAt)
     : null;
+  const isGroupedWithPrevious = Boolean(
+    isImSession &&
+      !dayDivider &&
+      shouldGroupImMessageWithPrevious(messages, message.id, currentUser?.id)
+  );
+  const isGroupSenderDisabled = Boolean(
+    isGroupChat &&
+      isOtherMember &&
+      senderUserId &&
+      orgMembers.length > 0 &&
+      !senderMember &&
+      !(activeSession?.participants ?? []).some(
+        (p) => p.type === "user" && p.id === senderUserId
+      )
+  );
   const imTimeText = isImSession
     ? formatImMessageTime(storeMessage?.createdAt ?? message.createdAt)
     : "";
@@ -207,10 +223,11 @@ export const UserMessageRow: React.FC = () => {
     <>
     {dayDivider && <ImDayDivider dayKey={dayDivider.dayKey} label={dayDivider.label} />}
     <div
-      className={`group flex flex-col py-2 ${isOtherMember ? "items-start" : "items-end"}`}
+      className={`group flex flex-col ${isGroupedWithPrevious ? "py-0.5" : "py-2"} ${isOtherMember ? "items-start" : "items-end"}`}
       data-message-role="user"
       data-user-message-id={message.id}
       data-search-highlighted={highlighted ? "true" : undefined}
+      data-im-grouped={isGroupedWithPrevious ? "true" : undefined}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
         const selected = window.getSelection()?.toString().trim() ?? "";
@@ -329,65 +346,75 @@ export const UserMessageRow: React.FC = () => {
         ]);
       }}
     >
-      {isGroupChat && senderDisplayName ? (
-        <div
-          className={`mb-1 flex items-center gap-1.5 px-1 ${
-            isOtherMember ? "" : "flex-row-reverse"
-          }`}
-        >
+      {!isGroupedWithPrevious &&
+        (isGroupChat && senderDisplayName ? (
           <div
-            data-testid={`group-msg-sender-${message.id}`}
-            className={`flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary ${
+            className={`mb-1 flex items-center gap-1.5 px-1 ${
               isOtherMember ? "" : "flex-row-reverse"
             }`}
           >
-            <ParticipantAvatarView
-              type="user"
-              seed={senderUserId}
-              avatar={senderAvatar}
-              name={senderDisplayName}
-              size="sm"
-            />
-            <span className="truncate">{senderDisplayName}</span>
-          </div>
-          {imTimeText && (
-            <span
-              data-testid={`im-msg-time-${message.id}`}
-              className="shrink-0 text-[10px] text-fg-muted tabular-nums"
+            <div
+              data-testid={`group-msg-sender-${message.id}`}
+              className={`flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary ${
+                isOtherMember ? "" : "flex-row-reverse"
+              }`}
             >
-              {imTimeText}
-            </span>
-          )}
-        </div>
-      ) : (
-        isImSession &&
-        imTimeText && (
-          <div
-            className={`mb-1 flex items-center px-1 text-[10px] text-fg-muted tabular-nums ${
-              isOtherMember ? (isUserDmChat ? "justify-start pl-9" : "justify-start") : "justify-end"
-            }`}
-          >
-            <span data-testid={`im-msg-time-${message.id}`}>{imTimeText}</span>
+              <ParticipantAvatarView
+                type="user"
+                seed={senderUserId}
+                avatar={senderAvatar}
+                name={senderDisplayName}
+                size="sm"
+                className={isGroupSenderDisabled ? "opacity-60 grayscale" : undefined}
+              />
+              <span className="truncate">{senderDisplayName}</span>
+              {isGroupSenderDisabled && (
+                <span
+                  data-testid={`group-msg-sender-disabled-${message.id}`}
+                  className="shrink-0 rounded bg-status-neutral-bg px-1 py-0.5 text-[10px] font-medium leading-none text-fg-muted"
+                >
+                  已停用
+                </span>
+              )}
+            </div>
+            {imTimeText && (
+              <span
+                data-testid={`im-msg-time-${message.id}`}
+                className="shrink-0 text-[10px] text-fg-muted tabular-nums"
+              >
+                {imTimeText}
+              </span>
+            )}
           </div>
-        )
-      )}
+        ) : (
+          isImSession &&
+          imTimeText && (
+            <div
+              className={`mb-1 flex items-center px-1 text-[10px] text-fg-muted tabular-nums ${
+                isOtherMember ? (isUserDmChat ? "justify-start pl-9" : "justify-start") : "justify-end"
+              }`}
+            >
+              <span data-testid={`im-msg-time-${message.id}`}>{imTimeText}</span>
+            </div>
+          )
+        ))}
       <div
         className={
           isUserDmChat && isOtherMember
-            ? "flex max-w-[85%] items-start gap-2.5"
+            ? `flex max-w-[85%] items-start gap-2.5 ${isGroupedWithPrevious ? "pl-9" : ""}`
             : isEditing
               ? "flex w-full max-w-[82%] flex-col"
               : "flex max-w-[82%] flex-col"
         }
       >
-        {isUserDmChat && isOtherMember && (
+        {isUserDmChat && isOtherMember && !isGroupedWithPrevious && (
           <ParticipantAvatarView
             type="user"
             seed={senderUserId}
             avatar={senderAvatar}
             name={senderDisplayName || activeSession?.title || "?"}
             size="md"
-            className="mt-1"
+            className={`mt-1 ${isReadOnlySession ? "opacity-60 grayscale" : ""}`}
             testId={`dm-msg-sender-avatar-${message.id}`}
           />
         )}
@@ -396,10 +423,15 @@ export const UserMessageRow: React.FC = () => {
             Boolean(userCopyText.trim()) ||
             (!isEditing && showQuotedRef && Boolean(storeMessage?.replyToMessageId))) && (
             <div
+              data-testid={isImSession ? (isOtherMember ? "im-other-message-bubble" : "im-self-message-bubble") : undefined}
               className={`flex min-w-0 flex-col gap-2 break-words rounded-2xl px-4 py-2.5 leading-relaxed transition-shadow duration-300 ${
-                isOtherMember ? "bg-sidebar" : "bg-composer"
+                isImSession
+                  ? isOtherMember
+                    ? "bg-elevated border-subtle"
+                    : "bg-accent-soft border-accent/25"
+                  : "bg-composer border-subtle"
               } border text-fg text-chat-user ${
-                highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : "border-subtle"
+                highlighted || isEditing ? "border-accent ring-2 ring-accent-soft" : ""
               }`}
             >
               {!isEditing && showQuotedRef && storeMessage?.replyToMessageId && (
@@ -407,12 +439,14 @@ export const UserMessageRow: React.FC = () => {
                   type="button"
                   data-testid={`msg-reply-ref-${message.id}`}
                   data-reply-to-message-id={storeMessage.replyToMessageId}
-                  aria-label={`回复 ${refSenderName}：${refSnippet}`}
+                  aria-label={`跳转至引用消息 ${refSenderName}：${refSnippet}`}
+                  title="点击定位到原消息"
                   onClick={() => actions?.jumpToMessage?.(storeMessage.replyToMessageId!)}
-                  className="flex max-w-full items-center gap-1.5 border-l-2 border-strong pl-2 py-0.5 text-left text-[11px] text-fg-secondary transition hover:border-accent hover:text-fg"
+                  className="flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border-l-2 border-accent/60 bg-canvas/75 px-2.5 py-1 text-left text-[11px] text-fg-secondary transition hover:border-accent hover:bg-hover hover:text-fg"
                 >
-                  <span className="shrink-0 font-medium">{refSenderName}：</span>
-                  <span className="min-w-0 truncate text-fg-muted">{refSnippet}</span>
+                  <CornerUpLeft className="h-3 w-3 shrink-0 text-accent" aria-hidden="true" />
+                  <span className="shrink-0 font-medium text-fg">{refSenderName}：</span>
+                  <span className="min-w-0 truncate text-fg-secondary">{refSnippet}</span>
                 </button>
               )}
               {isEditing ? (

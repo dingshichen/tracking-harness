@@ -78,18 +78,19 @@ describe("packages/ui form state sync & feedback", () => {
     });
   });
 
-  it("Routines 空表单提交时给出必填提示且不调用保存", () => {
+  it("Routines 空表单提交按钮禁用且不调用保存 (#703)", () => {
     const upsertRoutine = vi.fn(async () => {});
     useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
 
     render(<RoutinesModal />);
-    fireEvent.click(screen.getByText("添加例行任务"));
+    const submitBtn = screen.getByRole("button", { name: "添加例行任务" }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+    fireEvent.click(submitBtn);
 
-    expect(screen.getByText("例行任务名称与提示词不能为空。")).toBeTruthy();
     expect(upsertRoutine).not.toHaveBeenCalled();
   });
 
-  it("Routines 非法 Cron 提交时行内红字报错、不发送 RPC 且不显示成功提示", () => {
+  it("Routines 非法 Cron 报错位于右列 Cron 容器下方、禁用提交键且不发送 RPC (#703)", () => {
     const upsertRoutine = vi.fn(async () => {});
     useHarnessStore.setState({ routinesModalOpen: true, routines: [], upsertRoutine });
 
@@ -100,6 +101,7 @@ describe("packages/ui form state sync & feedback", () => {
     const nameInput = screen.getByLabelText("例行任务名称");
     const cronInput = screen.getByLabelText("Cron 表达式");
     const promptInput = screen.getByLabelText("例行任务提示词");
+    const submitBtn = screen.getByRole("button", { name: "添加例行任务" }) as HTMLButtonElement;
 
     expect(nameLabel.getAttribute("for")).toBe("routine-name-input");
     expect(nameInput.id).toBe("routine-name-input");
@@ -114,10 +116,10 @@ describe("packages/ui form state sync & feedback", () => {
     fireEvent.change(cronInput, {
       target: { value: "not a cron at all" }
     });
+    fireEvent.blur(cronInput);
     fireEvent.change(promptInput, {
       target: { value: "Should be blocked" }
     });
-    fireEvent.click(screen.getByText("添加例行任务"));
 
     const errorEl = screen.getByTestId("routine-cron-error");
     expect(errorEl.textContent).toContain("Cron 表达式格式无效");
@@ -125,19 +127,21 @@ describe("packages/ui form state sync & feedback", () => {
     expect(errorEl.textContent).toContain("手动/Webhook 触发");
     expect(errorEl.textContent).not.toContain("Invalid cron expression");
     expect(errorEl.textContent).not.toMatch(/configuration entry|illegal characters|CronPattern/i);
-    // 错误提示需放在两列输入行下方并占满表单宽度，避免挤在右半列破坏两列对齐
+    // 错误提示位于右列 Cron 容器内，紧贴 Cron 输入框 (#703)
     expect(nameInput.closest(".grid-cols-2")).toBeTruthy();
     expect(nameInput.closest(".grid-cols-2")).toBe(cronInput.closest(".grid-cols-2"));
-    expect(errorEl.closest(".grid-cols-2")).toBeNull();
-    expect(errorEl.className).toContain("w-full");
+    expect(errorEl.parentElement).toBe(cronInput.parentElement);
     expect(cronInput.getAttribute("aria-invalid")).toBe("true");
+    expect(submitBtn.disabled).toBe(true);
+    fireEvent.click(submitBtn);
     expect(screen.queryByText("例行任务已添加。")).toBeNull();
     expect(upsertRoutine).not.toHaveBeenCalled();
 
-    // 修正为合法 Cron 后应立即清除行内错误
+    // 修正为合法 Cron 后应立即清除行内错误并解除提交键禁用
     fireEvent.change(cronInput, { target: { value: "0 9 * * *" } });
     expect(screen.queryByTestId("routine-cron-error")).toBeNull();
     expect(cronInput.getAttribute("aria-invalid")).toBe("false");
+    expect(submitBtn.disabled).toBe(false);
   });
 
   it("Routines 修正非法 Cron 或清空为手动触发后可正常保存", async () => {
@@ -735,26 +739,28 @@ describe("packages/ui 模态弹窗 aria-modal、初始焦点、Tab 焦点圈定�
     fireEvent.click(routinesBtn);
 
     const dialog = screen.getByRole("dialog", { name: "后台例行任务与自动化" });
-    const toggleFormBtn = within(dialog).getByTestId("routine-toggle-form-btn");
+    // 表单展开时顶栏不渲染冗余「收起表单」按钮 (#703)
+    expect(within(dialog).queryByTestId("routine-toggle-form-btn")).toBeNull();
+    const closeBtn = within(dialog).getByRole("button", { name: "关闭弹窗" });
     const routineNameInput = within(dialog).getByLabelText("例行任务名称");
-    const addRoutineBtn = within(dialog).getByRole("button", { name: "添加例行任务" });
+    const cancelBtn = within(dialog).getByRole("button", { name: "取消新建例行任务" });
 
     expect(document.activeElement).toBe(routineNameInput);
 
-    // 首控件（header 表单切换按钮）按 Shift+Tab 回绕到尾控件（添加例行任务）
-    toggleFormBtn.focus();
+    // 首控件（header 关闭弹窗按钮）按 Shift+Tab 回绕到尾控件（空表单下提交键禁用，尾控件为取消按钮）
+    closeBtn.focus();
     fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(addRoutineBtn);
+    expect(document.activeElement).toBe(cancelBtn);
 
-    // 尾控件按 Tab 回绕到首控件（header 表单切换按钮），连续循环不逃逸
+    // 尾控件按 Tab 回绕到首控件，连续循环不逃逸
     for (let i = 0; i < 6; i++) {
       fireEvent.keyDown(window, { key: "Tab" });
       expect(dialog.contains(document.activeElement)).toBe(true);
-      expect(document.activeElement).toBe(toggleFormBtn);
+      expect(document.activeElement).toBe(closeBtn);
 
       fireEvent.keyDown(window, { key: "Tab", shiftKey: true });
       expect(dialog.contains(document.activeElement)).toBe(true);
-      expect(document.activeElement).toBe(addRoutineBtn);
+      expect(document.activeElement).toBe(cancelBtn);
     }
 
     // 即使外部尝试 focusin 到背景按钮，也必须被立刻拉回 dialog 内

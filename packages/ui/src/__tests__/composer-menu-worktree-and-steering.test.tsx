@@ -46,7 +46,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
       { width: 224, height: 88 },
       { width: 1440, height: 900 }
     );
-    expect(subRight.left).toBe(520);
+    expect(subRight.left).toBe(524);
     expect(subRight.left + 224).toBeLessThanOrEqual(1440 - 8);
     expect(subRight.top).toBe(704);
 
@@ -57,7 +57,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
       { width: 224, height: 90 },
       { width: 1440, height: 900 }
     );
-    expect(flipped.left).toBe(1150 - 224 - 4);
+    expect(flipped.left).toBe(1150 - 224 - 8);
     expect(flipped.left).toBeGreaterThanOrEqual(8);
 
     // 3. 极窄视口与底缘碰撞时，夹紧到视口安全边距内
@@ -174,9 +174,11 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
 
     const connectorsSub = screen.getByTestId("composer-plus-submenu-connectors");
     expect(conversationCol.contains(connectorsSub)).toBe(false);
-    const connectorItems = within(connectorsSub).getAllByRole("menuitem");
+    const connectorItems = within(connectorsSub).getAllByRole("menuitemcheckbox");
     expect(connectorItems[0]!.getAttribute("data-highlighted")).toBe("true");
-    expect(connectorItems[1]!.textContent).toContain("关闭");
+    expect(connectorItems[0]!.getAttribute("aria-checked")).toBe("true");
+    expect(connectorItems[1]!.getAttribute("aria-checked")).toBe("false");
+    expect(connectorItems[1]!.textContent).toContain("已停用");
 
     // 3. 子菜单内 ArrowDown 移动到第二项并按 Enter 切换状态，应调用 mcp.toggle 且保持菜单开启
     fireEvent.keyDown(textarea, { key: "ArrowDown" });
@@ -185,7 +187,9 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
 
     await waitFor(() => {
       expect(fakeClient.call).toHaveBeenCalledWith("mcp.toggle", { id: "mcp-2", enabled: true });
-      expect(within(connectorsSub).getAllByRole("menuitem")[1]!.textContent).toContain("开启");
+      const updated = within(connectorsSub).getAllByRole("menuitemcheckbox")[1]!;
+      expect(updated.textContent).toContain("已启用");
+      expect(updated.getAttribute("aria-checked")).toBe("true");
     });
 
     // 在 Portal 子菜单内点击 mouseDown 不应被外部点击监听误收起
@@ -202,7 +206,7 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
 
     const pluginsSub = screen.getByTestId("composer-plus-submenu-plugins");
     expect(conversationCol.contains(pluginsSub)).toBe(false);
-    const pluginItems = within(pluginsSub).getAllByRole("menuitem");
+    const pluginItems = within(pluginsSub).getAllByRole("menuitemcheckbox");
     expect(pluginItems[0]!.getAttribute("data-highlighted")).toBe("true");
     expect(pluginItems[1]!.textContent).toContain("已停用");
 
@@ -216,11 +220,11 @@ describe("Composer + 级联子菜单 Portal 定位与完整键盘导航 (#52)", 
           expect.objectContaining({ id: "plg-2", enabled: true })
         ])
       });
-      expect(within(pluginsSub).getAllByRole("menuitem")[1]!.textContent).toContain("已启用");
+      expect(within(pluginsSub).getAllByRole("menuitemcheckbox")[1]!.textContent).toContain("已启用");
     });
 
     fireEvent.keyDown(textarea, { key: "ArrowUp" });
-    expect(within(pluginsSub).getAllByRole("menuitem")[0]!.getAttribute("data-highlighted")).toBe("true");
+    expect(within(pluginsSub).getAllByRole("menuitemcheckbox")[0]!.getAttribute("data-highlighted")).toBe("true");
 
     // 6. 按 Escape 仅收起 + 浮层，不应误关闭已打开的 Side Chat 抽屉
     fireEvent.keyDown(textarea, { key: "Escape" });
@@ -332,7 +336,7 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
       { width: 224, height: 150 },
       { width: 1440, height: 900 }
     );
-    expect(flipped.left).toBe(1160 - 224 - 4);
+    expect(flipped.left).toBe(1160 - 224 - 8);
     expect(flipped.top + 150).toBeLessThanOrEqual(740);
   });
 
@@ -429,19 +433,21 @@ describe("packages/ui Composer + 级联子菜单底边夹紧与 Settings 入口�
       fireEvent.keyDown(textarea, { key: "ArrowRight" });
 
       const sub = screen.getByTestId("composer-plus-submenu-connectors");
-      const items = within(sub).getAllByRole("menuitem");
-      expect(items).toHaveLength(3);
-      expect(items[2]!.textContent).toContain("前往设置管理连接器");
+      const toggleItems = within(sub).getAllByRole("menuitemcheckbox");
+      const actionItems = within(sub).getAllByRole("menuitem");
+      expect(toggleItems).toHaveLength(2);
+      expect(actionItems).toHaveLength(1);
+      expect(actionItems[0]!.textContent).toContain("前往设置管理连接器");
 
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
-      expect(items[2]!.getAttribute("data-highlighted")).toBe("true");
+      expect(actionItems[0]!.getAttribute("data-highlighted")).toBe("true");
       expect(scrollIntoViewMock).toHaveBeenCalled();
 
       fireEvent.keyDown(textarea, { key: "ArrowUp" });
-      expect(items[1]!.getAttribute("data-highlighted")).toBe("true");
+      expect(toggleItems[1]!.getAttribute("data-highlighted")).toBe("true");
       fireEvent.keyDown(textarea, { key: "ArrowDown" });
-      expect(items[2]!.getAttribute("data-highlighted")).toBe("true");
+      expect(actionItems[0]!.getAttribute("data-highlighted")).toBe("true");
 
       fireEvent.keyDown(textarea, { key: "Enter" });
       const dialog = await screen.findByRole("dialog", { name: "设置" });

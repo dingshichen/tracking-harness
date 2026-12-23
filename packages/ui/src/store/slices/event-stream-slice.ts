@@ -103,6 +103,19 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             )
           )
         );
+      } else if (existingSession && isViewingConversation) {
+        if (existingSession.isUnread) {
+          set((s) =>
+            buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+              list.map((item) =>
+                item.id === event.sessionId ? { ...item, isUnread: false } : item
+              )
+            )
+          );
+        }
+        void state.client
+          .call("session.update", { sessionId: event.sessionId, isUnread: false })
+          .catch(() => {});
       } else if (!existingSession && (unified ? state.cloudConnected : state.connected)) {
         void (unified ? state.refreshCloudSessions() : state.refreshSessions());
       }
@@ -584,26 +597,44 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
     }
 
     if (
-      ev.type === "message.user" &&
       !env.replay &&
-      ev.sender?.kind === "user" &&
       state.executionMode === "cloud" &&
-      state.currentUser?.id &&
-      ev.sender.id !== state.currentUser.id &&
       isBotOrGroupSession(resolveActiveSession(state))
     ) {
-      if (isWorkbenchWindowFocused()) {
-        void state.client
-          .call("session.update", { sessionId: env.sessionId, isUnread: false })
-          .catch(() => {});
-      } else {
-        set((s) =>
-          buildSessionPoolUpdatePatch(s, "cloud", (list) =>
-            list.map((item) =>
-              item.id === env.sessionId ? { ...item, isUnread: true } : item
+      const currentUserId = state.currentUser?.id;
+      const isIncomingOtherUserMsg =
+        ev.type === "message.user" &&
+        ev.sender?.kind === "user" &&
+        Boolean(currentUserId) &&
+        ev.sender.id !== currentUserId;
+      const isIncomingBotReply =
+        ev.type === "message.completed" &&
+        (ev.sender?.kind === "bot" || !ev.sender);
+      const isIncomingBotAttention =
+        ev.type === "bot.attention.requested" &&
+        (!ev.attention.recipientUserId || ev.attention.recipientUserId === currentUserId);
+
+      if (isIncomingOtherUserMsg || isIncomingBotReply || isIncomingBotAttention) {
+        if (isWorkbenchWindowFocused()) {
+          set((s) =>
+            buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+              list.map((item) =>
+                item.id === env.sessionId && item.isUnread ? { ...item, isUnread: false } : item
+              )
             )
-          )
-        );
+          );
+          void state.client
+            .call("session.update", { sessionId: env.sessionId, isUnread: false })
+            .catch(() => {});
+        } else {
+          set((s) =>
+            buildSessionPoolUpdatePatch(s, "cloud", (list) =>
+              list.map((item) =>
+                item.id === env.sessionId ? { ...item, isUnread: true } : item
+              )
+            )
+          );
+        }
       }
     }
 

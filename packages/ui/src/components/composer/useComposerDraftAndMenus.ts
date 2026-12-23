@@ -410,10 +410,15 @@ export function useComposerDraftAndMenus({
           const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
           const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
           const displayName = liveBot?.name || liveUser?.displayName || p.name;
+          const description =
+            p.type === "bot"
+              ? liveBot?.instructions?.trim().replace(/\s+/g, " ") || undefined
+              : undefined;
           return {
             key: `${p.type}:${p.id}`,
             insertName: displayName,
             label: displayName,
+            ...(description ? { description } : {}),
             avatarKind: p.type,
             seed: p.type === "user" ? p.id : undefined,
             avatar: p.type === "bot" ? (liveBot?.avatar ?? p.avatar) : (liveUser?.avatar ?? p.avatar)
@@ -484,8 +489,14 @@ export function useComposerDraftAndMenus({
       group: c.group ?? "general",
       desc: c.desc
     }));
+    const generalItems: SlashPaletteItem[] = builtinItems.filter(
+      (item) => item.kind === "command" && item.group !== "mode"
+    );
+    const modeItems: SlashPaletteItem[] = builtinItems.filter(
+      (item) => item.kind === "command" && item.group === "mode"
+    );
     if (/\s/.test(inputValue)) {
-      return builtinItems;
+      return [...generalItems, ...modeItems];
     }
     const query = inputValue.slice(1).toLowerCase();
     const skillItems: SlashPaletteItem[] = skills
@@ -501,9 +512,11 @@ export function useComposerDraftAndMenus({
         skillId: sk.id,
         ...(sk.name !== sk.id ? { displayName: sk.name } : {}),
         cmd: `/${sk.id}`,
-        desc: sk.description
+        desc: sk.description,
+        ...(sk.allowedTools && sk.allowedTools.length > 0 ? { allowedTools: sk.allowedTools } : {})
       }));
-    return [...builtinItems, ...skillItems];
+    // 将已启用 Skills 前置至权限模式前，确保敲 `/` 首屏立即可见 Skills (#705)
+    return [...generalItems, ...skillItems, ...modeItems];
   }, [slashMode, inputValue, skills]);
 
   // 键盘可导航的浮层：+ 菜单优先，其次 @ 补全，再次 / 命令面板；无条目则不接管按键
@@ -528,12 +541,8 @@ export function useComposerDraftAndMenus({
     () =>
       isCloudImSession
         ? []
-        : PLUS_ITEMS.filter(
-            (item) =>
-              !(isCloudMode && item === "folder") &&
-              !(isCloudMode && item === "connectors" && cloudVisibleConnectors.length === 0)
-          ),
-    [isCloudImSession, isCloudMode, cloudVisibleConnectors.length]
+        : PLUS_ITEMS.filter((item) => !(isCloudMode && item === "folder")),
+    [isCloudImSession, isCloudMode]
   );
 
   const menuLength =
@@ -570,7 +579,7 @@ export function useComposerDraftAndMenus({
         id: srv.id,
         kind: "toggle" as const,
         label: srv.name,
-        statusText: srv.enabled ? "开启" : "关闭",
+        statusText: srv.enabled ? "已启用" : "已停用",
         enabled: srv.enabled,
         onSelect: () => void toggleMcpServer(srv.id, !srv.enabled)
       }));
@@ -738,7 +747,9 @@ export function useComposerDraftAndMenus({
 
   useEffect(() => {
     if (!plusMenuOpen || !subMenu || !subMenuFocused) return;
-    const items = subMenuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
+    const items = subMenuRef.current?.querySelectorAll<HTMLElement>(
+      '[role="menuitem"], [role="menuitemcheckbox"]'
+    );
     items?.[safeSubHl]?.scrollIntoView?.({ block: "nearest" });
   }, [plusMenuOpen, subMenu, subMenuFocused, safeSubHl]);
 

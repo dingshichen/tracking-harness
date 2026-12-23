@@ -39,6 +39,8 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
     activeSession,
     bots,
     orgMembers,
+    messages,
+    activeSearchHighlightQuery,
     openFilePreview
   } = useHarnessStore(
     useShallow((s) => ({
@@ -52,6 +54,8 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
       }),
       bots: s.bots,
       orgMembers: s.orgMembers,
+      messages: s.messages,
+      activeSearchHighlightQuery: s.activeSearchHighlightQuery,
       openFilePreview: s.openFilePreview
     }))
   );
@@ -63,15 +67,26 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
     [text, workspaceTree]
   );
   const participantNames = useMemo(() => {
-    if (!isGroupChatSession || !text.includes("@")) return undefined;
-    return (activeSession?.participants ?? [])
-      .map((p) => {
-        const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
-        const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
-        return liveBot?.name || liveUser?.displayName || p.name;
-      })
-      .filter(Boolean);
-  }, [isGroupChatSession, text, activeSession?.participants, bots, orgMembers]);
+    if (!isCloudImSession || !text.includes("@")) return undefined;
+    const names = new Set<string>();
+    for (const p of activeSession?.participants ?? []) {
+      const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
+      const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
+      if (liveBot?.name) names.add(liveBot.name);
+      if (liveUser?.displayName) names.add(liveUser.displayName);
+      if (p.name) names.add(p.name);
+    }
+    for (const b of bots) {
+      if (b.name) names.add(b.name);
+    }
+    for (const m of orgMembers) {
+      if (m.displayName) names.add(m.displayName);
+    }
+    for (const msg of messages) {
+      if (msg.sender?.name) names.add(msg.sender.name);
+    }
+    return Array.from(names);
+  }, [isCloudImSession, text, activeSession?.participants, bots, orgMembers, messages]);
 
   const segments = useMemo(() => {
     if (!text.trim()) return [];
@@ -80,7 +95,7 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
       skills,
       directoryPaths,
       isCloudImSession,
-      isGroupChatSession,
+      isGroupChatSession: isGroupChatSession || isCloudImSession,
       participantNames
     });
   }, [text, skills, directoryPaths, isCloudImSession, isGroupChatSession, participantNames]);
@@ -91,7 +106,7 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
   if (!hasChips) {
     return (
       <p className="whitespace-pre-line">
-        <LinkifiedText text={text} />
+        <LinkifiedText text={text} highlightQuery={activeSearchHighlightQuery} />
       </p>
     );
   }
@@ -101,7 +116,7 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
       {segments.map((seg, idx) =>
         seg.type === "text" ? (
           <React.Fragment key={`t:${idx}`}>
-            <LinkifiedText text={seg.text} />
+            <LinkifiedText text={seg.text} highlightQuery={activeSearchHighlightQuery} />
           </React.Fragment>
         ) : (
           <span key={`c:${idx}:${seg.raw}`} className="mx-[1px] my-[1px] inline-block align-baseline">
@@ -127,26 +142,72 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
 };
 
 export const EditorialTextPart: React.FC<{ text: string }> = ({ text }) => {
+  const activeSearchHighlightQuery = useHarnessStore((s) => s.activeSearchHighlightQuery);
   if (!text.trim()) return null;
   return (
     <div
       data-testid="editorial-prose-block"
       className="leading-[1.72] text-fg text-prose"
     >
-      <MarkdownContent content={text} />
+      <MarkdownContent content={text} highlightQuery={activeSearchHighlightQuery} />
     </div>
   );
 };
 
 export const ImMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
+  const {
+    activeSearchHighlightQuery,
+    activeSession,
+    bots,
+    orgMembers,
+    messages
+  } = useHarnessStore(
+    useShallow((s) => ({
+      activeSearchHighlightQuery: s.activeSearchHighlightQuery,
+      activeSession: resolveActiveSession({
+        sessions: s.sessions,
+        activeSessionId: s.activeSessionId,
+        activeEphemeralSession: s.activeEphemeralSession
+      }),
+      bots: s.bots,
+      orgMembers: s.orgMembers,
+      messages: s.messages
+    }))
+  );
   const displayText = sanitizeImBotDisplayText(text);
+  const mentionNames = useMemo(() => {
+    if (!displayText || !displayText.includes("@")) return undefined;
+    const names = new Set<string>();
+    for (const p of activeSession?.participants ?? []) {
+      const liveBot = p.type === "bot" ? bots.find((b) => b.id === p.id) : undefined;
+      const liveUser = p.type === "user" ? orgMembers.find((m) => m.userId === p.id) : undefined;
+      if (liveBot?.name) names.add(liveBot.name);
+      if (liveUser?.displayName) names.add(liveUser.displayName);
+      if (p.name) names.add(p.name);
+    }
+    for (const b of bots) {
+      if (b.name) names.add(b.name);
+    }
+    for (const m of orgMembers) {
+      if (m.displayName) names.add(m.displayName);
+    }
+    for (const msg of messages) {
+      if (msg.sender?.name) names.add(msg.sender.name);
+    }
+    return Array.from(names);
+  }, [displayText, activeSession?.participants, bots, orgMembers, messages]);
+
   if (!displayText) return null;
   return (
     <div
       data-testid="im-message-prose"
       className="leading-relaxed text-fg text-chat-user"
     >
-      <MarkdownContent content={displayText} />
+      <MarkdownContent
+        content={displayText}
+        highlightQuery={activeSearchHighlightQuery}
+        mentionNames={mentionNames}
+      />
     </div>
   );
 };
