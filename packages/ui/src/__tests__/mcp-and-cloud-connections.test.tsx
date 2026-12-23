@@ -371,24 +371,25 @@ describe("packages/ui MCP Connectors 全链路配置与空态引导 (#53)", () =
     });
     expect(call).toHaveBeenCalledWith("mcp.toggle", { id: "context7", enabled: false });
 
-    // 打开 + -> Connectors > 子菜单确认同步为 Off，再点击切换回 On
+    // 打开 + -> Connectors > 子菜单确认同步为已停用，再点击切换回已启用 (#706)
     fireEvent.click(screen.getByRole("button", { name: "添加上下文" }));
     fireEvent.click(screen.getByRole("menuitem", { name: /连接器/ }));
     const connectorsSubmenu = screen.getByTestId("composer-plus-submenu-connectors");
-    const c7MenuBtn = within(connectorsSubmenu).getByRole("menuitem", {
+    const c7MenuBtn = within(connectorsSubmenu).getByRole("menuitemcheckbox", {
       name: "切换连接器 Context7"
     });
-    expect(within(c7MenuBtn).getByText("关闭")).toBeTruthy();
+    expect(c7MenuBtn.getAttribute("aria-checked")).toBe("false");
+    expect(within(c7MenuBtn).getByText("已停用")).toBeTruthy();
     fireEvent.click(c7MenuBtn);
 
     await waitFor(() => {
-      expect(
-        within(
-          within(screen.getByTestId("composer-plus-submenu-connectors")).getByRole("menuitem", {
-            name: "切换连接器 Context7"
-          })
-        ).getByText("开启")
-      ).toBeTruthy();
+      const updatedMenuBtn = within(
+        screen.getByTestId("composer-plus-submenu-connectors")
+      ).getByRole("menuitemcheckbox", {
+        name: "切换连接器 Context7"
+      });
+      expect(updatedMenuBtn.getAttribute("aria-checked")).toBe("true");
+      expect(within(updatedMenuBtn).getByText("已启用")).toBeTruthy();
       expect(
         within(within(inspector).getByRole("button", { name: "切换连接器 Context7" })).getByText(
           "已启用"

@@ -170,6 +170,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   activePresetId: null as string | null,
   suppressViewportAutoScroll: false,
   pendingSearchTarget: null as PendingSearchLocateState | null,
+  activeSearchHighlightQuery: null as string | null,
   highlightedMessageId: null as string | null,
   imRightPanelTab: "details" as ImRightPanelTab,
   imLibraryPreviewArtifactId: null as string | null,

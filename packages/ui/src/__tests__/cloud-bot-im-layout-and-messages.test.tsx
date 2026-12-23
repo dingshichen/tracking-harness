@@ -1608,26 +1608,24 @@ describe("cloud bot IM layout, activity line, timestamps & structured quote repl
       expect(within(mentionMenu).queryByTestId("group-mention-option-下线助手")).toBeNull();
       setComposerInputValue(composerInput, "");
 
-      // 3) 打开与已禁用成员的现有一对一：保留侧栏和历史记录，无说明文案或横幅，输入框与发送/附件均不可用
+      // 3) 打开与已禁用成员的现有一对一：保留侧栏和历史记录，顶栏/侧栏/详情显示低对比「已停用」徽章，底部由只读提示条替代死空输入框，且详情隐藏免打扰开关 (#381, #709)
       await act(async () => {
         await useHarnessStore.getState().selectSession(readOnlyUserDm.id, true);
       });
       const sidebar = document.querySelector('aside[aria-label="左侧导航栏"]') as HTMLElement;
       expect(within(sidebar).getByText("已禁用同事")).toBeTruthy();
+      expect(within(sidebar).getByTestId(`sidebar-user-disabled-badge-${readOnlyUserDm.id}`).textContent).toBe("已停用");
       expect(screen.getByTestId("workbench-header-title").textContent).toBe("已禁用同事");
+      expect(screen.getByTestId("header-im-disabled-badge").textContent).toBe("已停用");
       expect(screen.getByText("上次周报发你了")).toBeTruthy();
       expect(screen.getByText("收到，谢谢")).toBeTruthy();
 
-      expect(document.body.textContent).not.toMatch(/该成员已被禁用|无法发送|对方已停用|已停用/);
-
-      const roInput = screen.getByTestId("composer-input");
-      const roAttachBtn = screen.getByTestId("composer-attach-btn") as HTMLButtonElement;
-      const roSendBtn = screen.getByRole("button", { name: "发送消息" }) as HTMLButtonElement;
-      expect(roInput.getAttribute("aria-disabled")).toBe("true");
-      expect(getComposerPlaceholder(roInput)).toBe("");
-      expect(roAttachBtn.disabled).toBe(true);
-      expect(roSendBtn.disabled).toBe(true);
+      const readonlyNotice = screen.getByTestId("composer-readonly-notice");
+      expect(readonlyNotice.textContent).toContain("该成员已停用，当前为只读历史记录");
+      expect(screen.queryByTestId("composer-input")).toBeNull();
       expect(document.querySelector('[data-readonly="true"]')).toBeTruthy();
+      expect(screen.getByTestId("im-detail-disabled-badge").textContent).toBe("已停用");
+      expect(screen.queryByTestId("im-detail-mute-toggle")).toBeNull();
 
       // 悬停动作隐藏引用但保留话题查看；打开话题抽屉后回复输入框同样不可用
       expect(screen.queryByTestId("msg-action-quote-msg_dm_u_1")).toBeNull();

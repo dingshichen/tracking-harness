@@ -771,6 +771,7 @@ export interface HarnessUiState {
   lastSeenSeq: number;
   suppressViewportAutoScroll: boolean;
   pendingSearchTarget: PendingSearchLocateState | null;
+  activeSearchHighlightQuery: string | null;
   highlightedMessageId: string | null;
 
   // 云端 Bot、群聊成员、Super-agent 任务工单、Router 状态、话题与 Attention 卡片（仅 executionMode === "cloud" 有效）
@@ -990,6 +991,7 @@ export interface HarnessUiState {
     options?: { sourceFilter?: SearchSourceFilter }
   ) => Promise<SessionSearchResponse>;
   clearPendingSearchTarget: () => void;
+  clearSearchHighlight: () => void;
   highlightMessageTemporarily: (messageId: string) => void;
   toggleSessionUnread: (sessionId: string) => Promise<void>;
   toggleSessionPin: (sessionId: string) => Promise<void>;

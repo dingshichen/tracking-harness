@@ -132,6 +132,7 @@ type SessionLifecycleSliceKeys =
   | "lastSeenSeq"
   | "suppressViewportAutoScroll"
   | "pendingSearchTarget"
+  | "activeSearchHighlightQuery"
   | "highlightedMessageId"
   | "setPendingSessionUseWorktree"
   | "setPendingSessionIsEphemeral"
@@ -141,6 +142,7 @@ type SessionLifecycleSliceKeys =
   | "wakeActiveSessionSpace"
   | "searchSessions"
   | "clearPendingSearchTarget"
+  | "clearSearchHighlight"
   | "highlightMessageTemporarily"
   | "toggleSessionUnread"
   | "toggleSessionPin"
@@ -251,6 +253,8 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   suppressViewportAutoScroll: false,
 
   pendingSearchTarget: null,
+
+  activeSearchHighlightQuery: null,
 
   highlightedMessageId: null,
 
@@ -737,6 +741,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const nextPendingSearchTarget: PendingSearchLocateState | null = locateTarget
       ? { ...locateTarget, sessionId, seq: ++storeRuntime.searchLocateSeq }
       : null;
+    const nextSearchHighlightQuery = locateTarget?.query?.trim() || null;
     const subscribeAfterSeq =
       locateTarget?.targetSeq &&
       detail.hasMoreEvents &&
@@ -1035,6 +1040,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         expandedWorkbenchPane: isSameSession ? s.expandedWorkbenchPane : null,
         activePresetId: isSameSession ? s.activePresetId : null,
         pendingSearchTarget: nextPendingSearchTarget,
+        activeSearchHighlightQuery: nextSearchHighlightQuery ?? (isSameSession && isBackgroundRevalidate ? s.activeSearchHighlightQuery : null),
         highlightedMessageId: null,
         ...(isBackgroundRevalidate ? {} : { suppressViewportAutoScroll: hasMessageLocateTarget }),
         filePreviewTarget: !isImTarget && isSameSession ? s.filePreviewTarget : null,
@@ -1364,6 +1370,8 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   },
 
   clearPendingSearchTarget: () => set({ pendingSearchTarget: null }),
+
+  clearSearchHighlight: () => set({ activeSearchHighlightQuery: null }),
 
   highlightMessageTemporarily: (messageId: string) => {
     if (storeRuntime.highlightMessageTimer) {

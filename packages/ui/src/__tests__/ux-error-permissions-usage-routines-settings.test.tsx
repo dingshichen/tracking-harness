@@ -211,22 +211,22 @@ describe("packages/ui UX error card, permission chips, usage heatmap, routines m
     expect(screen.queryByTestId("routine-editor-form")).toBeNull();
     expect(screen.getByTestId("routine-item-rtn-555")).toBeTruthy();
 
-    // 点击编辑按钮自动展开并回填
+    // 点击编辑按钮自动展开并回填，且顶栏隐藏冗余「收起表单」按钮 (#703)
     fireEvent.click(screen.getByRole("button", { name: "编辑例行任务 Daily Digest" }));
-    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByTestId("routine-toggle-form-btn")).toBeNull();
     expect(screen.getByTestId("routine-editor-form")).toBeTruthy();
     expect((screen.getByLabelText("例行任务名称") as HTMLInputElement).value).toBe("Daily Digest");
 
-    // 取消后收起并重置草稿
+    // 取消后收起并重置草稿，顶栏恢复「新建例行任务」按钮
     fireEvent.click(screen.getByRole("button", { name: "取消编辑例行任务" }));
     expect(screen.queryByTestId("routine-editor-form")).toBeNull();
-    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByTestId("routine-toggle-form-btn").getAttribute("aria-expanded")).toBe("false");
     unmount();
 
-    // 空列表默认展开表单
+    // 空列表默认展开表单，顶栏不展示冗余收起按钮
     useHarnessStore.setState({ routinesModalOpen: true, routines: [] });
     render(<RoutinesModal />);
-    expect(screen.getByTestId("routine-toggle-form-btn").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByTestId("routine-toggle-form-btn")).toBeNull();
     expect(screen.getByTestId("routine-editor-form")).toBeTruthy();
   });
 

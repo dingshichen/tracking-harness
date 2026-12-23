@@ -41,7 +41,7 @@ import {
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { ImagePreviewCanvas } from "./ImagePreviewCanvas.js";
-import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
+import { CodeBlock, MarkdownContent, renderHighlightedPlainText } from "./MarkdownContent.js";
 import { SpreadsheetPreview } from "./SpreadsheetPreview.js";
 import {
   ExpandedPaneLeftSidebarButton,
@@ -71,7 +71,8 @@ export const ArtifactsPane: React.FC = () => {
     insertIntoComposer,
     saveArtifactToWorkspace,
     showToast,
-    theme
+    theme,
+    activeSearchHighlightQuery
   } = useHarnessStore();
   const [tab, setTab] = useState<"preview" | "code">("preview");
   const [copied, setCopied] = useState(false);
@@ -916,7 +917,7 @@ export const ArtifactsPane: React.FC = () => {
       >
         {effectiveTab === "code" ? (
           <pre className="font-code whitespace-pre-wrap break-words text-xs leading-relaxed">
-            {active.content}
+            {renderHighlightedPlainText(active.content, activeSearchHighlightQuery, "artifact-code")}
           </pre>
         ) : active.kind === "html" || active.kind === "svg" ? (
           <iframe
@@ -937,12 +938,13 @@ export const ArtifactsPane: React.FC = () => {
               (active.kind === "react" ? "tsx" : active.kind === "chart" ? "json" : active.kind)
             }
             hideCopyButton
+            highlightQuery={activeSearchHighlightQuery}
           />
         ) : (
           <article
             className="font-editorial min-w-0 break-words leading-7 text-fg text-artifact-prose"
           >
-            <MarkdownContent content={active.content} />
+            <MarkdownContent content={active.content} highlightQuery={activeSearchHighlightQuery} />
           </article>
         )}
       </div>

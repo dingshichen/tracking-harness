@@ -1,6 +1,7 @@
 import React from "react";
 import { createPortal } from "react-dom";
 import {
+  Check,
   ChevronRight,
   FolderPlus,
   ImagePlus,
@@ -242,12 +243,13 @@ export const ComposerPlusMenuPortal: React.FC<ComposerPlusMenuPortalProps> = ({
             (() => {
               const addItem = activeSubMenuItems[0];
               const isSubHighlighted = subMenuFocused && safeSubHl === 0;
+              const emptyActionLabel = isCloudMode ? "前往设置管理连接" : "添加连接器";
               return (
                 <div className="space-y-1.5 p-1">
                   <button
                     type="button"
                     role="menuitem"
-                    aria-label="添加连接器"
+                    aria-label={emptyActionLabel}
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
                       setSubMenuFocused(true);
@@ -258,8 +260,12 @@ export const ComposerPlusMenuPortal: React.FC<ComposerPlusMenuPortalProps> = ({
                       isSubHighlighted ? "bg-hover" : "hover:bg-hover"
                     } text-accent`}
                   >
-                    <Plus className="h-3.5 w-3.5 shrink-0" />
-                    <span>添加连接器</span>
+                    {isCloudMode ? (
+                      <Settings className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <Plus className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span>{emptyActionLabel}</span>
                   </button>
                 </div>
               );
@@ -322,11 +328,12 @@ export const ComposerPlusMenuPortal: React.FC<ComposerPlusMenuPortalProps> = ({
                   <button
                     key={item.id}
                     type="button"
-                    role="menuitem"
+                    role="menuitemcheckbox"
+                    aria-checked={item.enabled}
                     aria-label={
                       subMenu === "connectors"
                         ? `${isCloudMode ? "切换连接" : "切换连接器"} ${item.label}`
-                        : undefined
+                        : `切换插件 ${item.label}`
                     }
                     data-highlighted={isSubHighlighted ? "true" : "false"}
                     onMouseEnter={() => {
@@ -334,13 +341,25 @@ export const ComposerPlusMenuPortal: React.FC<ComposerPlusMenuPortalProps> = ({
                       setSubHighlight(idx);
                     }}
                     onClick={() => item.onSelect()}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition ${
                       isSubHighlighted ? "bg-hover" : "hover:bg-hover"
                     }`}
                   >
-                    <span className="min-w-0 truncate">{item.label}</span>
+                    <span className="flex min-w-0 items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border transition ${
+                          item.enabled
+                            ? "border-accent bg-accent text-on-solid"
+                            : "border-strong bg-canvas text-transparent"
+                        }`}
+                      >
+                        <Check className="h-2.5 w-2.5 stroke-[3]" />
+                      </span>
+                      <span className="min-w-0 truncate text-fg">{item.label}</span>
+                    </span>
                     <span
-                      className={`shrink-0 ${item.enabled ? "text-accent" : "text-fg-muted"}`}
+                      className={`shrink-0 text-[11px] ${item.enabled ? "text-accent" : "text-fg-muted"}`}
                     >
                       {item.statusText}
                     </span>

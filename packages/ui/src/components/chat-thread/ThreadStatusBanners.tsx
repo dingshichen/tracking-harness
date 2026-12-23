@@ -28,6 +28,9 @@ import {
 import {
   formatSessionErrorDisplay
 } from "../../utils/session-error.js";
+import {
+  formatMcpWarningDisplay
+} from "../../utils/mcp-warning-format.js";
 
 /**
  * 云端 Bot 对话与群聊中的实时思考/执行状态栏（聚合 Router 状态与进行中的 Worker 工单）。
@@ -399,7 +402,7 @@ export const SessionErrorCard: React.FC = () => {
 };
 
 /**
- * MCP 连接器运行时装载失败提醒卡片：仅在存在失败连接器时渲染，展示脱敏原因并引导打开设置。
+ * MCP 连接器运行时装载失败提醒卡片：仅在存在失败连接器时渲染，展示中文故障摘要、默认折叠的原始详情与重试入口。
  *
  * @author ding.shichen
  */
@@ -409,6 +412,10 @@ export const McpRuntimeWarningCard: React.FC = () => {
   const settings = useHarnessStore((s) => s.settings);
   const openSettings = useHarnessStore((s) => s.openSettings);
   const clearMcpWarnings = useHarnessStore((s) => s.clearMcpWarnings);
+  const testMcpServer = useHarnessStore((s) => s.testMcpServer);
+  const showToast = useHarnessStore((s) => s.showToast);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
   const isCloudMode = executionMode === "cloud";
   const visibleWarnings = useMemo(() => {
@@ -420,7 +427,18 @@ export const McpRuntimeWarningCard: React.FC = () => {
     });
   }, [isCloudMode, mcpWarnings, settings?.mcpServers]);
 
+  const warningSignature = visibleWarnings.map((w) => `${w.serverId}:${w.error}`).join("|");
+  useEffect(() => {
+    setDetailOpen(false);
+  }, [warningSignature]);
+
   if (visibleWarnings.length === 0) return null;
+
+  const formattedItems = visibleWarnings.map((item) => ({
+    ...item,
+    formatted: formatMcpWarningDisplay(item.error)
+  }));
+  const hasAnyRawDetail = formattedItems.some((item) => item.formatted.hasDetail);
 
   const titleText =
     visibleWarnings.length === 1
@@ -431,6 +449,28 @@ export const McpRuntimeWarningCard: React.FC = () => {
         ? `${visibleWarnings.length} 个连接不可用`
         : `${visibleWarnings.length} 个 MCP 连接器不可用`;
 
+  const handleRetryAll = async () => {
+    if (retrying) return;
+    setRetrying(true);
+    try {
+      const results = await Promise.all(
+        visibleWarnings.map((item) =>
+          testMcpServer({ id: item.serverId }).catch(() => ({ ok: false as const }))
+        )
+      );
+      const recoveredCount = results.filter((r) => r.ok).length;
+      if (recoveredCount === visibleWarnings.length) {
+        showToast(isCloudMode ? "连接已恢复" : "MCP 连接器已恢复连接");
+      } else if (recoveredCount > 0) {
+        showToast(`已恢复 ${recoveredCount} 个连接，仍有部分连接不可用`);
+      } else {
+        showToast("重试连接失败，请查看详情或前往设置检查");
+      }
+    } finally {
+      setRetrying(false);
+    }
+  };
+
   return (
     <div
       role="alert"
@@ -438,35 +478,86 @@ export const McpRuntimeWarningCard: React.FC = () => {
       className="mx-auto my-3 w-full max-w-[740px] rounded-2xl px-4 py-3 text-xs bg-status-warn-bg border border-strong text-fg"
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-start gap-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
           <Plug
             className="mt-0.5 h-4 w-4 shrink-0 text-status-warn-fg"
             aria-hidden="true"
           />
-          <div className="min-w-0 space-y-1.5">
+          <div className="min-w-0 flex-1 space-y-1.5">
             <div className="text-[13px] font-semibold text-status-warn-fg">
               {titleText}
             </div>
             <ul className="space-y-1 text-[12px] leading-relaxed text-fg">
-              {visibleWarnings.map((item) => (
+              {formattedItems.map((item) => (
                 <li key={item.serverId} className="break-words">
-                  {visibleWarnings.length > 1 && (
+                  {formattedItems.length > 1 && (
                     <span className="font-medium">{item.serverName}：</span>
                   )}
-                  <span>{item.error}</span>
+                  <span data-testid={`mcp-warning-summary-${item.serverId}`}>
+                    {item.formatted.summary}
+                  </span>
                 </li>
               ))}
             </ul>
-            <div className="pt-0.5">
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <button
                 type="button"
+                data-testid="mcp-warning-retry-btn"
+                disabled={retrying}
+                onClick={() => void handleRetryAll()}
+                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium outline-none transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 disabled:cursor-not-allowed disabled:opacity-50 bg-elevated border border-strong text-fg"
+              >
+                <RotateCcw className={`h-3 w-3 ${retrying ? "animate-spin" : ""}`} aria-hidden="true" />
+                <span>{retrying ? "重试中..." : "重试"}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="mcp-warning-settings-btn"
                 onClick={() => openSettings("mcp")}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium outline-none transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 bg-elevated border border-strong text-fg"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium outline-none transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 text-fg-secondary hover:text-fg"
               >
                 <Settings className="h-3 w-3" aria-hidden="true" />
                 <span>打开设置</span>
               </button>
+              {hasAnyRawDetail && (
+                <button
+                  type="button"
+                  data-testid="mcp-warning-detail-toggle"
+                  aria-expanded={detailOpen}
+                  onClick={() => setDetailOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium outline-none transition hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70 text-fg-secondary hover:text-fg"
+                >
+                  {detailOpen ? (
+                    <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                  ) : (
+                    <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>查看详情</span>
+                </button>
+              )}
             </div>
+            {detailOpen && hasAnyRawDetail && (
+              <div
+                data-testid="mcp-warning-detail"
+                className="mt-1.5 space-y-1.5 rounded-xl border border-subtle bg-elevated/85 px-3 py-2 text-[11px] text-fg-secondary"
+              >
+                {formattedItems
+                  .filter((item) => item.formatted.hasDetail)
+                  .map((item) => (
+                    <div key={`raw:${item.serverId}`} className="space-y-0.5">
+                      {formattedItems.length > 1 && (
+                        <div className="font-medium text-fg">{item.serverName}</div>
+                      )}
+                      <pre
+                        data-testid="mcp-warning-raw-error"
+                        className="font-code max-h-36 overflow-auto whitespace-pre-wrap break-all text-[10.5px] leading-relaxed text-fg-secondary"
+                      >
+                        {item.formatted.rawDetail}
+                      </pre>
+                    </div>
+                  ))}
+              </div>
+            )}
           </div>
         </div>
         <button

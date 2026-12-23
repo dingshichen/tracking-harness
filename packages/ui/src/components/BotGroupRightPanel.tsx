@@ -43,11 +43,11 @@ import {
   downloadWorkspaceOrChatFile,
   loadWorkspaceFilePreview
 } from "../utils/file-preview.js";
-import { BotAvatarView, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
+import { BotAvatarView, BotIdentityTag, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { BotTasksPanel } from "./BotTasksPanel.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
-import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
+import { CodeBlock, MarkdownContent, renderHighlightedPlainText } from "./MarkdownContent.js";
 import { FileTypeIcon } from "./FileTypeIcon.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { ModalBackdrop } from "./Modals.js";
@@ -157,6 +157,7 @@ export const BotGroupRightPanel: React.FC<{
     toggleSessionMute,
     openSettings,
     theme,
+    activeSearchHighlightQuery,
     showToast
   } = useHarnessStore();
 
@@ -175,6 +176,11 @@ export const BotGroupRightPanel: React.FC<{
         kind: "leave";
         sessionId: string;
         userId: string;
+        groupTitle: string;
+      }
+    | {
+        kind: "disband";
+        sessionId: string;
         groupTitle: string;
       }
     | null
@@ -839,24 +845,87 @@ export const BotGroupRightPanel: React.FC<{
         }`}
       >
         {activeTab === "details" && (
-          <div data-testid="im-right-panel-details" className="space-y-3">
-            {isGroupSession ? (
-              <div className="flex flex-col items-start gap-3 px-1 pt-1 text-left">
-                <GroupAvatarView
-                  participants={participants}
-                  botsById={botsById}
-                  usersById={orgMembersById}
-                  size="xl"
-                  testId="im-detail-group-avatar"
-                />
-                <div
-                  data-testid="im-detail-name"
-                  className="w-full break-words text-base font-semibold leading-snug text-fg"
-                >
-                  {activeSession.title || "群聊"}
-                </div>
-              </div>
-            ) : isUserDmSession ? (
+          <div data-testid="im-right-panel-details" className="flex min-h-full flex-col gap-3">
+            {isGroupSession ? (() => {
+              const botCount = participants.filter((p) => p.type === "bot").length;
+              const humanCount = participants.filter((p) => p.type === "user").length;
+              const ownerPart = activeSession.ownerUserId
+                ? participants.find(
+                    (p) => p.type === "user" && p.id === activeSession.ownerUserId
+                  )
+                : undefined;
+              const ownerMember = activeSession.ownerUserId
+                ? orgMembersById.get(activeSession.ownerUserId)
+                : undefined;
+              const ownerDisplayName =
+                ownerMember?.displayName ||
+                ownerPart?.name ||
+                (activeSession.ownerUserId && activeSession.ownerUserId === currentUser?.id
+                  ? currentUser.displayName
+                  : undefined);
+              return (
+                <>
+                  <div className="flex flex-col items-start gap-3 px-1 pt-1 text-left">
+                    <GroupAvatarView
+                      participants={participants}
+                      botsById={botsById}
+                      usersById={orgMembersById}
+                      size="xl"
+                      testId="im-detail-group-avatar"
+                    />
+                    <div className="w-full space-y-1">
+                      <div
+                        data-testid="im-detail-name"
+                        className="w-full break-words text-base font-semibold leading-snug text-fg"
+                      >
+                        {activeSession.title || "群聊"}
+                      </div>
+                      <div
+                        data-testid="im-detail-group-summary"
+                        className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-fg-secondary"
+                      >
+                        <span>{participants.length} 位成员</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{botCount} 个 Bot</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{humanCount} 位成员</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    data-testid="im-detail-group-meta"
+                    className="space-y-1.5 border-t border-subtle pt-3"
+                  >
+                    {ownerDisplayName && (
+                      <div className="flex items-center justify-between gap-2 px-1 py-0.5">
+                        <span className="text-xs text-fg-secondary">群主</span>
+                        <span
+                          data-testid="im-detail-group-owner"
+                          className="truncate text-xs font-medium text-fg"
+                        >
+                          {ownerDisplayName}
+                          {activeSession.ownerUserId === currentUser?.id ? "（我）" : ""}
+                        </span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="im-detail-view-members-btn"
+                      onClick={() => {
+                        setImRightPanelTab("members");
+                        void refreshCloudBotsAndMembers();
+                      }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition hover:bg-hover"
+                    >
+                      <span className="text-xs text-fg-secondary">群成员</span>
+                      <span className="text-xs font-medium text-fg">
+                        查看全部（{participants.length}）
+                      </span>
+                    </button>
+                  </div>
+                </>
+              );
+            })() : isUserDmSession ? (
               <div className="flex flex-col items-start gap-3 px-1 pt-1 text-left">
                 <ParticipantAvatarView
                   type="user"
@@ -864,14 +933,33 @@ export const BotGroupRightPanel: React.FC<{
                   avatar={dmPeerAvatar}
                   name={dmPeerName}
                   size="xl"
+                  className={activeSession.readOnly ? "opacity-60 grayscale" : undefined}
                   testId="im-detail-user-avatar"
                 />
-                <div
-                  data-testid="im-detail-name"
-                  className="w-full break-words text-base font-semibold leading-snug text-fg"
-                >
-                  {dmPeerName}
+                <div className="flex w-full flex-wrap items-center gap-2">
+                  <div
+                    data-testid="im-detail-name"
+                    className="min-w-0 break-words text-base font-semibold leading-snug text-fg"
+                  >
+                    {dmPeerName}
+                  </div>
+                  {activeSession.readOnly && (
+                    <span
+                      data-testid="im-detail-disabled-badge"
+                      className="inline-flex shrink-0 items-center rounded bg-status-neutral-bg px-1.5 py-0.5 text-[10px] font-medium leading-none text-fg-muted"
+                    >
+                      已停用
+                    </span>
+                  )}
                 </div>
+                {activeSession.readOnly && (
+                  <p
+                    data-testid="im-detail-readonly-note"
+                    className="text-[11px] leading-relaxed text-fg-muted"
+                  >
+                    该成员账号已停用，当前会话仅保留只读历史记录。
+                  </p>
+                )}
               </div>
             ) : (
               <div className="flex flex-col items-start gap-3 px-1 pt-1 text-left">
@@ -899,6 +987,7 @@ export const BotGroupRightPanel: React.FC<{
                 </div>
               </div>
             )}
+            {!(isUserDmSession && activeSession.readOnly) && (
             <div className="space-y-2 border-t border-subtle pt-3">
               <div className="flex items-center justify-between gap-3 px-1 py-1">
                 <span className="text-xs font-medium text-fg">免打扰</span>
@@ -1007,6 +1096,45 @@ export const BotGroupRightPanel: React.FC<{
                 </div>
               )}
             </div>
+            )}
+            {isGroupSession && canLeaveGroup && (() => {
+              const isGroupOwner = Boolean(
+                currentUser?.id &&
+                  activeSession.ownerUserId &&
+                  activeSession.ownerUserId === currentUser.id
+              );
+              return (
+                <div className="mt-auto border-t border-subtle pt-3">
+                  <button
+                    type="button"
+                    data-testid="im-detail-leave-group-btn"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setConfirmError(null);
+                      if (isGroupOwner) {
+                        setConfirmTarget({
+                          kind: "disband",
+                          sessionId: activeSession.id,
+                          groupTitle: activeSession.title || "当前群聊"
+                        });
+                      } else {
+                        const uid = currentUser?.id;
+                        if (!uid) return;
+                        setConfirmTarget({
+                          kind: "leave",
+                          sessionId: activeSession.id,
+                          userId: uid,
+                          groupTitle: activeSession.title || "当前群聊"
+                        });
+                      }
+                    }}
+                    className="w-full rounded-xl border border-subtle bg-elevated px-3 py-2 text-center text-xs font-medium text-danger transition hover:bg-danger/10"
+                  >
+                    {isGroupOwner ? "解散群聊" : "退出群聊"}
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         )}
 
@@ -1129,7 +1257,11 @@ export const BotGroupRightPanel: React.FC<{
                 >
                   {canTogglePreviewCode && previewTab === "code" ? (
                     <pre className="font-code whitespace-pre-wrap break-words text-xs leading-relaxed text-fg">
-                      {previewArtifact.content}
+                      {renderHighlightedPlainText(
+                        previewArtifact.content,
+                        activeSearchHighlightQuery,
+                        "im-artifact-code"
+                      )}
                     </pre>
                   ) : previewArtifact.kind === "html" || previewArtifact.kind === "svg" ? (
                     <iframe
@@ -1157,10 +1289,14 @@ export const BotGroupRightPanel: React.FC<{
                             ? "json"
                             : previewArtifact.kind)
                       }
+                      highlightQuery={activeSearchHighlightQuery}
                     />
                   ) : (
                     <article className="font-editorial min-w-0 break-words leading-6 text-fg text-artifact-prose">
-                      <MarkdownContent content={previewArtifact.content} />
+                      <MarkdownContent
+                        content={previewArtifact.content}
+                        highlightQuery={activeSearchHighlightQuery}
+                      />
                     </article>
                   )}
                 </div>
@@ -1355,11 +1491,18 @@ export const BotGroupRightPanel: React.FC<{
                       />
                     ) : isPreviewFileMarkdown && fileViewMode === "preview" ? (
                       <article className="font-editorial min-w-0 break-words leading-6 text-fg text-artifact-prose">
-                        <MarkdownContent content={filePreview.textContent ?? ""} />
+                        <MarkdownContent
+                          content={filePreview.textContent ?? ""}
+                          highlightQuery={activeSearchHighlightQuery}
+                        />
                       </article>
                     ) : (
                       <pre className="font-code whitespace-pre-wrap break-words text-xs leading-relaxed text-fg">
-                        {filePreview.textContent ?? ""}
+                        {renderHighlightedPlainText(
+                          filePreview.textContent ?? "",
+                          activeSearchHighlightQuery,
+                          "im-file-code"
+                        )}
                       </pre>
                     )
                   ) : (
@@ -1427,87 +1570,145 @@ export const BotGroupRightPanel: React.FC<{
           </div>
         )}
 
-        {activeTab === "members" && isGroupSession && (
+        {activeTab === "members" && isGroupSession && (() => {
+          const botParticipants = participants.filter((p) => p.type === "bot");
+          const humanParticipants = participants.filter((p) => p.type === "user");
+          const renderMemberRow = (part: (typeof participants)[number]) => {
+            const liveBot = part.type === "bot" ? botsById.get(part.id) : undefined;
+            const liveUser = part.type === "user" ? orgMembersById.get(part.id) : undefined;
+            const partName = liveBot?.name || liveUser?.displayName || part.name;
+            const partAvatar =
+              part.type === "bot"
+                ? (liveBot?.avatar ?? part.avatar)
+                : (liveUser?.avatar ?? part.avatar);
+            const botDesc =
+              part.type === "bot"
+                ? liveBot?.instructions?.trim().replace(/\s+/g, " ") || undefined
+                : undefined;
+            const isOwner = Boolean(
+              part.type === "user" && activeSession.ownerUserId && part.id === activeSession.ownerUserId
+            );
+            const isSelf = Boolean(
+              part.type === "user" && currentUser?.id && part.id === currentUser.id
+            );
+            const rowKey = `${part.type}:${part.id}`;
+            const menuOpen = memberActionKey === rowKey;
+            return (
+              <div
+                key={rowKey}
+                data-testid={`group-member-row-${part.type}-${part.id}`}
+                className="group relative flex items-center gap-2 rounded-lg px-2 py-1.5 text-fg hover:bg-hover"
+              >
+                <ParticipantAvatarView
+                  type={part.type}
+                  seed={part.type === "user" ? part.id : undefined}
+                  avatar={partAvatar}
+                  name={partName}
+                  size="sm"
+                  className={botDesc ? "mt-0.5 self-start" : undefined}
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <span className="truncate">{partName}</span>
+                    {part.type === "bot" && (
+                      <BotIdentityTag testId={`group-member-bot-badge-${part.id}`} />
+                    )}
+                    {isOwner && (
+                      <span
+                        data-testid={`group-member-owner-badge-${part.id}`}
+                        className="inline-flex shrink-0 items-center rounded bg-accent-soft px-1 py-0.5 text-[10px] font-medium leading-none text-status-accent-fg"
+                      >
+                        群主
+                      </span>
+                    )}
+                    {isSelf && (
+                      <span
+                        data-testid={`group-member-self-badge-${part.id}`}
+                        className="inline-flex shrink-0 items-center rounded bg-status-neutral-bg px-1 py-0.5 text-[10px] font-medium leading-none text-fg-secondary"
+                      >
+                        我
+                      </span>
+                    )}
+                  </div>
+                  {botDesc && (
+                    <div className="mt-0.5 truncate text-[11px] text-fg-muted">
+                      {botDesc}
+                    </div>
+                  )}
+                </div>
+                {part.canRemove && (
+                  <div className="relative shrink-0" data-im-member-menu-root>
+                    <button
+                      type="button"
+                      data-testid={`group-member-actions-btn-${part.type}-${part.id}`}
+                      aria-label={`成员操作：${partName}`}
+                      aria-expanded={menuOpen}
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        setMemberActionKey(menuOpen ? null : rowKey);
+                      }}
+                      className={`rounded-md p-1 text-fg-muted transition hover:bg-elevated hover:text-fg ${
+                        menuOpen
+                          ? "opacity-100"
+                          : "opacity-0 group-hover:opacity-100 focus:opacity-100"
+                      }`}
+                    >
+                      <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    {menuOpen && (
+                      <div
+                        role="menu"
+                        aria-label={`成员操作菜单：${partName}`}
+                        className="absolute right-0 top-7 z-30 min-w-[96px] rounded-xl border border-strong bg-elevated p-1 shadow-popover"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          data-testid={`group-remove-member-${part.type}-${part.id}`}
+                          onClick={() => {
+                            setMemberActionKey(null);
+                            setConfirmError(null);
+                            setConfirmTarget({
+                              kind: "remove",
+                              sessionId: activeSession.id,
+                              participantType: part.type,
+                              participantId: part.id,
+                              participantName: partName
+                            });
+                          }}
+                          className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-danger hover:bg-hover"
+                        >
+                          请出
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          };
+          return (
           <div
             data-testid="im-right-panel-members"
             className="flex min-h-full flex-col justify-between gap-3"
           >
-            <div className="space-y-1">
-              {participants.map((part) => {
-                const liveBot = part.type === "bot" ? botsById.get(part.id) : undefined;
-                const liveUser = part.type === "user" ? orgMembersById.get(part.id) : undefined;
-                const partName = liveBot?.name || liveUser?.displayName || part.name;
-                const partAvatar =
-                  part.type === "bot"
-                    ? (liveBot?.avatar ?? part.avatar)
-                    : (liveUser?.avatar ?? part.avatar);
-                const rowKey = `${part.type}:${part.id}`;
-                const menuOpen = memberActionKey === rowKey;
-                return (
-                  <div
-                    key={rowKey}
-                    data-testid={`group-member-row-${part.type}-${part.id}`}
-                    className="group relative flex items-center gap-2 rounded-lg px-2 py-1.5 text-fg hover:bg-hover"
-                  >
-                    <ParticipantAvatarView
-                      type={part.type}
-                      seed={part.type === "user" ? part.id : undefined}
-                      avatar={partAvatar}
-                      name={partName}
-                      size="sm"
-                    />
-                    <span className="min-w-0 flex-1 truncate">{partName}</span>
-                    {part.canRemove && (
-                      <div className="relative shrink-0" data-im-member-menu-root>
-                        <button
-                          type="button"
-                          data-testid={`group-member-actions-btn-${part.type}-${part.id}`}
-                          aria-label={`成员操作：${partName}`}
-                          aria-expanded={menuOpen}
-                          onClick={() => {
-                            setMoreMenuOpen(false);
-                            setMemberActionKey(menuOpen ? null : rowKey);
-                          }}
-                          className={`rounded-md p-1 text-fg-muted transition hover:bg-elevated hover:text-fg ${
-                            menuOpen
-                              ? "opacity-100"
-                              : "opacity-0 group-hover:opacity-100 focus:opacity-100"
-                          }`}
-                        >
-                          <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        {menuOpen && (
-                          <div
-                            role="menu"
-                            aria-label={`成员操作菜单：${partName}`}
-                            className="absolute right-0 top-7 z-30 min-w-[96px] rounded-xl border border-strong bg-elevated p-1 shadow-popover"
-                          >
-                            <button
-                              type="button"
-                              role="menuitem"
-                              data-testid={`group-remove-member-${part.type}-${part.id}`}
-                              onClick={() => {
-                                setMemberActionKey(null);
-                                setConfirmError(null);
-                                setConfirmTarget({
-                                  kind: "remove",
-                                  sessionId: activeSession.id,
-                                  participantType: part.type,
-                                  participantId: part.id,
-                                  participantName: partName
-                                });
-                              }}
-                              className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-danger hover:bg-hover"
-                            >
-                              请出
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
+            <div className="space-y-3">
+              {botParticipants.length > 0 && (
+                <div data-testid="group-members-bots-section" className="space-y-1">
+                  <div className="px-2 text-[11px] font-medium text-fg-muted">
+                    Bot（{botParticipants.length}）
                   </div>
-                );
-              })}
+                  {botParticipants.map(renderMemberRow)}
+                </div>
+              )}
+              {humanParticipants.length > 0 && (
+                <div data-testid="group-members-users-section" className="space-y-1">
+                  <div className="px-2 text-[11px] font-medium text-fg-muted">
+                    成员（{humanParticipants.length}）
+                  </div>
+                  {humanParticipants.map(renderMemberRow)}
+                </div>
+              )}
             </div>
 
             {(canShowAdd || canLeaveGroup) && (
@@ -1543,7 +1744,8 @@ export const BotGroupRightPanel: React.FC<{
                         className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-fg hover:bg-hover"
                       >
                         <BotAvatarView avatar={b.avatar} name={b.name} size="sm" />
-                        <span className="truncate">{b.name}</span>
+                        <span className="min-w-0 flex-1 truncate">{b.name}</span>
+                        <BotIdentityTag />
                       </button>
                     ))}
                     {candidateUsers.map((m) => (
@@ -1604,13 +1806,13 @@ export const BotGroupRightPanel: React.FC<{
                           type="button"
                           data-testid="group-leave-btn"
                           onClick={() => {
-                            if (
-                              typeof window !== "undefined" &&
-                              !window.confirm(`确认解散群聊「${activeSession.title || "当前群聊"}」？`)
-                            ) {
-                              return;
-                            }
-                            void useHarnessStore.getState().deleteSession(activeSession.id);
+                            setMoreMenuOpen(false);
+                            setConfirmError(null);
+                            setConfirmTarget({
+                              kind: "disband",
+                              sessionId: activeSession.id,
+                              groupTitle: activeSession.title || "当前群聊"
+                            });
                           }}
                           className="ml-auto shrink-0 rounded-xl border border-subtle bg-elevated px-3 py-1.5 text-xs font-medium text-danger transition hover:bg-danger/10"
                         >
@@ -1644,12 +1846,19 @@ export const BotGroupRightPanel: React.FC<{
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
       </div>
 
       {confirmTarget && (
         <ModalBackdrop
-          title={confirmTarget.kind === "remove" ? "请出成员" : "退出群聊"}
+          title={
+            confirmTarget.kind === "remove"
+              ? "请出成员"
+              : confirmTarget.kind === "disband"
+                ? "解散群聊"
+                : "退出群聊"
+          }
           maxWidthClass="max-w-sm"
           onClose={() => {
             if (confirmSubmitting) return;
@@ -1662,6 +1871,10 @@ export const BotGroupRightPanel: React.FC<{
               {confirmTarget.kind === "remove" ? (
                 <>
                   确定将「<strong className="text-fg">{confirmTarget.participantName}</strong>」请出当前群聊吗？
+                </>
+              ) : confirmTarget.kind === "disband" ? (
+                <>
+                  确定要解散群聊「<strong className="text-fg">{confirmTarget.groupTitle}</strong>」吗？解散后群聊将被移除。
                 </>
               ) : (
                 <>
@@ -1700,13 +1913,17 @@ export const BotGroupRightPanel: React.FC<{
                   setConfirmError(null);
                   void (async () => {
                     try {
-                      await updateCloudGroupParticipants({
-                        sessionId: target.sessionId,
-                        removeParticipant:
-                          target.kind === "remove"
-                            ? { type: target.participantType, id: target.participantId }
-                            : { type: "user", id: target.userId }
-                      });
+                      if (target.kind === "disband") {
+                        await useHarnessStore.getState().deleteSession(target.sessionId);
+                      } else {
+                        await updateCloudGroupParticipants({
+                          sessionId: target.sessionId,
+                          removeParticipant:
+                            target.kind === "remove"
+                              ? { type: target.participantType, id: target.participantId }
+                              : { type: "user", id: target.userId }
+                        });
+                      }
                       setConfirmTarget(null);
                     } catch (err) {
                       setConfirmError(
@@ -1714,7 +1931,9 @@ export const BotGroupRightPanel: React.FC<{
                           ? err.message
                           : target.kind === "remove"
                             ? "请出成员失败，请稍后重试。"
-                            : "退出群聊失败，请稍后重试。"
+                            : target.kind === "disband"
+                              ? "解散群聊失败，请稍后重试。"
+                              : "退出群聊失败，请稍后重试。"
                       );
                     } finally {
                       setConfirmSubmitting(false);
@@ -1726,7 +1945,9 @@ export const BotGroupRightPanel: React.FC<{
                   ? "处理中..."
                   : confirmTarget.kind === "remove"
                     ? "确认请出"
-                    : "确认退出"}
+                    : confirmTarget.kind === "disband"
+                      ? "确认解散"
+                      : "确认退出"}
               </Button>
             </div>
           </div>

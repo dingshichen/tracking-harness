@@ -1057,6 +1057,18 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           handleSlashExecute={handleSlashExecute}
         />
 
+        {isCloudImSession && isSessionReadOnly ? (
+          <div
+            role="status"
+            data-testid="composer-readonly-notice"
+            data-readonly="true"
+            className="flex items-center justify-center rounded-2xl border border-subtle bg-sidebar px-4 py-2.5 text-center text-xs text-fg-muted"
+          >
+            {activeSession?.kind === "user_dm"
+              ? "该成员已停用，当前为只读历史记录"
+              : "当前会话为只读历史记录，暂不可发送新消息"}
+          </div>
+        ) : (
         <ComposerPrimitive.Root
           onSubmit={handleSendAttempt}
           data-awaiting-interrupt={isAwaitingInterrupt ? "true" : "false"}
@@ -1230,6 +1242,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             showToast={showToast}
           />
         </ComposerPrimitive.Root>
+        )}
       </div>
 
       <ComposerStatusBar

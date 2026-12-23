@@ -413,6 +413,27 @@ const HIT_KIND_META: Record<
   artifact: { label: "产物", Icon: Sparkles }
 };
 
+function stripMarkdownForSnippet(raw: string): string {
+  if (!raw) return "";
+  return raw
+    .replace(/```[\s\S]*?```/g, (block) =>
+      block.replace(/^```[^\n]*\n?/, "").replace(/```$/, "")
+    )
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/(^|\s)#{1,6}\s+/g, "$1")
+    .replace(/(^|\s)>\s+/g, "$1")
+    .replace(/(^|\s)[-*+]\s+(?=\S)/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/(?<!\w)\*([^*\n]+)\*(?!\w)/g, "$1")
+    .replace(/(?<!\w)_([^_\n]+)_(?!\w)/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function renderHighlightedSegments(
   text: string,
   ranges: readonly SearchMatchRange[]
@@ -708,13 +729,14 @@ export const SearchModal: React.FC = () => {
   ) => {
     const meta = HIT_KIND_META[sub.hitKind] ?? HIT_KIND_META.user_message;
     const SubIcon = meta.Icon;
+    const cleanSubSnippet = stripMarkdownForSnippet(sub.snippet);
     const label =
       sub.hitKind === "artifact" && sub.artifactTitle
         ? sub.artifactTitle
         : sub.hitKind === "tool_output" && sub.toolName
           ? sub.toolName
-          : (sub.hitKind === "user_message" || sub.hitKind === "assistant_message") && sub.snippet
-            ? `${meta.label}：${sub.snippet}`
+          : (sub.hitKind === "user_message" || sub.hitKind === "assistant_message") && cleanSubSnippet
+            ? `${meta.label}：${cleanSubSnippet}`
             : meta.label;
     return (
       <button
@@ -731,7 +753,7 @@ export const SearchModal: React.FC = () => {
           })
         }
         className="inline-flex max-w-[260px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition hover:bg-hover bg-sidebar border border-subtle text-fg-secondary"
-        title={`跳转到 ${meta.label}：${sub.snippet}`}
+        title={`跳转到 ${meta.label}：${cleanSubSnippet}`}
       >
         <SubIcon className="h-3 w-3 shrink-0 text-accent" />
         <span className="truncate">{label}</span>
@@ -1011,29 +1033,36 @@ export const SearchModal: React.FC = () => {
                     </div>
                   </div>
 
-                  {item.snippet && (
-                    <div
-                      className="pl-5 text-[11.5px] leading-relaxed text-fg-secondary"
-                    >
-                      {item.hitKind === "artifact" && item.artifactTitle && (
-                        <span
-                          className="mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium bg-sidebar border border-subtle text-fg"
-                        >
-                          {item.artifactTitle}
+                  {item.snippet && (() => {
+                    const cleanSnippet = stripMarkdownForSnippet(item.snippet);
+                    const activeQuery = searchedQuery || trimmedQuery;
+                    const snippetRanges = activeQuery
+                      ? findHighlightRanges(cleanSnippet, activeQuery)
+                      : item.matchRanges;
+                    return (
+                      <div
+                        className="pl-5 text-[11.5px] leading-relaxed text-fg-secondary"
+                      >
+                        {item.hitKind === "artifact" && item.artifactTitle && (
+                          <span
+                            className="mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium bg-sidebar border border-subtle text-fg"
+                          >
+                            {item.artifactTitle}
+                          </span>
+                        )}
+                        {item.hitKind === "tool_output" && item.toolName && (
+                          <span
+                            className="font-code mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] bg-sidebar border border-subtle text-fg"
+                          >
+                            {item.toolName}
+                          </span>
+                        )}
+                        <span data-testid={`search-result-snippet-${item.sessionId}`} className="break-words">
+                          {renderHighlightedSegments(cleanSnippet, snippetRanges)}
                         </span>
-                      )}
-                      {item.hitKind === "tool_output" && item.toolName && (
-                        <span
-                          className="font-code mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] bg-sidebar border border-subtle text-fg"
-                        >
-                          {item.toolName}
-                        </span>
-                      )}
-                      <span className="break-words">
-                        {renderHighlightedSegments(item.snippet, item.matchRanges)}
-                      </span>
-                    </div>
-                  )}
+                      </div>
+                    );
+                  })()}
                 </button>
 
                 {extraHits.length > 0 && (
@@ -1526,31 +1555,20 @@ export const RoutinesModal: React.FC = () => {
               setConfirmDeleteId(null);
             }}
           />
-          <button
-          type="button"
-          data-testid="routine-toggle-form-btn"
-          aria-expanded={formOpen}
-          aria-controls="routine-editor-form"
-          disabled={savingForm}
-          onClick={handleToggleCreateForm}
-          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition disabled:opacity-50 ${
-            formOpen
-              ? "border border-subtle bg-sidebar text-fg-secondary hover:bg-hover"
-              : "bg-accent text-on-solid hover:opacity-90"
-          }`}
-        >
-          {formOpen ? (
-            <>
-              <X className="h-3.5 w-3.5" />
-              <span>收起表单</span>
-            </>
-          ) : (
-            <>
+          {!formOpen && (
+            <button
+              type="button"
+              data-testid="routine-toggle-form-btn"
+              aria-expanded={false}
+              aria-controls="routine-editor-form"
+              disabled={savingForm}
+              onClick={handleToggleCreateForm}
+              className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-xs font-medium text-on-solid transition hover:opacity-90 disabled:opacity-50"
+            >
               <Plus className="h-3.5 w-3.5" />
               <span>新建例行任务</span>
-            </>
+            </button>
           )}
-        </button>
         </div>
       }
     >
@@ -1623,18 +1641,18 @@ export const RoutinesModal: React.FC = () => {
                   onBlur={() => setCronError(validateRoutineCronField(cron))}
                   className={`font-code w-full rounded-lg px-2.5 py-1.5 outline-none disabled:opacity-60 bg-elevated border ${cronError ? "border-diff-del-fg" : "border-subtle"}`}
                 />
+                {cronError && (
+                  <p
+                    id="routine-cron-error"
+                    role="alert"
+                    data-testid="routine-cron-error"
+                    className="w-full break-words text-[11px] leading-snug text-diff-del-fg"
+                  >
+                    {cronError}
+                  </p>
+                )}
               </div>
             </div>
-            {cronError && (
-              <p
-                id="routine-cron-error"
-                role="alert"
-                data-testid="routine-cron-error"
-                className="w-full break-words text-[11px] leading-snug text-diff-del-fg"
-              >
-                {cronError}
-              </p>
-            )}
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               {[
                 { label: "每天 09:00", value: "0 9 * * *" },
@@ -1731,10 +1749,10 @@ export const RoutinesModal: React.FC = () => {
               </button>
               <button
                 type="button"
-                disabled={savingForm}
+                disabled={savingForm || Boolean(cronError) || !name.trim() || !prompt.trim()}
                 aria-busy={savingForm || undefined}
                 onClick={() => void handleSubmit()}
-                className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:cursor-not-allowed disabled:opacity-60 bg-accent"
+                className="flex items-center gap-1 rounded-lg px-3 py-1.5 font-medium text-on-solid disabled:cursor-not-allowed disabled:opacity-50 bg-accent"
               >
                 {savingForm ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

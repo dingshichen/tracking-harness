@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   Bot,
   Check,
   ChevronRight,
@@ -25,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   filterCloudAllowedMcpServers,
+  isCloudOneClickMcpServer,
   type ContextAssetItem,
   type EnvironmentPreset
 } from "@tracking-harness/protocol";
@@ -49,6 +51,7 @@ import {
   formatContextCategoryLabel,
   formatPermissionModeLabel
 } from "../utils/labels.js";
+import { formatMcpWarningDisplay } from "../utils/mcp-warning-format.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { DesktopWindowControls } from "./DesktopWindowControls.js";
 import { McpCapabilitiesPanel } from "./McpCapabilitiesPanel.js";
@@ -194,6 +197,8 @@ export const RightInspector: React.FC<{
     applyPreset,
     deletePreset,
     toggleMcpServer,
+    testMcpServer,
+    mcpWarnings,
     mcpCapabilitiesByServer,
     loadMcpCapabilities,
     setModalOpen,
@@ -206,6 +211,7 @@ export const RightInspector: React.FC<{
   const ctxMenu = useOptionalContextMenu();
   const [contextSectionExpanded, setContextSectionExpanded] = useState(false);
   const [connectorsSectionExpanded, setConnectorsSectionExpanded] = useState(false);
+  const [retryingMcpId, setRetryingMcpId] = useState<string | null>(null);
   const [expandedMcpCapById, setExpandedMcpCapById] = useState<Record<string, boolean>>({});
   const [mcpExpanded, setMcpExpanded] = useState(false);
   const [memoryExpanded, setMemoryExpanded] = useState(false);
@@ -272,6 +278,24 @@ export const RightInspector: React.FC<{
     () => new Set(mcpServers.filter((s) => s.enabled).map((s) => s.id)),
     [mcpServers]
   );
+  const mcpWarningByServerId = useMemo(() => {
+    const serverMap = new Map(mcpServers.map((s) => [s.id, s]));
+    const byId = new Map<string, { serverId: string; serverName: string; error: string }>();
+    for (const warning of mcpWarnings) {
+      const matched = serverMap.get(warning.serverId);
+      if (!matched) continue;
+      if (isCloudExecution && !isCloudOneClickMcpServer(matched)) continue;
+      byId.set(warning.serverId, warning);
+    }
+    return byId;
+  }, [mcpWarnings, mcpServers, isCloudExecution]);
+  const failedEnabledConnectorCount = useMemo(() => {
+    let count = 0;
+    for (const id of enabledConnectorIds) {
+      if (mcpWarningByServerId.has(id)) count += 1;
+    }
+    return count;
+  }, [enabledConnectorIds, mcpWarningByServerId]);
   const activeSession = resolveActiveSession({
     sessions,
     activeSessionId,
@@ -1566,9 +1590,23 @@ export const RightInspector: React.FC<{
                   {mcpServers.length > 0 && (
                     <span
                       data-testid="inspector-mcp-count"
-                      className="font-code rounded px-1.5 py-0.5 text-[10px] font-normal bg-hover text-fg"
+                      data-warning-count={failedEnabledConnectorCount > 0 ? String(failedEnabledConnectorCount) : undefined}
+                      className={`font-code inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-normal ${
+                        failedEnabledConnectorCount > 0
+                          ? "bg-status-warn-bg text-status-warn-fg font-medium"
+                          : "bg-hover text-fg"
+                      }`}
                     >
-                      {`${enabledConnectorIds.size}/${mcpServers.length}`}
+                      {failedEnabledConnectorCount > 0 ? (
+                        <>
+                          <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {`${Math.max(0, enabledConnectorIds.size - failedEnabledConnectorCount)}/${mcpServers.length} · ${failedEnabledConnectorCount} 异常`}
+                          </span>
+                        </>
+                      ) : (
+                        `${enabledConnectorIds.size}/${mcpServers.length}`
+                      )}
                     </span>
                   )}
                 </button>
@@ -1599,6 +1637,11 @@ export const RightInspector: React.FC<{
                   <div className="space-y-1.5">
                     {mcpServers.map((srv) => {
                       const isCapExpanded = Boolean(expandedMcpCapById[srv.id]);
+                      const runtimeWarning = srv.enabled ? mcpWarningByServerId.get(srv.id) : undefined;
+                      const formattedWarning = runtimeWarning
+                        ? formatMcpWarningDisplay(runtimeWarning.error)
+                        : null;
+                      const isRetryingSrv = retryingMcpId === srv.id;
                       return (
                         <div key={srv.id} className="space-y-1">
                           <div className="flex items-center gap-1">
@@ -1611,9 +1654,19 @@ export const RightInspector: React.FC<{
                             >
                               <div className="flex min-w-0 items-center gap-2">
                                 <span
-                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold ${srv.enabled ? "bg-accent-soft" : "bg-hover"} ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                                  className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-semibold ${
+                                    runtimeWarning
+                                      ? "bg-status-warn-bg text-status-warn-fg"
+                                      : srv.enabled
+                                        ? "bg-accent-soft text-accent"
+                                        : "bg-hover text-fg-muted"
+                                  }`}
                                 >
-                                  {srv.name.slice(0, 1).toUpperCase()}
+                                  {runtimeWarning ? (
+                                    <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                                  ) : (
+                                    srv.name.slice(0, 1).toUpperCase()
+                                  )}
                                 </span>
                                 <span className="truncate text-fg">
                                   {srv.name}
@@ -1625,9 +1678,16 @@ export const RightInspector: React.FC<{
                                 )}
                               </div>
                               <span
-                                className={`shrink-0 text-[10px] ${srv.enabled ? "text-accent" : "text-fg-muted"}`}
+                                data-testid={`inspector-mcp-status-${srv.id}`}
+                                className={`shrink-0 text-[10px] ${
+                                  runtimeWarning
+                                    ? "font-medium text-status-warn-fg"
+                                    : srv.enabled
+                                      ? "text-accent"
+                                      : "text-fg-muted"
+                                }`}
                               >
-                                {srv.enabled ? "已启用" : "关闭"}
+                                {runtimeWarning ? "连接异常" : srv.enabled ? "已启用" : "关闭"}
                               </span>
                             </button>
                             {srv.enabled && (
@@ -1652,6 +1712,45 @@ export const RightInspector: React.FC<{
                               </button>
                             )}
                           </div>
+                          {runtimeWarning && formattedWarning && (
+                            <div
+                              data-testid={`inspector-mcp-warning-${srv.id}`}
+                              className="mx-1 flex items-center justify-between gap-2 rounded-lg border border-subtle bg-status-warn-bg px-2 py-1.5 text-[11px] text-status-warn-fg"
+                            >
+                              <span className="min-w-0 truncate" title={formattedWarning.rawDetail}>
+                                {formattedWarning.summary}
+                              </span>
+                              <button
+                                type="button"
+                                data-testid={`inspector-mcp-retry-${srv.id}`}
+                                disabled={isRetryingSrv}
+                                onClick={() => {
+                                  setRetryingMcpId(srv.id);
+                                  void testMcpServer({ id: srv.id })
+                                    .then((res) => {
+                                      showToast(
+                                        res.ok
+                                          ? `「${srv.name}」已恢复连接`
+                                          : `「${srv.name}」重试连接失败`
+                                      );
+                                    })
+                                    .catch(() => {
+                                      showToast(`「${srv.name}」重试连接失败`);
+                                    })
+                                    .finally(() => {
+                                      setRetryingMcpId((cur) => (cur === srv.id ? null : cur));
+                                    });
+                                }}
+                                className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium bg-elevated text-fg transition hover:bg-hover disabled:opacity-50"
+                              >
+                                <RefreshCw
+                                  className={`h-2.5 w-2.5 ${isRetryingSrv ? "animate-spin" : ""}`}
+                                  aria-hidden="true"
+                                />
+                                <span>{isRetryingSrv ? "重试中" : "重试"}</span>
+                              </button>
+                            </div>
+                          )}
                           {srv.enabled && isCapExpanded && (
                             <McpCapabilitiesPanel
                               server={srv}

@@ -1046,31 +1046,33 @@ export async function runImProfileAndNotificationsScenarios(ctx) {
         await setWorkbenchTheme(page41, "dark");
         await page41.waitForTimeout(150);
         const roAudit41 = await page41.evaluate(() => {
+          const readonlyNotice = document.querySelector('[data-testid="composer-readonly-notice"]');
           const input = document.querySelector('[data-testid="composer-input"]');
-          const attachBtn = document.querySelector('[data-testid="composer-attach-btn"]');
-          const sendBtn = document.querySelector('button[aria-label="发送消息"]');
+          const headerBadge = document.querySelector('[data-testid="header-im-disabled-badge"]');
+          const detailBadge = document.querySelector('[data-testid="im-detail-disabled-badge"]');
+          const muteToggle = document.querySelector('[data-testid="im-detail-mute-toggle"]');
           const capsule = document.querySelector('[data-testid="composer-capsule"] [data-readonly="true"]');
           const mainText = document.querySelector("main")?.innerText || document.body?.innerText || "";
           return {
-            inputDisabled: input instanceof HTMLTextAreaElement ? input.disabled : false,
-            inputPlaceholder: input instanceof HTMLTextAreaElement ? input.placeholder : null,
-            attachDisabled: attachBtn instanceof HTMLButtonElement ? attachBtn.disabled : false,
-            sendDisabled: sendBtn instanceof HTMLButtonElement ? sendBtn.disabled : false,
+            hasReadonlyNotice: Boolean(readonlyNotice?.textContent?.includes("该成员已停用，当前为只读历史记录")),
+            noLiveComposerInput: !input,
+            hasHeaderDisabledBadge: headerBadge?.textContent?.trim() === "已停用",
+            hasDetailDisabledBadge: detailBadge?.textContent?.trim() === "已停用",
+            muteToggleHidden: !muteToggle,
             hasReadOnlyAttr: Boolean(capsule),
-            hasForbiddenCopy: /该成员已被禁用|无法发送|对方已停用|已停用/.test(mainText),
             hasHistory: mainText.includes("请核对 381 一对一历史纪要") && mainText.includes("好的，我先记下来")
           };
         });
         if (
-          !roAudit41.inputDisabled ||
-          roAudit41.inputPlaceholder !== "" ||
-          !roAudit41.attachDisabled ||
-          !roAudit41.sendDisabled ||
+          !roAudit41.hasReadonlyNotice ||
+          !roAudit41.noLiveComposerInput ||
+          !roAudit41.hasHeaderDisabledBadge ||
+          !roAudit41.hasDetailDisabledBadge ||
+          !roAudit41.muteToggleHidden ||
           !roAudit41.hasReadOnlyAttr ||
-          roAudit41.hasForbiddenCopy ||
           !roAudit41.hasHistory
         ) {
-          throw new Error(`41 已禁用成员只读一对一断言失败: ${JSON.stringify(roAudit41)}`);
+          throw new Error(`41 已禁用成员只读一对一断言失败 (#709): ${JSON.stringify(roAudit41)}`);
         }
 
         const darkTelemetry41 = await collectDomTelemetry(page41);

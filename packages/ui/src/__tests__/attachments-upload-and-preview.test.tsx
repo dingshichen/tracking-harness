@@ -723,11 +723,16 @@ describe("packages/ui Composer 大文件上传编码与目录挂载容错 (#60)"
       render(<WorkbenchLayout platformBridge={createBrowserPlatformBridge()} />);
       expect(screen.queryByTestId("mcp-runtime-warning-card")).toBeNull();
 
-      // 2) 通过回放还原包含 mcp.warning 的会话（即使已结束为 idle 仍保留提醒）
+      // 2) 通过回放还原包含 mcp.warning 的会话（默认展示中文摘要，展开查看详情可见原始报错 #707）
       await useHarnessStore.getState().selectSession("sess-mcp-replay-180");
       const replayCard = await screen.findByTestId("mcp-runtime-warning-card");
       expect(replayCard.textContent).toContain("MCP 连接器「故障连接器」不可用");
-      expect(replayCard.textContent).toContain("connect ECONNREFUSED");
+      expect(replayCard.textContent).toContain("无法连接到远程服务");
+      expect(replayCard.textContent).not.toContain("connect ECONNREFUSED");
+      fireEvent.click(within(replayCard).getByTestId("mcp-warning-detail-toggle"));
+      expect(within(replayCard).getByTestId("mcp-warning-raw-error").textContent).toContain(
+        "connect ECONNREFUSED"
+      );
 
       // 点击关闭提醒后卡片消失
       fireEvent.click(within(replayCard).getByRole("button", { name: "关闭提醒" }));
