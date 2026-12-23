@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-基于 **TypeScript + LangChain.js + Deep Agents** 构建的多平台智能体执行框架（Agent Harness）与持久化云端机器人（Cloud Bot）。
+面向**企业内部私有化部署**的多平台智能体执行框架（Agent Harness）与持久化云端机器人（Cloud Bot）平台，基于 **TypeScript + LangChain.js + Deep Agents** 构建，支持企业通过统一中控台自主管控员工的使用权限、模型接入、配额策略与审计合规。
 
 ## 包与应用（Packages & Apps）
 
@@ -168,3 +168,15 @@ pnpm dev:admin
 # 3. 启动主工作台 Web（http://127.0.0.1:17723）或桌面壳
 pnpm dev:web
 ```
+
+---
+
+## 设计理念与参考
+
+本项目致力于充分发挥 **LangChain.js** 框架生态优势以沉淀智能体工程最佳实践，并结合实际场景落地实践了 **DeepSeek Super-Agent** 的核心架构理念：
+
+- **LangChain.js 与 Deep Agents 最佳实践**：基于 LangChain.js 与 Deep Agents（`createDeepAgent`、中间件编排、检查点与中断恢复、上下文白盒遥测等）构建可靠、可扩展且可观测的智能体执行链路。
+  - 官方文档：[docs.langchain.com](https://docs.langchain.com) | [reference.langchain.com](https://reference.langchain.com)
+  - 开源仓库：[langchain-ai/langchainjs](https://github.com/langchain-ai/langchainjs) · [langchain-ai/deepagentsjs](https://github.com/langchain-ai/deepagentsjs)
+- **DeepSeek Super-Agent 理念实践**：借鉴并实践 DeepSeek Super-Agent 的设计思想，采用确定性领域状态机结合「常驻 Router + 独立隔离 Worker」的分层协同机制，支持非阻塞并行多任务与人工介入门控。
+  - 开源仓库与设计文档：[deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)（[设计哲学](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md)） · [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A multi-platform Agent Harness and persistent Cloud Bot framework built with **TypeScript + LangChain.js + Deep Agents**.
+An **enterprise self-hosted (on-premises)** multi-platform Agent Harness and persistent Cloud Bot platform built with **TypeScript + LangChain.js + Deep Agents**, enabling organizations to centrally govern and control employee usage, access permissions, model catalogs, quotas, and audit compliance.
 
 ## Screenshots
 
@@ -181,3 +181,15 @@ pnpm dev:admin
 # 3. Start the main Web workbench (http://127.0.0.1:17723) or Desktop shell
 pnpm dev:web
 ```
+
+---
+
+## Design Philosophy & References
+
+This project aims to leverage the **LangChain.js** framework to implement engineering best practices for agent systems, and puts **DeepSeek's Super-Agent** design philosophy into practice:
+
+- **LangChain.js & Deep Agents Best Practices**: Built on LangChain.js and Deep Agents (`createDeepAgent`, middleware composition, checkpointing/interrupt-resume, and context telemetry) to deliver reliable, extensible, and observable agent workflows.
+  - Official Documentation: [docs.langchain.com](https://docs.langchain.com) | [reference.langchain.com](https://reference.langchain.com)
+  - Open Source Repositories: [langchain-ai/langchainjs](https://github.com/langchain-ai/langchainjs) · [langchain-ai/deepagentsjs](https://github.com/langchain-ai/deepagentsjs)
+- **DeepSeek Super-Agent Architecture**: Adopts and extends DeepSeek's Super-Agent concepts—combining deterministic domain state machines with a resident Router + isolated per-ticket Worker model, non-blocking parallel multi-tasking, and human-in-the-loop gating.
+  - Open Source Repositories & Docs: [deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype) ([Philosophy](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md)) · [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)
