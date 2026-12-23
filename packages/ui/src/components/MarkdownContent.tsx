@@ -29,12 +29,18 @@ export interface CodeBlockProps {
   code: string;
   language?: string;
   compact?: boolean;
+  hideCopyButton?: boolean;
 }
 
 /**
  * Renders a monospace code block with language badge and one-click clipboard copy button.
  */
-export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compact = false }) => {
+export const CodeBlock: React.FC<CodeBlockProps> = ({
+  code,
+  language = "",
+  compact = false,
+  hideCopyButton = false
+}) => {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ctxMenu = useOptionalContextMenu();
@@ -112,16 +118,18 @@ export const CodeBlock: React.FC<CodeBlockProps> = ({ code, language = "", compa
         <span className={language ? "font-code lowercase" : "font-ui text-fg-muted"}>
           {language || "代码"}
         </span>
-        <button
-          type="button"
-          aria-label={copied ? "已复制代码" : "复制代码"}
-          title="复制代码"
-          onClick={() => void handleCopy()}
-          className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-hover ${copied ? "text-diff-add-fg" : "text-fg-secondary"}`}
-        >
-          {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-          <span>{copied ? "已复制" : "复制"}</span>
-        </button>
+        {!hideCopyButton && (
+          <button
+            type="button"
+            aria-label={copied ? "已复制代码" : "复制代码"}
+            title="复制代码"
+            onClick={() => void handleCopy()}
+            className={`flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] transition hover:bg-hover ${copied ? "text-diff-add-fg" : "text-fg-secondary"}`}
+          >
+            {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            <span>{copied ? "已复制" : "复制"}</span>
+          </button>
+        )}
       </div>
       <pre
         // 长行不折行但保留可见横滑（.slim-scroll），静止时能看到滚动条且可滚到行尾（Issue #21）

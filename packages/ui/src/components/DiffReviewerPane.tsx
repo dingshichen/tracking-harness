@@ -592,7 +592,7 @@ export const DiffReviewerPane: React.FC = () => {
                         >
                           <span
                             data-diff-gutter=""
-                            className="sticky left-0 z-10 flex shrink-0 items-stretch bg-elevated"
+                            className="sticky left-0 z-10 flex shrink-0 items-stretch bg-elevated border-r border-strong/40"
                           >
                             <span
                               className={`flex shrink-0 items-stretch ${colors.gutterClass} ${
@@ -607,14 +607,17 @@ export const DiffReviewerPane: React.FC = () => {
                               </span>
                               <span
                                 data-col="new-line"
-                                className="w-9 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-fg-muted border-r border-subtle"
+                                className="w-9 shrink-0 select-none pr-2 text-right text-[11px] tabular-nums text-fg-muted"
                               >
                                 {line.newLine ?? ""}
                               </span>
-                              <span className="w-5 shrink-0 select-none text-center font-semibold">
-                                {colors.sigil}
-                              </span>
                             </span>
+                          </span>
+                          <span
+                            data-diff-sigil=""
+                            className="w-5 shrink-0 select-none text-center font-semibold"
+                          >
+                            {colors.sigil}
                           </span>
                           <span
                             data-diff-code=""
@@ -883,8 +886,10 @@ export const DiffReviewerPane: React.FC = () => {
                     key={c.id}
                     data-comment-file={filePath}
                     data-inline-comment-item=""
-                    className={`rounded px-2 py-1.5 border-l-2 ${
-                      isActiveFile ? "bg-hover border-l-accent" : "border-l-transparent"
+                    className={`rounded-md px-2 py-1.5 border ${
+                      isActiveFile
+                        ? "bg-hover border-subtle border-l-2 border-l-accent"
+                        : "bg-sidebar border-subtle"
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -981,20 +986,23 @@ const SplitSideCell: React.FC<{
     >
       <span
         data-diff-gutter=""
-        className="sticky left-0 z-10 flex shrink-0 items-stretch bg-elevated"
+        className="sticky left-0 z-10 flex shrink-0 items-stretch bg-elevated border-r border-strong/40"
       >
         <span
           className={`flex shrink-0 items-stretch ${colors.gutterClass} ${
             savedCount > 0 ? "shadow-[inset_2px_0_0_var(--accent)]" : ""
           }`}
         >
-          <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[11px] tabular-nums text-fg-muted border-r border-subtle">
+          <span className="w-9 shrink-0 select-none pr-1.5 text-right text-[11px] tabular-nums text-fg-muted">
             {lineNum ?? ""}
           </span>
-          <span className="w-4 shrink-0 select-none text-center font-semibold">
-            {colors.sigil}
-          </span>
         </span>
+      </span>
+      <span
+        data-diff-sigil=""
+        className="w-4 shrink-0 select-none text-center font-semibold"
+      >
+        {colors.sigil}
       </span>
       <span
         data-diff-code=""

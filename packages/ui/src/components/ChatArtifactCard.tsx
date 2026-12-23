@@ -213,7 +213,12 @@ export const ChatArtifactCard: React.FC<ChatArtifactCardProps> = ({
         onClick={() => onOpenPreview(preview)}
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-l-xl px-2.5 py-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-subtle bg-sidebar">
+        <span
+          data-testid={isImage && dataUrl && !imgError ? "chat-image-thumbnail-frame" : undefined}
+          className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-subtle ${
+            isImage && dataUrl && !imgError ? "image-checkerboard image-checkerboard-sm" : "bg-sidebar"
+          }`}
+        >
           {isImage && dataUrl && !imgError ? (
             <img
               data-testid="chat-image-thumbnail"

@@ -286,18 +286,20 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
 
     const sideInput = within(sideDrawer).getByRole("textbox", {
       name: "输入侧边追问"
-    }) as HTMLInputElement;
-    fireEvent.change(sideInput, { target: { value: "Verify without model" } });
-    fireEvent.click(within(sideDrawer).getByRole("button", { name: "发送侧边追问" }));
+    }) as HTMLTextAreaElement;
+    const sendBtn = within(sideDrawer).getByRole("button", {
+      name: "发送侧边追问"
+    }) as HTMLButtonElement;
+    expect(sideInput.disabled).toBe(true);
+    expect(sendBtn.disabled).toBe(true);
 
     await act(async () => {
       await useHarnessStore.getState().sendSideChat("Direct store call without model");
     });
 
-    // 严禁盲目发起 RPC，也不应清空用户输入或将报错堆进气泡
+    // 严禁盲目发起 RPC，也不应将报错堆进气泡
     expect(callMock).not.toHaveBeenCalledWith("session.sideChat", expect.anything());
     expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
-    expect(sideInput.value).toBe("Verify without model");
 
     // 云端模式下同样保持简短状态，不出现联系管理员或设置教程文案 (#494)
     act(() => {
@@ -306,8 +308,8 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
     expect(within(sideDrawer).getByText("暂未配置可用模型")).toBeTruthy();
     expect(within(sideDrawer).queryByText(/请联系管理员发布模型/)).toBeNull();
 
-    // 点击 Open Settings 直达设置弹窗并聚焦到供应商分区
-    fireEvent.click(within(sideDrawer).getByRole("button", { name: "打开设置" }));
+    // 点击配置模型直达设置弹窗并聚焦到供应商分区 (#698)
+    fireEvent.click(within(sideDrawer).getByTestId("side-chat-configure-model-btn"));
     expect(useHarnessStore.getState().settingsModalOpen).toBe(true);
     expect(useHarnessStore.getState().settingsFocusSection).toBe("providers");
   });
@@ -441,7 +443,7 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
       expect(scrollToSpy).toHaveBeenCalledWith({ top: 760, behavior: "auto" });
     });
 
-    // 4. 在途请求期间点击 Clear side chat 立即清空并重置 loading，迟到旧响应不得回写
+    // 4. 在途请求期间经两步内联确认清空并重置 loading，迟到旧响应不得回写 (#698)
     fireEvent.change(sideInput, { target: { value: "In-flight question" } });
     fireEvent.keyDown(sideInput, { key: "Enter" });
     await waitFor(() => {
@@ -450,6 +452,8 @@ describe("Side Chat 会话隔离、无模型引导与交互健壮性 (#66)", () 
 
     const clearBtn = screen.getByRole("button", { name: "清空侧边对话" });
     fireEvent.click(clearBtn);
+    expect(useHarnessStore.getState().sideChatMessages.length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByTestId("side-chat-confirm-clear-btn"));
 
     expect(useHarnessStore.getState().sideChatMessages).toEqual([]);
     expect(useHarnessStore.getState().sideChatLoading).toBe(false);

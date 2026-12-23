@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Loader2, SlidersHorizontal } from "lucide-react";
+import { CheckCircle2, Loader2, SlidersHorizontal, X } from "lucide-react";
 import { isUnifiedDesktopMode, useHarnessStore } from "../../store/useHarnessStore.js";
 import { Button } from "../../primitives/index.js";
 import { useScopedConfigData } from "../ConfigScopeSwitch.js";
@@ -71,6 +71,14 @@ export const CompactionSettingsPanel: React.FC<{
     ok: boolean;
     text: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (!compactionFeedback?.ok) return;
+    const timer = window.setTimeout(() => {
+      setCompactionFeedback(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [compactionFeedback]);
 
   useEffect(() => {
     if (!modalOpen) {
@@ -297,14 +305,26 @@ export const CompactionSettingsPanel: React.FC<{
       {compactionFeedback && (
         <div
           role="status"
+          aria-live="polite"
           data-testid="compaction-settings-feedback"
-          className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
+          className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
             compactionFeedback.ok
-              ? "bg-accent-soft text-fg"
-              : "bg-danger/10 text-diff-del-fg"
+              ? "border-success/25 bg-status-success-bg text-status-success-fg"
+              : "border-danger/25 bg-status-danger-bg text-danger"
           }`}
         >
-          {compactionFeedback.text}
+          <span className="flex min-w-0 items-center gap-1.5">
+            {compactionFeedback.ok && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+            <span>{compactionFeedback.text}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={() => setCompactionFeedback(null)}
+            className="shrink-0 rounded p-0.5 opacity-75 transition hover:opacity-100"
+          >
+            <X className="h-3 w-3" aria-hidden="true" />
+          </button>
         </div>
       )}
     </section>

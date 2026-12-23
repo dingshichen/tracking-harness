@@ -661,4 +661,26 @@ describe("driver-sandbox", () => {
     expect(await driver.env.deleteSessionPlans?.("sess_sbx_1")).toBe(true);
     await expect(fs.access(path.join(dataDir, "plans", "sess_sbx_1"))).rejects.toThrow();
   });
+
+  it("omits internal .tracking-harness/harness.db* SQLite runtime files from workspace tree (#697)", async () => {
+    const ws = await fs.mkdtemp(path.join(os.tmpdir(), "th-sbx-tree-697-"));
+    tmpDirs.push(ws);
+
+    await fs.mkdir(path.join(ws, ".tracking-harness", "uploads"), { recursive: true });
+    await fs.writeFile(path.join(ws, ".tracking-harness", "harness.db"), "sqlite-main", "utf8");
+    await fs.writeFile(path.join(ws, ".tracking-harness", "harness.db-wal"), "sqlite-wal", "utf8");
+    await fs.writeFile(path.join(ws, ".tracking-harness", "harness.db-shm"), "sqlite-shm", "utf8");
+    await fs.writeFile(path.join(ws, ".tracking-harness", "uploads", "note.txt"), "ok", "utf8");
+    await fs.writeFile(path.join(ws, "README.md"), "# Workspace\n", "utf8");
+
+    const fsDriver = new SandboxVolumeFsDriver(ws);
+    const tree = await fsDriver.tree("/", 4);
+    const thDir = tree.find((node) => node.name === ".tracking-harness");
+    expect(thDir).toBeDefined();
+    const childNames = (thDir?.children ?? []).map((child) => child.name);
+    expect(childNames).not.toContain("harness.db");
+    expect(childNames).not.toContain("harness.db-wal");
+    expect(childNames).not.toContain("harness.db-shm");
+    expect(childNames).toContain("uploads");
+  });
 });

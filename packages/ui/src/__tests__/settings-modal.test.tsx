@@ -282,10 +282,11 @@ describe("SettingsModal 分栏菜单与全局搜索", () => {
     const dialog = screen.getByRole("dialog", { name: "设置" });
     const searchInput = within(dialog).getByTestId("settings-search-input") as HTMLInputElement;
 
-    // 1. Web 端且非中控态：搜“休眠”或“配额”不应出现 Desktop/中控专属设置项
+    // 1. Web 端且非中控态：搜“休眠”或“配额”不应出现 Desktop/中控专属设置项，且左栏保留完整分类不形成双空态 (#699)
     fireEvent.change(searchInput, { target: { value: "休眠" } });
     expect(within(dialog).getByTestId("settings-search-empty")).toBeTruthy();
-    expect(within(dialog).getByTestId("settings-sidebar-empty")).toBeTruthy();
+    expect(within(dialog).queryByTestId("settings-sidebar-empty")).toBeNull();
+    expect(within(dialog).getByTestId("settings-nav-appearance")).toBeTruthy();
 
     // 2. 切为 Desktop 端后搜“休眠”可正常命中
     act(() => {

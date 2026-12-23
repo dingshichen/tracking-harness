@@ -258,16 +258,17 @@ export const AppearancePreferencesSection: React.FC<{
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    aria-label={`${item.label}（${item.pxLabel}）`}
+                    title={`${item.label}（${item.pxLabel}）`}
                     data-testid={`font-size-option-${item.id}`}
                     onClick={() => setFontSizePreset(item.id)}
-                    className={`flex flex-col items-center justify-center rounded-md px-2 py-1 text-[11px] font-medium transition hover:bg-hover border ${
+                    className={`flex items-center justify-center rounded-md px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover border ${
                       selected
                         ? "bg-accent-soft text-accent border-accent"
                         : "bg-transparent text-fg-secondary border-transparent"
                     }`}
                   >
                     <span>{item.label}</span>
-                    <span className="font-code text-[9.5px] opacity-80">{item.pxLabel}</span>
                   </button>
                 );
               })}
@@ -521,39 +522,51 @@ export const AppearancePreferencesSection: React.FC<{
                       立即重启更新
                     </Button>
                   )}
-                  <Button
-                    variant={
-                      appUpdateStatus === "available" || appUpdateStatus === "ready"
-                        ? "secondary"
-                        : "primary"
-                    }
-                    size="xs"
-                    disabled={
-                      !canCheckUpdate ||
-                      appUpdateStatus === "checking" ||
+                  {canCheckUpdate ? (
+                    <Button
+                      variant={
+                        appUpdateStatus === "available" ||
+                        appUpdateStatus === "ready" ||
+                        appUpdateStatus === "checking" ||
+                        appUpdateStatus === "downloading" ||
+                        appUpdateStatus === "installing"
+                          ? "secondary"
+                          : "primary"
+                      }
+                      size="xs"
+                      disabled={
+                        appUpdateStatus === "checking" ||
+                        appUpdateStatus === "downloading" ||
+                        appUpdateStatus === "installing"
+                      }
+                      data-testid="setting-check-update-btn"
+                      onClick={() => void checkForAppUpdate({ trigger: "manual" })}
+                    >
+                      {appUpdateStatus === "checking" ||
                       appUpdateStatus === "downloading" ||
-                      appUpdateStatus === "installing"
-                    }
-                    data-testid="setting-check-update-btn"
-                    onClick={() => void checkForAppUpdate({ trigger: "manual" })}
-                  >
-                    {appUpdateStatus === "checking" ||
-                    appUpdateStatus === "downloading" ||
-                    appUpdateStatus === "installing" ? (
-                      <Loader2 className="mr-1 h-3 w-3 animate-spin" />
-                    ) : appUpdateStatus === "up_to_date" ? (
-                      <CheckCircle2 className="mr-1 h-3 w-3" />
-                    ) : (
-                      <RefreshCw className="mr-1 h-3 w-3" />
-                    )}
-                    {appUpdateStatus === "checking"
-                      ? "检查中..."
-                      : appUpdateStatus === "downloading"
-                        ? "下载中..."
-                        : appUpdateStatus === "installing"
-                          ? "安装中..."
-                          : "检查更新"}
-                  </Button>
+                      appUpdateStatus === "installing" ? (
+                        <Loader2 className="mr-1 h-3 w-3 animate-spin" />
+                      ) : appUpdateStatus === "up_to_date" ? (
+                        <CheckCircle2 className="mr-1 h-3 w-3" />
+                      ) : (
+                        <RefreshCw className="mr-1 h-3 w-3" />
+                      )}
+                      {appUpdateStatus === "checking"
+                        ? "检查中..."
+                        : appUpdateStatus === "downloading"
+                          ? "下载中..."
+                          : appUpdateStatus === "installing"
+                            ? "安装中..."
+                            : "检查更新"}
+                    </Button>
+                  ) : (
+                    <span
+                      data-testid="desktop-update-unavailable-hint"
+                      className="inline-flex items-center rounded-md border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-fg-secondary"
+                    >
+                      当前环境暂不支持在线更新
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -606,12 +619,14 @@ export const AppearancePreferencesSection: React.FC<{
             </div>
 
             {/* 更新策略三选一 */}
-            <div className="space-y-2 py-3">
-              <div className="text-xs font-medium text-fg">启动更新模式</div>
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              <div className="min-w-0 flex-1">
+                <span className="text-xs font-medium text-fg">启动更新模式</span>
+              </div>
               <div
                 role="radiogroup"
                 aria-label="启动更新模式"
-                className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+                className="inline-grid shrink-0 grid-cols-3 gap-1 rounded-lg border border-subtle bg-elevated p-1"
               >
                 {UPDATE_CHECK_MODE_OPTIONS.map((opt) => {
                   const selected = updateCheckMode === opt.id;
@@ -623,10 +638,10 @@ export const AppearancePreferencesSection: React.FC<{
                       aria-checked={selected}
                       data-testid={`update-mode-option-${opt.id}`}
                       onClick={() => setUpdateCheckMode(opt.id)}
-                      className={`flex items-center justify-center rounded-lg border px-3 py-2 text-center text-xs font-medium transition hover:bg-hover ${
+                      className={`flex items-center justify-center rounded-md border px-2.5 py-1 text-[11px] font-medium transition hover:bg-hover ${
                         selected
                           ? "border-accent bg-accent-soft text-accent"
-                          : "border-subtle bg-elevated text-fg"
+                          : "border-transparent bg-transparent text-fg-secondary"
                       }`}
                     >
                       <span>{opt.label}</span>

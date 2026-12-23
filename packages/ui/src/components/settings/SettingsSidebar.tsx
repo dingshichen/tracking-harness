@@ -36,12 +36,14 @@ export const SettingsSidebar: React.FC<SettingsSidebarProps> = ({
   onSelectMenu
 }) => {
   const isSearching = searchQuery.trim().length > 0;
+  // 搜索 0 命中时保留完整分类列表，允许直接点击分类清空搜索并跳转，避免左右双空态（Issue #699）
+  const hasAnySearchHit = isSearching && menus.some((m) => (countByMenu[m.id] ?? 0) > 0);
 
   const visibleGroups = groups
     .map((group) => {
       const groupMenus = menus.filter((m) => {
         if (m.groupId !== group.id) return false;
-        if (!isSearching) return true;
+        if (!hasAnySearchHit) return true;
         return (countByMenu[m.id] ?? 0) > 0;
       });
       return { group, menus: groupMenus };

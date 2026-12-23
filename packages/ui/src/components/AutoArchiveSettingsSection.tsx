@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Archive, ChevronDown, ChevronRight, Loader2 } from "lucide-react";
+import { Archive, CheckCircle2, ChevronDown, ChevronRight, Loader2, X } from "lucide-react";
 import {
   DEFAULT_AUTO_ARCHIVE_DAYS,
   MAX_AUTO_ARCHIVE_DAYS,
@@ -54,6 +54,14 @@ export const AutoArchiveSettingsSection: React.FC<{
   const [skipPinnedDraft, setSkipPinnedDraft] = useState(savedSkipPinned);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (!feedback?.ok) return;
+    const timer = window.setTimeout(() => {
+      setFeedback(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
 
   useEffect(() => {
     if (!settingsModalOpen) {
@@ -208,7 +216,92 @@ export const AutoArchiveSettingsSection: React.FC<{
               <span>自动归档策略</span>
             </h3>
           </div>
-          <div className="flex shrink-0 items-center gap-2">
+        </div>
+      )}
+
+      {isExpanded && (
+        <div id="settings-auto-archive-panel" className="space-y-3">
+          <Card variant="sidebar" padding="none" className="divide-y divide-subtle">
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="min-w-0 text-xs font-medium text-fg">
+                超过指定天数无活动自动归档
+              </span>
+              <Switch
+                checked={enabledDraft}
+                data-testid="auto-archive-enabled-toggle"
+                aria-label="超过指定天数无活动自动归档"
+                onCheckedChange={(checked) => {
+                  setEnabledDraft(checked);
+                  if (feedback) setFeedback(null);
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+              <span className="text-xs text-fg-secondary">
+                跳过已置顶对话
+              </span>
+              <Switch
+                checked={skipPinnedDraft}
+                data-testid="auto-archive-skip-pinned-checkbox"
+                aria-label="跳过已置顶对话"
+                onCheckedChange={(checked) => {
+                  setSkipPinnedDraft(checked);
+                  if (feedback) setFeedback(null);
+                }}
+              />
+            </div>
+
+            <div className="px-3.5 py-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <label
+                  htmlFor="auto-archive-days-input"
+                  className="text-xs font-medium text-fg"
+                >
+                  无活动天数阈值
+                </label>
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    ref={daysInputRef}
+                    id="auto-archive-days-input"
+                    type="number"
+                    inputMode="numeric"
+                    min={MIN_AUTO_ARCHIVE_DAYS}
+                    max={MAX_AUTO_ARCHIVE_DAYS}
+                    step={1}
+                    data-testid="auto-archive-days-input"
+                    value={daysDraft}
+                    onChange={(e) => {
+                      setDaysDraft(e.target.value);
+                      if (feedback) setFeedback(null);
+                    }}
+                    aria-label="无活动天数阈值"
+                    controlSize="xs"
+                    className={`font-code w-20 text-right text-xs focus-visible:ring-2 focus-visible:ring-accent ${
+                      isDaysValid ? "border-subtle" : "border-diff-del-fg"
+                    }`}
+                  />
+                  <span className="text-[11px] text-fg-secondary">
+                    天
+                  </span>
+                </div>
+              </div>
+              {!isDaysValid && (
+                <div
+                  data-testid="auto-archive-days-error"
+                  role="alert"
+                  className="mt-1.5 text-[11px] text-diff-del-fg"
+                >
+                  请输入 {MIN_AUTO_ARCHIVE_DAYS} 至 {MAX_AUTO_ARCHIVE_DAYS} 之间的整数天数。
+                </div>
+              )}
+            </div>
+          </Card>
+
+          <div
+            data-testid="auto-archive-actions-bar"
+            className="flex flex-wrap items-center justify-end gap-2"
+          >
             <Button
               variant="secondary"
               size="xs"
@@ -231,126 +324,32 @@ export const AutoArchiveSettingsSection: React.FC<{
               <span>保存归档策略</span>
             </Button>
           </div>
-        </div>
-      )}
 
-      {isExpanded && (
-        <div id="settings-auto-archive-panel" className="space-y-3">
-          {collapsible && (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                variant="secondary"
-                size="xs"
-                data-testid="reset-auto-archive-btn"
-                disabled={busy || isDefault}
-                onClick={() => void handleResetDefaults()}
-                className="px-2.5 py-1.5 text-fg-secondary disabled:opacity-45"
-              >
-                恢复默认归档
-              </Button>
-              <Button
-                variant="primary"
-                size="xs"
-                data-testid="save-auto-archive-btn"
-                disabled={busy || !hasChanges || !isDaysValid}
-                onClick={() => void handleSave()}
-                className="px-3 py-1.5 disabled:opacity-45"
-              >
-                {busy && <Loader2 className="h-3 w-3 animate-spin" />}
-                <span>保存归档策略</span>
-              </Button>
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Card variant="sidebar" padding="sm" className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2.5">
-            <span className="min-w-0 text-xs font-medium text-fg">
-              超过指定天数无活动自动归档
-            </span>
-            <Switch
-              checked={enabledDraft}
-              data-testid="auto-archive-enabled-toggle"
-              aria-label="超过指定天数无活动自动归档"
-              onCheckedChange={(checked) => {
-                setEnabledDraft(checked);
-                if (feedback) setFeedback(null);
-              }}
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-2.5 pt-1">
-            <span className="text-[11px] text-fg-secondary">
-              跳过已置顶对话
-            </span>
-            <Switch
-              checked={skipPinnedDraft}
-              data-testid="auto-archive-skip-pinned-checkbox"
-              aria-label="跳过已置顶对话"
-              onCheckedChange={(checked) => {
-                setSkipPinnedDraft(checked);
-                if (feedback) setFeedback(null);
-              }}
-            />
-          </div>
-        </Card>
-
-        <Card variant="sidebar" padding="sm">
-          <div className="flex items-center justify-between gap-2">
-            <label
-              htmlFor="auto-archive-days-input"
-              className="text-xs font-medium text-fg"
-            >
-              无活动天数阈值
-            </label>
-            <div className="flex items-center gap-1.5">
-              <Input
-                ref={daysInputRef}
-                id="auto-archive-days-input"
-                type="number"
-                inputMode="numeric"
-                min={MIN_AUTO_ARCHIVE_DAYS}
-                max={MAX_AUTO_ARCHIVE_DAYS}
-                step={1}
-                data-testid="auto-archive-days-input"
-                value={daysDraft}
-                onChange={(e) => {
-                  setDaysDraft(e.target.value);
-                  if (feedback) setFeedback(null);
-                }}
-                aria-label="无活动天数阈值"
-                controlSize="xs"
-                className={`font-code w-20 text-right text-xs focus-visible:ring-2 focus-visible:ring-accent ${
-                  isDaysValid ? "border-subtle" : "border-diff-del-fg"
-                }`}
-              />
-              <span className="text-[11px] text-fg-secondary">
-                天
-              </span>
-            </div>
-          </div>
-          {!isDaysValid && (
+          {feedback && (
             <div
-              data-testid="auto-archive-days-error"
-              role="alert"
-              className="mt-1.5 text-[11px] text-diff-del-fg"
+              role="status"
+              aria-live="polite"
+              data-testid="auto-archive-feedback"
+              className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                feedback.ok
+                  ? "border-success/25 bg-status-success-bg text-status-success-fg"
+                  : "border-danger/25 bg-status-danger-bg text-danger"
+              }`}
             >
-              请输入 {MIN_AUTO_ARCHIVE_DAYS} 至 {MAX_AUTO_ARCHIVE_DAYS} 之间的整数天数。
+              <span className="flex min-w-0 items-center gap-1.5">
+                {feedback.ok && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
+                <span>{feedback.text}</span>
+              </span>
+              <button
+                type="button"
+                aria-label="关闭提示"
+                onClick={() => setFeedback(null)}
+                className="shrink-0 rounded p-0.5 opacity-75 transition hover:opacity-100"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
             </div>
           )}
-        </Card>
-      </div>
-
-      {feedback && (
-        <div
-          data-testid="auto-archive-feedback"
-          className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
-            feedback.ok ? "bg-accent-soft text-fg" : "bg-danger/10 text-diff-del-fg"
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
         </div>
       )}
     </section>
