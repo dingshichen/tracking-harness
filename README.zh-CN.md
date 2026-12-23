@@ -180,3 +180,7 @@ pnpm dev:web
   - 开源仓库：[langchain-ai/langchainjs](https://github.com/langchain-ai/langchainjs) · [langchain-ai/deepagentsjs](https://github.com/langchain-ai/deepagentsjs)
 - **DeepSeek Super-Agent 理念实践**：借鉴并实践 DeepSeek Super-Agent 的设计思想，采用确定性领域状态机结合「常驻 Router + 独立隔离 Worker」的分层协同机制，支持非阻塞并行多任务与人工介入门控。
   - 开源仓库与设计文档：[deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)（[设计哲学](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md)） · [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)
+
+## 联系方式
+
+本项目主要贡献人邮箱为 [foreverhuiqiao@gmail.com](mailto:foreverhuiqiao@gmail.com)，如需联系请发送邮件。

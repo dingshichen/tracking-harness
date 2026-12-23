@@ -193,3 +193,7 @@ This project aims to leverage the **LangChain.js** framework to implement engine
   - Open Source Repositories: [langchain-ai/langchainjs](https://github.com/langchain-ai/langchainjs) · [langchain-ai/deepagentsjs](https://github.com/langchain-ai/deepagentsjs)
 - **DeepSeek Super-Agent Architecture**: Adopts and extends DeepSeek's Super-Agent concepts—combining deterministic domain state machines with a resident Router + isolated per-ticket Worker model, non-blocking parallel multi-tasking, and human-in-the-loop gating.
   - Open Source Repositories & Docs: [deepseek-ai/dsh-superagent-prototype](https://github.com/deepseek-ai/dsh-superagent-prototype) ([Philosophy](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/000-philosophy.md)) · [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)
+
+## Contact
+
+For inquiries or collaboration, please reach out to the primary contributor via email: [foreverhuiqiao@gmail.com](mailto:foreverhuiqiao@gmail.com).
