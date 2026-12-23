@@ -62,6 +62,30 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
 }) => {
   const cleanQuery = query.trim();
 
+  if (hits.length === 0) {
+    return (
+      <div data-testid="settings-search-results" className="space-y-4">
+        <div
+          data-testid="settings-search-empty"
+          className="flex flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-strong bg-sidebar/50 px-4 py-12 text-center"
+        >
+          <Search className="h-5 w-5 text-fg-muted" aria-hidden="true" />
+          <div className="text-xs font-medium text-fg" role="status" aria-live="polite">
+            未找到与“{cleanQuery}”相关的设置项
+          </div>
+          <button
+            type="button"
+            data-testid="settings-search-reset-btn"
+            onClick={onClearSearch}
+            className="mt-0.5 rounded-lg border border-subtle bg-elevated px-3 py-1.5 text-[11px] font-medium text-fg transition hover:bg-hover"
+          >
+            返回设置分类
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div data-testid="settings-search-results" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle pb-3">
@@ -83,69 +107,50 @@ export const SettingsSearchResults: React.FC<SettingsSearchResultsProps> = ({
         </button>
       </div>
 
-      {hits.length === 0 ? (
-        <div
-          data-testid="settings-search-empty"
-          className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-strong bg-sidebar/50 px-4 py-10 text-center"
-        >
-          <Search className="h-5 w-5 text-fg-muted" aria-hidden="true" />
-          <div className="text-xs font-medium text-fg">
-            未找到与“{cleanQuery}”相关的设置项
-          </div>
-          <button
-            type="button"
-            onClick={onClearSearch}
-            className="mt-1 rounded-lg bg-elevated px-3 py-1.5 text-[11px] font-medium text-fg border border-subtle transition hover:bg-hover"
-          >
-            返回设置分类
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-1.5">
-          {hits.map((hit, idx) => {
-            const menuMeta = getSettingsMenuMeta(hit.menuId, { isCloudMode });
-            const Icon = menuMeta.Icon;
-            const selected = idx === activeIndex;
-            return (
-              <button
-                key={hit.id}
-                type="button"
-                data-testid={`settings-search-hit-${hit.id}`}
-                onMouseEnter={() => onHoverIndex(idx)}
-                onClick={() => onSelectHit(hit)}
-                className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
-                  selected
-                    ? "border-accent bg-hover"
-                    : "border-subtle bg-sidebar/60 hover:bg-hover"
-                }`}
-              >
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Icon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
-                    <span className="truncate text-xs font-semibold text-fg">
-                      {renderHighlightedText(hit.title, hit.titleRanges)}
+      <div className="space-y-1.5">
+        {hits.map((hit, idx) => {
+          const menuMeta = getSettingsMenuMeta(hit.menuId, { isCloudMode });
+          const Icon = menuMeta.Icon;
+          const selected = idx === activeIndex;
+          return (
+            <button
+              key={hit.id}
+              type="button"
+              data-testid={`settings-search-hit-${hit.id}`}
+              onMouseEnter={() => onHoverIndex(idx)}
+              onClick={() => onSelectHit(hit)}
+              className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
+                selected
+                  ? "border-accent bg-hover"
+                  : "border-subtle bg-sidebar/60 hover:bg-hover"
+              }`}
+            >
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Icon className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+                  <span className="truncate text-xs font-semibold text-fg">
+                    {renderHighlightedText(hit.title, hit.titleRanges)}
+                  </span>
+                  {hit.badge && (
+                    <span className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent">
+                      {hit.badge}
                     </span>
-                    {hit.badge && (
-                      <span className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-accent-soft text-accent">
-                        {hit.badge}
-                      </span>
-                    )}
-                    <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-fg-muted border border-subtle">
-                      {hit.groupLabel} · {hit.menuLabel}
-                    </span>
-                  </div>
-                  {hit.description && (
-                    <div className="truncate text-[11px] text-fg-secondary">
-                      {hit.description}
-                    </div>
                   )}
+                  <span className="rounded bg-elevated px-1.5 py-0.5 text-[10px] text-fg-muted border border-subtle">
+                    {hit.groupLabel} · {hit.menuLabel}
+                  </span>
                 </div>
-                <ArrowRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-              </button>
-            );
-          })}
-        </div>
-      )}
+                {hit.description && (
+                  <div className="truncate text-[11px] text-fg-secondary">
+                    {hit.description}
+                  </div>
+                )}
+              </div>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 };

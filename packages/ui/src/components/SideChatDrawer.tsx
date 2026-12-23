@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Copy, CornerUpLeft, MessageSquareDashed, Trash2, X } from "lucide-react";
+import { ArrowUp, Copy, CornerUpLeft, MessageSquareDashed, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { getEnabledModels } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button } from "../primitives/index.js";
@@ -35,6 +35,7 @@ export const SideChatDrawer: React.FC<{
     showToast
   } = useHarnessStore();
   const [prompt, setPrompt] = useState("");
+  const [confirmingClear, setConfirmingClear] = useState(false);
   const ctxMenu = useOptionalContextMenu();
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -68,8 +69,14 @@ export const SideChatDrawer: React.FC<{
   }, []);
 
   useEffect(() => {
-    if (compact && sideChatOpen) inputRef.current?.focus({ preventScroll: true });
-  }, [compact, sideChatOpen]);
+    if (!sideChatOpen || sideChatMessages.length === 0) {
+      setConfirmingClear(false);
+    }
+  }, [sideChatOpen, sideChatMessages.length]);
+
+  useEffect(() => {
+    if (compact && sideChatOpen && !showModelGuide) inputRef.current?.focus({ preventScroll: true });
+  }, [compact, sideChatOpen, showModelGuide]);
 
   // 浮层和模态弹窗优先处理 Esc。
   useEffect(() => {
@@ -130,13 +137,11 @@ export const SideChatDrawer: React.FC<{
 
   if (!sideChatOpen) return null;
 
+  const isModelBlocked = showModelGuide || !hasEnabledModel;
+
   const submitSidePrompt = () => {
     const q = prompt.trim();
-    if (!q || sideChatLoading) return;
-    if (!hasEnabledModel) {
-      void sendSideChat(q);
-      return;
-    }
+    if (!q || sideChatLoading || isModelBlocked) return;
     shouldAutoScrollRef.current = true;
     setPrompt("");
     void sendSideChat(q);
@@ -189,21 +194,48 @@ export const SideChatDrawer: React.FC<{
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {sideChatMessages.length > 0 && (
-            <Button
-              variant="ghost"
-              size="iconXs"
-              title="清空侧边对话"
-              aria-label="清空侧边对话"
-              onClick={() => {
-                clearSideChat();
-                inputRef.current?.focus();
-              }}
-              className="h-6 w-6 rounded"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          )}
+          {sideChatMessages.length > 0 &&
+            (confirmingClear ? (
+              <div
+                data-testid="side-chat-clear-confirm-bar"
+                className="flex items-center gap-1"
+              >
+                <Button
+                  variant="dangerSolid"
+                  size="xs"
+                  data-testid="side-chat-confirm-clear-btn"
+                  onClick={() => {
+                    clearSideChat();
+                    setConfirmingClear(false);
+                    inputRef.current?.focus();
+                  }}
+                  className="px-2 py-0.5 text-[11px]"
+                >
+                  确认清空
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  data-testid="side-chat-cancel-clear-btn"
+                  onClick={() => setConfirmingClear(false)}
+                  className="px-1.5 py-0.5 text-[11px] text-fg-secondary hover:text-fg"
+                >
+                  取消
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="ghost"
+                size="iconXs"
+                data-testid="side-chat-clear-btn"
+                title="清空侧边对话"
+                aria-label="清空侧边对话"
+                onClick={() => setConfirmingClear(true)}
+                className="h-6 w-6 rounded text-fg-secondary hover:bg-hover hover:text-danger"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            ))}
           <Button
             variant="ghost"
             size="iconXs"
@@ -334,18 +366,24 @@ export const SideChatDrawer: React.FC<{
         <div
           role="status"
           aria-live="polite"
-          className="mx-2.5 mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs bg-accent-soft border border-accent text-fg"
+          data-testid="side-chat-model-guide"
+          className="mx-2.5 mb-2 flex items-center justify-between gap-2.5 rounded-xl border border-strong bg-sidebar px-3 py-2 text-xs text-fg"
         >
-          <span className="min-w-0 leading-snug">
-            暂未配置可用模型
+          <span className="flex min-w-0 items-center gap-2 leading-snug">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent">
+              <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            </span>
+            <span className="truncate font-medium">暂未配置可用模型</span>
           </span>
           <Button
             variant="primary"
             size="xs"
+            data-testid="side-chat-configure-model-btn"
+            aria-label="前往设置配置模型"
             onClick={() => openSettings("providers")}
             className="shrink-0 px-2.5 text-xs"
           >
-            打开设置
+            配置模型
           </Button>
         </div>
       )}
@@ -362,6 +400,7 @@ export const SideChatDrawer: React.FC<{
           ref={inputRef}
           rows={1}
           aria-label="输入侧边追问"
+          disabled={showModelGuide}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onCompositionStart={() => {
@@ -390,17 +429,17 @@ export const SideChatDrawer: React.FC<{
               buildEditableContextMenuItems(e.currentTarget, { onToast: showToast })
             );
           }}
-          placeholder="输入侧边追问..."
-          className="slim-scroll max-h-32 min-w-0 flex-1 resize-none rounded-xl border border-subtle bg-composer px-3 py-1.5 text-xs leading-relaxed text-fg outline-none placeholder:text-fg-muted focus:border-accent"
+          placeholder={showModelGuide ? "请先配置可用模型后再提问" : "输入侧边追问..."}
+          className="slim-scroll max-h-32 min-w-0 flex-1 resize-none rounded-xl border border-subtle bg-composer px-3 py-1.5 text-xs leading-relaxed text-fg outline-none placeholder:text-fg-muted focus:border-accent disabled:cursor-not-allowed disabled:opacity-60"
         />
         <Button
           type="submit"
           variant="primary"
           size="icon"
           pill
-          title="发送侧边追问"
+          title={showModelGuide ? "请先配置可用模型" : "发送侧边追问"}
           aria-label="发送侧边追问"
-          disabled={!prompt.trim() || sideChatLoading}
+          disabled={isModelBlocked || !prompt.trim() || sideChatLoading}
           onClick={() => {
             blockedSubmitUntilRef.current = 0;
           }}

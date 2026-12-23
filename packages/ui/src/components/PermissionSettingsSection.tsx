@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Lock, Plus, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Lock, Plus, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import {
   normalizePermissionMode,
   normalizeToolPermissionRules,
@@ -27,7 +27,7 @@ const RULE_BUCKETS: RuleBucketMeta[] = [
     key: "allow",
     shortLabel: "允许",
     title: "始终允许",
-    badgeClass: "bg-accent-soft text-accent border border-subtle"
+    badgeClass: "bg-status-success-bg text-status-success-fg border border-success/25"
   },
   {
     key: "ask",
@@ -239,28 +239,26 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
         data-testid="settings-tool-permission-rules"
         data-setting-anchor="permissions-tool-rules"
         variant="sidebar"
-        padding="sm"
-        className={`space-y-2.5 ${highlightedAnchor === "permissions-tool-rules" ? "ring-2 ring-accent/50 transition" : ""}`}
+        padding="none"
+        className={`overflow-hidden ${highlightedAnchor === "permissions-tool-rules" ? "ring-2 ring-accent/50 transition" : ""}`}
       >
-        <div className="flex items-center gap-1.5 text-xs font-medium">
+        <div className="flex items-center gap-1.5 border-b border-subtle px-3.5 py-2.5 text-xs font-medium">
           <ShieldCheck className="h-3.5 w-3.5 text-accent" />
           <span>按工具权限规则</span>
         </div>
 
-        <div className="space-y-2.5">
+        <div className="divide-y divide-subtle">
           {RULE_BUCKETS.map((bucket) => {
             const list = rules[bucket.key];
             const isQuickAddOpen = activeBucket === bucket.key && availableSuggestions.length > 0;
             return (
-              <Card
+              <div
                 key={bucket.key}
                 data-testid={`tool-rule-bucket-${bucket.key}`}
-                variant="elevated"
-                padding="none"
-                className="space-y-2 rounded-lg p-2.5"
+                className="space-y-2 px-3.5 py-3"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="block text-xs font-medium">{bucket.title}</span>
+                  <span className="block text-xs font-medium text-fg">{bucket.title}</span>
                   {availableSuggestions.length > 0 && (
                     <button
                       type="button"
@@ -269,9 +267,14 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                       onClick={() =>
                         setActiveBucket((cur) => (cur === bucket.key ? null : bucket.key))
                       }
-                      className="rounded px-1.5 py-0.5 text-[10.5px] text-fg-muted transition hover:bg-hover hover:text-fg"
+                      className="inline-flex items-center gap-1 rounded-md border border-subtle bg-elevated px-2 py-0.5 text-[11px] font-medium text-fg-secondary transition hover:border-strong hover:bg-hover hover:text-fg"
                     >
-                      {isQuickAddOpen ? "收起建议" : "常用工具"}
+                      {isQuickAddOpen ? (
+                        <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      )}
+                      <span>{isQuickAddOpen ? "收起建议" : "常用工具"}</span>
                     </button>
                   )}
                 </div>
@@ -316,7 +319,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                         void handleAddRule(bucket.key, drafts[bucket.key]);
                       }
                     }}
-                    surface="composer"
+                    surface="elevated"
                     controlSize="xs"
                     className="font-code min-w-[160px] flex-1 px-2.5"
                   />
@@ -326,7 +329,7 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                     disabled={busy || !drafts[bucket.key].trim()}
                     data-testid={`tool-rule-add-${bucket.key}`}
                     onClick={() => void handleAddRule(bucket.key, drafts[bucket.key])}
-                    className="shrink-0 gap-1 bg-sidebar px-2.5 disabled:opacity-45"
+                    className="shrink-0 gap-1 bg-elevated px-2.5 disabled:opacity-45"
                   >
                     <Plus className="h-3 w-3" />
                     <span>添加规则</span>
@@ -344,14 +347,14 @@ export const PermissionSettingsSection: React.FC<PermissionSettingsSectionProps>
                         type="button"
                         disabled={busy}
                         onClick={() => void handleAddRule(bucket.key, preset)}
-                        className="font-code rounded px-1.5 py-0.5 text-fg-secondary transition hover:bg-hover disabled:opacity-40"
+                        className="font-code rounded border border-subtle bg-elevated px-1.5 py-0.5 text-fg-secondary transition hover:border-strong hover:bg-hover hover:text-fg disabled:opacity-40"
                       >
                         +{preset}
                       </button>
                     ))}
                   </div>
                 )}
-              </Card>
+              </div>
             );
           })}
         </div>

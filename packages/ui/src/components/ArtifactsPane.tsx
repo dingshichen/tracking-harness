@@ -40,6 +40,7 @@ import {
 } from "../utils/file-preview.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
+import { ImagePreviewCanvas } from "./ImagePreviewCanvas.js";
 import { CodeBlock, MarkdownContent } from "./MarkdownContent.js";
 import { SpreadsheetPreview } from "./SpreadsheetPreview.js";
 import {
@@ -120,7 +121,7 @@ export const ArtifactsPane: React.FC = () => {
         .sort((a, b) => a.version - b.version)
     : [];
 
-  const compactThreshold = versions.length > 1 ? 420 : 360;
+  const compactThreshold = versions.length > 1 ? 540 : 480;
   const isCompactHeader =
     paneWidth !== null && paneWidth > 0 && paneWidth < compactThreshold;
 
@@ -387,6 +388,11 @@ export const ArtifactsPane: React.FC = () => {
             >
               <Download className="h-3.5 w-3.5" />
             </Button>
+            <span
+              aria-hidden="true"
+              data-testid="artifact-header-divider"
+              className="mx-1 h-4 w-px shrink-0 bg-strong/60"
+            />
             <PaneExpandToggleButton pane="artifact" />
             <Button
               variant="ghost"
@@ -441,15 +447,13 @@ export const ArtifactsPane: React.FC = () => {
             </div>
           ) : filePreview?.kind === "image" ? (
             imageDataUrl && !fileImgFailed ? (
-              <div className="flex flex-1 items-center justify-center overflow-auto rounded-xl border border-subtle bg-sidebar p-4">
-                <img
-                  data-testid="file-preview-image"
-                  src={imageDataUrl}
-                  alt={displayName}
-                  onError={() => setFileImgFailed(true)}
-                  className="max-h-full max-w-full rounded-lg object-contain"
-                />
-              </div>
+              <ImagePreviewCanvas
+                src={imageDataUrl}
+                alt={displayName}
+                imgTestId="file-preview-image"
+                onError={() => setFileImgFailed(true)}
+                maxImageHeightClass="max-h-full"
+              />
             ) : (
               <div
                 data-testid="file-preview-image-error"
@@ -552,6 +556,9 @@ export const ArtifactsPane: React.FC = () => {
   }
 
   if (!active || !activeArtifactId) return null;
+
+  const canToggleArtifactView = active.kind !== "code" && active.kind !== "json";
+  const effectiveTab: "preview" | "code" = canToggleArtifactView ? tab : "preview";
 
   const artifactForwardSource: ForwardArtifactSource = {
     kind: "artifact",
@@ -665,11 +672,15 @@ export const ArtifactsPane: React.FC = () => {
             label: "导出产物文件",
             onSelect: handleDownload
           },
-          {
-            id: "art-toggle-tab",
-            label: tab === "preview" ? "切换到源码视图" : "切换到预览视图",
-            onSelect: () => setTab((cur) => (cur === "preview" ? "code" : "preview"))
-          },
+          ...(canToggleArtifactView
+            ? [
+                {
+                  id: "art-toggle-tab",
+                  label: effectiveTab === "preview" ? "切换到源码视图" : "切换到预览视图",
+                  onSelect: () => setTab((cur) => (cur === "preview" ? "code" : "preview"))
+                }
+              ]
+            : []),
           { id: "art-div-1", type: "divider" },
           {
             id: "art-close",
@@ -719,34 +730,37 @@ export const ArtifactsPane: React.FC = () => {
         </div>
 
         <div className="ml-auto flex shrink-0 items-center">
-          <div
-            className="flex shrink-0 rounded-lg p-0.5 text-[11px] bg-hover"
-          >
-            <Button
-              variant="ghost"
-              size="xs"
-              aria-pressed={tab === "preview"}
-              onClick={() => setTab("preview")}
-              className={`gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-normal ${
-                tab === "preview" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
-              }`}
+          {canToggleArtifactView && (
+            <div
+              data-testid="artifact-view-mode-toggle"
+              className="mr-0.5 flex shrink-0 rounded-lg p-0.5 text-[11px] bg-hover"
             >
-              <Eye className="hidden h-3 w-3 2xl:inline" />
-              <span>预览</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="xs"
-              aria-pressed={tab === "code"}
-              onClick={() => setTab("code")}
-              className={`gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-normal ${
-                tab === "code" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
-              }`}
-            >
-              <Code className="hidden h-3 w-3 2xl:inline" />
-              <span>代码</span>
-            </Button>
-          </div>
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-pressed={effectiveTab === "preview"}
+                onClick={() => setTab("preview")}
+                className={`gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-normal ${
+                  effectiveTab === "preview" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
+                }`}
+              >
+                <Eye className="hidden h-3 w-3 2xl:inline" />
+                <span>预览</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                aria-pressed={effectiveTab === "code"}
+                onClick={() => setTab("code")}
+                className={`gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 font-normal ${
+                  effectiveTab === "code" ? "bg-elevated text-fg hover:bg-elevated" : "bg-transparent"
+                }`}
+              >
+                <Code className="hidden h-3 w-3 2xl:inline" />
+                <span>代码</span>
+              </Button>
+            </div>
+          )}
           <Button
             variant="ghost"
             size="iconXs"
@@ -876,6 +890,11 @@ export const ArtifactsPane: React.FC = () => {
               </Button>
             </>
           )}
+          <span
+            aria-hidden="true"
+            data-testid="artifact-header-divider"
+            className="mx-1 h-4 w-px shrink-0 bg-strong/60"
+          />
           <PaneExpandToggleButton pane="artifact" />
           <Button
             variant="ghost"
@@ -895,7 +914,7 @@ export const ArtifactsPane: React.FC = () => {
         data-testid="artifacts-preview-body"
         className="slim-scroll min-h-0 min-w-0 flex-1 overflow-auto p-4"
       >
-        {tab === "code" ? (
+        {effectiveTab === "code" ? (
           <pre className="font-code whitespace-pre-wrap break-words text-xs leading-relaxed">
             {active.content}
           </pre>
@@ -917,6 +936,7 @@ export const ArtifactsPane: React.FC = () => {
               active.language ||
               (active.kind === "react" ? "tsx" : active.kind === "chart" ? "json" : active.kind)
             }
+            hideCopyButton
           />
         ) : (
           <article

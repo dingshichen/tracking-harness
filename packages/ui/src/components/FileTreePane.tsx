@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ChevronDown,
   ChevronRight,
   Copy,
+  Eye,
+  EyeOff,
   FileText,
   Folder,
   Loader2,
@@ -12,6 +14,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   X
 } from "lucide-react";
 import {
@@ -36,10 +39,66 @@ import { FileTypeIcon } from "./FileTypeIcon.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { SpreadsheetPreview } from "./SpreadsheetPreview.js";
 
+const INTERNAL_HARNESS_DB_RE = /^harness\.db(?:-(?:wal|shm|journal))?$/i;
+
+function isInternalHarnessDbNode(node: WorkspaceTreeNode): boolean {
+  if (node.kind === "directory") return false;
+  return INTERNAL_HARNESS_DB_RE.test(node.name);
+}
+
+function isHiddenOrSystemNode(node: WorkspaceTreeNode): boolean {
+  return node.name.startsWith(".") || isInternalHarnessDbNode(node);
+}
+
+function filterWorkspaceTreeNodes(
+  nodes: readonly WorkspaceTreeNode[],
+  options: { showHidden: boolean; query: string }
+): WorkspaceTreeNode[] {
+  const normalizedQuery = options.query.trim().toLowerCase();
+  const out: WorkspaceTreeNode[] = [];
+
+  for (const node of nodes) {
+    if (!options.showHidden && isHiddenOrSystemNode(node)) {
+      continue;
+    }
+    if (isInternalHarnessDbNode(node)) {
+      continue;
+    }
+    if (node.kind === "directory") {
+      const filteredChildren = filterWorkspaceTreeNodes(node.children ?? [], options);
+      if (!normalizedQuery) {
+        out.push({ ...node, children: filteredChildren });
+      } else {
+        const selfMatches =
+          node.name.toLowerCase().includes(normalizedQuery) ||
+          node.path.toLowerCase().includes(normalizedQuery);
+        if (selfMatches || filteredChildren.length > 0) {
+          out.push({
+            ...node,
+            children: filteredChildren
+          });
+        }
+      }
+      continue;
+    }
+
+    if (
+      !normalizedQuery ||
+      node.name.toLowerCase().includes(normalizedQuery) ||
+      node.path.toLowerCase().includes(normalizedQuery)
+    ) {
+      out.push(node);
+    }
+  }
+
+  return out;
+}
+
 const TreeNodeItem: React.FC<{
   node: WorkspaceTreeNode;
   depth: number;
   selectedPath: string | null;
+  forceExpand?: boolean;
   onSelectFile: (path: string) => void;
   onOpenFileModal: (path: string) => void;
   onAttachFile: (file: WorkspaceAttachmentSource) => void;
@@ -48,12 +107,15 @@ const TreeNodeItem: React.FC<{
   node,
   depth,
   selectedPath,
+  forceExpand = false,
   onSelectFile,
   onOpenFileModal,
   onAttachFile,
   onRefresh
 }) => {
-  const [open, setOpen] = useState(depth < 1);
+  // 点目录（如 .tracking-harness）默认保持折叠，不自动展开喧宾夺主（Issue #697）
+  const [open, setOpen] = useState(depth < 1 && !node.name.startsWith("."));
+  const isExpanded = forceExpand || open;
   const ctxMenu = useOptionalContextMenu();
   const insertIntoComposer = useHarnessStore((s) => s.insertIntoComposer);
   const showToast = useHarnessStore((s) => s.showToast);
@@ -63,13 +125,15 @@ const TreeNodeItem: React.FC<{
       <div>
         <button
           type="button"
+          data-file-tree-dir={node.path}
+          aria-expanded={isExpanded}
           onClick={() => setOpen((v) => !v)}
           onContextMenu={(e) => {
             if (!ctxMenu) return;
             ctxMenu.openContextMenu(e, [
               {
                 id: "ft-dir-toggle",
-                label: open ? "收起文件夹" : "展开文件夹",
+                label: isExpanded ? "收起文件夹" : "展开文件夹",
                 onSelect: () => setOpen((v) => !v)
               },
               {
@@ -96,19 +160,20 @@ const TreeNodeItem: React.FC<{
             ]);
           }}
           style={{ paddingLeft: `${8 + depth * 12}px` }}
-          className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs hover:bg-hover"
+          className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs text-fg-secondary hover:bg-hover hover:text-fg"
         >
-          {open ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
+          {isExpanded ? <ChevronDown className="h-3 w-3 shrink-0" /> : <ChevronRight className="h-3 w-3 shrink-0" />}
           <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" />
           <span className="truncate">{node.name}</span>
         </button>
-        {open &&
+        {isExpanded &&
           (node.children ?? []).map((child) => (
             <TreeNodeItem
               key={child.path}
               node={child}
               depth={depth + 1}
               selectedPath={selectedPath}
+              forceExpand={forceExpand}
               onSelectFile={onSelectFile}
               onOpenFileModal={onOpenFileModal}
               onAttachFile={onAttachFile}
@@ -125,6 +190,8 @@ const TreeNodeItem: React.FC<{
     <button
       type="button"
       data-file-tree-path={node.path}
+      data-selected={isSelected ? "true" : "false"}
+      aria-current={isSelected ? "true" : undefined}
       onClick={() => onSelectFile(node.path)}
       onContextMenu={(e) => {
         if (!ctxMenu) return;
@@ -169,7 +236,9 @@ const TreeNodeItem: React.FC<{
       }}
       style={{ paddingLeft: `${22 + depth * 12}px` }}
       className={`flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs transition ${
-        isSelected ? "bg-active text-fg font-medium" : "hover:bg-hover"
+        isSelected
+          ? "bg-active font-semibold text-fg shadow-[inset_2px_0_0_var(--accent)]"
+          : "text-fg-secondary hover:bg-hover hover:text-fg"
       }`}
     >
       <FileTypeIcon name={node.name} className="h-3.5 w-3.5" />
@@ -205,6 +274,8 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewImgError, setPreviewImgError] = useState(false);
   const [markdownMode, setMarkdownMode] = useState<"preview" | "code">("preview");
+  const [showHiddenFiles, setShowHiddenFiles] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
   const requestSeqRef = useRef(0);
   const ctxMenu = useOptionalContextMenu();
   const activeSession = resolveActiveSession({
@@ -332,6 +403,18 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
     previewResult?.kind === "text" &&
     isMarkdownFilename(previewResult.name, previewResult.mimeType);
   const previewSizeLabel = formatPreviewFileSize(previewResult?.sizeBytes);
+  const previewBaseName = previewPath
+    ? previewResult?.name || previewPath.split(/[\\/]/).filter(Boolean).pop() || previewPath
+    : "";
+  const visibleTree = useMemo(
+    () =>
+      filterWorkspaceTreeNodes(workspaceTree, {
+        showHidden: showHiddenFiles,
+        query: filterQuery
+      }),
+    [workspaceTree, showHiddenFiles, filterQuery]
+  );
+  const isFiltering = filterQuery.trim().length > 0;
 
   return (
     <section
@@ -362,6 +445,23 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
         <div className="flex items-center gap-1">
           <button
             type="button"
+            data-testid="file-tree-toggle-hidden-btn"
+            aria-pressed={showHiddenFiles}
+            title={showHiddenFiles ? "隐藏系统与点文件" : "显示隐藏文件"}
+            aria-label={showHiddenFiles ? "隐藏系统与点文件" : "显示隐藏文件"}
+            onClick={() => setShowHiddenFiles((v) => !v)}
+            className={`rounded p-1 transition ${
+              showHiddenFiles ? "bg-active text-fg" : "text-fg-secondary hover:bg-hover hover:text-fg"
+            }`}
+          >
+            {showHiddenFiles ? (
+              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
             title={isDormantCloudSpace ? "唤醒沙箱并加载文件" : "刷新文件树"}
             aria-label={isDormantCloudSpace ? "唤醒沙箱并加载文件" : "刷新文件树"}
             disabled={wakingSessionSpace}
@@ -387,6 +487,38 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
           </button>
         </div>
       </header>
+
+      {!isDormantCloudSpace && workspaceTree.length > 0 && (
+        <div className="border-b border-subtle px-2 py-1.5">
+          <div className="relative">
+            <Search
+              className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-fg-muted"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              data-testid="file-tree-filter-input"
+              aria-label="筛选工作区文件"
+              placeholder="筛选文件名..."
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              className="w-full rounded-md border border-subtle bg-elevated py-1 pl-6 pr-6 text-[11px] text-fg outline-none transition placeholder:text-fg-muted focus:border-accent"
+            />
+            {filterQuery.length > 0 && (
+              <button
+                type="button"
+                data-testid="file-tree-filter-clear"
+                aria-label="清空文件筛选"
+                title="清空筛选"
+                onClick={() => setFilterQuery("")}
+                className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <div className="slim-scroll flex-1 overflow-y-auto p-1.5">
         {isDormantCloudSpace ? (
@@ -423,13 +555,31 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
           <div className="py-6 text-center text-xs text-fg-muted">
             工作区暂无文件。
           </div>
+        ) : visibleTree.length === 0 ? (
+          <div
+            data-testid="file-tree-filtered-empty"
+            className="flex flex-col items-center justify-center gap-2 px-3 py-6 text-center text-xs text-fg-muted"
+          >
+            <span>{isFiltering ? "未找到匹配的文件" : "暂无可见文件"}</span>
+            {!isFiltering && !showHiddenFiles && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => setShowHiddenFiles(true)}
+              >
+                显示隐藏文件
+              </Button>
+            )}
+          </div>
         ) : (
-          workspaceTree.map((node) => (
+          visibleTree.map((node) => (
             <TreeNodeItem
               key={node.path}
               node={node}
               depth={0}
               selectedPath={previewPath}
+              forceExpand={isFiltering}
               onSelectFile={(p) => void handleSelectFile(p)}
               onOpenFileModal={(p) => handleOpenExpandedModal(p)}
               onAttachFile={(file) => void handleAttachFile(file)}
@@ -450,8 +600,12 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
           className="flex h-56 flex-col border-t border-subtle bg-elevated"
         >
           <div className="flex items-center justify-between gap-1.5 border-b border-subtle px-2.5 py-1 text-[11px]">
-            <span className="font-code min-w-0 flex-1 truncate" title={previewPath}>
-              {previewPath}
+            <span
+              data-testid="file-tree-preview-filename"
+              className="font-code min-w-0 flex-1 truncate font-medium text-fg"
+              title={previewPath}
+            >
+              {previewBaseName}
             </span>
             <div className="flex shrink-0 items-center gap-0.5">
               {isMarkdownPreview && (
@@ -537,10 +691,11 @@ export const FileTreePane: React.FC<FileTreePaneProps> = ({ onAttachFile }) => {
               <div className="flex flex-1 items-center justify-center overflow-hidden bg-sidebar p-2.5">
                 <button
                   type="button"
+                  data-testid="file-tree-preview-image-frame"
                   aria-label={`放大查看图片 ${previewResult.name}`}
                   title="点击放大查看"
                   onClick={() => handleOpenExpandedModal(previewPath)}
-                  className="flex max-h-full max-w-full cursor-pointer items-center justify-center rounded-lg border border-subtle bg-canvas p-1 transition hover:border-accent"
+                  className="image-checkerboard flex max-h-full max-w-full cursor-pointer items-center justify-center rounded-lg border border-subtle p-1 transition hover:border-accent"
                 >
                   <img
                     data-testid="file-tree-preview-image"

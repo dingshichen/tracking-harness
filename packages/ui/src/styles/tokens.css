@@ -74,6 +74,8 @@
   --switch-track-off: #8e887e;
   --skeleton-base: #dfd9cc;
   --skeleton-elevated: #d8d1c2;
+  --checkerboard-a: #f1efe8;
+  --checkerboard-b: #e2dfd5;
   --accent: #c96442;
   --accent-hover: #b85635;
   --accent-soft: rgba(201, 100, 66, 0.12);
@@ -194,6 +196,8 @@
   --switch-track-off: #757067;
   --skeleton-base: #2e2c28;
   --skeleton-elevated: #36342f;
+  --checkerboard-a: #2c2b28;
+  --checkerboard-b: #22211e;
   --accent: #d97757;
   --accent-hover: #e48464;
   --accent-soft: rgba(217, 119, 87, 0.16);
@@ -362,6 +366,23 @@ body,
 
 .shadow-popover {
   box-shadow: var(--shadow-popover);
+}
+
+/* 图片透明通道语义棋盘格（浅色与深色主题自适应，Issue #696） */
+.image-checkerboard {
+  background-color: var(--checkerboard-a);
+  background-image:
+    linear-gradient(45deg, var(--checkerboard-b) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--checkerboard-b) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--checkerboard-b) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--checkerboard-b) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.image-checkerboard-sm {
+  background-size: 8px 8px;
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
 }
 
 @layer components {

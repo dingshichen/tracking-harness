@@ -2337,10 +2337,19 @@ describe("RightInspector 移除会话用量与默认折叠上下文/MCP 连接�
         window.removeEventListener("keydown", bubbleEscapeSpy);
       }
 
-      // 恢复宽态（>= 360px）后收回菜单并恢复直显全部图标按钮
+      // 420px 仍低于 480px 折叠阈值，保持收纳进更多菜单 (#695)
       act(() => {
         resizeCallback?.(
-          [{ target: observedTarget!, contentRect: { width: 384 } } as ResizeObserverEntry],
+          [{ target: observedTarget!, contentRect: { width: 420 } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      });
+      expect(screen.getByTestId("artifact-more-actions-btn")).toBeTruthy();
+
+      // 恢复宽态（>= 480px）后收回菜单并恢复直显全部图标按钮
+      act(() => {
+        resizeCallback?.(
+          [{ target: observedTarget!, contentRect: { width: 520 } } as ResizeObserverEntry],
           {} as ResizeObserver
         );
       });

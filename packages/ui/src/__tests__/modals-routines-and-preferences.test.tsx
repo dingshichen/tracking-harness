@@ -978,15 +978,15 @@ describe("packages/ui 外观与交互偏好、异步任务通知与 Desktop 防�
     const fontMdBtn = within(appearanceSection).getByTestId("font-size-option-md");
     const fontLgBtn = within(appearanceSection).getByTestId("font-size-option-lg");
     const fontXlBtn = within(appearanceSection).getByTestId("font-size-option-xl");
-    expect(fontSmBtn.textContent).toContain("小");
-    expect(fontSmBtn.textContent).toContain("12px");
-    expect(fontMdBtn.textContent).toContain("标准");
-    expect(fontMdBtn.textContent).toContain("14px");
+    expect(fontSmBtn.textContent).toBe("小");
+    expect(fontSmBtn.getAttribute("title")).toContain("12px");
+    expect(fontMdBtn.textContent).toBe("标准");
+    expect(fontMdBtn.getAttribute("title")).toContain("14px");
     expect(fontMdBtn.getAttribute("aria-checked")).toBe("true");
-    expect(fontLgBtn.textContent).toContain("大");
-    expect(fontLgBtn.textContent).toContain("16px");
-    expect(fontXlBtn.textContent).toContain("特大");
-    expect(fontXlBtn.textContent).toContain("18px");
+    expect(fontLgBtn.textContent).toBe("大");
+    expect(fontLgBtn.getAttribute("title")).toContain("16px");
+    expect(fontXlBtn.textContent).toBe("特大");
+    expect(fontXlBtn.getAttribute("title")).toContain("18px");
 
     fireEvent.click(fontSmBtn);
     expect(document.documentElement.style.getPropertyValue("--prose-font-scale")).toBe("0.75");

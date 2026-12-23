@@ -14,6 +14,7 @@ import {
   loadWorkspaceFilePreview
 } from "../utils/file-preview.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
+import { ImagePreviewCanvas } from "./ImagePreviewCanvas.js";
 import { MarkdownContent } from "./MarkdownContent.js";
 import { ModalBackdrop } from "./Modals.js";
 import { SpreadsheetPreview } from "./SpreadsheetPreview.js";
@@ -259,19 +260,14 @@ export const FilePreviewModal: React.FC = () => {
     </div>
   ) : preview?.kind === "image" ? (
     imageDataUrl && !imgFailed ? (
-      <div
-        className={`flex items-center justify-center overflow-auto rounded-xl border border-subtle bg-sidebar p-4 ${
-          isExpanded ? "min-h-[220px] flex-1" : "max-h-[65vh] min-h-[220px]"
-        }`}
-      >
-        <img
-          data-testid="file-preview-image"
-          src={imageDataUrl}
-          alt={displayName}
-          onError={() => setImgFailed(true)}
-          className={`max-w-full rounded-lg object-contain ${isExpanded ? "max-h-full" : "max-h-[60vh]"}`}
-        />
-      </div>
+      <ImagePreviewCanvas
+        src={imageDataUrl}
+        alt={displayName}
+        imgTestId="file-preview-image"
+        onError={() => setImgFailed(true)}
+        containerClassName={isExpanded ? "min-h-[220px] flex-1" : "max-h-[68vh] min-h-[260px]"}
+        maxImageHeightClass={isExpanded ? "max-h-full" : "max-h-[56vh]"}
+      />
     ) : (
       <div
         data-testid="file-preview-image-error"

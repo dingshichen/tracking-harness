@@ -32,6 +32,7 @@ import type {
 } from "@tracking-harness/protocol";
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", ".vite"]);
+const INTERNAL_SQLITE_FILE_RE = /^harness\.db(?:-(?:wal|shm|journal))?$/i;
 
 export class SandboxVolumeFsDriver implements IFileSystemDriver {
   readonly id = "sandbox-volume-fs";
@@ -353,6 +354,13 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
         continue;
       }
       const childPosix = `${prefix}/${entry.name}`;
+      if (
+        !entry.isDirectory() &&
+        (prefix === "/.tracking-harness" || prefix.endsWith("/.tracking-harness")) &&
+        INTERNAL_SQLITE_FILE_RE.test(entry.name)
+      ) {
+        continue;
+      }
       if (entry.isDirectory()) {
         out.push({
           name: entry.name,
