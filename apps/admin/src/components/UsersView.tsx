@@ -383,7 +383,7 @@ export const UsersView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-users-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="font-editorial text-xl font-semibold">用户与组织成员</h1>
+        <h1 className="font-editorial text-xl font-semibold">用户与角色</h1>
         <div className="flex items-center gap-2">
           <Button
             variant="secondary"
@@ -501,13 +501,13 @@ export const UsersView: React.FC<{
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="text-fg-muted border-b border-subtle">
-                  <th className="py-2 pr-3 font-medium">用户</th>
-                  <th className="py-2 pr-3 font-medium">组织角色</th>
-                  <th className="py-2 pr-3 font-medium">平台身份</th>
-                  <th className="py-2 pr-3 font-medium">状态</th>
-                  <th className="py-2 pr-3 font-medium">Bot</th>
-                  <th className="py-2 pr-3 font-medium">最近登录</th>
-                  <th className="py-2 text-right font-medium">操作</th>
+                  <th className="py-2 pr-4 font-medium">用户</th>
+                  <th className="whitespace-nowrap py-2 pr-4 font-medium">组织角色</th>
+                  <th className="whitespace-nowrap py-2 pr-4 font-medium">平台身份</th>
+                  <th className="whitespace-nowrap py-2 pr-4 font-medium">状态</th>
+                  <th className="whitespace-nowrap py-2 pr-4 font-medium">Bot</th>
+                  <th className="whitespace-nowrap py-2 pr-4 font-medium">最近登录</th>
+                  <th className="whitespace-nowrap py-2 text-right font-medium">操作</th>
                 </tr>
               </thead>
               <tbody>
@@ -581,24 +581,29 @@ export const UsersView: React.FC<{
                     <React.Fragment key={u.id}>
                       <tr
                         data-testid={`admin-user-row-${u.userId}`}
-                        className={`border-b border-subtle last:border-b-0 transition hover:bg-hover/40 ${
+                        className={`border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors ${
                           isDisabled ? "opacity-65" : ""
                         }`}
                       >
-                        <td className="py-2.5 pr-3">
-                          <div className="font-medium text-fg">
-                            <span>{u.displayName}</span>
+                        <td className="max-w-[180px] py-2.5 pr-4 xl:max-w-[260px]">
+                          <div className="flex items-center gap-1 font-medium text-fg">
+                            <span className="truncate" title={u.displayName}>
+                              {u.displayName}
+                            </span>
                             {isSelf && (
-                              <span className="ml-1.5 text-[11px] font-normal text-fg-muted">
+                              <span className="shrink-0 whitespace-nowrap text-[11px] font-normal text-fg-muted">
                                 （当前账号）
                               </span>
                             )}
                           </div>
-                          <div className="font-code text-[11px] text-fg-muted">
+                          <div
+                            className="font-code truncate text-[11px] text-fg-muted"
+                            title={u.email}
+                          >
                             {u.email}
                           </div>
                         </td>
-                        <td className="py-2.5 pr-3">
+                        <td className="whitespace-nowrap py-2.5 pr-4">
                           {canWrite ? (
                             <span
                               className="inline-block"
@@ -630,7 +635,7 @@ export const UsersView: React.FC<{
                             <span className="text-fg-secondary">{formatOrgRoleLabel(u.orgRole)}</span>
                           )}
                         </td>
-                        <td className="py-2.5 pr-3">
+                        <td className="whitespace-nowrap py-2.5 pr-4">
                           {u.platformRole === "platform_admin" ? (
                             <StatusBadge
                               tone="accent"
@@ -640,7 +645,7 @@ export const UsersView: React.FC<{
                             <span className="text-fg-muted">{formatPlatformRoleLabel(u.platformRole)}</span>
                           )}
                         </td>
-                        <td className="py-2.5 pr-3">
+                        <td className="whitespace-nowrap py-2.5 pr-4">
                           {u.userStatus === "disabled" ? (
                             <StatusBadge
                               tone="danger"
@@ -650,7 +655,7 @@ export const UsersView: React.FC<{
                             <span className="text-fg-secondary">{formatUserStatusLabel(u.userStatus)}</span>
                           )}
                         </td>
-                        <td className="py-2.5 pr-3">
+                        <td className="whitespace-nowrap py-2.5 pr-4">
                           {onInspectUserBots && botCount > 0 ? (
                             <button
                               type="button"
@@ -671,7 +676,7 @@ export const UsersView: React.FC<{
                             </span>
                           )}
                         </td>
-                        <td className="py-2.5 pr-3 whitespace-nowrap text-[11px] tabular-nums text-fg-secondary">
+                        <td className="whitespace-nowrap py-2.5 pr-4 text-[11px] tabular-nums text-fg-secondary">
                           {formatDateTime(u.lastLoginAt)}
                         </td>
                         <td className="py-2.5 text-right whitespace-nowrap">
@@ -700,7 +705,7 @@ export const UsersView: React.FC<{
                         </td>
                       </tr>
                       {confirmingDisable && (
-                        <tr className="border-b border-subtle">
+                        <tr className="border-b border-subtle last:border-b-0">
                           <td colSpan={7} className="py-2">
                             <div
                               data-testid={`user-disable-confirm-${u.userId}`}

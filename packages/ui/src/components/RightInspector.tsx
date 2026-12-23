@@ -874,6 +874,7 @@ export const RightInspector: React.FC<{
                 data-testid="environment-execution-location"
                 className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-subtle bg-elevated px-2.5 py-2 text-[11px]"
               >
+                <span className="text-fg-muted">控制状态</span>
                 <span
                   data-testid="environment-control-holder"
                   title={controlStatusTitle}
@@ -885,14 +886,6 @@ export const RightInspector: React.FC<{
                 >
                   {controlStatusText}
                 </span>
-                {controlStatusTitle && (
-                  <span
-                    className="min-w-0 truncate text-[10.5px] text-fg-secondary"
-                    title={controlStatusTitle}
-                  >
-                    {controlStatusTitle}
-                  </span>
-                )}
               </div>
             )
           )}

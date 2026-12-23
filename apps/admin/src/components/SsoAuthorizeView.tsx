@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { ArrowRight, CheckCircle2, Globe, Laptop, Loader2, LogOut, X } from "lucide-react";
+import { ArrowRight, CheckCircle2, Globe, Laptop, Loader2, LogOut, ShieldAlert, X } from "lucide-react";
 import type {
   OrganizationSummary,
   OrgMembershipItem,
@@ -46,17 +46,17 @@ export function validateSsoRedirectUri(
   try {
     parsed = new URL(redirectUri);
   } catch {
-    return "redirect_uri 格式不正确。";
+    return "回调地址格式不正确。";
   }
 
   if (parsed.username || parsed.password) {
-    return "redirect_uri 不能包含用户名或密码凭据。";
+    return "回调地址不能包含用户名或密码凭据。";
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return "无效的 redirect_uri 协议。";
+    return "无效的回调地址协议，仅支持 HTTP 或 HTTPS。";
   }
   if (parsed.pathname !== "/auth/callback") {
-    return "redirect_uri 回调路径必须严格匹配 /auth/callback。";
+    return "回调路径必须严格匹配 /auth/callback。";
   }
 
   const host = parsed.hostname.toLowerCase();
@@ -70,14 +70,14 @@ export function validateSsoRedirectUri(
     if ((isLoopback && parsed.protocol === "http:") || allowedOrigins.includes(origin)) {
       return null;
     }
-    return "桌面端 SSO redirect_uri 仅允许本地回环地址或已配置白名单来源。";
+    return "桌面端登录回调地址仅允许本地回环地址或已配置白名单来源。";
   }
 
   if (allowedOrigins.length > 0) {
     if (allowedOrigins.includes(origin)) {
       return null;
     }
-    return "Web SSO redirect_uri 来源不在允许的白名单中。";
+    return "Web 端登录回调地址来源不在允许的白名单中。";
   }
 
   if (isLoopback) {
@@ -102,7 +102,7 @@ export function validateSsoRedirectUri(
     }
   }
 
-  return "Web SSO redirect_uri 来源地址不被允许。";
+  return "Web 端登录回调地址来源不被允许。";
 }
 
 export function parseSsoAuthorizeParams(
@@ -130,21 +130,21 @@ export function parseSsoAuthorizeParams(
     return {
       isSsoRoute: true,
       params: null,
-      parseError: "缺少或无效的 SSO client 参数（仅支持 desktop 或 web）。"
+      parseError: "缺少或无效的客户端类型，仅支持桌面端或 Web 端登录请求。"
     };
   }
   if (!redirectUri || !codeChallenge || !state) {
     return {
       isSsoRoute: true,
       params: null,
-      parseError: "SSO 授权请求参数不完整（缺少 redirect_uri、code_challenge 或 state）。"
+      parseError: "单点登录授权请求参数不完整，请重新从应用发起登录。"
     };
   }
   if (method !== "S256") {
     return {
       isSsoRoute: true,
       params: null,
-      parseError: "仅支持 PKCE S256 校验方式。"
+      parseError: "仅支持 PKCE S256 安全校验方式。"
     };
   }
 
@@ -175,6 +175,78 @@ export function parseSsoAuthorizeParams(
 }
 
 /**
+ * 统一的 SSO 授权结果/错误状态卡片：与登录页保持一致的图标底托与全宽主按钮，并提供返回中控首页兜底入口。
+ * @author ding.shichen
+ */
+export const SsoStatusCard: React.FC<{
+  kind: "error" | "completed";
+  title: string;
+  description?: string;
+  testId: string;
+  onGoHome: () => void;
+  themePreference?: ThemePreference;
+  onThemePreferenceChange?: (next: ThemePreference) => void;
+}> = ({
+  kind,
+  title,
+  description,
+  testId,
+  onGoHome,
+  themePreference,
+  onThemePreferenceChange
+}) => {
+  const isError = kind === "error";
+  return (
+    <div
+      data-testid={testId}
+      className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
+    >
+      <AuthDynamicBackground />
+      {themePreference && onThemePreferenceChange && (
+        <div className="absolute right-4 top-4 z-10">
+          <AuthThemeSwitcher
+            value={themePreference}
+            onChange={onThemePreferenceChange}
+          />
+        </div>
+      )}
+      <div className="auth-glass-card relative z-10 w-full max-w-md space-y-5 rounded-2xl p-6 text-center border border-strong">
+        <div
+          data-testid="sso-status-icon-badge"
+          className={`mx-auto flex h-10 w-10 items-center justify-center rounded-xl ${
+            isError
+              ? "bg-danger/10 text-danger"
+              : "bg-status-success-bg text-status-success-fg"
+          }`}
+        >
+          {isError ? (
+            <ShieldAlert className="h-5 w-5" aria-hidden="true" />
+          ) : (
+            <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+          )}
+        </div>
+        <div className="space-y-1.5">
+          <h1 className="font-editorial text-lg font-semibold">{title}</h1>
+          {description && (
+            <p className="text-xs leading-relaxed text-fg-secondary">{description}</p>
+          )}
+        </div>
+        <Button
+          type="button"
+          variant={isError ? "primary" : "secondary"}
+          size="md"
+          fullWidth
+          data-testid="sso-go-home-btn"
+          onClick={onGoHome}
+        >
+          前往中控首页
+        </Button>
+      </div>
+    </div>
+  );
+};
+
+/**
  * 浏览器已登录态下的 SSO 一键授权确认页面（支持多组织选择、切换账号与拒绝授权）。
  * @author ding.shichen
  */
@@ -187,6 +259,7 @@ export const SsoAuthorizeView: React.FC<{
   organizations: OrgMembershipItem[];
   onSwitchAccount: () => Promise<void>;
   onRedirect: (targetUrl: string) => void;
+  onGoHome?: () => void;
   allowedRedirectOrigins?: string[];
   themePreference?: ThemePreference;
   onThemePreferenceChange?: (next: ThemePreference) => void;
@@ -199,6 +272,7 @@ export const SsoAuthorizeView: React.FC<{
   organizations,
   onSwitchAccount,
   onRedirect,
+  onGoHome,
   allowedRedirectOrigins,
   themePreference,
   onThemePreferenceChange
@@ -283,19 +357,26 @@ export const SsoAuthorizeView: React.FC<{
 
   if (completed) {
     return (
-      <div
-        data-testid="sso-authorize-completed"
-        className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
-      >
-        <AuthDynamicBackground />
-        {themeControl}
-        <div
-          className="auth-glass-card relative z-10 w-full max-w-md space-y-3 rounded-2xl p-6 text-center border border-strong"
-        >
-          <CheckCircle2 className="mx-auto h-9 w-9 text-success" />
-          <h1 className="font-editorial text-lg font-semibold">授权已完成，正在返回应用</h1>
-        </div>
-      </div>
+      <SsoStatusCard
+        kind="completed"
+        testId="sso-authorize-completed"
+        title="授权已完成，正在返回应用"
+        description={
+          params.clientType === "desktop"
+            ? "如未自动返回桌面端，可切换回客户端或返回中控首页。"
+            : "如页面未自动跳转，可前往中控首页或重新发起登录。"
+        }
+        onGoHome={() => {
+          if (onGoHome) {
+            onGoHome();
+            return;
+          }
+          window.history.replaceState({}, "", "/");
+          window.location.reload();
+        }}
+        themePreference={themePreference}
+        onThemePreferenceChange={onThemePreferenceChange}
+      />
     );
   }
 

@@ -15,9 +15,7 @@ import {
   LogOut,
   Menu,
   Shield,
-  ShieldAlert,
   Sliders,
-  Sparkles,
   UserCircle2,
   Users,
   X
@@ -62,7 +60,7 @@ import { PolicyView } from "./components/PolicyView.js";
 import { ProvidersModelsView } from "./components/ProvidersModelsView.js";
 import { QuotasUsageView } from "./components/QuotasUsageView.js";
 import { RuntimeView } from "./components/RuntimeView.js";
-import { parseSsoAuthorizeParams, SsoAuthorizeView } from "./components/SsoAuthorizeView.js";
+import { parseSsoAuthorizeParams, SsoAuthorizeView, SsoStatusCard } from "./components/SsoAuthorizeView.js";
 import { UsersView } from "./components/UsersView.js";
 import { WebToolsView } from "./components/WebToolsView.js";
 import { WorkspacesView } from "./components/WorkspacesView.js";
@@ -600,61 +598,37 @@ const AdminPortalRoot: React.FC<{
     );
   }
 
+  const goHomeFromSso = () => {
+    window.history.replaceState({}, "", "/");
+    window.location.reload();
+  };
+
   // SSO 授权参数错误页
   if (ssoParsed.isSsoRoute && ssoParsed.parseError) {
     return (
-      <div
-        data-testid="sso-invalid-request"
-        className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
-      >
-        <AuthDynamicBackground />
-        <div className="absolute right-4 top-4 z-10">
-          <AuthThemeSwitcher value={themePreference} onChange={setThemePreference} />
-        </div>
-        <div
-          className="auth-glass-card relative z-10 max-w-md space-y-4 rounded-2xl p-6 text-center border border-strong"
-        >
-          <ShieldAlert className="mx-auto h-8 w-8 text-danger" />
-          <h1 className="font-editorial text-lg font-semibold">无效的单点登录请求</h1>
-          <p className="text-xs leading-relaxed text-fg-secondary">
-            {ssoParsed.parseError}
-          </p>
-          <Button
-            variant="primary"
-            size="md"
-            onClick={() => {
-              window.history.replaceState({}, "", "/");
-              window.location.reload();
-            }}
-            className="px-4"
-          >
-            前往中控中心首页
-          </Button>
-        </div>
-      </div>
+      <SsoStatusCard
+        kind="error"
+        testId="sso-invalid-request"
+        title="无效的单点登录请求"
+        description={ssoParsed.parseError}
+        onGoHome={goHomeFromSso}
+        themePreference={themePreference}
+        onThemePreferenceChange={setThemePreference}
+      />
     );
   }
 
   if (ssoCompleted) {
     return (
-      <div
-        data-testid="sso-authorize-completed"
-        className="relative flex min-h-screen w-screen items-center justify-center overflow-x-hidden p-6 bg-canvas text-fg"
-      >
-        <AuthDynamicBackground />
-        <div className="absolute right-4 top-4 z-10">
-          <AuthThemeSwitcher value={themePreference} onChange={setThemePreference} />
-        </div>
-        <div
-          className="auth-glass-card relative z-10 max-w-md space-y-3 rounded-2xl p-6 text-center border border-strong"
-        >
-          <Shield className="mx-auto h-8 w-8 text-success" />
-          <h1 className="font-editorial text-lg font-semibold">授权完成，正在返回应用</h1>
-          <p className="text-xs text-fg-secondary">
-            如果您从桌面客户端发起登录，可切换回客户端或关闭此标签页。
-          </p>
-        </div>
-      </div>
+      <SsoStatusCard
+        kind="completed"
+        testId="sso-authorize-completed"
+        title="授权已完成，正在返回应用"
+        description="如果您从桌面端发起登录，可切换回客户端或返回中控首页。"
+        onGoHome={goHomeFromSso}
+        themePreference={themePreference}
+        onThemePreferenceChange={setThemePreference}
+      />
     );
   }
 
@@ -700,6 +674,7 @@ const AdminPortalRoot: React.FC<{
         allowedRedirectOrigins={ssoAllowedRedirectOrigins}
         onSwitchAccount={handleLogout}
         onRedirect={(url) => redirectTo.current(url)}
+        onGoHome={goHomeFromSso}
         themePreference={themePreference}
         onThemePreferenceChange={setThemePreference}
       />
@@ -707,9 +682,12 @@ const AdminPortalRoot: React.FC<{
   }
 
   const accountDisplayName = user?.displayName?.trim() || user?.email || "账户";
+  const accountInitial = Array.from(accountDisplayName)[0]?.toUpperCase() || "账";
+  const accountRoleLabel = formatOrgRoleLabel(orgRole);
   const accountTriggerLabel = activeOrg?.name
-    ? `${accountDisplayName} · ${activeOrg.name}`
-    : accountDisplayName;
+    ? `${accountDisplayName} · ${accountRoleLabel} · ${activeOrg.name}`
+    : `${accountDisplayName} · ${accountRoleLabel}`;
+  const hasMultipleNavGroups = visiblePersonalItems.length > 0 && visibleAdminItems.length > 0;
 
   const currentNavItem = allVisibleItems.find((item) => item.id === currentTab);
 
@@ -741,9 +719,13 @@ const AdminPortalRoot: React.FC<{
           setNavResetVersion((v) => v + 1);
           navigateToTab(item.id, { botId: null });
         }}
-        className="justify-start gap-2.5 px-3"
+        className={`justify-start gap-2.5 px-3 ${
+          active
+            ? "bg-accent-soft/80 font-medium text-fg"
+            : "text-fg-secondary hover:text-fg"
+        }`}
       >
-        <Icon className="h-4 w-4 shrink-0" />
+        <Icon className={`h-4 w-4 shrink-0 ${active ? "text-accent" : "text-fg-muted"}`} />
         <span className="truncate">{item.label}</span>
       </Button>
     );
@@ -839,20 +821,26 @@ const AdminPortalRoot: React.FC<{
             </Button>
           </div>
 
-          <nav aria-label="中控台导航" className="space-y-4">
+          <nav aria-label="中控台导航" className="space-y-3">
             <div className="space-y-1">
-              <div
-                className="px-3 text-[10px] font-semibold uppercase tracking-wider text-fg-muted"
-              >
-                个人中心
-              </div>
+              {hasMultipleNavGroups && (
+                <div
+                  data-testid="sidebar-nav-group-personal"
+                  className="px-3 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-fg-muted"
+                >
+                  个人中心
+                </div>
+              )}
               {visiblePersonalItems.map(renderNavButton)}
             </div>
 
             {visibleAdminItems.length > 0 && (
-              <div className="space-y-1">
+              <div
+                data-testid="sidebar-nav-group-admin"
+                className="space-y-1 border-t border-subtle pt-3"
+              >
                 <div
-                  className="px-3 text-[10px] font-semibold uppercase tracking-wider text-fg-muted"
+                  className="px-3 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-fg-muted"
                 >
                   组织管理
                 </div>
@@ -874,7 +862,7 @@ const AdminPortalRoot: React.FC<{
             open={accountMenuOpen}
             onOpenChange={setAccountMenuOpen}
             placement="top-start"
-            triggerClassName="min-w-0 flex-1 justify-start gap-2 px-1.5 py-1.5 text-left text-fg"
+            triggerClassName="min-w-0 flex-1 justify-start gap-2.5 px-1.5 py-1.5 text-left text-fg"
             menuClassName="w-68 p-2"
             renderMenu={({ close }) => (
               <div className="space-y-2 text-xs">
@@ -882,10 +870,15 @@ const AdminPortalRoot: React.FC<{
                   data-testid="sidebar-account-identity"
                   className="px-2 py-1 border-b border-subtle"
                 >
-                  <div className="truncate font-semibold text-fg">
-                    {user?.displayName}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="truncate font-semibold text-fg">
+                      {user?.displayName}
+                    </div>
+                    <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent">
+                      {accountRoleLabel}
+                    </span>
                   </div>
-                  <div className="truncate text-[11px] text-fg-muted">
+                  <div className="mt-0.5 truncate text-[11px] text-fg-muted">
                     {user?.email}{activeOrg?.name ? ` · ${activeOrg.name}` : ""}
                   </div>
                 </div>
@@ -911,12 +904,26 @@ const AdminPortalRoot: React.FC<{
               </div>
             )}
           >
-            <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent" />
             <span
-              data-testid="sidebar-account-name"
-              className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
+              data-testid="sidebar-account-avatar"
+              aria-hidden="true"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent-soft text-xs font-semibold text-accent"
             >
-              {accountDisplayName}
+              {accountInitial}
+            </span>
+            <span className="min-w-0 flex-1 text-left leading-tight">
+              <span
+                data-testid="sidebar-account-name"
+                className="block truncate text-xs font-medium text-fg"
+              >
+                {accountDisplayName}
+              </span>
+              <span
+                data-testid="sidebar-account-role"
+                className="block truncate text-[11px] text-fg-muted"
+              >
+                {accountRoleLabel}
+              </span>
             </span>
             <ChevronDown className="h-3 w-3 shrink-0 text-fg-muted" />
           </DropdownButton>

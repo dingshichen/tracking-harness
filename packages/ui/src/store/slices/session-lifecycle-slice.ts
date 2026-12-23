@@ -698,9 +698,6 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             }
           : {})
       }));
-      get().showToast(
-        isCloudMode ? `无法加载云端会话：${errMsg}` : `加载会话失败：${errMsg}`
-      );
       return;
     }
     if (reqSeq !== storeRuntime.selectSessionSeq || startEpoch !== storeRuntime.serverEpoch) return;

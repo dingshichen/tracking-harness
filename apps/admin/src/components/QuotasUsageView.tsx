@@ -491,7 +491,7 @@ export const QuotasUsageView: React.FC<{
   return (
     <div className="space-y-4" data-testid="admin-quotas-usage-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="font-editorial text-xl font-semibold">配额与用量看板</h1>
+        <h1 className="font-editorial text-xl font-semibold">配额与用量</h1>
         <div className="flex items-center gap-2">
           <SegmentedControl
             ariaLabel="配额与用量统计时间范围"
@@ -768,7 +768,7 @@ export const QuotasUsageView: React.FC<{
                       key={q.id}
                       data-testid={`admin-quota-row-${q.id}`}
                       data-enabled={q.enabled ? "true" : "false"}
-                      className={`border-b border-subtle${q.enabled ? "" : " bg-sidebar/40 opacity-65"}`}
+                      className={`border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors${q.enabled ? "" : " bg-sidebar/40 opacity-65"}`}
                     >
                       <td className="py-2.5 pr-3">
                         <div className="flex items-center gap-2">
@@ -997,8 +997,12 @@ export const QuotasUsageView: React.FC<{
                   const effortLabel = rawEffort ? formatReasoningEffortLabel(rawEffort) : "—";
                   const displayReasoningEffort = rawEffort && effortLabel === rawEffort ? "—" : effortLabel;
                   return (
-                    <tr key={l.id} data-testid={`usage-log-row-${l.id}`} className="border-b border-subtle">
-                      <td className="whitespace-nowrap py-2 pr-3 text-[11px]">{formatDateTime(l.createdAt)}</td>
+                    <tr
+                      key={l.id}
+                      data-testid={`usage-log-row-${l.id}`}
+                      className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
+                    >
+                      <td className="whitespace-nowrap py-2 pr-3 text-[11px] tabular-nums">{formatDateTime(l.createdAt)}</td>
                       <td className="py-2 pr-3">
                         <div
                           className="font-code max-w-[160px] truncate text-[11px]"

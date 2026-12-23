@@ -277,6 +277,7 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     pendingSessionIsEphemeral,
     activeSessionId,
     loadingSessionId,
+    sessionLoadError,
     artifacts,
     imLibraryPreviewArtifactId,
     imLibraryPreviewFile,
@@ -662,10 +663,23 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     activeArtifactFile
   });
   const isSwitchingSession = Boolean(loadingSessionId && loadingSessionId !== activeSessionId);
+  const isShowingSessionLoadErrorCard = Boolean(
+    sessionLoadError &&
+      !isSwitchingSession &&
+      (sessionLoadError.sessionId !== activeSessionId || messages.length === 0)
+  );
   const loadingTargetSession = isSwitchingSession
     ? (sessions.find((item) => item.id === loadingSessionId) ?? null)
     : null;
-  const headerSession = isSwitchingSession ? loadingTargetSession : activeSession;
+  const failedTargetSession =
+    isShowingSessionLoadErrorCard && sessionLoadError
+      ? (sessions.find((item) => item.id === sessionLoadError.sessionId) ?? null)
+      : null;
+  const headerSession = isSwitchingSession
+    ? loadingTargetSession
+    : isShowingSessionLoadErrorCard
+      ? failedTargetSession
+      : activeSession;
   const isHeaderLoading = Boolean(loadingSessionId);
   const isEphemeralActive =
     !isSwitchingSession &&
@@ -688,11 +702,15 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     ? headerSession
       ? formatSessionTitleForDisplay(resolvedSessionTitle)
       : "加载中…"
-    : isEphemeralActive && !headerSession
-      ? "临时会话"
-      : headerSession
+    : isShowingSessionLoadErrorCard
+      ? headerSession
         ? formatSessionTitleForDisplay(resolvedSessionTitle)
-        : "新对话";
+        : "加载失败"
+      : isEphemeralActive && !headerSession
+        ? "临时会话"
+        : headerSession
+          ? formatSessionTitleForDisplay(resolvedSessionTitle)
+          : "新对话";
   const showSeparateEphemeralTitle =
     !isEphemeralActive ||
     Boolean(
@@ -1196,7 +1214,9 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     ? sessionSyncConflict!.sessionId
     : syncBannerTargetId;
   const showSyncStatusBanner =
-    syncBannerKind !== null && dismissedSyncBannerSessionId !== syncBannerDismissKey;
+    syncBannerKind !== null &&
+    dismissedSyncBannerSessionId !== syncBannerDismissKey &&
+    !(isShowingSessionLoadErrorCard && syncBannerKind === "error");
 
   return (
     <div

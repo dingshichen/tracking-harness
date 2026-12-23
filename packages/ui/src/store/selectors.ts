@@ -341,6 +341,9 @@ export function resolveSessionControlRole(params: {
   activeSessionControl: SessionControlState | null;
   sessionControlTakenOverBy: TakenOverByInfo | null;
 }): SessionControlRole {
+  if (params.activeSessionStatus === "idle") {
+    return "controller";
+  }
   if (
     params.sessionControlTakenOverBy &&
     params.activeSessionControl?.controllerClientId !== params.clientId

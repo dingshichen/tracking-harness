@@ -5,7 +5,8 @@ import {
   MessageSquare,
   RefreshCw,
   RotateCcw,
-  Square
+  Square,
+  X
 } from "lucide-react";
 import type { BotTicketCard, BotTicketDetail } from "@tracking-harness/protocol";
 import { Button } from "../primitives/index.js";
@@ -18,6 +19,7 @@ import {
   formatRequestedByDisplayName,
   formatTicketGroupLabel,
   getTicketStateDisplay,
+  getTicketStopActionLabel,
   isTicketLive,
   ticketToneBadgeClass,
   type TicketGroupKey
@@ -34,16 +36,21 @@ const GROUP_ORDER: TicketGroupKey[] = ["attention", "working", "done"];
 
 const TicketDetailView: React.FC<{
   detail: BotTicketDetail;
+  activeThreadRootId: string | null;
   onBack: () => void;
   onStop: (botId: string, ticketId: string) => Promise<void>;
   onRetry: (botId: string, ticketId: string) => Promise<void>;
   onOpenThread: (rootMessageId: string) => void;
   onUnsubscribe: (botId: string, thread: string) => Promise<void>;
-}> = ({ detail, onBack, onStop, onRetry, onOpenThread, onUnsubscribe }) => {
+}> = ({ detail, activeThreadRootId, onBack, onStop, onRetry, onOpenThread, onUnsubscribe }) => {
   const [busy, setBusy] = useState(false);
   const stateInfo = getTicketStateDisplay(detail.state);
+  const stopLabel = getTicketStopActionLabel(detail.state);
   const live = isTicketLive(detail);
   const requesterName = formatRequestedByDisplayName(detail.requestedBy);
+  const isDetailThreadAlreadyOpen = Boolean(
+    detail.threadRootId && activeThreadRootId === detail.threadRootId
+  );
 
   const runAction = async (fn: () => Promise<void>) => {
     if (busy) return;
@@ -97,7 +104,7 @@ const TicketDetailView: React.FC<{
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {detail.threadRootId && (
+        {detail.threadRootId && !isDetailThreadAlreadyOpen && (
           <Button
             type="button"
             variant="secondary"
@@ -131,8 +138,12 @@ const TicketDetailView: React.FC<{
             disabled={busy}
             onClick={() => void runAction(() => onStop(detail.botId, detail.ticketId))}
           >
-            <Square className="h-3 w-3" aria-hidden="true" />
-            <span>停止</span>
+            {stopLabel === "关闭任务" ? (
+              <X className="h-3 w-3" aria-hidden="true" />
+            ) : (
+              <Square className="h-3 w-3" aria-hidden="true" />
+            )}
+            <span>{stopLabel}</span>
           </Button>
         )}
       </div>
@@ -147,6 +158,14 @@ const TicketDetailView: React.FC<{
                 (detail.threadRootId && th.thread.endsWith(`:${detail.threadRootId}`)
                   ? detail.threadRootId
                   : undefined);
+              const isThisThreadOpen = Boolean(
+                targetRootId && activeThreadRootId === targetRootId
+              );
+              const isPrimaryThreadButtonShown = Boolean(
+                targetRootId &&
+                  detail.threadRootId === targetRootId &&
+                  !isDetailThreadAlreadyOpen
+              );
               const readableLabel =
                 th.label?.trim() ||
                 (th.thread.startsWith("routine:")
@@ -165,14 +184,24 @@ const TicketDetailView: React.FC<{
                     {readableLabel}
                   </span>
                   <div className="flex shrink-0 items-center gap-2">
-                    {targetRootId && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenThread(targetRootId)}
-                        className="text-accent hover:opacity-85"
+                    {isThisThreadOpen ? (
+                      <span
+                        data-testid="bot-ticket-thread-opened-label"
+                        className="text-fg-muted"
                       >
-                        打开话题
-                      </button>
+                        已打开
+                      </span>
+                    ) : (
+                      targetRootId &&
+                      !isPrimaryThreadButtonShown && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenThread(targetRootId)}
+                          className="text-accent hover:opacity-85"
+                        >
+                          打开话题
+                        </button>
+                      )
                     )}
                     {live && (
                       <button
@@ -241,6 +270,7 @@ export const BotTasksPanel: React.FC = () => {
   const sessionTickets = useHarnessStore((s) => s.sessionTickets);
   const selectedTicketDetail = useHarnessStore((s) => s.selectedTicketDetail);
   const selectedTicketLoading = useHarnessStore((s) => s.selectedTicketLoading);
+  const activeThreadRootId = useHarnessStore((s) => s.activeThreadRootId);
   const refreshSessionTickets = useHarnessStore((s) => s.refreshSessionTickets);
   const openTicketDetail = useHarnessStore((s) => s.openTicketDetail);
   const closeTicketDetail = useHarnessStore((s) => s.closeTicketDetail);
@@ -350,6 +380,7 @@ export const BotTasksPanel: React.FC = () => {
     return (
       <TicketDetailView
         detail={selectedTicketDetail}
+        activeThreadRootId={activeThreadRootId}
         onBack={closeTicketDetail}
         onStop={(botId, ticketId) => stopBotTicket(botId, ticketId)}
         onRetry={(botId, ticketId) => retryBotTicket(botId, ticketId)}
@@ -438,16 +469,19 @@ export const BotTasksPanel: React.FC = () => {
                           {ticket.botName} · {formatShortTime(ticket.updatedAt)}
                         </span>
                         <div className="flex shrink-0 items-center gap-1">
-                          {ticket.threadRootId && (
-                            <button
-                              type="button"
-                              aria-label="打开话题"
-                              onClick={() => void openThread(ticket.threadRootId!)}
-                              className="rounded px-1.5 py-0.5 text-fg-secondary hover:bg-hover hover:text-fg"
-                            >
-                              话题
-                            </button>
-                          )}
+                          {ticket.threadRootId &&
+                            (activeThreadRootId === ticket.threadRootId ? (
+                              <span className="px-1.5 py-0.5 text-fg-muted">已打开</span>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label="打开话题"
+                                onClick={() => void openThread(ticket.threadRootId!)}
+                                className="rounded px-1.5 py-0.5 text-fg-secondary hover:bg-hover hover:text-fg"
+                              >
+                                打开话题
+                              </button>
+                            ))}
                           {ticket.canRetry && (
                             <button
                               type="button"
@@ -467,7 +501,7 @@ export const BotTasksPanel: React.FC = () => {
                               onClick={() => void handleQuickAction(ticket, "stop")}
                               className="rounded px-1.5 py-0.5 text-fg-secondary hover:bg-hover hover:text-fg disabled:cursor-not-allowed disabled:opacity-50"
                             >
-                              停止
+                              {getTicketStopActionLabel(ticket.state)}
                             </button>
                           )}
                         </div>

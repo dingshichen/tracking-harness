@@ -168,13 +168,15 @@ export const StatCard: React.FC<{
             />
           </div>
           <div
-            className={`font-code mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${colorMap[tone]}`}
+            className={`font-ui mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${colorMap[tone]}`}
           >
             {value}
           </div>
         </div>
         {hint ? (
-          <div className="mt-1 text-[11px] text-fg-muted">{hint}</div>
+          <div className="mt-1 truncate text-[11px] text-fg-muted" title={hint}>
+            {hint}
+          </div>
         ) : (
           <div className="mt-1 h-4" aria-hidden="true" />
         )}
@@ -183,19 +185,28 @@ export const StatCard: React.FC<{
   }
 
   return (
-    <Card variant="elevated" padding="md" className={className} data-testid={testId}>
-      <div className="text-xs font-medium text-fg-secondary">
-        {label}
+    <Card
+      variant="elevated"
+      padding="md"
+      className={`flex h-full flex-col justify-between ${className}`}
+      data-testid={testId}
+    >
+      <div>
+        <div className="text-xs font-medium text-fg-secondary">
+          {label}
+        </div>
+        <div
+          className={`font-ui mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${colorMap[tone]}`}
+        >
+          {value}
+        </div>
       </div>
-      <div
-        className={`font-code mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${colorMap[tone]}`}
-      >
-        {value}
-      </div>
-      {hint && (
-        <div className="mt-1 text-[11px] text-fg-muted">
+      {hint ? (
+        <div className="mt-1 truncate text-[11px] text-fg-muted" title={hint}>
           {hint}
         </div>
+      ) : (
+        <div className="mt-1 h-4" aria-hidden="true" />
       )}
     </Card>
   );

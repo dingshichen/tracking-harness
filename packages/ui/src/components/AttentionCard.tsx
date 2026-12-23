@@ -8,6 +8,7 @@ import { formatTakeoverReasonLabel } from "../utils/labels.js";
 import {
   formatDeliveryFailureMessage,
   getTicketStateDisplay,
+  getTicketStopActionLabel,
   isAttentionTicketState,
   isTicketLive,
   ticketToneBadgeClass
@@ -227,9 +228,22 @@ export const BotAttentionCards: React.FC = () => {
                       onClick={() => void openThread(card.threadRootId!)}
                     >
                       <MessageSquare className="h-3 w-3" aria-hidden="true" />
-                      <span>话题</span>
+                      <span>打开话题</span>
                     </Button>
                   )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    data-testid={`bot-attention-detail-${card.id}`}
+                    disabled={isBusy}
+                    onClick={() => {
+                      openImRightPanelTab("tasks");
+                      void openTicketDetail(card.botId, card.ticketId);
+                    }}
+                  >
+                    <span>查看任务</span>
+                  </Button>
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-1.5">
                   <Button
@@ -346,43 +360,91 @@ export const BotAttentionCards: React.FC = () => {
                     onClick={() => void openThread(card.threadRootId!)}
                   >
                     <MessageSquare className="h-3 w-3" aria-hidden="true" />
-                    <span>话题</span>
+                    <span>打开话题</span>
                   </Button>
                 )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid={`bot-attention-detail-${card.id}`}
+                  disabled={isBusy}
+                  onClick={() => {
+                    openImRightPanelTab("tasks");
+                    void openTicketDetail(card.botId, card.ticketId);
+                  }}
+                >
+                  <span>查看任务</span>
+                </Button>
               </div>
               <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  data-testid={`bot-attention-reject-${card.id}`}
-                  disabled={isBusy}
-                  onClick={() => void handleReply(card, "暂不执行")}
-                >
-                  暂不执行
-                </Button>
-                <Button
-                  type="button"
-                  variant="primary"
-                  size="xs"
-                  data-testid={`bot-attention-approve-${card.id}`}
-                  disabled={isBusy}
-                  onClick={() => void handleReply(card, "同意继续")}
-                >
-                  同意继续
-                </Button>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="xs"
-                  aria-label="发送回复"
-                  data-testid={`bot-attention-send-${card.id}`}
-                  disabled={isBusy || !draft.trim()}
-                  onClick={() => void handleReply(card, draft)}
-                >
-                  <Send className="h-3 w-3" aria-hidden="true" />
-                  <span>发送</span>
-                </Button>
+                {draft.trim().length > 0 ? (
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      data-testid={`bot-attention-clear-${card.id}`}
+                      disabled={isBusy}
+                      onClick={() =>
+                        setDraftById((prev) => {
+                          const next = { ...prev };
+                          delete next[card.id];
+                          return next;
+                        })
+                      }
+                    >
+                      清空
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="xs"
+                      aria-label="发送回复"
+                      data-testid={`bot-attention-send-${card.id}`}
+                      disabled={isBusy}
+                      onClick={() => void handleReply(card, draft)}
+                    >
+                      <Send className="h-3 w-3" aria-hidden="true" />
+                      <span>发送回复</span>
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      data-testid={`bot-attention-reject-${card.id}`}
+                      disabled={isBusy}
+                      onClick={() => void handleReply(card, "暂不执行")}
+                    >
+                      暂不执行
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="xs"
+                      data-testid={`bot-attention-approve-${card.id}`}
+                      disabled={isBusy}
+                      onClick={() => void handleReply(card, "同意继续")}
+                    >
+                      同意继续
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      aria-label="发送回复"
+                      data-testid={`bot-attention-send-${card.id}`}
+                      disabled={isBusy || !draft.trim()}
+                      onClick={() => void handleReply(card, draft)}
+                    >
+                      <Send className="h-3 w-3" aria-hidden="true" />
+                      <span>发送</span>
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -482,23 +544,30 @@ export const BotAttentionCards: React.FC = () => {
                     <span>重试</span>
                   </Button>
                 )}
-                {live && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    data-testid={`bot-ticket-attention-stop-${ticket.ticketId}`}
-                    disabled={isBusy}
-                    onClick={() =>
-                      void runTicketAction(ticket.ticketId, () =>
-                        stopBotTicket(ticket.botId, ticket.ticketId)
-                      )
-                    }
-                  >
-                    <Square className="h-3 w-3" aria-hidden="true" />
-                    <span>停止</span>
-                  </Button>
-                )}
+                {live && (() => {
+                  const stopLabel = getTicketStopActionLabel(ticket.state);
+                  return (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="xs"
+                      data-testid={`bot-ticket-attention-stop-${ticket.ticketId}`}
+                      disabled={isBusy}
+                      onClick={() =>
+                        void runTicketAction(ticket.ticketId, () =>
+                          stopBotTicket(ticket.botId, ticket.ticketId)
+                        )
+                      }
+                    >
+                      {stopLabel === "关闭任务" ? (
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      ) : (
+                        <Square className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      <span>{stopLabel}</span>
+                    </Button>
+                  );
+                })()}
               </div>
             </div>
           </div>

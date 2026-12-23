@@ -169,9 +169,9 @@ describe("apps/admin providers, model catalog & quotas", () => {
       expect(screen.getByTestId("admin-overview-view")).toBeTruthy();
     });
 
-    // 1) 左下账户入口替代常驻用户卡与角色徽章 (#345)，审计页状态徽章使用语义类而非内联样式
+    // 1) 左下账户入口展示首字母头像与中文角色名 (#345/#719)，审计页状态徽章使用语义类而非内联样式
     expect(screen.queryByTestId("sidebar-user-card")).toBeNull();
-    expect(screen.queryByText("组织管理员")).toBeNull();
+    expect(screen.getByTestId("sidebar-account-role").textContent).toBe("组织管理员");
     const overviewBtn = within(screen.getByLabelText("中控台导航")).getByText("配额与用量");
     fireEvent.click(overviewBtn);
     await waitFor(() => {

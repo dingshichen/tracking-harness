@@ -85,6 +85,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     activeSessionStatus,
     activeSessionId,
     loadingSessionId,
+    sessionLoadError,
+    messagesCount,
     pendingInterrupt,
     sessions,
     activeEphemeralSession,
@@ -160,6 +162,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       activeSessionStatus: s.activeSessionStatus,
       activeSessionId: s.activeSessionId,
       loadingSessionId: s.loadingSessionId,
+      sessionLoadError: s.sessionLoadError,
+      messagesCount: s.messages.length,
       pendingInterrupt: s.pendingInterrupt,
       sessions: s.sessions,
       activeEphemeralSession: s.activeEphemeralSession,
@@ -342,12 +346,19 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const isSwitchingSessionDetail = Boolean(
     loadingSessionId && loadingSessionId !== activeSessionId
   );
+  const isSessionLoadErrorBlocked = Boolean(
+    sessionLoadError &&
+      !isSwitchingSessionDetail &&
+      (sessionLoadError.sessionId !== activeSessionId || messagesCount === 0)
+  );
+  const isComposerLocked = isSessionReadOnly || isSessionLoadErrorBlocked;
   const canControlRunningConversation =
     isRunning &&
     !isAwaitingInterrupt &&
     !isCloudImSession &&
     !isRemoteReadOnly &&
     !isCloudOfflineReadOnly &&
+    !isSessionLoadErrorBlocked &&
     !switchingExecutionMode &&
     !isSwitchingSessionDetail;
 
@@ -366,14 +377,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         : "等待你在上方回答澄清问题后继续。";
   const composerPlaceholder = isSessionReadOnly
     ? ""
-    : isAwaitingInterrupt && awaitingKind === "takeover"
-      ? "请先在右侧完成人工接管操作后继续..."
-      : controlRole === "taken_over"
-        ? "已在其他设备被接管，请先重新接管此会话..."
-        : controlRole === "observer"
-          ? remoteTakeoverClosed
-            ? "正在其他设备运行，未开放远程接管"
-            : "正在其他设备运行，请先接管此会话..."
+    : isSessionLoadErrorBlocked
+      ? "会话加载失败，请重试后继续..."
+      : isAwaitingInterrupt && awaitingKind === "takeover"
+        ? "请先在右侧完成人工接管操作后继续..."
+        : controlRole === "taken_over" || controlRole === "observer"
+          ? "当前为只读跟随态"
           : isCloudOfflineReadOnly
             ? "当前网络已离线，恢复连接后可继续发送..."
             : isAwaitingInterrupt
@@ -501,7 +510,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   } = attachments;
 
   const sendDisabled =
-    isSessionReadOnly ||
+    isComposerLocked ||
     isRunning ||
     switchingExecutionMode ||
     isSwitchingSessionDetail ||
@@ -1072,15 +1081,15 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         <ComposerPrimitive.Root
           onSubmit={handleSendAttempt}
           data-awaiting-interrupt={isAwaitingInterrupt ? "true" : "false"}
-          data-readonly={isSessionReadOnly ? "true" : undefined}
+          data-readonly={isComposerLocked ? "true" : undefined}
           data-drag-active={effectiveDropActive ? "true" : "false"}
           className={`flex items-end gap-2 rounded-3xl px-3 py-2 bg-composer border ${
             effectiveDropActive
               ? "border-accent ring-2 ring-accent/25"
-              : isSessionReadOnly || isAwaitingInterrupt
+              : isComposerLocked || isAwaitingInterrupt
                 ? "border-subtle"
                 : "border-strong"
-          }${isSessionReadOnly ? " opacity-60" : ""}`}
+          }${isComposerLocked ? " opacity-60" : ""}`}
         >
           {isCloudImSession ? (
             <button
@@ -1088,7 +1097,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               data-testid="composer-attach-btn"
               aria-label="添加文件或图片"
               title="添加文件或图片 (Ctrl+U)"
-              disabled={isSessionReadOnly}
+              disabled={isComposerLocked}
               onClick={() => void handlePickFiles()}
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent text-fg-secondary hover:text-fg"
             >
@@ -1100,9 +1109,9 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               aria-label="添加上下文"
               aria-expanded={plusMenuOpen}
               aria-haspopup="menu"
-              disabled={isSessionReadOnly}
+              disabled={isComposerLocked}
               onClick={() => {
-                if (isSessionReadOnly) return;
+                if (isComposerLocked) return;
                 if (plusMenuOpen) {
                   closePlusMenu();
                 } else {
@@ -1120,8 +1129,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
           <InlineComposerEditor
             ref={inputRef}
             value={inputValue}
-            autoFocus={!isSessionReadOnly}
-            disabled={isSessionReadOnly}
+            autoFocus={!isComposerLocked}
+            disabled={isComposerLocked}
             data-testid="composer-input"
             ariaLabel={canControlRunningConversation ? "向运行中的助手发送补充指令" : undefined}
             sendShortcut={sendShortcut}
