@@ -314,28 +314,29 @@ describe("apps/admin providers, model catalog & quotas", () => {
     expect(within(brand).queryByText("Tracking Harness")).toBeNull();
     expect(within(brand).queryByText("中控中心")).toBeNull();
 
-    // 切换到「供应商与模型」验证空态引导卡片
+    // 切换到「供应商与模型」验证空态引导卡片：仅展示唯一主按钮，页头不重复双橙色 CTA (#146 #724)
     fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
     const emptyCard = await screen.findByTestId("admin-providers-empty");
     expect(within(emptyCard).getByText("尚未配置任何组织供应商")).toBeTruthy();
+    expect(screen.queryByTestId("admin-providers-add-btn")).toBeNull();
 
-    const headerAddBtn = screen.getByTestId("admin-providers-add-btn");
-    expect(headerAddBtn.getAttribute("aria-expanded")).toBe("false");
+    const emptyAddBtn = within(emptyCard).getByTestId("admin-providers-empty-add-btn");
+    expect(emptyAddBtn.getAttribute("aria-expanded")).toBe("false");
 
     // 点击空态按钮打开新增供应商居中弹窗，再按 Escape 关闭
-    fireEvent.click(within(emptyCard).getByTestId("admin-providers-empty-add-btn"));
-    expect(headerAddBtn.getAttribute("aria-expanded")).toBe("true");
+    fireEvent.click(emptyAddBtn);
+    expect(emptyAddBtn.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("admin-create-provider-modal")).toBeTruthy();
     expect(screen.getByText("添加组织级模型供应商")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "Escape" });
     await waitFor(() => {
       expect(screen.queryByText("添加组织级模型供应商")).toBeNull();
-      expect(headerAddBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(emptyAddBtn.getAttribute("aria-expanded")).toBe("false");
     });
 
-    // 再次展开表单并创建供应商，验证成功提示条
-    fireEvent.click(headerAddBtn);
+    // 再次展开表单并创建供应商，验证成功提示条及页头新增按钮出现
+    fireEvent.click(emptyAddBtn);
     fireEvent.change(screen.getByLabelText("组织供应商名称"), {
       target: { value: "企业 OpenAI 主线路" }
     });
@@ -825,8 +826,8 @@ describe("apps/admin providers, model catalog & quotas", () => {
     });
 
     fireEvent.click(within(screen.getByLabelText("中控台导航")).getByText("供应商与模型"));
-    const headerAddBtn = await screen.findByTestId("admin-providers-add-btn");
-    fireEvent.click(headerAddBtn);
+    const addBtn = await screen.findByTestId("admin-providers-empty-add-btn");
+    fireEvent.click(addBtn);
 
     const typeSelect = screen.getByLabelText("组织供应商协议类型");
     const optionTexts = readCustomSelectOptions(typeSelect).map((o) => o.text);

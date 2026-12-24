@@ -68,6 +68,13 @@ function parseLineOrCommaList(raw: string): string[] {
   );
 }
 
+function formatTimeoutDuration(ms: number): string {
+  if (ms >= 1000 && ms % 1000 === 0) {
+    return `${ms / 1000} 秒`;
+  }
+  return `${ms} ms`;
+}
+
 function normalizeConfigSnapshot(cfg: OrgWebToolsSettings) {
   return {
     enabled: cfg.enabled,
@@ -610,14 +617,17 @@ export const WebToolsView: React.FC<{
           onSubmit={(e) => void handleSaveConfig(e)}
           className="space-y-4"
         >
-          <div className="grid gap-3 md:grid-cols-3">
+          <div
+            data-testid="web-tools-toggles-strip"
+            className="grid grid-cols-1 divide-y divide-subtle border-y border-subtle md:grid-cols-3 md:divide-x md:divide-y-0"
+          >
             <div
               data-testid="web-tools-enabled-toggle"
               onClick={(e) => {
                 if (!canWrite || (e.target as HTMLElement).closest("button")) return;
                 setConfig((p) => ({ ...p, enabled: !p.enabled }));
               }}
-              className={`flex items-center justify-between gap-3 rounded-xl border border-subtle px-3 py-2.5 text-xs ${
+              className={`flex items-center justify-between gap-3 py-3 text-xs md:pr-4 ${
                 canWrite ? "cursor-pointer" : "cursor-default opacity-75"
               }`}
             >
@@ -645,15 +655,15 @@ export const WebToolsView: React.FC<{
                 if (!canWrite || !config.enabled || (e.target as HTMLElement).closest("button")) return;
                 setConfig((p) => ({ ...p, searchEnabled: !p.searchEnabled }));
               }}
-              className={`flex flex-col justify-center rounded-xl border border-subtle text-xs ${
+              className={`flex flex-col justify-center py-3 text-xs md:px-4 ${
                 !canWrite
                   ? "cursor-default opacity-75"
                   : config.enabled
                     ? "cursor-pointer"
-                    : "cursor-not-allowed bg-sidebar opacity-60"
+                    : "cursor-not-allowed opacity-60"
               }`}
             >
-              <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="font-medium">开放网页搜索</div>
                   <div className="font-code text-[11px] text-fg-muted">
@@ -661,7 +671,7 @@ export const WebToolsView: React.FC<{
                   </div>
                 </div>
                 <Switch
-                  checked={config.searchEnabled}
+                  checked={config.enabled && config.searchEnabled}
                   disabled={!canWrite || !config.enabled}
                   aria-label="开放网页搜索"
                   data-testid="web-tools-search-switch"
@@ -679,15 +689,15 @@ export const WebToolsView: React.FC<{
                 if (!canWrite || !config.enabled || (e.target as HTMLElement).closest("button")) return;
                 setConfig((p) => ({ ...p, fetchEnabled: !p.fetchEnabled }));
               }}
-              className={`flex flex-col justify-center rounded-xl border border-subtle text-xs ${
+              className={`flex flex-col justify-center py-3 text-xs md:pl-4 ${
                 !canWrite
                   ? "cursor-default opacity-75"
                   : config.enabled
                     ? "cursor-pointer"
-                    : "cursor-not-allowed bg-sidebar opacity-60"
+                    : "cursor-not-allowed opacity-60"
               }`}
             >
-              <div className="flex items-center justify-between gap-3 px-3 py-2.5">
+              <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
                   <div className="font-medium">开放网页抓取</div>
                   <div className="font-code text-[11px] text-fg-muted">
@@ -695,7 +705,7 @@ export const WebToolsView: React.FC<{
                   </div>
                 </div>
                 <Switch
-                  checked={config.fetchEnabled}
+                  checked={config.enabled && config.fetchEnabled}
                   disabled={!canWrite || !config.enabled}
                   aria-label="开放网页抓取"
                   data-testid="web-tools-fetch-switch"
@@ -707,7 +717,12 @@ export const WebToolsView: React.FC<{
             </div>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-2">
+          <div
+            data-testid="web-tools-routing-section"
+            className={`grid gap-3 transition-opacity md:grid-cols-2 ${
+              !config.enabled ? "opacity-55" : ""
+            }`}
+          >
             <div className="space-y-1 text-xs">
               <label htmlFor="web-tools-default-search-provider" className="block font-medium">
                 默认搜索供应商
@@ -716,7 +731,7 @@ export const WebToolsView: React.FC<{
                 id="web-tools-default-search-provider"
                 aria-label="默认搜索供应商"
                 value={config.defaultSearchProviderId ?? ""}
-                disabled={!canWrite}
+                disabled={!canWrite || !config.enabled || !config.searchEnabled}
                 onValueChange={(val) => {
                   setConfig((p) => ({
                     ...p,
@@ -744,7 +759,7 @@ export const WebToolsView: React.FC<{
                 id="web-tools-default-fetch-provider"
                 aria-label="默认抓取供应商"
                 value={config.defaultFetchProviderId ?? ""}
-                disabled={!canWrite}
+                disabled={!canWrite || !config.enabled || !config.fetchEnabled}
                 onValueChange={(val) => {
                   setConfig((p) => ({
                     ...p,
@@ -766,7 +781,11 @@ export const WebToolsView: React.FC<{
           </div>
 
           {(enabledSearchProviders.length > 1 || enabledFetchProviders.length > 1) && (
-            <div className="grid gap-3 md:grid-cols-2">
+            <div
+              className={`grid gap-3 transition-opacity md:grid-cols-2 ${
+                !config.enabled ? "opacity-55" : ""
+              }`}
+            >
               <div className="space-y-1.5 text-xs">
                 <div className="font-medium">搜索故障回退供应商</div>
                 <div className="flex flex-wrap gap-2">
@@ -774,15 +793,16 @@ export const WebToolsView: React.FC<{
                     .filter((p) => p.id !== config.defaultSearchProviderId)
                     .map((p) => {
                       const checked = config.fallbackSearchProviderIds.includes(p.id);
+                      const fallbackDisabled = !canWrite || !config.enabled || !config.searchEnabled;
                       return (
                         <button
                           key={p.id}
                           type="button"
                           role="checkbox"
                           aria-checked={checked}
-                          disabled={!canWrite}
+                          disabled={fallbackDisabled}
                           onClick={() => {
-                            if (!canWrite) return;
+                            if (fallbackDisabled) return;
                             setConfig((prev) => ({
                               ...prev,
                               fallbackSearchProviderIds: checked
@@ -791,9 +811,13 @@ export const WebToolsView: React.FC<{
                             }));
                           }}
                           className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] transition ${
-                            canWrite ? "cursor-pointer hover:border-accent/60" : "cursor-default opacity-75"
+                            !canWrite
+                              ? "cursor-default opacity-75"
+                              : fallbackDisabled
+                                ? "cursor-not-allowed opacity-60"
+                                : "cursor-pointer hover:border-accent/60"
                           } ${
-                            checked
+                            checked && !fallbackDisabled
                               ? "border-accent bg-accent-soft text-accent font-medium"
                               : "border-subtle bg-composer text-fg-secondary"
                           }`}
@@ -801,7 +825,7 @@ export const WebToolsView: React.FC<{
                           <span
                             aria-hidden="true"
                             className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
-                              checked
+                              checked && !fallbackDisabled
                                 ? "border-accent bg-accent text-on-solid"
                                 : "border-strong bg-elevated"
                             }`}
@@ -822,15 +846,16 @@ export const WebToolsView: React.FC<{
                     .filter((p) => p.id !== config.defaultFetchProviderId)
                     .map((p) => {
                       const checked = config.fallbackFetchProviderIds.includes(p.id);
+                      const fallbackDisabled = !canWrite || !config.enabled || !config.fetchEnabled;
                       return (
                         <button
                           key={p.id}
                           type="button"
                           role="checkbox"
                           aria-checked={checked}
-                          disabled={!canWrite}
+                          disabled={fallbackDisabled}
                           onClick={() => {
-                            if (!canWrite) return;
+                            if (fallbackDisabled) return;
                             setConfig((prev) => ({
                               ...prev,
                               fallbackFetchProviderIds: checked
@@ -839,9 +864,13 @@ export const WebToolsView: React.FC<{
                             }));
                           }}
                           className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] transition ${
-                            canWrite ? "cursor-pointer hover:border-accent/60" : "cursor-default opacity-75"
+                            !canWrite
+                              ? "cursor-default opacity-75"
+                              : fallbackDisabled
+                                ? "cursor-not-allowed opacity-60"
+                                : "cursor-pointer hover:border-accent/60"
                           } ${
-                            checked
+                            checked && !fallbackDisabled
                               ? "border-accent bg-accent-soft text-accent font-medium"
                               : "border-subtle bg-composer text-fg-secondary"
                           }`}
@@ -849,7 +878,7 @@ export const WebToolsView: React.FC<{
                           <span
                             aria-hidden="true"
                             className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
-                              checked
+                              checked && !fallbackDisabled
                                 ? "border-accent bg-accent text-on-solid"
                                 : "border-strong bg-elevated"
                             }`}
@@ -879,7 +908,7 @@ export const WebToolsView: React.FC<{
               summaryParts.push(`上限 ${config.maxFetchContentChars} 字符`);
             }
             if (config.timeoutMs !== DEFAULT_ORG_WEB_TOOLS_SETTINGS.timeoutMs) {
-              summaryParts.push(`超时 ${config.timeoutMs} ms`);
+              summaryParts.push(`超时 ${formatTimeoutDuration(config.timeoutMs)}`);
             }
             if (allowCount > 0) {
               summaryParts.push(`白名单 ${allowCount} 项`);
@@ -890,12 +919,12 @@ export const WebToolsView: React.FC<{
             const advancedSummary =
               summaryParts.length > 0
                 ? summaryParts.join(" · ")
-                : `默认（返回 ${config.defaultSearchCount} 条 · 超时 ${config.timeoutMs} ms）`;
+                : `默认（返回 ${config.defaultSearchCount} 条 · 超时 ${formatTimeoutDuration(config.timeoutMs)}）`;
 
             return (
               <div
                 data-testid="web-tools-advanced-section"
-                className="rounded-xl border border-subtle bg-sidebar/40"
+                className="border-t border-subtle pt-2"
               >
                 <button
                   type="button"
@@ -903,7 +932,7 @@ export const WebToolsView: React.FC<{
                   aria-expanded={advancedOpen}
                   aria-controls="web-tools-advanced-panel"
                   onClick={() => setAdvancedOpen((prev) => !prev)}
-                  className="flex w-full items-center justify-between gap-3 rounded-xl px-3.5 py-2.5 text-left text-xs transition hover:bg-hover/60"
+                  className="-mx-1.5 flex w-[calc(100%+0.75rem)] cursor-pointer items-center justify-between gap-3 rounded-lg px-1.5 py-2 text-left text-xs transition hover:bg-hover/60"
                 >
                   <div className="flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
                     <span className="font-medium text-fg">高级参数</span>
@@ -926,7 +955,7 @@ export const WebToolsView: React.FC<{
                 {advancedOpen && (
                   <div
                     id="web-tools-advanced-panel"
-                    className="space-y-4 border-t border-subtle px-3.5 py-3.5"
+                    className="space-y-4 pt-3"
                   >
                     <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4">
                       <label className="space-y-1 text-xs">
@@ -1569,22 +1598,22 @@ export const WebToolsView: React.FC<{
         {usageStats && (
           <div
             data-testid="web-tools-stats-strip"
-            className="mb-4 grid grid-cols-2 divide-y divide-subtle overflow-hidden rounded-xl border border-subtle bg-sidebar lg:grid-cols-4 lg:divide-x lg:divide-y-0"
+            className="mb-4 grid grid-cols-2 divide-y divide-subtle border-b border-subtle pb-3 lg:grid-cols-4 lg:divide-x lg:divide-y-0"
           >
-            <div className="flex flex-col justify-between p-3.5">
+            <div className="flex flex-col justify-between px-3 py-2 first:pl-0">
               <div className="text-xs font-medium text-fg-secondary">总调用次数</div>
-              <div className="font-code mt-1.5 text-xl font-semibold tracking-tight text-fg">
+              <div className="font-ui mt-1.5 text-xl font-semibold tracking-tight tabular-nums text-fg">
                 {usageStats.totalRequests}
               </div>
               <div className="mt-1 text-[11px] text-fg-muted">
                 搜索 {usageStats.searchRequests} 次 · 抓取 {usageStats.fetchRequests} 次
               </div>
             </div>
-            <div className="flex flex-col justify-between p-3.5">
+            <div className="flex flex-col justify-between px-3 py-2">
               <div className="text-xs font-medium text-fg-secondary">调用成功率</div>
               <div
                 data-testid="web-tools-success-rate"
-                className={`font-code mt-1.5 text-xl font-semibold tracking-tight ${
+                className={`font-ui mt-1.5 text-xl font-semibold tracking-tight tabular-nums ${
                   usageStats.totalRequests === 0
                     ? "text-fg-muted"
                     : usageStats.errorCount > 0 ||
@@ -1602,11 +1631,11 @@ export const WebToolsView: React.FC<{
                 策略拦截 {usageStats.deniedCount} · 失败 {usageStats.errorCount}
               </div>
             </div>
-            <div className="flex flex-col justify-between p-3.5">
+            <div className="flex flex-col justify-between px-3 py-2">
               <div className="text-xs font-medium text-fg-secondary">平均响应延迟</div>
               <div
                 data-testid="web-tools-avg-latency"
-                className={`font-code mt-1.5 text-xl font-semibold tracking-tight ${
+                className={`font-ui mt-1.5 text-xl font-semibold tracking-tight tabular-nums ${
                   usageStats.totalRequests === 0 ? "text-fg-muted" : "text-fg"
                 }`}
               >
@@ -1614,9 +1643,18 @@ export const WebToolsView: React.FC<{
               </div>
               <div className="mt-1 text-[11px] text-fg-muted">所选时段均值</div>
             </div>
-            <div className="flex flex-col justify-between p-3.5">
+            <div className="flex flex-col justify-between px-3 py-2">
               <div className="text-xs font-medium text-fg-secondary">估算调用费用</div>
-              <div className="font-code mt-1.5 text-xl font-semibold tracking-tight text-status-accent-fg">
+              <div
+                data-testid="web-tools-estimated-cost"
+                className={`font-ui mt-1.5 text-xl font-semibold tracking-tight tabular-nums ${
+                  usageStats.estimatedCostUsd > 0
+                    ? "text-status-accent-fg"
+                    : usageStats.totalRequests === 0
+                      ? "text-fg-muted"
+                      : "text-fg"
+                }`}
+              >
                 {formatUsd(usageStats.estimatedCostUsd)}
               </div>
               <div className="mt-1 text-[11px] text-fg-muted">按供应商单价估算</div>

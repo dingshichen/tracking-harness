@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Database, Film, Image, Mic, RotateCcw, Search, Sparkles, Type, Video, Volume2, X } from "lucide-react";
+import { Database, Film, Image, Mic, RefreshCw, RotateCcw, Search, Sparkles, Type, Video, Volume2, X } from "lucide-react";
 import {
   MODEL_MODALITIES,
   MODEL_MODALITY_LABELS,
@@ -35,6 +35,9 @@ export interface ModelCatalogBrowserProps {
   syncStatus: ModelCatalogSyncStatus | null;
   refreshVersion?: number;
   onSyncStatusChange?: (status: ModelCatalogSyncStatus) => void;
+  canWrite?: boolean;
+  syncingCatalog?: boolean;
+  onSyncCatalog?: () => void;
 }
 
 /**
@@ -45,7 +48,10 @@ export const ModelCatalogBrowser: React.FC<ModelCatalogBrowserProps> = ({
   client,
   syncStatus,
   refreshVersion = 0,
-  onSyncStatusChange
+  onSyncStatusChange,
+  canWrite = false,
+  syncingCatalog = false,
+  onSyncCatalog
 }) => {
   const [items, setItems] = useState<ModelCatalogEntry[]>([]);
   const [total, setTotal] = useState<number>(0);
@@ -193,18 +199,34 @@ export const ModelCatalogBrowser: React.FC<ModelCatalogBrowserProps> = ({
                 <span className="text-fg-muted">· 内置快照</span>
               )}
             </div>
-            {hasFilters && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={resetFilters}
-                className="gap-1 font-normal text-fg-secondary"
-              >
-                <RotateCcw className="h-3 w-3" />
-                <span>重置筛选</span>
-              </Button>
-            )}
+            <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+              {hasFilters && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={resetFilters}
+                  className="gap-1 font-normal text-fg-secondary"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>重置筛选</span>
+                </Button>
+              )}
+              {canWrite && onSyncCatalog && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  data-testid="admin-catalog-sync-btn"
+                  disabled={syncingCatalog}
+                  onClick={onSyncCatalog}
+                  className="gap-1.5 whitespace-nowrap"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
+                  <span>{syncingCatalog ? "同步中..." : "同步标准目录"}</span>
+                </Button>
+              )}
+            </div>
           </div>
 
           {/* 关键词与厂商 */}

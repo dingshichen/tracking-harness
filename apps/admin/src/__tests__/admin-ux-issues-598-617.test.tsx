@@ -264,7 +264,23 @@ describe("apps/admin UX issues #598-#617", () => {
   });
 
   it("simplifies unbound default web-tool route option label to '未绑定' (#601)", async () => {
-    const client = makeMockAdminClient();
+    const client = makeMockAdminClient({
+      getWebToolsConfig: vi.fn(async () => ({
+        enabled: true,
+        searchEnabled: true,
+        fetchEnabled: true,
+        defaultSearchProviderId: null,
+        defaultFetchProviderId: null,
+        fallbackSearchProviderIds: [],
+        fallbackFetchProviderIds: [],
+        defaultSearchCount: 10,
+        defaultLocalization: "",
+        maxFetchContentChars: 40000,
+        timeoutMs: 20000,
+        allowDomainPatterns: [],
+        denyDomainPatterns: []
+      }))
+    });
     render(
       <AdminToastProvider>
         <WebToolsView client={client} canWrite />
@@ -273,6 +289,9 @@ describe("apps/admin UX issues #598-#617", () => {
 
     const view = await screen.findByTestId("web-tools-view");
     const searchSelect = within(view).getByLabelText("默认搜索供应商");
+    await waitFor(() => {
+      expect((searchSelect as HTMLButtonElement).disabled).toBe(false);
+    });
     const fetchSelect = within(view).getByLabelText("默认抓取供应商");
 
     const searchOptions = readCustomSelectOptions(searchSelect);

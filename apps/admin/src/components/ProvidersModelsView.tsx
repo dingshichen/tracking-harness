@@ -121,6 +121,10 @@ export const ProvidersModelsView: React.FC<{
   const [savingProvider, setSavingProvider] = useState(false);
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [botModelExpandedOverride, setBotModelExpandedOverride] = useState<boolean | null>(null);
+  const [sessionMediaExpandedOverride, setSessionMediaExpandedOverride] = useState<boolean | null>(
+    null
+  );
   const [checkResults, setCheckResults] = useState<Record<string, ProviderCheckResult>>({});
   const [discoveredByProvider, setDiscoveredByProvider] = useState<Record<string, DiscoveredModel[]>>({});
 
@@ -784,115 +788,39 @@ export const ProvidersModelsView: React.FC<{
     (org?.defaultImageModelId ?? "") !== defaultImageModelDraft ||
     (org?.defaultVideoModelId ?? "") !== defaultVideoModelDraft;
 
-  return (
-    <div className="space-y-4" data-testid="admin-providers-view">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-3">
-          <h1 className="font-editorial text-xl font-semibold">供应商与模型</h1>
-          <div
-            role="tablist"
-            aria-label="模型管理视图切换"
-            className="inline-flex items-center rounded-xl border border-subtle bg-sidebar p-0.5 text-xs"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeSubTab === "providers"}
-              data-testid="admin-models-tab-providers"
-              onClick={() => setActiveSubTab("providers")}
-              className={`rounded-lg px-3 py-1 font-medium transition ${
-                activeSubTab === "providers"
-                  ? "bg-elevated text-fg shadow-xs"
-                  : "text-fg-secondary hover:text-fg"
-              }`}
-            >
-              组织供应商与模型
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeSubTab === "catalog"}
-              data-testid="admin-models-tab-catalog"
-              onClick={() => setActiveSubTab("catalog")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 font-medium transition ${
-                activeSubTab === "catalog"
-                  ? "bg-elevated text-fg shadow-xs"
-                  : "text-fg-secondary hover:text-fg"
-              }`}
-            >
-              <span>标准模型目录</span>
-              <span className="font-code text-[10.5px] text-fg-muted">
-                {catalogSyncStatus?.totalModels ?? catalogEntries.length}
-              </span>
-            </button>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            size="md"
-            onClick={() => {
-              if (activeSubTab === "catalog") {
-                setCatalogRefreshVersion((v) => v + 1);
-              } else {
-                void load();
-              }
-            }}
-            className="px-3 py-1.5 font-normal"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-            <span>刷新</span>
-          </Button>
-          {canWrite && activeSubTab === "providers" && (
-            <Button
-              variant="primary"
-              size="md"
-              data-testid="admin-providers-add-btn"
-              aria-expanded={formOpen}
-              onClick={() => setFormOpen(true)}
-              className="px-3 py-1.5"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新增组织供应商</span>
-            </Button>
-          )}
-          {canWrite && activeSubTab === "catalog" && (
-            <Button
-              variant="primary"
-              size="md"
-              data-testid="admin-catalog-sync-btn"
-              disabled={syncingCatalog}
-              onClick={() => void handleSyncCatalog()}
-              className="px-3 py-1.5"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
-              <span>{syncingCatalog ? "同步中..." : "同步标准目录"}</span>
-            </Button>
-          )}
-        </div>
-      </div>
+  const hasEnabledOrgModels = enabledOrgModels.length > 0;
+  const botModelExpanded =
+    botModelExpandedOverride ??
+    (hasEnabledOrgModels || isConfiguredBotModelInvalid || isConfiguredRouterModelInvalid);
+  const sessionMediaExpanded =
+    sessionMediaExpandedOverride ?? (hasEnabledOrgModels || invalidSessionMediaLabels.length > 0);
+  const showHeaderAddProviderBtn =
+    canWrite && activeSubTab === "providers" && providers.length > 0;
 
-      {error && (
-        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
-          {error}
-        </div>
-      )}
-
-      {activeSubTab === "catalog" ? (
-        <ModelCatalogBrowser
-          client={client}
-          syncStatus={catalogSyncStatus}
-          refreshVersion={catalogRefreshVersion}
-          onSyncStatusChange={(nextStatus) => setCatalogSyncStatus(nextStatus)}
-        />
-      ) : (
-        <>
-
-      <PanelCard
-        data-testid="admin-bot-model-card"
-        header={
-          <div className="flex flex-wrap items-center gap-2">
+  const botModelCardNode = (
+    <PanelCard
+      data-testid="admin-bot-model-card"
+      headerNoMargin={!botModelExpanded}
+      header={
+        <button
+          type="button"
+          data-testid="admin-bot-model-header-toggle"
+          aria-expanded={botModelExpanded}
+          onClick={() => setBotModelExpandedOverride(!botModelExpanded)}
+          className="group -ml-1.5 flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl px-1.5 py-1 text-left transition hover:bg-hover/60"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="shrink-0 text-fg-muted group-hover:text-fg" aria-hidden="true">
+              {botModelExpanded ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
+            </span>
             <h2 className="whitespace-nowrap text-sm font-semibold">Bot 运行模型</h2>
+            {!botModelExpanded && !hasEnabledOrgModels && (
+              <span className="text-[11px] font-normal text-fg-muted">暂无已启用模型</span>
+            )}
             {isConfiguredBotModelInvalid && (
               <StatusBadge tone="warn" label="当前指定的执行模型已停用，请重新选择" />
             )}
@@ -900,13 +828,15 @@ export const ProvidersModelsView: React.FC<{
               <StatusBadge tone="warn" label="当前指定的调度模型已停用，请重新选择" />
             )}
           </div>
-        }
-      >
+        </button>
+      }
+    >
+      {botModelExpanded && (
         <div className="space-y-3 text-xs">
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_240px]">
             <div className="space-y-1">
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
-                <Bot className="h-3.5 w-3.5 text-accent" />
+              <label className="flex h-4 items-center gap-1.5 text-[11px] font-medium leading-4 text-fg-secondary">
+                <Bot className="h-3.5 w-3.5 shrink-0 text-accent" />
                 <span>执行模型</span>
               </label>
               <Select
@@ -931,7 +861,9 @@ export const ProvidersModelsView: React.FC<{
               />
             </div>
             <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-fg-secondary">执行推理强度</label>
+              <label className="flex h-4 items-center text-[11px] font-medium leading-4 text-fg-secondary">
+                执行推理强度
+              </label>
               <Select
                 aria-label="Bot 推理强度"
                 data-testid="admin-bot-reasoning-effort-select"
@@ -966,8 +898,8 @@ export const ProvidersModelsView: React.FC<{
 
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_240px]">
             <div className="space-y-1">
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
-                <Zap className="h-3.5 w-3.5 text-fg-muted" />
+              <label className="flex h-4 items-center gap-1.5 text-[11px] font-medium leading-4 text-fg-secondary">
+                <Zap className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                 <span>调度模型</span>
               </label>
               <Select
@@ -992,7 +924,9 @@ export const ProvidersModelsView: React.FC<{
               />
             </div>
             <div className="space-y-1">
-              <label className="block text-[11px] font-medium text-fg-secondary">调度推理强度</label>
+              <label className="flex h-4 items-center text-[11px] font-medium leading-4 text-fg-secondary">
+                调度推理强度
+              </label>
               <Select
                 aria-label="Bot 调度推理强度"
                 data-testid="admin-bot-router-reasoning-effort-select"
@@ -1058,13 +992,34 @@ export const ProvidersModelsView: React.FC<{
             )}
           </div>
         </div>
-      </PanelCard>
+      )}
+    </PanelCard>
+  );
 
-      <PanelCard
-        data-testid="admin-session-media-models-card"
-        header={
-          <div className="flex flex-wrap items-center gap-2">
+  const sessionMediaModelsCardNode = (
+    <PanelCard
+      data-testid="admin-session-media-models-card"
+      headerNoMargin={!sessionMediaExpanded}
+      header={
+        <button
+          type="button"
+          data-testid="admin-session-media-models-header-toggle"
+          aria-expanded={sessionMediaExpanded}
+          onClick={() => setSessionMediaExpandedOverride(!sessionMediaExpanded)}
+          className="group -ml-1.5 flex w-full min-w-0 cursor-pointer items-center justify-between gap-2 rounded-xl px-1.5 py-1 text-left transition hover:bg-hover/60"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="shrink-0 text-fg-muted group-hover:text-fg" aria-hidden="true">
+              {sessionMediaExpanded ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronRight className="h-4 w-4" />
+              )}
+            </span>
             <h2 className="whitespace-nowrap text-sm font-semibold">会话与媒体默认模型</h2>
+            {!sessionMediaExpanded && !hasEnabledOrgModels && (
+              <span className="text-[11px] font-normal text-fg-muted">暂无已启用模型</span>
+            )}
             {invalidSessionMediaLabels.length > 0 && (
               <StatusBadge
                 tone="warn"
@@ -1072,13 +1027,15 @@ export const ProvidersModelsView: React.FC<{
               />
             )}
           </div>
-        }
-      >
+        </button>
+      }
+    >
+      {sessionMediaExpanded && (
         <div className="space-y-3 text-xs">
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
             <div className="space-y-1">
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
-                <ShieldCheck className="h-3.5 w-3.5 text-accent" />
+              <label className="flex h-4 items-center gap-1.5 text-[11px] font-medium leading-4 text-fg-secondary">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-accent" />
                 <span>自动模式判定模型</span>
               </label>
               <Select
@@ -1104,8 +1061,8 @@ export const ProvidersModelsView: React.FC<{
             </div>
 
             <div className="space-y-1">
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
-                <ImageIcon className="h-3.5 w-3.5 text-fg-muted" />
+              <label className="flex h-4 items-center gap-1.5 text-[11px] font-medium leading-4 text-fg-secondary">
+                <ImageIcon className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                 <span>默认生成图片模型</span>
               </label>
               <Select
@@ -1134,8 +1091,8 @@ export const ProvidersModelsView: React.FC<{
             </div>
 
             <div className="space-y-1">
-              <label className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
-                <Film className="h-3.5 w-3.5 text-fg-muted" />
+              <label className="flex h-4 items-center gap-1.5 text-[11px] font-medium leading-4 text-fg-secondary">
+                <Film className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                 <span>默认生成视频模型</span>
               </label>
               <Select
@@ -1181,8 +1138,108 @@ export const ProvidersModelsView: React.FC<{
             </div>
           )}
         </div>
-      </PanelCard>
+      )}
+    </PanelCard>
+  );
 
+  return (
+    <div className="space-y-4" data-testid="admin-providers-view">
+      <div
+        data-testid="admin-providers-header"
+        className="flex flex-wrap items-center justify-between gap-2 lg:flex-nowrap"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-3 lg:flex-nowrap">
+          <h1 className="font-editorial shrink-0 whitespace-nowrap text-xl font-semibold">
+            供应商与模型
+          </h1>
+          <div
+            role="tablist"
+            aria-label="模型管理视图切换"
+            className="inline-flex shrink-0 items-center whitespace-nowrap rounded-xl border border-subtle bg-sidebar p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === "providers"}
+              data-testid="admin-models-tab-providers"
+              onClick={() => setActiveSubTab("providers")}
+              className={`whitespace-nowrap rounded-lg px-3 py-1 font-medium transition ${
+                activeSubTab === "providers"
+                  ? "bg-elevated text-fg shadow-xs"
+                  : "text-fg-secondary hover:text-fg"
+              }`}
+            >
+              组织供应商与模型
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeSubTab === "catalog"}
+              data-testid="admin-models-tab-catalog"
+              onClick={() => setActiveSubTab("catalog")}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1 font-medium transition ${
+                activeSubTab === "catalog"
+                  ? "bg-elevated text-fg shadow-xs"
+                  : "text-fg-secondary hover:text-fg"
+              }`}
+            >
+              <span>标准模型目录</span>
+              <span className="font-code text-[10.5px] text-fg-muted">
+                {catalogSyncStatus?.totalModels ?? catalogEntries.length}
+              </span>
+            </button>
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2 whitespace-nowrap">
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => {
+              if (activeSubTab === "catalog") {
+                setCatalogRefreshVersion((v) => v + 1);
+              } else {
+                void load();
+              }
+            }}
+            className="shrink-0 whitespace-nowrap px-3 py-1.5 font-normal"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>刷新</span>
+          </Button>
+          {showHeaderAddProviderBtn && (
+            <Button
+              variant="primary"
+              size="md"
+              data-testid="admin-providers-add-btn"
+              aria-expanded={formOpen}
+              onClick={() => setFormOpen(true)}
+              className="shrink-0 whitespace-nowrap px-3 py-1.5"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增组织供应商</span>
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
+          {error}
+        </div>
+      )}
+
+      {activeSubTab === "catalog" ? (
+        <ModelCatalogBrowser
+          client={client}
+          syncStatus={catalogSyncStatus}
+          refreshVersion={catalogRefreshVersion}
+          onSyncStatusChange={(nextStatus) => setCatalogSyncStatus(nextStatus)}
+          canWrite={canWrite}
+          syncingCatalog={syncingCatalog}
+          onSyncCatalog={() => void handleSyncCatalog()}
+        />
+      ) : (
+        <>
       {loading && providers.length === 0 ? (
         <PanelCard data-testid="admin-providers-loading">
           <div className="flex items-center justify-center gap-2 py-8 text-xs text-fg-muted">
@@ -1190,26 +1247,31 @@ export const ProvidersModelsView: React.FC<{
             <span>正在加载组织供应商与模型目录...</span>
           </div>
         </PanelCard>
-      ) : providers.length === 0 ? (
+      ) : (
+        <>
+          {hasEnabledOrgModels && botModelCardNode}
+          {hasEnabledOrgModels && sessionMediaModelsCardNode}
+
+          {providers.length === 0 ? (
         <PanelCard data-testid="admin-providers-empty">
           <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-accent-soft text-accent">
               <KeyRound className="h-5 w-5" />
             </div>
-            <div className="max-w-md space-y-1">
-              <div className="text-sm font-semibold">尚未配置任何组织供应商</div>
-              <div className="text-xs leading-relaxed text-fg-secondary" />
-            </div>
+            <div className="max-w-md text-sm font-semibold">尚未配置任何组织供应商</div>
             {canWrite && (
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="md"
                 data-testid="admin-providers-empty-add-btn"
+                aria-expanded={formOpen}
                 onClick={() => setFormOpen(true)}
-                className="flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2 text-xs font-medium text-on-solid hover:bg-accent-hover"
+                className="px-4 py-2"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>新增组织供应商</span>
-              </button>
+              </Button>
             )}
           </div>
         </PanelCard>
@@ -1650,6 +1712,10 @@ export const ProvidersModelsView: React.FC<{
             );
           })}
         </div>
+      )}
+          {!hasEnabledOrgModels && botModelCardNode}
+          {!hasEnabledOrgModels && sessionMediaModelsCardNode}
+        </>
       )}
         </>
       )}
