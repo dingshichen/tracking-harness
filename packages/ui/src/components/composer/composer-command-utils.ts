@@ -1,6 +1,7 @@
 import {
   normalizePermissionMode,
   PERMISSION_MODES,
+  type AttachmentRef,
   type BotAvatar,
   type ModelConfig,
   type PermissionMode,
@@ -134,6 +135,8 @@ export interface AtCandidateItem {
   insertName: string;
   label: string;
   description?: string;
+  group?: "attachment" | "member" | "file";
+  attachment?: AttachmentRef;
   isDirectory?: boolean;
   avatarKind?: "user" | "bot" | "all";
   seed?: string;

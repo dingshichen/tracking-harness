@@ -23,7 +23,9 @@ const FILE_ICONS = {
   unknown: File
 } satisfies Record<string, LucideIcon>;
 
-function getFileIconKind(name: string, mimeType?: string): keyof typeof FILE_ICONS {
+export type FileIconKind = keyof typeof FILE_ICONS;
+
+export function getFileIconKind(name: string, mimeType?: string): FileIconKind {
   const inferredMime = inferMimeTypeFromFilename(name);
   const mime = inferredMime !== "application/octet-stream" && inferredMime !== "text/plain"
     ? inferredMime
@@ -45,17 +47,25 @@ function getFileIconKind(name: string, mimeType?: string): keyof typeof FILE_ICO
   return mime.startsWith("text/") ? "text" : "unknown";
 }
 
-// 保留工作台的单色线框语汇；以轮廓而非颜色区分文件，缩小后依然可辨。
+// 保留工作台的单色线框语汇；支持通过 inheritColor 在语义彩色小卡片中继承父级色值。
 export function FileTypeIcon({
   name,
   mimeType,
-  className = "h-4 w-4"
+  className = "h-4 w-4",
+  inheritColor = false
 }: {
   name: string;
   mimeType?: string;
   className?: string;
+  inheritColor?: boolean;
 }) {
   const kind = getFileIconKind(name, mimeType);
   const Icon = FILE_ICONS[kind];
-  return <Icon aria-hidden="true" className={`shrink-0 text-fg-secondary ${className}`} data-file-kind={kind} />;
+  return (
+    <Icon
+      aria-hidden="true"
+      className={`shrink-0 ${inheritColor ? "text-current" : "text-fg-secondary"} ${className}`}
+      data-file-kind={kind}
+    />
+  );
 }

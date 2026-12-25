@@ -43,6 +43,10 @@ import {
   downloadWorkspaceOrChatFile,
   loadWorkspaceFilePreview
 } from "../utils/file-preview.js";
+import {
+  getLocalAttachmentMediaPreview,
+  subscribeLocalMediaPreview
+} from "../utils/local-media-preview-cache.js";
 import { BotAvatarView, BotIdentityTag, GroupAvatarView, ParticipantAvatarView } from "./BotAvatar.js";
 import { BotTasksPanel } from "./BotTasksPanel.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
@@ -191,6 +195,10 @@ export const BotGroupRightPanel: React.FC<{
   const [previewTab, setPreviewTab] = useState<"preview" | "code">("preview");
   const [previewCopied, setPreviewCopied] = useState(false);
   const [filePreview, setFilePreview] = useState<WorkspaceFilePreviewResult | null>(null);
+  const [localMediaTick, setLocalMediaTick] = useState(0);
+  useEffect(() => {
+    return subscribeLocalMediaPreview(() => setLocalMediaTick((n) => n + 1));
+  }, []);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileImgFailed, setFileImgFailed] = useState(false);
@@ -627,6 +635,14 @@ export const BotGroupRightPanel: React.FC<{
     (/\.(?:html?|xhtml|svg)$/i.test(previewFileDisplayName) ||
       previewFileMime === "text/html" ||
       previewFileMime === "image/svg+xml");
+  const previewFileLocalMedia =
+    previewFileTarget && localMediaTick >= 0
+      ? getLocalAttachmentMediaPreview({ path: previewFileTarget.path })
+      : null;
+  const previewFileLocalVideoUrl =
+    previewFileLocalMedia?.kind === "video" ? previewFileLocalMedia.videoUrl : undefined;
+  const previewFileLocalVideoPoster =
+    previewFileLocalMedia?.kind === "video" ? previewFileLocalMedia.thumbnailUrl : undefined;
   const canToggleFilePreviewMode = isPreviewFileMarkdown || isPreviewFileHtmlOrSvg;
   const previewFileImageDataUrl = buildImagePreviewDataUrl(filePreview);
 
@@ -1420,7 +1436,25 @@ export const BotGroupRightPanel: React.FC<{
                   data-testid="im-library-file-preview-body"
                   className="slim-scroll flex min-h-0 flex-1 flex-col overflow-auto"
                 >
-                  {fileLoading ? (
+                  {previewFileLocalVideoUrl ? (
+                    <div
+                      data-testid="file-preview-video-container"
+                      className={`flex items-center justify-center overflow-hidden rounded-lg border border-subtle bg-canvas p-2 ${
+                        isExpanded ? "min-h-[200px] flex-1" : "min-h-[160px]"
+                      }`}
+                    >
+                      <video
+                        data-testid="file-preview-video"
+                        src={previewFileLocalVideoUrl}
+                        poster={previewFileLocalVideoPoster}
+                        controls
+                        preload="metadata"
+                        className={`max-w-full rounded ${
+                          isExpanded ? "max-h-full" : "max-h-[420px]"
+                        }`}
+                      />
+                    </div>
+                  ) : fileLoading ? (
                     <div className="flex min-h-[160px] flex-col items-center justify-center gap-2 text-fg-secondary">
                       <Loader2 className="h-4 w-4 animate-spin text-accent" aria-hidden="true" />
                       <span>加载中...</span>

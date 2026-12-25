@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { useAuiState } from "@assistant-ui/react";
 import {
   Check,
   Copy,
@@ -32,6 +33,7 @@ import {
 import { sanitizeImBotDisplayText } from "./chat-thread-helpers.js";
 
 export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
+  const messageId = useAuiState((s) => s.message?.id);
   const {
     skills,
     workspaceTree,
@@ -41,7 +43,8 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
     orgMembers,
     messages,
     activeSearchHighlightQuery,
-    openFilePreview
+    openFilePreview,
+    openImLibraryFile
   } = useHarnessStore(
     useShallow((s) => ({
       skills: s.skills,
@@ -56,12 +59,18 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
       orgMembers: s.orgMembers,
       messages: s.messages,
       activeSearchHighlightQuery: s.activeSearchHighlightQuery,
-      openFilePreview: s.openFilePreview
+      openFilePreview: s.openFilePreview,
+      openImLibraryFile: s.openImLibraryFile
     }))
   );
 
   const isCloudImSession = isBotOrGroupSession(activeSession);
   const isGroupChatSession = activeSession?.kind === "group";
+  const currentMessageAttachments = useMemo(() => {
+    if (!messageId) return undefined;
+    const found = messages.find((m) => m.id === messageId);
+    return found?.attachments && found.attachments.length > 0 ? found.attachments : undefined;
+  }, [messageId, messages]);
   const directoryPaths = useMemo(
     () => (text.includes("@/") ? extractDirectoryPathSet(workspaceTree) : undefined),
     [text, workspaceTree]
@@ -94,11 +103,20 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
       mode: "display",
       skills,
       directoryPaths,
+      attachments: currentMessageAttachments,
       isCloudImSession,
       isGroupChatSession: isGroupChatSession || isCloudImSession,
       participantNames
     });
-  }, [text, skills, directoryPaths, isCloudImSession, isGroupChatSession, participantNames]);
+  }, [
+    text,
+    skills,
+    directoryPaths,
+    currentMessageAttachments,
+    isCloudImSession,
+    isGroupChatSession,
+    participantNames
+  ]);
 
   if (!text.trim()) return null;
 
@@ -125,12 +143,23 @@ export const UserMessageTextPart: React.FC<{ text: string }> = ({ text }) => {
               editable={false}
               onPreviewFile={
                 seg.type === "file" && !seg.isDirectory
-                  ? (path, name) =>
-                      openFilePreview({
-                        path,
-                        name,
+                  ? (filePath, fileName) => {
+                      const matchedAtt = currentMessageAttachments?.find(
+                        (att) => att.path === filePath || att.id === seg.attachmentId
+                      );
+                      const target = {
+                        path: filePath,
+                        name: matchedAtt?.name ?? fileName,
+                        mimeType: matchedAtt?.mimeType ?? seg.mimeType,
+                        sizeBytes: matchedAtt?.sizeBytes,
                         sessionId: activeSessionId ?? undefined
-                      })
+                      };
+                      if (isCloudImSession) {
+                        openImLibraryFile(target);
+                      } else {
+                        openFilePreview(target);
+                      }
+                    }
                   : undefined
               }
             />

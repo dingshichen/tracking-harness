@@ -9,7 +9,7 @@ import React, {
   useState
 } from "react";
 import { createPortal } from "react-dom";
-import type { SkillSummary } from "@tracking-harness/protocol";
+import type { AttachmentRef, SkillSummary } from "@tracking-harness/protocol";
 import {
   computeSegmentsTokenSignature,
   parseComposerInlineSegments,
@@ -63,6 +63,7 @@ export interface InlineComposerEditorProps {
   submitMode?: "enter" | "ctrlEnter" | "none";
   skills?: readonly SkillSummary[];
   directoryPaths?: ReadonlySet<string>;
+  attachments?: readonly AttachmentRef[];
   isCloudImSession?: boolean;
   isGroupChatSession?: boolean;
   participantNames?: readonly string[];
@@ -471,7 +472,10 @@ function arePortalListsEqual(a: readonly PortalEntry[], b: readonly PortalEntry[
       pa.segment.type === "file" &&
       pb.segment.type === "file" &&
       (pa.segment.disambiguatedDir !== pb.segment.disambiguatedDir ||
-        pa.segment.isDirectory !== pb.segment.isDirectory)
+        pa.segment.isDirectory !== pb.segment.isDirectory ||
+        pa.segment.name !== pb.segment.name ||
+        pa.segment.isAttachment !== pb.segment.isAttachment ||
+        pa.segment.mimeType !== pb.segment.mimeType)
     ) {
       return false;
     }
@@ -513,6 +517,7 @@ export const InlineComposerEditor = forwardRef<
       submitMode = "enter",
       skills,
       directoryPaths,
+      attachments,
       isCloudImSession = false,
       isGroupChatSession = false,
       participantNames,
@@ -577,6 +582,7 @@ export const InlineComposerEditor = forwardRef<
           activeCaretOffset: effectiveCaretForParse,
           skills,
           directoryPaths,
+          attachments,
           isCloudImSession,
           isGroupChatSession,
           participantNames
@@ -586,6 +592,7 @@ export const InlineComposerEditor = forwardRef<
         effectiveCaretForParse,
         skills,
         directoryPaths,
+        attachments,
         isCloudImSession,
         isGroupChatSession,
         participantNames

@@ -129,6 +129,32 @@
   --bot-avatar-slate-fg: #334155;
   --bot-avatar-slate-swatch: #475569;
 
+  /* 附件缩略小卡片文件类型语义色（浅色暖纸主题） */
+  --file-card-pdf-bg: rgba(220, 38, 38, 0.11);
+  --file-card-pdf-fg: #b91c1c;
+  --file-card-spreadsheet-bg: rgba(22, 163, 74, 0.12);
+  --file-card-spreadsheet-fg: #15803d;
+  --file-card-word-bg: rgba(37, 99, 235, 0.11);
+  --file-card-word-fg: #1d4ed8;
+  --file-card-presentation-bg: rgba(217, 119, 6, 0.13);
+  --file-card-presentation-fg: #b45309;
+  --file-card-markdown-bg: rgba(79, 70, 229, 0.11);
+  --file-card-markdown-fg: #4338ca;
+  --file-card-code-bg: rgba(147, 51, 234, 0.11);
+  --file-card-code-fg: #7e22ce;
+  --file-card-data-bg: rgba(202, 138, 4, 0.13);
+  --file-card-data-fg: #a16207;
+  --file-card-archive-bg: rgba(180, 83, 9, 0.12);
+  --file-card-archive-fg: #9a3412;
+  --file-card-video-bg: rgba(14, 116, 144, 0.12);
+  --file-card-video-fg: #0e7490;
+  --file-card-audio-bg: rgba(190, 24, 93, 0.11);
+  --file-card-audio-fg: #be185d;
+  --file-card-image-bg: rgba(201, 100, 66, 0.12);
+  --file-card-image-fg: #b44c2b;
+  --file-card-neutral-bg: rgba(71, 85, 105, 0.1);
+  --file-card-neutral-fg: #475569;
+
   /* 拟人化 Bot 卡通工位语义色（浅色暖纸主题） */
   --desk-wall-bg: #f5f2ea;
   --desk-wall-accent: #ebe6da;
@@ -251,6 +277,32 @@
   --bot-avatar-slate-fg: #cbd5e1;
   --bot-avatar-slate-swatch: #94a3b8;
 
+  /* 附件缩略小卡片文件类型语义色（深色主题） */
+  --file-card-pdf-bg: rgba(248, 113, 113, 0.18);
+  --file-card-pdf-fg: #fca5a5;
+  --file-card-spreadsheet-bg: rgba(74, 222, 128, 0.17);
+  --file-card-spreadsheet-fg: #86efac;
+  --file-card-word-bg: rgba(96, 165, 250, 0.18);
+  --file-card-word-fg: #93c5fd;
+  --file-card-presentation-bg: rgba(251, 191, 36, 0.18);
+  --file-card-presentation-fg: #fcd34d;
+  --file-card-markdown-bg: rgba(129, 140, 248, 0.18);
+  --file-card-markdown-fg: #a5b4fc;
+  --file-card-code-bg: rgba(192, 132, 252, 0.18);
+  --file-card-code-fg: #d8b4fe;
+  --file-card-data-bg: rgba(250, 204, 21, 0.17);
+  --file-card-data-fg: #fde047;
+  --file-card-archive-bg: rgba(251, 146, 60, 0.18);
+  --file-card-archive-fg: #fdba74;
+  --file-card-video-bg: rgba(34, 211, 238, 0.17);
+  --file-card-video-fg: #67e8f9;
+  --file-card-audio-bg: rgba(244, 114, 182, 0.18);
+  --file-card-audio-fg: #f9a8d4;
+  --file-card-image-bg: rgba(217, 119, 87, 0.2);
+  --file-card-image-fg: #f29f82;
+  --file-card-neutral-bg: rgba(148, 163, 184, 0.16);
+  --file-card-neutral-fg: #cbd5e1;
+
   /* 拟人化 Bot 卡通工位语义色（深色主题） */
   --desk-wall-bg: #1e1d1a;
   --desk-wall-accent: #292723;
@@ -337,6 +389,55 @@
 }
 .bot-avatar-swatch-slate {
   background-color: var(--bot-avatar-slate-swatch);
+}
+
+.file-card-tone-pdf {
+  background-color: var(--file-card-pdf-bg);
+  color: var(--file-card-pdf-fg);
+}
+.file-card-tone-spreadsheet {
+  background-color: var(--file-card-spreadsheet-bg);
+  color: var(--file-card-spreadsheet-fg);
+}
+.file-card-tone-word {
+  background-color: var(--file-card-word-bg);
+  color: var(--file-card-word-fg);
+}
+.file-card-tone-presentation {
+  background-color: var(--file-card-presentation-bg);
+  color: var(--file-card-presentation-fg);
+}
+.file-card-tone-markdown {
+  background-color: var(--file-card-markdown-bg);
+  color: var(--file-card-markdown-fg);
+}
+.file-card-tone-code {
+  background-color: var(--file-card-code-bg);
+  color: var(--file-card-code-fg);
+}
+.file-card-tone-data {
+  background-color: var(--file-card-data-bg);
+  color: var(--file-card-data-fg);
+}
+.file-card-tone-archive {
+  background-color: var(--file-card-archive-bg);
+  color: var(--file-card-archive-fg);
+}
+.file-card-tone-video {
+  background-color: var(--file-card-video-bg);
+  color: var(--file-card-video-fg);
+}
+.file-card-tone-audio {
+  background-color: var(--file-card-audio-bg);
+  color: var(--file-card-audio-fg);
+}
+.file-card-tone-image {
+  background-color: var(--file-card-image-bg);
+  color: var(--file-card-image-fg);
+}
+.file-card-tone-neutral {
+  background-color: var(--file-card-neutral-bg);
+  color: var(--file-card-neutral-fg);
 }
 
 html,

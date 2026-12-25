@@ -4,6 +4,7 @@ import {
   BUILTIN_SLASH_COMMAND_NAMES,
   filterCloudAllowedMcpServers,
   MENTION_ALL_NAME,
+  type AttachmentRef,
   type BotSummary,
   type HarnessSettings,
   type OrgDirectoryMember,
@@ -61,6 +62,7 @@ interface UseComposerDraftAndMenusParams {
   } | null;
   clearPendingComposerInsertion: () => void;
   setComposerTextDraft: (text: string) => void;
+  pendingAttachments: AttachmentRef[];
   workspaceTree: WorkspaceTreeNode[];
   skills: SkillSummary[];
   settings: HarnessSettings | null;
@@ -92,6 +94,7 @@ export function useComposerDraftAndMenus({
   pendingComposerInsertion,
   clearPendingComposerInsertion,
   setComposerTextDraft,
+  pendingAttachments,
   workspaceTree,
   skills,
   settings,
@@ -385,6 +388,35 @@ export function useComposerDraftAndMenus({
   const atCandidates = useMemo<AtCandidateItem[]>(() => {
     if (atQuery === null) return [];
     const q = atQuery.toLowerCase();
+
+    const attachmentCandidates: AtCandidateItem[] = pendingAttachments
+      .map((att, idx) => {
+        const lowerName = att.name.toLowerCase();
+        const lowerPath = att.path.toLowerCase();
+        let rank = -1;
+        if (!q) {
+          rank = 0;
+        } else if (lowerName === q) {
+          rank = 0;
+        } else if (lowerName.startsWith(q)) {
+          rank = 1;
+        } else if (lowerName.includes(q)) {
+          rank = 2;
+        } else if (lowerPath.includes(q)) {
+          rank = 3;
+        }
+        return { att, idx, rank };
+      })
+      .filter((entry) => entry.rank >= 0)
+      .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx))
+      .map(({ att }) => ({
+        key: `attachment:${att.id}`,
+        insertName: att.path,
+        label: att.name,
+        group: "attachment" as const,
+        attachment: att
+      }));
+
     if (isGroupChatSession) {
       const currentUserId = useHarnessStore.getState().currentUser?.id;
       const otherParticipants = (activeSession?.participants ?? []).filter(
@@ -401,6 +433,7 @@ export function useComposerDraftAndMenus({
                 key: "special:all",
                 insertName: MENTION_ALL_NAME,
                 label: MENTION_ALL_NAME,
+                group: "member",
                 avatarKind: "all"
               }
             ]
@@ -418,6 +451,7 @@ export function useComposerDraftAndMenus({
             key: `${p.type}:${p.id}`,
             insertName: displayName,
             label: displayName,
+            group: "member" as const,
             ...(description ? { description } : {}),
             avatarKind: p.type,
             seed: p.type === "user" ? p.id : undefined,
@@ -425,29 +459,41 @@ export function useComposerDraftAndMenus({
           };
         })
         .filter((cand) => cand.label.toLowerCase().includes(q));
-      return [...allCandidate, ...memberCandidates].slice(0, 12);
+      const maxMembers = Math.max(0, 12 - attachmentCandidates.length);
+      return [...attachmentCandidates, ...allCandidate, ...memberCandidates.slice(0, maxMembers)].slice(0, 12);
     }
-    if (isCloudImSession) return [];
+
+    if (isCloudImSession) {
+      return attachmentCandidates.slice(0, 12);
+    }
+
+    const attachmentPathSet = new Set(pendingAttachments.map((att) => att.path));
     const scopedRemote =
       remoteFileMention && remoteFileMention.scopeKey === fileMentionScopeKey
         ? remoteFileMention
         : null;
-    const candidatePaths =
+    const candidatePaths = (
       scopedRemote && scopedRemote.query === atQuery
-        ? scopedRemote.paths.slice(0, 12)
+        ? scopedRemote.paths
         : rankFileMentionPaths(
             scopedRemote ? [...scopedRemote.paths, ...allPaths] : allPaths,
             atQuery,
-            12
-          );
-    return candidatePaths.map((p) => ({
+            16
+          )
+    )
+      .filter((p) => !attachmentPathSet.has(p))
+      .slice(0, Math.max(0, 12 - attachmentCandidates.length));
+    const fileCandidates: AtCandidateItem[] = candidatePaths.map((p) => ({
       key: `path:${p}`,
       insertName: p,
       label: p,
+      group: "file",
       isDirectory: directoryPaths.has(p.replace(/\/+$/, "") || "/")
     }));
+    return [...attachmentCandidates, ...fileCandidates].slice(0, 12);
   }, [
     atQuery,
+    pendingAttachments,
     allPaths,
     directoryPaths,
     remoteFileMention,
