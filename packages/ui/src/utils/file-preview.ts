@@ -185,7 +185,13 @@ export function formatPreviewKindBadge(
   if (kind === "spreadsheet" || isPreviewableSpreadsheetFilename(filename, mimeType)) return "表格";
   if (isMarkdownFilename(filename, mimeType)) return "Markdown";
   const lowerName = filename.toLowerCase();
-  const cleanMime = mimeType?.split(";")[0]?.trim().toLowerCase();
+  const cleanMime = mimeType?.split(";")[0]?.trim().toLowerCase() ?? inferMimeTypeFromFilename(filename);
+  if (cleanMime.startsWith("video/") || /\.(?:mp4|m4v|webm|mov|avi|mkv|mpeg|mpg|flv|wmv|3gpp|ogv)$/i.test(lowerName)) {
+    return "视频";
+  }
+  if (cleanMime.startsWith("audio/") || /\.(?:mp3|wav|aac|ogg|flac|m4a|aiff)$/i.test(lowerName)) {
+    return "音频";
+  }
   if (lowerName.endsWith(".json") || cleanMime === "application/json") return "JSON";
   if (lowerName.endsWith(".pdf") || cleanMime === "application/pdf") return "PDF";
   if (kind === "text") return "文本";

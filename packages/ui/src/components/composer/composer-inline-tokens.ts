@@ -2,6 +2,7 @@ import {
   BUILTIN_SLASH_COMMAND_NAMES,
   MENTION_ALL_NAME,
   normalizePermissionMode,
+  type AttachmentRef,
   type SkillSummary,
   type WorkspaceTreeNode
 } from "@tracking-harness/protocol";
@@ -28,15 +29,19 @@ export interface InlineSlashSegment {
 
 export interface InlineFileSegment {
   type: "file";
-  /** 对应的原始纯文本片段（如 @/packages/ui/src/components/ComposerDock.tsx） */
+  /** 对应的原始纯文本片段（如 @/packages/ui/src/components/ComposerDock.tsx 或 @/.tracking-harness/uploads/...） */
   raw: string;
   /** 规范化工作区相对路径（如 /packages/ui/src/components/ComposerDock.tsx） */
   path: string;
-  /** 精简文件名或目录名（如 ComposerDock.tsx） */
+  /** 精简文件名或目录名（如 ComposerDock.tsx；命中附件时展示附件友好文件名） */
   name: string;
   /** 同名文件自动消歧父目录（仅当同条消息存在多个不同路径但同名文件时有值） */
   disambiguatedDir?: string;
   isDirectory: boolean;
+  /** 命中待发送附件或消息附件时标记为附件引用 */
+  isAttachment?: boolean;
+  attachmentId?: string;
+  mimeType?: string;
   start: number;
   end: number;
 }
@@ -63,6 +68,8 @@ export interface ParseInlineSegmentsOptions {
   activeCaretOffset?: number | null;
   skills?: readonly SkillSummary[];
   directoryPaths?: ReadonlySet<string>;
+  /** 当前待发送附件或当前消息携带的附件，用于把 `@/<uploadPath>` 渲染为友好文件名芯片 */
+  attachments?: readonly AttachmentRef[];
   isCloudImSession?: boolean;
   isGroupChatSession?: boolean;
   participantNames?: readonly string[];
@@ -80,6 +87,31 @@ export interface ActiveAtTrigger {
 const FILE_MENTION_RE = /@(\/[^\s@，。！？；：、（）【】《》「」『』]+)/g;
 const DISALLOWED_PRECEDING_CHAR_RE = /[a-z0-9._+-]/i;
 const MENTION_BOUNDARY_AFTER_RE = /^(?:$|[\s,，。！？!?:：;；)）\]】])|^\p{Script=Han}/u;
+const UPLOAD_PATH_PREFIX_RE = /^\/(?:\.tracking-harness\/uploads|chat-attachments)\//;
+const UPLOAD_STAMP_PREFIX_RE = /^\d{10,}_(?:[a-z0-9]+_)?/i;
+
+function normalizeMentionPath(rawPath: string): string {
+  const cleaned = rawPath.replaceAll("\\", "/").replace(/\/+$/, "");
+  if (!cleaned || cleaned === "/") return "/";
+  return cleaned.startsWith("/") ? cleaned : `/${cleaned}`;
+}
+
+function buildAttachmentByPathMap(
+  attachments?: readonly AttachmentRef[]
+): Map<string, AttachmentRef> {
+  const map = new Map<string, AttachmentRef>();
+  if (!attachments || attachments.length === 0) return map;
+  for (const att of attachments) {
+    if (!att.path) continue;
+    map.set(normalizeMentionPath(att.path), att);
+  }
+  return map;
+}
+
+function stripUploadTimestampPrefix(filename: string): string {
+  const stripped = filename.replace(UPLOAD_STAMP_PREFIX_RE, "");
+  return stripped || filename;
+}
 
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -332,7 +364,69 @@ export function parseComposerInlineSegments(
     cursor = leadingSlash.end;
   }
 
-  // 2) 群聊 `@成员` / `@所有人`
+  // 2) 同时收集群聊 `@成员` 与 `@/<path>` 文件/附件候选区间，按起始下标顺序归并（保证零重叠、字节级一致）
+  const attachmentByPath = buildAttachmentByPathMap(options.attachments);
+  const candidateTokens: Array<InlineFileSegment | InlineMentionSegment> = [];
+
+  // 2a) `@/<path>` 文件与已上传附件引用（支持非 IM 会话全量工作区路径，以及 IM 会话中的附件路径）
+  if (text.includes("@/")) {
+    const dirSet = options.directoryPaths;
+    FILE_MENTION_RE.lastIndex = cursor;
+    let match: RegExpExecArray | null;
+    while ((match = FILE_MENTION_RE.exec(text)) !== null) {
+      const raw = match[0];
+      const rawPath = match[1]!;
+      const start = match.index;
+      const end = start + raw.length;
+
+      if (start > 0 && DISALLOWED_PRECEDING_CHAR_RE.test(text[start - 1]!)) {
+        continue;
+      }
+      if (rawPath === "/") continue;
+
+      if (mode === "editor" && isUnclosedAtCaret(text, start, end, caret)) {
+        continue;
+      }
+
+      const normalizedPath = normalizeMentionPath(rawPath);
+      const matchedAtt = attachmentByPath.get(normalizedPath);
+      const isUploadLikePath = UPLOAD_PATH_PREFIX_RE.test(normalizedPath);
+
+      // IM 会话仅解析已知附件路径或上传目录路径，避免把普通文本中的 `/foo` 误判为工作区文件
+      if (options.isCloudImSession && !matchedAtt && !isUploadLikePath) {
+        continue;
+      }
+
+      const isDirectory =
+        !matchedAtt &&
+        (rawPath.endsWith("/") || Boolean(dirSet && dirSet.has(normalizedPath)));
+      const { name: baseName } = splitFilePathForDisplay(normalizedPath);
+      const displayName = matchedAtt
+        ? matchedAtt.name
+        : isUploadLikePath
+          ? stripUploadTimestampPrefix(baseName)
+          : baseName;
+
+      candidateTokens.push({
+        type: "file",
+        raw,
+        path: normalizedPath,
+        name: displayName,
+        isDirectory,
+        ...(matchedAtt || isUploadLikePath ? { isAttachment: true } : {}),
+        ...(matchedAtt ? { attachmentId: matchedAtt.id } : {}),
+        ...(matchedAtt?.mimeType
+          ? { mimeType: matchedAtt.mimeType }
+          : matchedAtt?.kind === "image"
+            ? { mimeType: "image/*" }
+            : {}),
+        start,
+        end
+      });
+    }
+  }
+
+  // 2b) 群聊 `@成员` / `@所有人`
   if (options.isGroupChatSession) {
     const normalizedParticipants = (options.participantNames ?? [])
       .map((n) => n.trim())
@@ -363,26 +457,17 @@ export function parseComposerInlineSegments(
         if (!MENTION_BOUNDARY_AFTER_RE.test(tail)) {
           continue;
         }
-        // 编辑态若光标在 token 内或尚未键入后继边界，保留文本态
         if (mode === "editor" && caret != null && caret >= start && caret <= end) {
           const nextCh = text[end];
           if (!(caret === end && nextCh !== undefined && /\s/.test(nextCh))) {
             continue;
           }
         }
-        if (start > cursor) {
-          segments.push({
-            type: "text",
-            text: text.slice(cursor, start),
-            start: cursor,
-            end: start
-          });
-        }
         const matchedName = match[1]!;
         const isAll =
           matchedName === MENTION_ALL_NAME ||
           (!hasLiteralAll && matchedName.toLowerCase() === "all");
-        segments.push({
+        candidateTokens.push({
           type: "mention",
           raw: match[0],
           name: isAll ? MENTION_ALL_NAME : matchedName,
@@ -390,66 +475,29 @@ export function parseComposerInlineSegments(
           start,
           end
         });
-        cursor = end;
       }
     }
-    if (cursor < text.length) {
-      segments.push({
-        type: "text",
-        text: text.slice(cursor),
-        start: cursor,
-        end: text.length
-      });
-    }
-    return segments;
   }
 
-  // 3) 非 IM 会话的 `@/path/to/file` 文件与目录引用
-  if (!options.isCloudImSession && text.includes("@/")) {
-    const dirSet = options.directoryPaths;
-    FILE_MENTION_RE.lastIndex = cursor;
-    let match: RegExpExecArray | null;
-    while ((match = FILE_MENTION_RE.exec(text)) !== null) {
-      const raw = match[0];
-      const rawPath = match[1]!;
-      const start = match.index;
-      const end = start + raw.length;
+  // 按起点排序，同起点优先文件/附件芯片，避免交叉重叠
+  candidateTokens.sort((a, b) => {
+    if (a.start !== b.start) return a.start - b.start;
+    if (a.type !== b.type) return a.type === "file" ? -1 : 1;
+    return b.end - a.end;
+  });
 
-      if (start > 0 && DISALLOWED_PRECEDING_CHAR_RE.test(text[start - 1]!)) {
-        continue;
-      }
-      // 忽略孤立 `@/`
-      if (rawPath === "/") continue;
-
-      if (mode === "editor" && isUnclosedAtCaret(text, start, end, caret)) {
-        continue;
-      }
-
-      if (start > cursor) {
-        segments.push({
-          type: "text",
-          text: text.slice(cursor, start),
-          start: cursor,
-          end: start
-        });
-      }
-
-      const normalizedPath = rawPath.replace(/\/+$/, "") || "/";
-      const isDirectory =
-        rawPath.endsWith("/") || Boolean(dirSet && dirSet.has(normalizedPath));
-      const { name } = splitFilePathForDisplay(normalizedPath);
-
+  for (const tok of candidateTokens) {
+    if (tok.start < cursor) continue;
+    if (tok.start > cursor) {
       segments.push({
-        type: "file",
-        raw,
-        path: normalizedPath,
-        name,
-        isDirectory,
-        start,
-        end
+        type: "text",
+        text: text.slice(cursor, tok.start),
+        start: cursor,
+        end: tok.start
       });
-      cursor = end;
     }
+    segments.push(tok);
+    cursor = tok.end;
   }
 
   if (cursor < text.length) {
@@ -463,6 +511,43 @@ export function parseComposerInlineSegments(
 
   applyFileNameDisambiguation(segments);
   return segments;
+}
+
+/**
+ * 从输入框纯文本中同步移除指向指定附件路径的所有 `@<path>` 提及（含紧随的一枚分隔空格）。
+ * 用于在用户删除上方待发送附件小卡片时，避免正文留下悬空引用。
+ * @author ding.shichen
+ */
+export function removeAttachmentMentionFromText(
+  text: string,
+  attachmentPath: string
+): { nextText: string; removedCount: number } {
+  if (!text || !attachmentPath.trim()) {
+    return { nextText: text, removedCount: 0 };
+  }
+  const normalizedTarget = normalizeMentionPath(attachmentPath);
+  const ranges: Array<{ start: number; end: number }> = [];
+  FILE_MENTION_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = FILE_MENTION_RE.exec(text)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    if (start > 0 && DISALLOWED_PRECEDING_CHAR_RE.test(text[start - 1]!)) {
+      continue;
+    }
+    if (normalizeMentionPath(match[1]!) === normalizedTarget) {
+      ranges.push({ start, end });
+    }
+  }
+  if (ranges.length === 0) {
+    return { nextText: text, removedCount: 0 };
+  }
+  let nextText = text;
+  for (let i = ranges.length - 1; i >= 0; i -= 1) {
+    const range = ranges[i]!;
+    nextText = removeInlineTokenRange(nextText, range.start, range.end).nextText;
+  }
+  return { nextText, removedCount: ranges.length };
 }
 
 /**
@@ -493,7 +578,7 @@ export function computeSegmentsTokenSignature(segments: readonly InlineComposerS
     if (seg.type === "text") continue;
     if (seg.type === "file") {
       parts.push(
-        `f:${seg.start}:${seg.end}:${seg.raw}:${seg.isDirectory ? 1 : 0}:${seg.disambiguatedDir ?? ""}`
+        `f:${seg.start}:${seg.end}:${seg.raw}:${seg.name}:${seg.isDirectory ? 1 : 0}:${seg.isAttachment ? 1 : 0}:${seg.disambiguatedDir ?? ""}`
       );
     } else if (seg.type === "slash") {
       parts.push(`s:${seg.start}:${seg.end}:${seg.raw}:${seg.kind}:${seg.label}`);

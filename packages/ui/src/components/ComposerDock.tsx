@@ -49,6 +49,7 @@ import { ComposerBackgroundTasksBar } from "./composer/ComposerBackgroundTasksBa
 import { ComposerPlusMenuPortal } from "./composer/ComposerPlusMenuPortal.js";
 import { ComposerActionCluster } from "./composer/ComposerActionCluster.js";
 import { ComposerStatusBar } from "./composer/ComposerStatusBar.js";
+import { removeAttachmentMentionFromText } from "./composer/composer-inline-tokens.js";
 import { InlineComposerEditor } from "./composer/InlineComposerEditor.js";
 import {
   useComposerAttachments,
@@ -159,6 +160,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     setComposerTextDraft,
     setComposerReplyTarget,
     openFilePreview,
+    openImLibraryFile,
     showToast,
     client
   } = useHarnessStore(
@@ -240,6 +242,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       setComposerTextDraft: s.setComposerTextDraft,
       setComposerReplyTarget: s.setComposerReplyTarget,
       openFilePreview: s.openFilePreview,
+      openImLibraryFile: s.openImLibraryFile,
       showToast: s.showToast,
       client: s.client
     }))
@@ -444,6 +447,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     pendingComposerInsertion,
     clearPendingComposerInsertion,
     setComposerTextDraft,
+    pendingAttachments,
     workspaceTree,
     skills,
     settings,
@@ -971,6 +975,42 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     }
   };
 
+  const handleRemovePendingAttachment = useCallback(
+    (attachmentId: string) => {
+      const target = pendingAttachments.find((item) => item.id === attachmentId);
+      removePendingAttachment(attachmentId);
+      if (target) {
+        const currentText = aui.composer.getState().text;
+        const { nextText, removedCount } = removeAttachmentMentionFromText(
+          currentText,
+          target.path
+        );
+        if (removedCount > 0) {
+          setComposerText(nextText);
+        }
+      }
+    },
+    [aui, pendingAttachments, removePendingAttachment, setComposerText]
+  );
+
+  const handleOpenComposerAttachmentPreview = useCallback(
+    (target: {
+      path: string;
+      name?: string;
+      mimeType?: string;
+      sizeBytes?: number;
+      sessionId?: string;
+      initialData?: import("@tracking-harness/protocol").WorkspaceFilePreviewResult;
+    }) => {
+      if (isCloudImSession) {
+        openImLibraryFile(target);
+      } else {
+        openFilePreview(target);
+      }
+    },
+    [isCloudImSession, openFilePreview, openImLibraryFile]
+  );
+
   return (
     <div
       data-testid="composer-dock"
@@ -1014,8 +1054,8 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         pendingAttachments={pendingAttachments}
         uploadingCount={uploadingCount}
         onCancelUpload={cancelCurrentSessionUploads}
-        removePendingAttachment={removePendingAttachment}
-        openFilePreview={openFilePreview}
+        removePendingAttachment={handleRemovePendingAttachment}
+        openFilePreview={handleOpenComposerAttachmentPreview}
         uploadError={uploadError}
         setUploadError={setUploadError}
         folderPromptOpen={folderPromptOpen}
@@ -1179,6 +1219,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
             }
             skills={skills}
             directoryPaths={directoryPaths}
+            attachments={pendingAttachments}
             isCloudImSession={isCloudImSession}
             isGroupChatSession={isGroupChatSession}
             participantNames={groupParticipantNames}
@@ -1202,13 +1243,16 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
               blockedSubmitUntilRef.current = Date.now() + 80;
             }}
             onSubmitKey={handleEditorSubmitKey}
-            onPreviewFile={(filePath, fileName) =>
-              openFilePreview({
+            onPreviewFile={(filePath, fileName) => {
+              const matchedAtt = pendingAttachments.find((att) => att.path === filePath);
+              handleOpenComposerAttachmentPreview({
                 path: filePath,
-                name: fileName,
+                name: matchedAtt?.name ?? fileName,
+                mimeType: matchedAtt?.mimeType,
+                sizeBytes: matchedAtt?.sizeBytes,
                 sessionId: activeSessionId ?? undefined
-              })
-            }
+              });
+            }}
             onContextMenu={(e) => {
               if (!ctxMenu || isSessionReadOnly || !inputRef.current) return;
               const editor = inputRef.current;

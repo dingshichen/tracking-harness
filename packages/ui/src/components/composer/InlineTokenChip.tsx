@@ -1,5 +1,9 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Folder, Sparkles, Terminal, Users, X } from "lucide-react";
+import {
+  getLocalAttachmentMediaPreview,
+  subscribeLocalMediaPreview
+} from "../../utils/local-media-preview-cache.js";
 import { FileTypeIcon } from "../FileTypeIcon.js";
 import type {
   InlineFileSegment,
@@ -30,6 +34,21 @@ export const InlineTokenChip: React.FC<InlineTokenChipProps> = ({
   onRemove,
   onPreviewFile
 }) => {
+  const [mediaTick, setMediaTick] = useState(0);
+  const fileAttachmentId = segment.type === "file" ? segment.attachmentId : undefined;
+  const filePath = segment.type === "file" ? segment.path : undefined;
+  const isFileAttachment = segment.type === "file" && Boolean(segment.isAttachment);
+
+  useEffect(() => {
+    if (!isFileAttachment) return;
+    return subscribeLocalMediaPreview(() => setMediaTick((n) => n + 1));
+  }, [isFileAttachment]);
+
+  const localThumbUrl =
+    isFileAttachment && mediaTick >= 0
+      ? getLocalAttachmentMediaPreview({ id: fileAttachmentId, path: filePath })?.thumbnailUrl
+      : undefined;
+
   const renderRemoveButton = (ariaLabel: string) => {
     if (!editable || !onRemove) return null;
     return (
@@ -99,14 +118,37 @@ export const InlineTokenChip: React.FC<InlineTokenChipProps> = ({
     );
   }
 
-  // file / directory chip
+  // file / directory / attachment chip
   const canPreview = !segment.isDirectory && Boolean(onPreviewFile);
+  const renderFileLeadingIcon = () => {
+    if (segment.isDirectory) {
+      return <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />;
+    }
+    if (localThumbUrl) {
+      return (
+        <img
+          src={localThumbUrl}
+          alt=""
+          aria-hidden="true"
+          className="h-3.5 w-3.5 shrink-0 rounded-[3px] object-cover"
+        />
+      );
+    }
+    return (
+      <FileTypeIcon
+        name={segment.name}
+        mimeType={segment.mimeType}
+        className="h-3.5 w-3.5"
+      />
+    );
+  };
   return (
     <span
       data-inline-chip-kind="file"
       data-inline-chip-value={segment.raw}
       data-inline-file-path={segment.path}
-      title={segment.path}
+      data-inline-chip-attachment={segment.isAttachment ? "true" : undefined}
+      title={segment.isAttachment ? segment.name : segment.path}
       className={`inline-flex max-w-full select-none items-center gap-1 rounded-md border border-strong bg-elevated px-1.5 py-[1px] align-baseline text-[13px] leading-[1.35] text-fg transition ${
         canPreview ? "hover:border-accent/50" : ""
       }`}
@@ -129,9 +171,9 @@ export const InlineTokenChip: React.FC<InlineTokenChipProps> = ({
           }}
           className="inline-flex min-w-0 max-w-[16rem] cursor-pointer items-center gap-1 text-left transition hover:text-accent"
         >
-          <FileTypeIcon name={segment.name} className="h-3.5 w-3.5" />
+          {renderFileLeadingIcon()}
           <span className="truncate">
-            {segment.disambiguatedDir && (
+            {segment.disambiguatedDir && !segment.isAttachment && (
               <span className="text-[11px] text-fg-muted">
                 {segment.disambiguatedDir}/
               </span>
@@ -141,13 +183,9 @@ export const InlineTokenChip: React.FC<InlineTokenChipProps> = ({
         </button>
       ) : (
         <span className="inline-flex min-w-0 max-w-[16rem] items-center gap-1">
-          {segment.isDirectory ? (
-            <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-          ) : (
-            <FileTypeIcon name={segment.name} className="h-3.5 w-3.5" />
-          )}
+          {renderFileLeadingIcon()}
           <span className="truncate">
-            {segment.disambiguatedDir && (
+            {segment.disambiguatedDir && !segment.isAttachment && (
               <span className="text-[11px] text-fg-muted">
                 {segment.disambiguatedDir}/
               </span>

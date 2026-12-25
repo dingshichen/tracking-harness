@@ -13,6 +13,10 @@ import {
   formatPreviewKindBadge,
   loadWorkspaceFilePreview
 } from "../utils/file-preview.js";
+import {
+  getLocalAttachmentMediaPreview,
+  subscribeLocalMediaPreview
+} from "../utils/local-media-preview-cache.js";
 import { copyTextToClipboard } from "./ContextMenu.js";
 import { ImagePreviewCanvas } from "./ImagePreviewCanvas.js";
 import { MarkdownContent } from "./MarkdownContent.js";
@@ -64,7 +68,19 @@ export const FilePreviewModal: React.FC = () => {
     target: typeof filePreviewTarget;
     nonce: number;
   } | null>(null);
+  const [localMediaTick, setLocalMediaTick] = useState(0);
   const { isExpanded } = useExpandedPane("file");
+
+  useEffect(() => {
+    return subscribeLocalMediaPreview(() => setLocalMediaTick((n) => n + 1));
+  }, []);
+
+  const localMedia =
+    filePreviewTarget && localMediaTick >= 0
+      ? getLocalAttachmentMediaPreview({ path: filePreviewTarget.path })
+      : null;
+  const localVideoUrl = localMedia?.kind === "video" ? localMedia.videoUrl : undefined;
+  const localVideoPoster = localMedia?.kind === "video" ? localMedia.thumbnailUrl : undefined;
 
   useEffect(() => {
     if (!filePreviewTarget) {
@@ -222,7 +238,23 @@ export const FilePreviewModal: React.FC = () => {
     </div>
   );
 
-  const previewBody = loading ? (
+  const previewBody = localVideoUrl ? (
+    <div
+      data-testid="file-preview-video-container"
+      className={`flex items-center justify-center overflow-hidden rounded-xl border border-subtle bg-sidebar p-3 ${
+        isExpanded ? "min-h-[260px] flex-1" : "max-h-[68vh] min-h-[260px]"
+      }`}
+    >
+      <video
+        data-testid="file-preview-video"
+        src={localVideoUrl}
+        poster={localVideoPoster}
+        controls
+        preload="metadata"
+        className={`max-w-full rounded-lg ${isExpanded ? "max-h-full" : "max-h-[58vh]"}`}
+      />
+    </div>
+  ) : loading ? (
     <div
       data-testid="file-preview-loading"
       className={`flex flex-col items-center justify-center gap-2 rounded-xl border border-subtle bg-sidebar text-fg-secondary ${
@@ -360,7 +392,7 @@ export const FilePreviewModal: React.FC = () => {
         aria-label="文件查看"
         data-testid="file-preview-modal"
         data-pane-expanded="true"
-        data-preview-kind={loading ? "loading" : errorMsg ? "error" : preview?.kind ?? "unknown"}
+        data-preview-kind={localVideoUrl ? "video" : loading ? "loading" : errorMsg ? "error" : preview?.kind ?? "unknown"}
         className="flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-elevated text-fg"
       >
         <header
@@ -421,7 +453,7 @@ export const FilePreviewModal: React.FC = () => {
       <div
         data-testid="file-preview-modal"
         data-pane-expanded="false"
-        data-preview-kind={loading ? "loading" : errorMsg ? "error" : preview?.kind ?? "unknown"}
+        data-preview-kind={localVideoUrl ? "video" : loading ? "loading" : errorMsg ? "error" : preview?.kind ?? "unknown"}
         className="space-y-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2">

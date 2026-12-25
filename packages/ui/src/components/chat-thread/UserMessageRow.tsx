@@ -26,14 +26,11 @@ import {
   useOptionalContextMenu
 } from "../ContextMenu.js";
 import {
-  buildFileCardSubtitle,
-  ChatArtifactCard
-} from "../ChatArtifactCard.js";
+  AttachmentThumbnailCard
+} from "../AttachmentThumbnailCard.js";
 import {
   extractAuiMessageText,
   EMPTY_ATTACHMENTS,
-  formatAttachmentSize,
-  isImageAttachment,
   MessageActionsContext,
   formatImMessageTime,
   formatReplySnippet,
@@ -42,7 +39,6 @@ import {
 } from "./chat-thread-helpers.js";
 import {
   UserMessageTextPart,
-  renderAttachmentIcon,
   ImDayDivider,
   MessageCopyActionButton
 } from "./MessagePrimitives.js";
@@ -514,72 +510,44 @@ export const UserMessageRow: React.FC = () => {
               }`}
             >
               {attachments.map((att) => {
-                const sizeLabel = formatAttachmentSize(att.sizeBytes);
-                const imgAtt = isImageAttachment(att);
-                if (imgAtt || att.kind === "file") {
-                  const openTarget = (initialData?: import("@tracking-harness/protocol").WorkspaceFilePreviewResult | null) => {
-                    const target = {
-                      path: att.path,
-                      name: att.name,
-                      mimeType: att.mimeType,
-                      sizeBytes: att.sizeBytes,
-                      sessionId: activeSessionId ?? undefined,
-                      ...(initialData ? { initialData } : {})
-                    };
-                    if (isImSession) {
-                      openImLibraryFile(target);
-                    } else {
-                      openArtifactFile(target);
-                    }
+                const canOpen = att.kind === "image" || att.kind === "file";
+                const openTarget = (
+                  initialData?: import("@tracking-harness/protocol").WorkspaceFilePreviewResult | null
+                ) => {
+                  const target = {
+                    path: att.path,
+                    name: att.name,
+                    mimeType: att.mimeType,
+                    sizeBytes: att.sizeBytes,
+                    sessionId: activeSessionId ?? undefined,
+                    ...(initialData ? { initialData } : {})
                   };
-                  return (
-                    <ChatArtifactCard
-                      key={att.id}
-                      sourceKind="attachment"
-                      title={att.name}
-                      subtitle={buildFileCardSubtitle(att.name, {
-                        mimeType: att.mimeType,
-                        sizeBytes: att.sizeBytes,
-                        path: att.path
-                      })}
-                      iconName={att.name}
-                      mimeType={att.mimeType ?? (imgAtt ? "image/*" : undefined)}
-                      isImage={imgAtt}
-                      imagePath={imgAtt ? att.path : undefined}
-                      previewSessionId={activeSessionId ?? undefined}
-                      attachmentId={att.id}
-                      attachmentKind={att.kind}
-                      primaryTestId={imgAtt ? "chat-image-attachment" : "chat-file-attachment"}
-                      primaryTitle={att.name}
-                      primaryAriaLabel={imgAtt ? `预览图片 ${att.name}` : `预览附件 ${att.name}`}
-                      forwardSource={{
-                        kind: "file",
-                        path: att.path,
-                        name: att.name,
-                        mimeType: att.mimeType,
-                        sizeBytes: att.sizeBytes,
-                        sessionId: activeSessionId ?? undefined
-                      }}
-                      onOpenPreview={(initialData) => openTarget(initialData)}
-                    />
-                  );
-                }
+                  if (isImSession) {
+                    openImLibraryFile(target);
+                  } else {
+                    openArtifactFile(target);
+                  }
+                };
                 return (
-                  <span
+                  <AttachmentThumbnailCard
                     key={att.id}
-                    title={att.name}
-                    data-attachment-id={att.id}
-                    data-attachment-kind={att.kind}
-                    className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs bg-sidebar border border-strong text-fg"
-                  >
-                    {renderAttachmentIcon(att)}
-                    <span className="min-w-0 truncate font-medium">{att.name}</span>
-                    {sizeLabel && (
-                      <span className="shrink-0 text-[10px] text-fg-muted">
-                        {sizeLabel}
-                      </span>
-                    )}
-                  </span>
+                    attachment={att}
+                    mode="message"
+                    previewSessionId={activeSessionId ?? undefined}
+                    onOpenPreview={canOpen ? (initialData) => openTarget(initialData) : undefined}
+                    forwardSource={
+                      canOpen
+                        ? {
+                            kind: "file",
+                            path: att.path,
+                            name: att.name,
+                            mimeType: att.mimeType,
+                            sizeBytes: att.sizeBytes,
+                            sessionId: activeSessionId ?? undefined
+                          }
+                        : undefined
+                    }
+                  />
                 );
               })}
             </div>

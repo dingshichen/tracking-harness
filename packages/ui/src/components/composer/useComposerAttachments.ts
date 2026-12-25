@@ -24,6 +24,7 @@ import {
   shouldPreventPasteDefault,
   type WorkspaceAttachmentSource
 } from "../../utils/attachment-upload.js";
+import { registerLocalAttachmentMediaPreview } from "../../utils/local-media-preview-cache.js";
 
 function isInsideVncViewport(node: EventTarget | null): boolean {
   return node instanceof Element && Boolean(node.closest('[data-testid="novnc-viewport-root"]'));
@@ -255,7 +256,7 @@ export function useComposerAttachments({
     resolvePayload: (
       item: T,
       activeClient: HarnessRpcClient
-    ) => Promise<{ name: string; contentBase64: string; mimeType?: string }>,
+    ) => Promise<{ name: string; contentBase64: string; mimeType?: string; localFile?: File }>,
     getItemName: (item: T) => string,
     originSessionId: string | null = getEffectiveSessionId(),
     preflightFailures: string[] = []
@@ -337,15 +338,21 @@ export function useComposerAttachments({
             controller.signal
           );
           if (controller.signal.aborted) break;
+          const { localFile, ...uploadPayload } = payload;
           const latestClient = resolveUploadClient(effectiveSessionId);
           const ref = await waitWithAbort(
             latestClient.uploadFile({
-              ...payload,
+              ...uploadPayload,
               ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {})
             }),
             controller.signal
           );
           if (controller.signal.aborted) break;
+          registerLocalAttachmentMediaPreview(ref, {
+            file: localFile,
+            contentBase64: uploadPayload.contentBase64,
+            mimeType: uploadPayload.mimeType ?? ref.mimeType
+          });
           addPendingAttachment(ref, effectiveSessionId);
         } catch (err) {
           if (controller.signal.aborted || isAbortError(err)) {
@@ -445,7 +452,10 @@ export function useComposerAttachments({
 
     await uploadAttachmentBatch(
       dedupedFiles,
-      ({ file, idx }) => prepareBrowserFileForUpload(file, { now: batchNow, index: idx }),
+      async ({ file, idx }) => {
+        const prepared = await prepareBrowserFileForUpload(file, { now: batchNow, index: idx });
+        return { ...prepared, localFile: file };
+      },
       ({ file, idx }) => resolveBrowserUploadFileName(file, { now: batchNow, index: idx }),
       originSessionId,
       preflightFailures

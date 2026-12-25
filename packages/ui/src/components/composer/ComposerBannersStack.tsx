@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import {
   Clock,
   CornerUpLeft,
@@ -13,7 +13,8 @@ import {
 import type {
   AttachmentRef,
   ModelConfig,
-  SessionControlState
+  SessionControlState,
+  WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import { Button } from "../../primitives/index.js";
 import type {
@@ -22,6 +23,16 @@ import type {
   SettingsSection,
   TakenOverByInfo
 } from "../../store/useHarnessStore.js";
+import { formatPreviewFileSize } from "../../utils/file-preview.js";
+import {
+  getLocalAttachmentMediaPreview,
+  subscribeLocalMediaPreview
+} from "../../utils/local-media-preview-cache.js";
+import {
+  AttachmentThumbnailCard,
+  resolveFileCardVisualMeta,
+  UploadingAttachmentCard
+} from "../AttachmentThumbnailCard.js";
 import {
   buildEditableContextMenuItems,
   useOptionalContextMenu
@@ -61,6 +72,7 @@ export interface ComposerBannersStackProps {
     mimeType?: string;
     sizeBytes?: number;
     sessionId?: string;
+    initialData?: WorkspaceFilePreviewResult;
   }) => void;
   uploadError: string | null;
   setUploadError: (err: string | null) => void;
@@ -287,72 +299,31 @@ export const ComposerBannersStack: React.FC<ComposerBannersStackProps> = ({
 
       {/* Pending Attachments & Upload Progress Bar */}
       {(pendingAttachments.length > 0 || uploadingCount > 0) && (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5" data-testid="composer-attachments-bar">
-          {pendingAttachments.map((att) => {
-            const canPreview = att.kind === "image" || att.kind === "file";
-            return (
-              <span
-                key={att.id}
-                title={att.name}
-                className="flex max-w-full min-w-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-xs bg-sidebar border border-subtle"
-              >
-                {canPreview ? (
-                  <button
-                    type="button"
-                    data-testid="composer-attachment-preview-btn"
-                    aria-label={`预览附件 ${att.name}`}
-                    title={`预览 ${att.name}`}
-                    onClick={() =>
-                      openFilePreview({
-                        path: att.path,
-                        name: att.name,
-                        mimeType: att.mimeType,
-                        sizeBytes: att.sizeBytes,
-                        sessionId: activeSessionId ?? undefined
-                      })
-                    }
-                    className="min-w-0 cursor-pointer truncate text-left transition hover:text-accent"
-                  >
-                    {att.name}
-                  </button>
-                ) : (
-                  <span className="min-w-0 truncate">{att.name}</span>
-                )}
-                <button
-                  type="button"
-                  aria-label={`移除附件 ${att.name}`}
-                  title={`移除附件 ${att.name}`}
-                  onClick={() => removePendingAttachment(att.id)}
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              </span>
-            );
-          })}
+        <div className="mb-2 flex flex-wrap items-start gap-2 pt-1" data-testid="composer-attachments-bar">
+          {pendingAttachments.map((att) => (
+            <AttachmentThumbnailCard
+              key={att.id}
+              attachment={att}
+              mode="composer"
+              previewSessionId={activeSessionId ?? undefined}
+              onRemove={() => removePendingAttachment(att.id)}
+              onOpenPreview={(initialData) =>
+                openFilePreview({
+                  path: att.path,
+                  name: att.name,
+                  mimeType: att.mimeType,
+                  sizeBytes: att.sizeBytes,
+                  sessionId: activeSessionId ?? undefined,
+                  ...(initialData ? { initialData } : {})
+                })
+              }
+            />
+          ))}
           {uploadingCount > 0 && (
-            <span
-              role="status"
-              aria-live="polite"
-              data-testid="composer-upload-loading"
-              className="flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs bg-sidebar border border-subtle text-fg-secondary"
-            >
-              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              <span>
-                {uploadingCount === 1 ? "正在上传文件..." : `正在上传 ${uploadingCount} 个文件...`}
-              </span>
-              {onCancelUpload && (
-                <button
-                  type="button"
-                  data-testid="composer-upload-cancel-btn"
-                  aria-label="取消上传"
-                  title="取消上传"
-                  onClick={onCancelUpload}
-                  className="ml-0.5 inline-flex items-center rounded p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  <X className="h-3 w-3" aria-hidden="true" />
-                </button>
-              )}
-            </span>
+            <UploadingAttachmentCard
+              uploadingCount={uploadingCount}
+              onCancel={onCancelUpload}
+            />
           )}
         </div>
       )}
@@ -562,7 +533,16 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
   itemCls,
   onSelectAtCandidate,
   handleSlashExecute
-}) => (
+}) => {
+  const [mediaTick, setMediaTick] = useState(0);
+  const hasAttachmentCandidates = atCandidates.some((c) => c.group === "attachment");
+
+  useEffect(() => {
+    if (activeMenu !== "at" || !hasAttachmentCandidates) return;
+    return subscribeLocalMediaPreview(() => setMediaTick((n) => n + 1));
+  }, [activeMenu, hasAttachmentCandidates]);
+
+  return (
   <>
     {activeMenu === "at" && atCandidates.length > 0 && !paletteDismissed && (
       <div
@@ -574,82 +554,160 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
         }
       >
         {atCandidates.map((cand, i) => {
-          const fileParts = cand.avatarKind ? null : splitFilePathForDisplay(cand.label);
+          const prev = i > 0 ? atCandidates[i - 1] : undefined;
+          const showGroupHeader = hasAttachmentCandidates && cand.group && cand.group !== prev?.group;
+          const groupTitle =
+            cand.group === "attachment"
+              ? "当前附件"
+              : cand.group === "member"
+                ? "成员"
+                : "工作区文件";
+
+          const isAttachmentCand = cand.group === "attachment" && Boolean(cand.attachment);
+          const fileParts =
+            !cand.avatarKind && !isAttachmentCand ? splitFilePathForDisplay(cand.label) : null;
+          const attVisual =
+            isAttachmentCand && cand.attachment
+              ? resolveFileCardVisualMeta(
+                  cand.attachment.name,
+                  cand.attachment.mimeType ?? (cand.attachment.kind === "image" ? "image/*" : undefined)
+                )
+              : null;
+          const attLocalThumb =
+            isAttachmentCand && cand.attachment && mediaTick >= 0
+              ? getLocalAttachmentMediaPreview({
+                  id: cand.attachment.id,
+                  path: cand.attachment.path
+                })?.thumbnailUrl
+              : undefined;
+          const attSizeLabel =
+            isAttachmentCand && cand.attachment
+              ? formatPreviewFileSize(cand.attachment.sizeBytes)
+              : null;
+
           return (
-            <button
-              key={cand.key}
-              type="button"
-              title={cand.avatarKind ? undefined : cand.label}
-              data-file-path={cand.avatarKind ? undefined : cand.insertName}
-              data-testid={isGroupChatSession ? `group-mention-option-${cand.insertName}` : undefined}
-              onMouseDown={(e) => {
-                // 防止点击候选按钮时输入框失焦导致选区丢失
-                e.preventDefault();
-              }}
-              onClick={() => onSelectAtCandidate(cand)}
-              className={itemCls(
-                "at",
-                i,
-                cand.avatarKind
-                  ? "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left"
-                  : "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left"
-              )}
-            >
-              {cand.avatarKind === "all" ? (
+            <React.Fragment key={cand.key}>
+              {showGroupHeader && (
                 <>
-                  <span
-                    aria-hidden="true"
-                    className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
+                  {i > 0 && <div className="my-1 border-t border-subtle" />}
+                  <div
+                    data-testid={`at-menu-group-${cand.group}`}
+                    className="px-2.5 py-1 text-[10px] font-medium text-fg-muted"
                   >
-                    <Users className="h-3 w-3" aria-hidden="true" />
-                  </span>
-                  <span className="truncate font-medium text-fg">{cand.label}</span>
+                    {groupTitle}
+                  </div>
                 </>
-              ) : cand.avatarKind ? (
-                <>
-                  <ParticipantAvatarView
-                    type={cand.avatarKind}
-                    seed={cand.seed}
-                    avatar={cand.avatar}
-                    name={cand.label}
-                    size="sm"
-                    className={cand.description ? "mt-0.5 self-start" : undefined}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate font-medium text-fg">{cand.label}</span>
-                      {cand.avatarKind === "bot" && (
-                        <BotIdentityTag testId={`group-mention-bot-badge-${cand.insertName}`} />
-                      )}
-                    </span>
-                    {cand.description && (
+              )}
+              <button
+                type="button"
+                title={cand.avatarKind ? undefined : cand.label}
+                data-file-path={cand.avatarKind ? undefined : cand.insertName}
+                data-testid={
+                  isAttachmentCand && cand.attachment
+                    ? `at-attachment-option-${cand.attachment.id}`
+                    : isGroupChatSession
+                      ? `group-mention-option-${cand.insertName}`
+                      : undefined
+                }
+                onMouseDown={(e) => {
+                  // 防止点击候选按钮时输入框失焦导致选区丢失
+                  e.preventDefault();
+                }}
+                onClick={() => onSelectAtCandidate(cand)}
+                className={itemCls(
+                  "at",
+                  i,
+                  "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left"
+                )}
+              >
+                {isAttachmentCand && cand.attachment && attVisual ? (
+                  <>
+                    {attLocalThumb ? (
+                      <img
+                        src={attLocalThumb}
+                        alt=""
+                        aria-hidden="true"
+                        className="h-5 w-5 shrink-0 rounded object-cover border border-subtle"
+                      />
+                    ) : (
                       <span
-                        data-testid={`group-mention-bot-desc-${cand.insertName}`}
-                        className="mt-0.5 block truncate text-[11px] text-fg-muted"
+                        aria-hidden="true"
+                        className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ${attVisual.toneClass}`}
                       >
-                        {cand.description}
+                        <FileTypeIcon
+                          name={cand.attachment.name}
+                          mimeType={
+                            cand.attachment.mimeType ??
+                            (cand.attachment.kind === "image" ? "image/*" : undefined)
+                          }
+                          inheritColor
+                          className="h-3 w-3"
+                        />
                       </span>
                     )}
-                  </span>
-                </>
-              ) : (
-                <>
-                  {cand.isDirectory ? (
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
-                  ) : (
-                    <FileTypeIcon name={fileParts!.name} className="h-3.5 w-3.5" />
-                  )}
-                  <span className="shrink-0 max-w-[55%] truncate font-medium text-fg">
-                    {fileParts!.name}
-                  </span>
-                  {fileParts!.parentDir && (
-                    <span className="min-w-0 flex-1 truncate text-right font-code text-[11px] text-fg-muted">
-                      /{fileParts!.parentDir}
+                    <span className="min-w-0 flex-1 truncate font-medium text-fg">
+                      {cand.attachment.name}
                     </span>
-                  )}
-                </>
-              )}
-            </button>
+                    <span className="shrink-0 text-[11px] text-fg-muted">
+                      {[attVisual.typeLabel, attSizeLabel].filter(Boolean).join(" · ")}
+                    </span>
+                  </>
+                ) : cand.avatarKind === "all" ? (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent"
+                    >
+                      <Users className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                    <span className="truncate font-medium text-fg">{cand.label}</span>
+                  </>
+                ) : cand.avatarKind ? (
+                  <>
+                    <ParticipantAvatarView
+                      type={cand.avatarKind}
+                      seed={cand.seed}
+                      avatar={cand.avatar}
+                      name={cand.label}
+                      size="sm"
+                      className={cand.description ? "mt-0.5 self-start" : undefined}
+                    />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate font-medium text-fg">{cand.label}</span>
+                        {cand.avatarKind === "bot" && (
+                          <BotIdentityTag testId={`group-mention-bot-badge-${cand.insertName}`} />
+                        )}
+                      </span>
+                      {cand.description && (
+                        <span
+                          data-testid={`group-mention-bot-desc-${cand.insertName}`}
+                          className="mt-0.5 block truncate text-[11px] text-fg-muted"
+                        >
+                          {cand.description}
+                        </span>
+                      )}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {cand.isDirectory ? (
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-fg-secondary" aria-hidden="true" />
+                    ) : (
+                      <FileTypeIcon name={fileParts!.name} className="h-3.5 w-3.5" />
+                    )}
+                    <span className="shrink-0 max-w-[55%] truncate font-medium text-fg">
+                      {fileParts!.name}
+                    </span>
+                    {fileParts!.parentDir && (
+                      <span className="min-w-0 flex-1 truncate text-right font-code text-[11px] text-fg-muted">
+                        /{fileParts!.parentDir}
+                      </span>
+                    )}
+                  </>
+                )}
+              </button>
+            </React.Fragment>
           );
         })}
       </div>
@@ -734,4 +792,5 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
       </div>
     )}
   </>
-);
+  );
+};

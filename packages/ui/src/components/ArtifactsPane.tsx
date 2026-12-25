@@ -38,6 +38,10 @@ import {
   formatPreviewFileSize,
   loadWorkspaceFilePreview
 } from "../utils/file-preview.js";
+import {
+  getLocalAttachmentMediaPreview,
+  subscribeLocalMediaPreview
+} from "../utils/local-media-preview-cache.js";
 import { copyTextToClipboard, useOptionalContextMenu } from "./ContextMenu.js";
 import { ForwardArtifactPopover } from "./ForwardArtifactPopover.js";
 import { ImagePreviewCanvas } from "./ImagePreviewCanvas.js";
@@ -87,6 +91,11 @@ export const ArtifactsPane: React.FC = () => {
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [fileImgFailed, setFileImgFailed] = useState(false);
+  const [localMediaTick, setLocalMediaTick] = useState(0);
+
+  useEffect(() => {
+    return subscribeLocalMediaPreview(() => setLocalMediaTick((n) => n + 1));
+  }, []);
   const [fileRetry, setFileRetry] = useState<{
     target: typeof activeArtifactFile;
     nonce: number;
@@ -256,6 +265,13 @@ export const ArtifactsPane: React.FC = () => {
         displayMime === "text/html" ||
         displayMime === "image/svg+xml");
     const canTogglePreview = isMarkdown || isHtmlOrSvg;
+    const localFileMedia =
+      localMediaTick >= 0
+        ? getLocalAttachmentMediaPreview({ path: activeArtifactFile.path })
+        : null;
+    const localVideoUrl = localFileMedia?.kind === "video" ? localFileMedia.videoUrl : undefined;
+    const localVideoPoster =
+      localFileMedia?.kind === "video" ? localFileMedia.thumbnailUrl : undefined;
     const imageDataUrl = buildImagePreviewDataUrl(filePreview);
 
     const fileForwardSource: ForwardArtifactSource = {
@@ -414,7 +430,21 @@ export const ArtifactsPane: React.FC = () => {
           data-preview-kind={fileLoading ? "loading" : fileError ? "error" : (filePreview?.kind ?? "unknown")}
           className="slim-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-auto p-4"
         >
-          {fileLoading ? (
+          {localVideoUrl ? (
+            <div
+              data-testid="file-preview-video-container"
+              className="flex min-h-[240px] flex-1 items-center justify-center rounded-xl border border-subtle bg-sidebar p-3"
+            >
+              <video
+                data-testid="file-preview-video"
+                src={localVideoUrl}
+                poster={localVideoPoster}
+                controls
+                preload="metadata"
+                className="max-h-full max-w-full rounded-lg"
+              />
+            </div>
+          ) : fileLoading ? (
             <div
               data-testid="file-preview-loading"
               className="flex min-h-[220px] flex-1 flex-col items-center justify-center gap-2 text-xs text-fg-secondary"
