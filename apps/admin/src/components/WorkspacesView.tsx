@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Check,
   Copy,
+  Filter,
   MoreHorizontal,
   RefreshCw,
   RotateCcw,
@@ -45,6 +46,11 @@ function shortImageDigest(digest: string | null | undefined): string {
   if (!digest) return "—";
   const cleaned = digest.replace(/^sha256:/, "");
   return cleaned.length > 12 ? cleaned.slice(0, 12) : cleaned;
+}
+
+function shortSessionId(sessionId: string): string {
+  if (sessionId.length <= 16) return sessionId;
+  return `${sessionId.slice(0, 12)}…`;
 }
 
 const SPACES_PAGE_SIZE = 20;
@@ -393,13 +399,18 @@ export const WorkspacesView: React.FC<{
               aria-pressed={upgradeFilter === "current"}
               data-testid="rollout-filter-current"
               onClick={() => toggleUpgradeFilter("current")}
-              className={`inline-flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
                 upgradeFilter === "current"
                   ? "border-accent bg-accent-soft text-accent"
-                  : "border-subtle bg-sidebar text-status-success-fg hover:border-accent/50"
+                  : "border-strong/60 bg-elevated text-status-success-fg hover:border-accent/60 hover:bg-hover"
               }`}
             >
-              最新 {rollout.currentCount}
+              {upgradeFilter === "current" ? (
+                <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+              ) : (
+                <Filter className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+              )}
+              <span>最新 {rollout.currentCount}</span>
             </button>
             {sessionPendingOutdatedCount > 0 && (
               <button
@@ -407,13 +418,18 @@ export const WorkspacesView: React.FC<{
                 aria-pressed={upgradeFilter === "pending"}
                 data-testid="rollout-filter-pending"
                 onClick={() => toggleUpgradeFilter("pending")}
-                className={`inline-flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
                   upgradeFilter === "pending"
                     ? "border-accent bg-accent-soft text-accent"
-                    : "border-subtle bg-sidebar text-status-warn-fg hover:border-accent/50"
+                    : "border-strong/60 bg-elevated text-status-warn-fg hover:border-accent/60 hover:bg-hover"
                 }`}
               >
-                待升级 {sessionPendingOutdatedCount}
+                {upgradeFilter === "pending" ? (
+                  <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Filter className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                )}
+                <span>待升级 {sessionPendingOutdatedCount}</span>
               </button>
             )}
             {botSpacesOutdatedCount > 0 && (
@@ -430,13 +446,18 @@ export const WorkspacesView: React.FC<{
                 aria-pressed={upgradeFilter === "upgrading"}
                 data-testid="rollout-filter-upgrading"
                 onClick={() => toggleUpgradeFilter("upgrading")}
-                className={`inline-flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
                   upgradeFilter === "upgrading"
                     ? "border-accent bg-accent-soft text-accent"
-                    : "border-subtle bg-sidebar text-status-accent-fg hover:border-accent/50"
+                    : "border-strong/60 bg-elevated text-status-accent-fg hover:border-accent/60 hover:bg-hover"
                 }`}
               >
-                升级中 {rollout.upgradingCount}
+                {upgradeFilter === "upgrading" ? (
+                  <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Filter className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                )}
+                <span>升级中 {rollout.upgradingCount}</span>
               </button>
             )}
             {rollout.failedCount > 0 && (
@@ -445,13 +466,18 @@ export const WorkspacesView: React.FC<{
                 aria-pressed={upgradeFilter === "failed"}
                 data-testid="rollout-filter-failed"
                 onClick={() => toggleUpgradeFilter("failed")}
-                className={`inline-flex cursor-pointer items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition ${
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
                   upgradeFilter === "failed"
                     ? "border-accent bg-accent-soft text-accent"
-                    : "border-subtle bg-sidebar text-danger hover:border-accent/50"
+                    : "border-strong/60 bg-elevated text-danger hover:border-accent/60 hover:bg-hover"
                 }`}
               >
-                失败 {rollout.failedCount}
+                {upgradeFilter === "failed" ? (
+                  <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Filter className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+                )}
+                <span>失败 {rollout.failedCount}</span>
               </button>
             )}
           </div>
@@ -673,21 +699,29 @@ export const WorkspacesView: React.FC<{
                       className="border-b border-subtle last:border-b-0 hover:bg-hover/40 transition-colors"
                     >
                       <td className="py-2.5 pr-3">
-                        <div className="flex items-center gap-1.5 font-medium text-fg">
-                          <span className="max-w-xs truncate" title={`${sp.title} (${sp.sessionId})`}>
-                            {sp.title}
+                        <div className="max-w-xs truncate font-medium text-fg" title={sp.title}>
+                          {sp.title}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-1 text-[11px] text-fg-muted">
+                          <span
+                            data-testid={`admin-workspace-id-${sp.sessionId}`}
+                            className="font-code max-w-[160px] truncate"
+                            title={sp.sessionId}
+                          >
+                            {shortSessionId(sp.sessionId)}
                           </span>
                           <button
                             type="button"
+                            data-testid={`admin-workspace-copy-id-${sp.sessionId}`}
                             aria-label={`复制空间 ID ${sp.title}`}
                             title={`复制空间 ID：${sp.sessionId}`}
                             onClick={() => void handleCopySessionId(sp.sessionId)}
-                            className="shrink-0 rounded p-0.5 text-fg-muted transition hover:bg-hover hover:text-fg"
+                            className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted transition hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
                           >
                             {copiedId === sp.sessionId ? (
-                              <Check className="h-3 w-3 text-status-success-fg" />
+                              <Check className="h-3.5 w-3.5 text-status-success-fg" />
                             ) : (
-                              <Copy className="h-3 w-3" />
+                              <Copy className="h-3.5 w-3.5" />
                             )}
                           </button>
                         </div>
@@ -913,7 +947,9 @@ export const WorkspacesView: React.FC<{
                   confirming={confirmReapPool}
                   busy={reapingPool}
                   disabled={!browserPool.enabled || browserPool.slots.length === 0}
-                  triggerVariant="secondary"
+                  triggerVariant={
+                    browserPool.enabled && browserPool.errorSlots > 0 ? "danger" : "secondary"
+                  }
                   triggerLabel="清理过期租约"
                   triggerAriaLabel="清理过期租约"
                   triggerIcon={<RefreshCw className="h-3 w-3" aria-hidden="true" />}

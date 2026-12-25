@@ -290,11 +290,12 @@ describe("apps/admin regressions (#616, #624, #626)", () => {
     expect(await screen.findByTestId("admin-model-members-modal")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "取消" }));
 
-    // 3. 切到「标准模型目录」Tab：页头仅有唯一「同步标准目录」按钮，目录浏览器内部无重复同步按钮
+    // 3. 切到「标准模型目录」Tab：同步按钮已收纳至目录 Tab 内且全页唯一，页头无同步按钮避免 1024px 折行 (#626 #724)
     fireEvent.click(screen.getByTestId("admin-models-tab-catalog"));
     const catalogBrowser = await screen.findByTestId("admin-model-catalog-browser");
-    expect(screen.getByTestId("admin-catalog-sync-btn").textContent).toContain("同步标准目录");
-    expect(within(catalogBrowser).queryByRole("button", { name: /同步/ })).toBeNull();
+    expect(within(catalogBrowser).getByTestId("admin-catalog-sync-btn").textContent).toContain("同步标准目录");
+    expect(screen.getAllByTestId("admin-catalog-sync-btn")).toHaveLength(1);
+    expect(within(screen.getByTestId("admin-providers-header")).queryByTestId("admin-catalog-sync-btn")).toBeNull();
 
     // 验证状态摘要显示中文「部分同步成功」而非英文 partial
     await waitFor(() => {

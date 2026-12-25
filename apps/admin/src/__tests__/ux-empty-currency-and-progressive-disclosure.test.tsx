@@ -495,7 +495,7 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     expect(advToggle.getAttribute("aria-expanded")).toBe("false");
     expect(within(view).queryByLabelText(/允许抓取域名白名单/)).toBeNull();
     const summaryText = within(view).getByTestId("web-tools-advanced-summary").textContent ?? "";
-    expect(summaryText).toContain("超时 25000 ms");
+    expect(summaryText).toContain("超时 25 秒");
     expect(summaryText).toContain("白名单 2 项");
     expect(summaryText).toContain("黑名单 1 项");
 
@@ -505,7 +505,7 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     expect(within(view).queryByTestId("web-tools-advanced-summary")).toBeNull();
     fireEvent.change(within(view).getByLabelText("请求超时（毫秒）"), { target: { value: "30000" } });
     fireEvent.click(advToggle);
-    expect(within(view).getByTestId("web-tools-advanced-summary").textContent).toContain("超时 30000 ms");
+    expect(within(view).getByTestId("web-tools-advanced-summary").textContent).toContain("超时 30 秒");
     expect(within(view).getByTestId("web-tools-config-unsaved-notice")).toBeTruthy();
 
     fireEvent.click(within(view).getByTestId("save-web-tools-config-btn"));
