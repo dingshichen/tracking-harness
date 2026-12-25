@@ -142,7 +142,18 @@ export const StatCard: React.FC<{
   className?: string;
   onClick?: () => void;
   testId?: string;
-}> = ({ label, value, hint, tone = "default", className = "", onClick, testId }) => {
+  "data-testid"?: string;
+}> = ({
+  label,
+  value,
+  hint,
+  tone = "default",
+  className = "",
+  onClick,
+  testId,
+  "data-testid": dataTestId
+}) => {
+  const resolvedTestId = dataTestId ?? testId;
   const colorMap: Record<NonNullable<typeof tone>, string> = {
     default: "text-fg",
     accent: "text-status-accent-fg",
@@ -155,7 +166,7 @@ export const StatCard: React.FC<{
     return (
       <button
         type="button"
-        data-testid={testId}
+        data-testid={resolvedTestId}
         onClick={onClick}
         className={`group flex h-full w-full flex-col justify-between rounded-2xl border border-subtle bg-elevated p-4 text-left transition hover:border-border-strong hover:bg-hover/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 cursor-pointer ${className}`}
       >
@@ -174,7 +185,7 @@ export const StatCard: React.FC<{
           </div>
         </div>
         {hint ? (
-          <div className="mt-1 truncate text-[11px] text-fg-muted" title={hint}>
+          <div className="mt-1 truncate text-[11px] leading-4 text-fg-muted" title={hint}>
             {hint}
           </div>
         ) : (
@@ -189,7 +200,7 @@ export const StatCard: React.FC<{
       variant="elevated"
       padding="md"
       className={`flex h-full flex-col justify-between ${className}`}
-      data-testid={testId}
+      data-testid={resolvedTestId}
     >
       <div>
         <div className="text-xs font-medium text-fg-secondary">
@@ -202,7 +213,7 @@ export const StatCard: React.FC<{
         </div>
       </div>
       {hint ? (
-        <div className="mt-1 truncate text-[11px] text-fg-muted" title={hint}>
+        <div className="mt-1 truncate text-[11px] leading-4 text-fg-muted" title={hint}>
           {hint}
         </div>
       ) : (

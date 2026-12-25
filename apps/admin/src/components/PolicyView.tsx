@@ -380,7 +380,7 @@ export const PolicyView: React.FC<{
             disabled={loading}
             data-testid="policy-refresh-btn"
             onClick={() => void load()}
-            className="gap-1.5 font-normal"
+            className="gap-1.5 px-3 py-1.5 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -401,8 +401,8 @@ export const PolicyView: React.FC<{
               data-testid="policy-save-bar"
               className={
                 canWrite && isDirty
-                  ? "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent bg-elevated px-4 py-2.5 shadow-popover transition-colors"
-                  : "flex flex-wrap items-center justify-between gap-3 py-0.5 transition-colors"
+                  ? "flex min-h-[46px] flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent bg-elevated px-3.5 py-1.5 shadow-popover transition-colors"
+                  : "flex min-h-[46px] flex-wrap items-center justify-between gap-3 rounded-2xl border border-transparent py-1.5 transition-colors"
               }
             >
               <div className="flex min-w-0 flex-wrap items-center gap-2.5">
@@ -420,7 +420,7 @@ export const PolicyView: React.FC<{
                   disabled={loading || saving}
                   data-testid="policy-refresh-btn"
                   onClick={() => void load()}
-                  className="gap-1.5 font-normal"
+                  className="gap-1.5 px-3 py-1.5 font-normal"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
                   <span>刷新</span>
@@ -439,12 +439,12 @@ export const PolicyView: React.FC<{
                     <span>放弃修改</span>
                   </Button>
                 )}
-                {canWrite && (
+                {canWrite && isDirty && (
                   <Button
                     type="submit"
                     variant="primary"
                     size="md"
-                    disabled={saving || !isDirty}
+                    disabled={saving}
                     className="gap-1.5"
                   >
                     <Save className="h-3.5 w-3.5" />
@@ -456,7 +456,7 @@ export const PolicyView: React.FC<{
           </div>
 
           <PanelCard title="基本信息" data-testid="policy-section-basic">
-            <div className="max-w-md">
+            <div className="max-w-2xl">
               <label
                 htmlFor="org-policy-name"
                 className="mb-1 block font-medium text-fg-secondary"
@@ -477,8 +477,8 @@ export const PolicyView: React.FC<{
           </PanelCard>
 
           <PanelCard title="权限与工具" data-testid="policy-section-permissions">
-            <div className="space-y-4">
-              <div className="max-w-md">
+            <div className="max-w-2xl space-y-4">
+              <div>
                 <label
                   htmlFor="org-policy-default-mode"
                   className="mb-1 block font-medium text-fg-secondary"
@@ -511,6 +511,7 @@ export const PolicyView: React.FC<{
                   {PERMISSION_MODE_METADATA.map((meta) => {
                     const m = meta.value;
                     const checked = allowedModes.includes(m);
+                    const isLastChecked = checked && allowedModes.length <= 1;
                     const label = formatPermissionModeLabel(m);
                     const activeClass = meta.dangerous
                       ? "bg-status-danger-bg text-danger border-danger/50"
@@ -521,8 +522,7 @@ export const PolicyView: React.FC<{
                         type="button"
                         role="checkbox"
                         aria-checked={checked}
-                        disabled={!canWrite}
-                        title={meta.description}
+                        disabled={!canWrite || isLastChecked}
                         data-testid={`policy-mode-toggle-${m}`}
                         onClick={() => toggleAllowedMode(m)}
                         className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
@@ -894,7 +894,7 @@ export const PolicyView: React.FC<{
             }
           >
             {advancedOpen && (
-              <div id="policy-section-advanced-panel" className="space-y-4">
+              <div id="policy-section-advanced-panel" className="max-w-2xl space-y-4">
                 <div>
                   <label
                     htmlFor="org-policy-sandbox-image"

@@ -479,7 +479,15 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
           <TableEmptyState />
         ) : (
           <div className="slim-scroll overflow-x-auto" data-testid="audit-logs-table-container">
-            <table className="w-full text-left text-xs">
+            <table className="w-full table-fixed text-left text-xs">
+              <colgroup>
+                <col className="w-[128px] xl:w-[152px]" />
+                <col className="w-[116px] xl:w-[172px]" />
+                <col />
+                <col className="w-[24%] xl:w-[22%]" />
+                <col className="w-[62px] xl:w-[74px]" />
+                <col className="w-[96px] xl:w-[126px]" />
+              </colgroup>
               <thead>
                 <tr className="text-fg-muted border-b border-subtle">
                   <th className="whitespace-nowrap py-2 pr-2 font-medium xl:pr-3">时间</th>
@@ -498,7 +506,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                   const fullTargetDisplayText = row.targetId
                     ? `${targetTypeLabel} ${row.targetId}`
                     : targetTypeLabel;
-                  const shortTargetId = row.targetId ? row.targetId.slice(0, 12) : "";
+                  const targetIdDisplay = row.targetId ?? "";
                   const detailObj = row.detailJson ?? {};
                   const detailEntries = Object.entries(detailObj);
                   const hasDetail = detailEntries.length > 0;
@@ -532,7 +540,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                         </td>
                         <td className="py-2.5 pr-2 xl:pr-3">
                           <div
-                            className="font-code max-w-[110px] truncate text-[11px] xl:max-w-[190px]"
+                            className="font-code w-full truncate text-[11px]"
                             title={actorText}
                           >
                             {actorText}
@@ -540,7 +548,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                         </td>
                         <td className="py-2.5 pr-2 xl:pr-3">
                           <div
-                            className="max-w-[150px] truncate font-medium text-fg xl:max-w-[220px]"
+                            className="w-full truncate font-medium text-fg"
                             title={actionLabel}
                           >
                             {actionLabel}
@@ -548,24 +556,37 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                         </td>
                         <td className="py-2.5 pr-2 xl:pr-3">
                           <div
-                            className="flex max-w-[140px] items-center gap-1 xl:max-w-[200px]"
+                            className="flex w-full min-w-0 items-center gap-1"
                             title={fullTargetDisplayText}
                           >
                             <span className="shrink-0 whitespace-nowrap text-fg-secondary">
                               {targetTypeLabel}
                             </span>
-                            {shortTargetId && (
+                            {targetIdDisplay && (
                               <span className="font-code min-w-0 truncate text-[11px] text-fg-muted">
-                                {shortTargetId}
+                                {targetIdDisplay}
                               </span>
                             )}
                           </div>
                         </td>
                         <td className="whitespace-nowrap py-2.5 pr-2 xl:pr-3">
-                          <StatusBadge
-                            tone={row.result === "success" ? "success" : row.result === "denied" ? "warn" : "danger"}
-                            label={formatAuditResultLabel(row.result)}
-                          />
+                          {row.result === "success" ? (
+                            <span
+                              data-audit-result="success"
+                              className="inline-flex items-center gap-1.5 text-[11px] text-fg-muted"
+                            >
+                              <span
+                                aria-hidden="true"
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-success-fg/60"
+                              />
+                              <span>{formatAuditResultLabel(row.result)}</span>
+                            </span>
+                          ) : (
+                            <StatusBadge
+                              tone={row.result === "denied" ? "warn" : "danger"}
+                              label={formatAuditResultLabel(row.result)}
+                            />
+                          )}
                         </td>
                         <td className="whitespace-nowrap py-2.5 text-right">
                           <Button
@@ -576,9 +597,9 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                             aria-expanded={isExpanded}
                             aria-label={`查看审计详情 ${actionLabel} ${row.id.slice(0, 8)}`}
                             onClick={() => toggleExpanded(row.id)}
-                            className="gap-1 whitespace-nowrap font-normal"
+                            className="max-w-full gap-1 whitespace-nowrap font-normal"
                           >
-                            <span className="max-w-[110px] truncate xl:max-w-[180px]">
+                            <span className="min-w-0 truncate">
                               {summaryLabel}
                             </span>
                             {isExpanded ? (
@@ -592,10 +613,10 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                       {isExpanded && (
                         <tr
                           data-testid={`audit-detail-row-${row.id}`}
-                          className="border-b border-subtle"
+                          className="border-b border-subtle bg-sidebar/45"
                         >
-                          <td colSpan={6} className="pb-3 pt-1">
-                            <div className="space-y-2.5 rounded-xl border border-subtle bg-sidebar p-3">
+                          <td colSpan={6} className="px-3 py-3">
+                            <div className="space-y-2.5">
                               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-fg-muted">
                                 <span className="font-medium text-fg">{actionLabel}</span>
                                 <span className="font-code">
@@ -607,7 +628,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                               {hasDetail && (
                                 <dl
                                   data-testid={`audit-detail-kv-${row.id}`}
-                                  className="grid grid-cols-1 gap-x-4 gap-y-2 rounded-lg border border-subtle bg-elevated p-2.5 sm:grid-cols-2"
+                                  className="grid grid-cols-1 gap-x-6 gap-y-2 border-t border-subtle pt-2.5 sm:grid-cols-2 lg:grid-cols-3"
                                 >
                                   {detailEntries.map(([key, val]) => (
                                     <div key={key} className="min-w-0">
@@ -622,7 +643,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                                 </dl>
                               )}
 
-                              <div>
+                              <div className="border-t border-subtle pt-2">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <Button
                                     type="button"
@@ -658,7 +679,7 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
                                 {isRawJsonOpen && (
                                   <pre
                                     data-testid={`audit-detail-raw-json-${row.id}`}
-                                    className="slim-scroll font-code mt-1.5 max-h-60 overflow-auto whitespace-pre-wrap break-all rounded-lg border border-subtle bg-elevated p-2.5 text-[11px] leading-relaxed text-fg"
+                                    className="slim-scroll font-code mt-2 max-h-60 overflow-auto whitespace-pre-wrap break-all border-t border-subtle pt-2 text-[11px] leading-relaxed text-fg-secondary"
                                   >
                                     {prettyJson}
                                   </pre>
