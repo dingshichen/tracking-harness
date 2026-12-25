@@ -419,23 +419,21 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         if ((await adminPage.locator('[data-testid="admin-mcp-policy-card"]').count()) !== 0) {
           throw new Error("Admin 安全策略页不应再展示「云沙箱 MCP 安全策略」卡片 (#375)");
         }
-        await adminPage.locator('[data-testid="policy-save-bar"]').waitFor({ state: "visible", timeout: 5_000 });
+        const saveBarLocator = adminPage.locator('[data-testid="policy-save-bar"]');
+        await saveBarLocator.waitFor({ state: "visible", timeout: 5_000 });
+        await adminPage.locator('[data-testid="policy-refresh-btn"]').waitFor({ state: "visible", timeout: 5_000 });
         const savePolicyBtn = adminPage.getByRole("button", { name: "保存组织策略" });
-        const savePolicyBox = await savePolicyBtn.boundingBox();
-        if (!savePolicyBox || savePolicyBox.y < 0 || savePolicyBox.y + savePolicyBox.height > 900) {
-          throw new Error(`安全策略页「保存组织策略」按钮未在 1440x900 首屏可见 (#135): ${JSON.stringify(savePolicyBox)}`);
+        if ((await savePolicyBtn.count()) !== 0) {
+          throw new Error("安全策略页未改动干净态不应常驻禁用保存按钮 (#727)");
+        }
+        const cleanSaveBarBox = await saveBarLocator.boundingBox();
+        if (!cleanSaveBarBox || cleanSaveBarBox.y < 0 || cleanSaveBarBox.y + cleanSaveBarBox.height > 900) {
+          throw new Error(`安全策略页顶栏未在 1440x900 首屏可见 (#135/#727): ${JSON.stringify(cleanSaveBarBox)}`);
         }
         await assertAdminViewTelemetry("Policy");
         const policyMcpShot = await snap(adminPage, "16e2-admin-policy-mcp-light.png");
 
-        // #135 验证页面滚动到底部时保存栏保持粘性可达、默认权限模式联动与放弃修改回滚
-        await adminPage.locator("main").evaluate((el) => {
-          el.scrollTop = el.scrollHeight;
-        });
-        const stickySaveBox = await savePolicyBtn.boundingBox();
-        if (!stickySaveBox || stickySaveBox.y < 0 || stickySaveBox.y + stickySaveBox.height > 900) {
-          throw new Error(`安全策略页滚动后粘性保存栏未保持在视口内 (#135): ${JSON.stringify(stickySaveBox)}`);
-        }
+        // #135 & #727 验证脏态保存栏高度无 CLS 跳变、滚动到底部粘性可达、默认权限模式联动与放弃修改回滚
         const defaultModeSelect = adminPage.locator('[data-select-trigger="true"][aria-label="默认权限模式"]');
         const initialDefaultMode = await defaultModeSelect.getAttribute("data-value");
         const modeLabelMap = { auto: "自动", ask: "询问", plan: "规划", code: "编码" };
@@ -444,7 +442,21 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           .locator('[data-testid="admin-policy-view"]')
           .getByRole("checkbox", { name: initialDefaultModeLabel, exact: true });
         await activeModeBtn.click();
-        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
+        await savePolicyBtn.waitFor({ state: "visible", timeout: 5_000 });
+        await saveBarLocator.getByText("存在未保存变更", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
+        const dirtySaveBarBox = await saveBarLocator.boundingBox();
+        if (!dirtySaveBarBox || Math.abs(dirtySaveBarBox.height - cleanSaveBarBox.height) > 2) {
+          throw new Error(
+            `安全策略页进入脏态时保存栏高度跳变导致 CLS (#727): clean=${JSON.stringify(cleanSaveBarBox)}, dirty=${JSON.stringify(dirtySaveBarBox)}`
+          );
+        }
+        await adminPage.locator("main").evaluate((el) => {
+          el.scrollTop = el.scrollHeight;
+        });
+        const stickySaveBox = await savePolicyBtn.boundingBox();
+        if (!stickySaveBox || stickySaveBox.y < 0 || stickySaveBox.y + stickySaveBox.height > 900) {
+          throw new Error(`安全策略页滚动后粘性保存栏未保持在视口内 (#135): ${JSON.stringify(stickySaveBox)}`);
+        }
         const linkedOptions = (await readCustomOptions(adminPage, defaultModeSelect)).map((o) => o.label);
         if (
           linkedOptions.includes(initialDefaultModeLabel) ||
@@ -453,7 +465,7 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           throw new Error(`取消允许当前默认模式后下拉框未联动切换 (#135): options=${JSON.stringify(linkedOptions)}`);
         }
         await adminPage.locator('[data-testid="policy-discard-btn"]').click();
-        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await savePolicyBtn.waitFor({ state: "hidden", timeout: 5_000 });
         if ((await defaultModeSelect.getAttribute("data-value")) !== initialDefaultMode) {
           throw new Error("点击「放弃修改」后未恢复默认权限模式 (#135)");
         }
@@ -485,7 +497,7 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
         await resourcesToggle.click();
         await adminPage.locator('[data-testid="policy-denied-tools-input"]').fill("execute, mcp__danger_*");
         await adminPage.locator('[data-testid="policy-denied-tools-add-btn"]').click();
-        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
+        await saveBarLocator.getByText("存在未保存变更", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         const policyList = adminPage.locator('[data-testid="policy-denied-tools-list"]');
         await policyList.getByText("execute", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await policyList.getByText("mcp__danger_*", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
@@ -494,13 +506,13 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           .locator('[data-testid="admin-toast-item"][data-toast-tone="success"]')
           .getByText("已保存组织安全策略并同步生效", { exact: true });
         await policySavedToast.waitFor({ state: "visible", timeout: 8_000 });
-        await adminPage.getByTestId("policy-unsaved-notice").waitFor({ state: "hidden", timeout: 5_000 });
+        await savePolicyBtn.waitFor({ state: "hidden", timeout: 5_000 });
         await assertAdminViewTelemetry("Policy");
         await snap(adminPage, "16h-admin-policy-denied-tools.png");
         await adminPage.getByRole("button", { name: "+ browser_*" }).click();
-        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "visible", timeout: 5_000 });
+        await saveBarLocator.getByText("存在未保存变更", { exact: true }).waitFor({ state: "visible", timeout: 5_000 });
         await adminPage.locator('[data-testid="policy-discard-btn"]').click();
-        await adminPage.locator('[data-testid="policy-unsaved-notice"]').waitFor({ state: "hidden", timeout: 5_000 });
+        await savePolicyBtn.waitFor({ state: "hidden", timeout: 5_000 });
 
         // 校验 /api/me/catalog 与 我的工作区与模型 视图实时同步展示组织禁用工具 (#103)
         const meCatalogRes = await fetch(`${controlPlaneUrl}/api/me/catalog`, {

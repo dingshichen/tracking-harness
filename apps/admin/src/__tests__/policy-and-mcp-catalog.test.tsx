@@ -277,25 +277,25 @@ describe("apps/admin security policy & MCP catalog", () => {
     fireEvent.click(within(nav).getByText("安全策略"));
     const policyView = await screen.findByTestId("admin-policy-view");
     const saveBar = await within(policyView).findByTestId("policy-save-bar");
-    const saveBtn = within(saveBar).getByRole("button", { name: "保存组织策略" }) as HTMLButtonElement;
 
-    // 1. 初始干净态：保存栏位于表单上方，无未保存提示、无放弃按钮、保存按钮禁用
-    expect(saveBtn.disabled).toBe(true);
+    // 1. 初始干净态：保存栏位于表单上方，无未保存提示、无放弃按钮、未改动隐藏保存主按钮 (#727)
+    expect(within(saveBar).queryByRole("button", { name: "保存组织策略" })).toBeNull();
     expect(within(saveBar).queryByText("存在未保存变更")).toBeNull();
     expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
     expect(within(saveBar).queryByTestId("policy-discard-btn")).toBeNull();
     expect(within(saveBar).queryByTestId("policy-saved-notice")).toBeNull();
 
-    // 2. 点击快捷添加禁用工具后：立即进入未保存变更态并可放弃修改回滚
+    // 2. 点击快捷添加禁用工具后：立即进入未保存变更态、展示保存与放弃按钮并可回滚
     fireEvent.click(within(policyView).getByRole("button", { name: "+ execute" }));
     expect(within(saveBar).getByText("存在未保存变更")).toBeTruthy();
     expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
+    const saveBtn = within(saveBar).getByRole("button", { name: "保存组织策略" }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(false);
     const discardBtn = within(saveBar).getByTestId("policy-discard-btn");
     fireEvent.click(discardBtn);
     expect(within(saveBar).queryByText("存在未保存变更")).toBeNull();
     expect(within(within(policyView).getByTestId("policy-denied-tools-list")).queryByText("execute")).toBeNull();
-    expect(saveBtn.disabled).toBe(true);
+    expect(within(saveBar).queryByRole("button", { name: "保存组织策略" })).toBeNull();
 
     // 3. 取消勾选当前默认模式 auto，验证默认权限模式下拉框仅剩允许项并自动联动切换
     const defaultSelect = within(policyView).getByLabelText("默认权限模式") as HTMLButtonElement;
@@ -311,7 +311,7 @@ describe("apps/admin security policy & MCP catalog", () => {
     fireEvent.change(within(policyView).getByLabelText("组织强制前置系统提示词约束"), {
       target: { value: "严格遵守组织安全红线" }
     });
-    fireEvent.click(saveBtn);
+    fireEvent.click(within(saveBar).getByRole("button", { name: "保存组织策略" }));
     await waitFor(() => {
       expect(updateOrgSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -323,13 +323,13 @@ describe("apps/admin security policy & MCP catalog", () => {
       expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已保存组织安全策略");
     });
     expect(within(saveBar).queryByText("存在未保存变更")).toBeNull();
-    expect(saveBtn.disabled).toBe(true);
+    expect(within(saveBar).queryByRole("button", { name: "保存组织策略" })).toBeNull();
 
-    // 5. 保存后发生任何二次修改，重新展示未保存徽章（无多余旁白）
+    // 5. 保存后发生任何二次修改，重新展示未保存徽章与可用保存按钮（无多余旁白）
     fireEvent.click(within(policyView).getByRole("button", { name: "+ browser_*" }));
     expect(within(saveBar).getByText("存在未保存变更")).toBeTruthy();
     expect(within(saveBar).queryByTestId("policy-unsaved-notice")).toBeNull();
-    expect(saveBtn.disabled).toBe(false);
+    expect((within(saveBar).getByRole("button", { name: "保存组织策略" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("enforces inline two-step confirm, Escape cancellation, busy lock, and auditor isolation on McpCatalogView and InlineConfirmAction (#135)", async () => {

@@ -538,6 +538,12 @@ export const QuotasUsageView: React.FC<{
             ? `共 ${totalRequests} 条流水（含${requestParts.join("、") || `未计费 ${nonBillableRequests}`}）`
             : undefined;
         const hasByok = dashboard.totals.personalByokTokens > 0;
+        const hasOrgCost = dashboard.totals.orgCostUsd > 0;
+        const orgSpendHint = hasByok
+          ? `组织模型 ${formatTokens(dashboard.totals.orgTokens)} Token`
+          : hasOrgCost && billableRequests > 0
+            ? `组织模型 · 均价 ${formatUsd(dashboard.totals.orgCostUsd / billableRequests)} / 次`
+            : "组织模型计费";
         return (
           <div
             data-testid="quotas-usage-stats-grid"
@@ -547,23 +553,23 @@ export const QuotasUsageView: React.FC<{
                 : "grid grid-cols-1 gap-3 sm:grid-cols-3"
             }
           >
-            <div data-testid="quotas-usage-requests-card">
-              <StatCard
-                label={nonBillableRequests > 0 ? "有效请求数" : "请求总数"}
-                value={billableRequests}
-                hint={requestsHint}
-              />
-            </div>
+            <StatCard
+              data-testid="quotas-usage-requests-card"
+              label={nonBillableRequests > 0 ? "有效请求数" : "请求总数"}
+              value={billableRequests}
+              hint={requestsHint}
+            />
             <StatCard
               label="总消耗 Token"
               value={formatTokens(dashboard.totals.totalTokens)}
               hint={`输入 ${formatTokens(dashboard.totals.inputTokens)} / 输出 ${formatTokens(dashboard.totals.outputTokens)}`}
             />
             <StatCard
+              data-testid="quotas-usage-org-spend-card"
               label="组织支出"
               value={formatUsd(dashboard.totals.orgCostUsd)}
-              hint={`Token：${formatTokens(dashboard.totals.orgTokens)}`}
-              tone="accent"
+              hint={orgSpendHint}
+              tone={hasOrgCost ? "accent" : "default"}
             />
             {hasByok && (
               <StatCard

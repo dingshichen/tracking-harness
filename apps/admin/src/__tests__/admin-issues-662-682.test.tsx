@@ -84,8 +84,7 @@ describe("Issue #662: PolicyView, ModelMetadataEditor & OrgProviderEditorForm", 
 
     const view = await screen.findByTestId("admin-policy-view");
     const saveBar = await within(view).findByTestId("policy-save-bar");
-    const saveBtn = within(saveBar).getByRole("button", { name: "保存组织策略" }) as HTMLButtonElement;
-    expect(saveBtn.disabled).toBe(true);
+    expect(within(saveBar).queryByRole("button", { name: "保存组织策略" })).toBeNull();
 
     // 1. 页头刷新按钮可手动重载组织策略
     fireEvent.click(within(saveBar).getByTestId("policy-refresh-btn"));
@@ -98,6 +97,7 @@ describe("Issue #662: PolicyView, ModelMetadataEditor & OrgProviderEditorForm", 
     fireEvent.change(draftInput, { target: { value: "execute, delete, mcp__danger_*" } });
     expect(within(saveBar).getByText("存在未保存变更")).toBeTruthy();
     expect(within(view).getByTestId("policy-denied-tools-draft-hint")).toBeTruthy();
+    const saveBtn = within(saveBar).getByRole("button", { name: "保存组织策略" }) as HTMLButtonElement;
     expect(saveBtn.disabled).toBe(false);
 
     fireEvent.click(saveBtn);
@@ -110,6 +110,7 @@ describe("Issue #662: PolicyView, ModelMetadataEditor & OrgProviderEditorForm", 
     });
     expect(screen.getByTestId("admin-toast-viewport").textContent).toContain("已自动合入 2 条黑名单草稿");
     expect(draftInput.value).toBe("");
+    expect(within(saveBar).queryByRole("button", { name: "保存组织策略" })).toBeNull();
 
     // 3. 展开资源与保留：清空数值框不秒变 0，拦截空值与 maxRunning > maxSandboxes
     fireEvent.click(within(view).getByTestId("policy-section-resources-toggle"));
@@ -118,7 +119,7 @@ describe("Issue #662: PolicyView, ModelMetadataEditor & OrgProviderEditorForm", 
 
     fireEvent.change(maxRunningInput, { target: { value: "" } });
     expect(maxRunningInput.value).toBe("");
-    fireEvent.click(saveBtn);
+    fireEvent.click(within(saveBar).getByRole("button", { name: "保存组织策略" }));
     await waitFor(() => {
       expect(within(view).getByRole("alert").textContent).toContain("最大同时运行会话空间数不能为空");
     });
@@ -126,7 +127,7 @@ describe("Issue #662: PolicyView, ModelMetadataEditor & OrgProviderEditorForm", 
 
     fireEvent.change(maxRunningInput, { target: { value: "40" } });
     fireEvent.change(maxSandboxesInput, { target: { value: "20" } });
-    fireEvent.click(saveBtn);
+    fireEvent.click(within(saveBar).getByRole("button", { name: "保存组织策略" }));
     await waitFor(() => {
       expect(within(view).getByRole("alert").textContent).toContain(
         "最大同时运行会话空间数不能大于最大保留会话空间数"
@@ -136,7 +137,7 @@ describe("Issue #662: PolicyView, ModelMetadataEditor & OrgProviderEditorForm", 
 
     // 4. 修正为合法数值后成功提交
     fireEvent.change(maxRunningInput, { target: { value: "12" } });
-    fireEvent.click(saveBtn);
+    fireEvent.click(within(saveBar).getByRole("button", { name: "保存组织策略" }));
     await waitFor(() => {
       expect(updateOrganizationSpy).toHaveBeenCalledTimes(2);
       expect(updateOrganizationSpy).toHaveBeenLastCalledWith(
