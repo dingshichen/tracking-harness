@@ -67,6 +67,7 @@ import type {
   OrgShareSummary,
   PermissionMode,
   PluginConfig,
+  Project,
   ProviderConfig,
   ReasoningEffort,
   RoutineDefinition,
@@ -127,6 +128,7 @@ import type {
   FontSizePreset,
   ResolvedTheme,
   SendShortcutMode,
+  SessionSortMode,
   ThemePreference,
   UpdateCheckMode
 } from "../utils/preferences.js";
@@ -427,6 +429,7 @@ export type ForwardArtifactTarget =
   | { kind: "session"; sessionId: string; label: string };
 
 export type SettingsSection =
+  | "projects"
   | "providers"
   | "permissions"
   | "mcp"
@@ -661,6 +664,8 @@ export interface HarnessUiState {
   routinesModalOpen: boolean;
   settingsModalOpen: boolean;
   settingsFocusSection: SettingsSection | null;
+  settingsFocusProjectId: string | null;
+  sessionSortMode: SessionSortMode;
   worktreeCleanupModal: WorktreeCleanupModalState | null;
   filePreviewTarget: FilePreviewTarget | null;
   shareModalOpen: boolean;
@@ -706,10 +711,13 @@ export interface HarnessUiState {
   pendingSessionReasoningEffort: ReasoningEffort | null;
   pendingSessionGroupId: string | null;
   pendingSessionPermissionMode: PermissionMode | null;
+  pendingSessionProjectId: string | null | undefined;
   pendingSessionWorkspaceRoot: string | null;
   pendingSessionUseWorktree: boolean;
   pendingSessionIsEphemeral: boolean;
   recentWorkspaceRoots: string[];
+  projects: Project[];
+  projectsLoading: boolean;
   messages: UiChatMessage[];
   subagentRuns: UiSubagentRun[];
   backgroundTasks: UiBackgroundTask[];
@@ -955,8 +963,13 @@ export interface HarnessUiState {
     modal: "sideChat" | "search" | "customize" | "routines" | "settings",
     open: boolean
   ) => void;
-  openSettings: (section?: SettingsSection) => void;
+  openSettings: (
+    section?: SettingsSection,
+    options?: { projectId?: string | null }
+  ) => void;
   clearSettingsFocusSection: () => void;
+  clearSettingsFocusProjectId: () => void;
+  setSessionSortMode: (mode: SessionSortMode) => void;
   openWorktreeCleanupModal: (
     session: SessionSummary,
     mode: "delete" | "archive" | "cleanup"
@@ -967,6 +980,7 @@ export interface HarnessUiState {
 
   createNewSession: (options?: {
     groupId?: string;
+    projectId?: string | null;
     presetId?: string;
     useWorktree?: boolean;
     isEphemeral?: boolean;
@@ -1117,6 +1131,26 @@ export interface HarnessUiState {
   submitInlineComments: () => Promise<void>;
 
   mountFolder: (rootPath: string) => Promise<void>;
+  refreshProjects: () => Promise<Project[]>;
+  createProject: (input: { name: string; directoryPaths?: string[] }) => Promise<Project>;
+  renameProject: (projectId: string, name: string) => Promise<Project>;
+  deleteProject: (
+    projectId: string
+  ) => Promise<{ deleted: boolean; detachedSessionCount: number }>;
+  addProjectDirectory: (
+    projectId: string,
+    dirPath: string,
+    options?: { isPrimary?: boolean }
+  ) => Promise<Project>;
+  removeProjectDirectory: (
+    projectId: string,
+    target: { directoryId?: string; path?: string }
+  ) => Promise<Project>;
+  setProjectPrimaryDirectory: (
+    projectId: string,
+    target: { directoryId?: string; path?: string }
+  ) => Promise<Project>;
+  selectSessionProject: (projectId: string | null) => Promise<void>;
   listGitBranches: () => Promise<GitBranchList>;
   checkoutGitBranch: (branch: string) => Promise<void>;
   refreshSettings: () => Promise<void>;

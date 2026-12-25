@@ -179,6 +179,8 @@ export function createInMemoryDriver(): IHarnessDriver & { files: Map<string, st
       const prev = sessionMap.get(id)!;
       const nextGroupId =
         patch.groupId === null ? undefined : (patch.groupId ?? prev.groupId);
+      const nextProjectId =
+        patch.projectId === null ? undefined : (patch.projectId ?? prev.projectId);
       const nextReasoningEffort =
         patch.reasoningEffort === null
           ? undefined
@@ -189,6 +191,7 @@ export function createInMemoryDriver(): IHarnessDriver & { files: Map<string, st
         ...prev,
         ...patch,
         groupId: nextGroupId,
+        projectId: nextProjectId,
         reasoningEffort: nextReasoningEffort,
         worktree: nextWorktree
       };

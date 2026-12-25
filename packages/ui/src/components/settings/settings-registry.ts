@@ -5,6 +5,7 @@ import {
   BookOpen,
   Cpu,
   FileText,
+  FolderKanban,
   GitBranch,
   MessageSquare,
   Plug,
@@ -30,6 +31,7 @@ export type SettingsMenuId =
   | "appearance"
   | "account"
   | "usage"
+  | "projects"
   | "providers"
   | "permissions"
   | "session"
@@ -124,6 +126,13 @@ export const SETTINGS_MENUS: readonly SettingsMenuMeta[] = [
     controlCenterOnly: true
   },
   {
+    id: "projects",
+    groupId: "workspace",
+    label: "项目管理",
+    title: "项目管理",
+    Icon: FolderKanban
+  },
+  {
     id: "providers",
     groupId: "workspace",
     label: "模型与供应商",
@@ -215,7 +224,7 @@ export function getVisibleSettingsMenus(
   return SETTINGS_MENUS.filter(
     (m) =>
       (!m.controlCenterOnly || ctx.isControlCenterMode) &&
-      !(ctx.isCloudMode && m.id === "worktree")
+      !(ctx.isCloudMode && (m.id === "worktree" || m.id === "projects"))
   ).map((m) => resolveMenuMetaForContext(m, ctx));
 }
 
@@ -253,6 +262,8 @@ export function mapFocusSectionToMenu(
         menuId: ctx.isControlCenterMode ? "usage" : "appearance",
         anchorId: ctx.isControlCenterMode ? "usage-heatmap" : undefined
       };
+    case "projects":
+      return { menuId: "projects", anchorId: "projects-manager" };
     case "providers":
       return { menuId: "providers" };
     case "permissions":
@@ -281,6 +292,27 @@ export function mapFocusSectionToMenu(
 }
 
 const STATIC_SEARCH_ITEMS: readonly SettingsSearchItem[] = [
+  {
+    id: "projects-manager",
+    menuId: "projects",
+    anchorId: "projects-manager",
+    title: "项目管理与关联工作目录",
+    keywords: [
+      "project",
+      "projects",
+      "workspace",
+      "directory",
+      "folder",
+      "项目",
+      "项目管理",
+      "工作目录",
+      "目录",
+      "主目录",
+      "重命名",
+      "删除项目"
+    ],
+    isVisible: (ctx) => !ctx.isCloudMode
+  },
   {
     id: "appearance-theme",
     menuId: "appearance",

@@ -7,6 +7,7 @@ import {
   CompactingSqliteSaver,
   pruneThreadCheckpointsInDb
 } from "./sqlite-checkpointer.js";
+import { SqliteProjectRepository } from "./sqlite-project-repository.js";
 import {
   aggregateSessionSearchHits,
   buildFtsMatchExpression,
@@ -24,6 +25,7 @@ import {
   type IKeyValueStore,
   type IndexedSessionDocRecord,
   type IPersistenceDriver,
+  type IProjectRepository,
   type IRoutineRepository,
   type ISessionGroupRepository,
   type ISessionRepository,
@@ -58,6 +60,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
   readonly kvStore: IKeyValueStore;
   readonly sessions: ISessionRepository;
   readonly sessionGroups: ISessionGroupRepository;
+  readonly projects: IProjectRepository;
   readonly events: IEventLogStore;
   readonly routines: IRoutineRepository;
   readonly settings: ISettingsRepository;
@@ -74,6 +77,9 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     this.db.pragma("journal_mode = WAL");
     this.checkpointer = new CompactingSqliteSaver(this.db);
     this.initSchema();
+    const projectRepo = new SqliteProjectRepository(this.db);
+    projectRepo.migrateLegacySessionsIfNeeded();
+    this.projects = projectRepo;
     const existingEphemeralRows = this.db
       .prepare("SELECT id FROM sessions WHERE is_ephemeral = 1")
       .all() as Array<{ id: string }>;
@@ -163,13 +169,15 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           isArchived: isEphemeral ? false : Boolean(session.isArchived),
           ...(isEphemeral ? { isEphemeral: true } : {}),
           groupId: isEphemeral ? undefined : session.groupId || undefined,
+          projectId: isEphemeral ? undefined : session.projectId || undefined,
+          ...(session.isScratchWorkspace ? { isScratchWorkspace: true } : {}),
           worktree: isEphemeral ? undefined : (session.worktree ?? undefined)
         };
         const createTx = this.db.transaction((item: SessionSummary) => {
           this.db
             .prepare(
-              `INSERT INTO sessions (id, title, status, permission_mode, workspace_root, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, is_ephemeral, group_id, worktree_json, created_at, updated_at, last_user_message_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              `INSERT INTO sessions (id, title, status, permission_mode, workspace_root, project_id, is_scratch_workspace, model_id, reasoning_effort, last_seq, is_unread, is_pinned, is_archived, is_ephemeral, group_id, worktree_json, created_at, updated_at, last_user_message_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             )
             .run(
               item.id,
@@ -177,6 +185,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               item.status,
               normalizePermissionMode(item.permissionMode),
               item.workspaceRoot,
+              item.projectId ?? null,
+              item.isScratchWorkspace ? 1 : 0,
               item.modelId ?? null,
               item.reasoningEffort ?? null,
               item.lastSeq,
@@ -234,6 +244,15 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
             : patch.groupId === null
               ? undefined
               : (patch.groupId ?? existing.groupId);
+          const nextProjectId = isEphemeral
+            ? undefined
+            : patch.projectId === null
+              ? undefined
+              : (patch.projectId ?? existing.projectId);
+          const nextIsScratchWorkspace =
+            patch.isScratchWorkspace !== undefined
+              ? Boolean(patch.isScratchWorkspace)
+              : Boolean(existing.isScratchWorkspace);
           const nextReasoningEffort =
             patch.reasoningEffort === null
               ? undefined
@@ -253,6 +272,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
             isArchived: isEphemeral ? false : (patch.isArchived ?? Boolean(existing.isArchived)),
             ...(isEphemeral ? { isEphemeral: true } : {}),
             groupId: nextGroupId,
+            projectId: nextProjectId,
+            ...(nextIsScratchWorkspace ? { isScratchWorkspace: true } : { isScratchWorkspace: undefined }),
             reasoningEffort: nextReasoningEffort,
             worktree: nextWorktree,
             lastUserMessageAt: nextLastUserMessageAt
@@ -260,7 +281,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           this.db
             .prepare(
               `UPDATE sessions
-               SET title = ?, status = ?, permission_mode = ?, workspace_root = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, worktree_json = ?, updated_at = ?, last_user_message_at = ?
+               SET title = ?, status = ?, permission_mode = ?, workspace_root = ?, project_id = ?, is_scratch_workspace = ?, model_id = ?, reasoning_effort = ?, last_seq = ?, is_unread = ?, is_pinned = ?, is_archived = ?, group_id = ?, worktree_json = ?, updated_at = ?, last_user_message_at = ?
                WHERE id = ?`
             )
             .run(
@@ -268,6 +289,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               merged.status,
               normalizePermissionMode(merged.permissionMode),
               merged.workspaceRoot,
+              merged.projectId ?? null,
+              merged.isScratchWorkspace ? 1 : 0,
               merged.modelId ?? null,
               merged.reasoningEffort ?? null,
               merged.lastSeq,
@@ -989,6 +1012,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         status TEXT NOT NULL,
         permission_mode TEXT NOT NULL,
         workspace_root TEXT NOT NULL,
+        project_id TEXT,
+        is_scratch_workspace INTEGER NOT NULL DEFAULT 0,
         model_id TEXT,
         reasoning_effort TEXT,
         last_seq INTEGER NOT NULL DEFAULT 0,
@@ -1002,6 +1027,27 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         updated_at TEXT NOT NULL,
         last_user_message_at TEXT
       );
+      CREATE TABLE IF NOT EXISTS projects (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_used_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS project_directories (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        dir_path TEXT NOT NULL,
+        path_key TEXT NOT NULL,
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        added_at TEXT NOT NULL,
+        UNIQUE(project_id, path_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_project_directories_project
+        ON project_directories (project_id, sort_order ASC, added_at ASC);
+      CREATE INDEX IF NOT EXISTS idx_project_directories_path_key
+        ON project_directories (path_key);
       CREATE TABLE IF NOT EXISTS session_groups (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -1105,6 +1151,14 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     if (!cols.has("group_id")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN group_id TEXT;");
     }
+    if (!cols.has("project_id")) {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN project_id TEXT;");
+    }
+    if (!cols.has("is_scratch_workspace")) {
+      this.db.exec(
+        "ALTER TABLE sessions ADD COLUMN is_scratch_workspace INTEGER NOT NULL DEFAULT 0;"
+      );
+    }
     if (!cols.has("reasoning_effort")) {
       this.db.exec("ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT;");
     }
@@ -1119,6 +1173,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       this.db.exec("ALTER TABLE sessions DROP COLUMN workbench_mode;");
     }
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_group_id ON sessions (group_id);");
+    this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_project_id ON sessions (project_id);");
     this.db.exec("CREATE INDEX IF NOT EXISTS idx_sessions_ephemeral ON sessions (is_ephemeral);");
     this.db.exec(
       "CREATE INDEX IF NOT EXISTS idx_sessions_last_user_message_at ON sessions (last_user_message_at DESC);"
@@ -1577,7 +1632,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       d.id AS doc_id, d.session_id AS doc_session_id, d.doc_key, d.hit_kind, d.seq,
       d.message_id, d.artifact_id, d.artifact_title, d.tool_call_id, d.tool_name,
       d.title_text, d.body_text, d.matched_at,
-      s.id, s.title, s.status, s.permission_mode, s.workspace_root,
+      s.id, s.title, s.status, s.permission_mode, s.workspace_root, s.project_id, s.is_scratch_workspace,
       s.model_id, s.reasoning_effort, s.last_seq, s.is_unread, s.is_pinned, s.is_archived, s.is_ephemeral, s.group_id,
       s.worktree_json, s.created_at, s.updated_at, s.last_user_message_at
     `;
@@ -1678,6 +1733,8 @@ interface SessionRow {
   status: SessionStatus;
   permission_mode: string;
   workspace_root: string;
+  project_id?: string | null;
+  is_scratch_workspace?: number | null;
   model_id: string | null;
   reasoning_effort?: ReasoningEffort | null;
   last_seq: number;
@@ -1745,6 +1802,8 @@ function rowToSession(row: SessionRow): SessionSummary {
     status: row.status,
     permissionMode: normalizePermissionMode(row.permission_mode),
     workspaceRoot: row.workspace_root,
+    ...(row.project_id ? { projectId: row.project_id } : {}),
+    ...(row.is_scratch_workspace ? { isScratchWorkspace: true } : {}),
     modelId: row.model_id ?? undefined,
     reasoningEffort: row.reasoning_effort ?? undefined,
     lastSeq: row.last_seq,

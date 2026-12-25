@@ -2,6 +2,7 @@ import {
   collapseLatestFinalFiles,
   filterFinalArtifacts,
   formatSessionExport,
+  getProjectPrimaryDirectory,
   resolveConversationSortTimestamp,
   type EnvironmentInfo,
   type SessionDetail,
@@ -120,6 +121,7 @@ type SessionLifecycleSliceKeys =
   | "pendingSessionReasoningEffort"
   | "pendingSessionGroupId"
   | "pendingSessionPermissionMode"
+  | "pendingSessionProjectId"
   | "pendingSessionWorkspaceRoot"
   | "pendingSessionUseWorktree"
   | "pendingSessionIsEphemeral"
@@ -229,6 +231,8 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   pendingSessionGroupId: null,
 
   pendingSessionPermissionMode: null,
+
+  pendingSessionProjectId: undefined,
 
   pendingSessionWorkspaceRoot: null,
 
@@ -379,21 +383,47 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
     const isCloudSandbox =
       targetMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser));
     const prevWorktreeRepoRoot = prevActiveSession?.worktree?.repoRoot?.trim() || null;
+    const prevIsLocalSession = Boolean(
+      prevActiveSession &&
+        (!unified || resolveSessionOrigin(preState, prevActiveSession.id) === "local")
+    );
+    const resolvedPendingProjectId: string | null | undefined =
+      isCloudSandbox || isEphemeral
+        ? undefined
+        : options?.projectId !== undefined
+          ? options.projectId
+          : prevIsLocalSession
+            ? prevActiveSession?.projectId
+              ? prevActiveSession.projectId
+              : prevActiveSession?.isScratchWorkspace
+                ? null
+                : undefined
+            : preState.pendingSessionProjectId;
+    const targetProject =
+      typeof resolvedPendingProjectId === "string"
+        ? preState.projects.find((p) => p.id === resolvedPendingProjectId)
+        : undefined;
+    const targetProjectPrimary = getProjectPrimaryDirectory(targetProject);
+    const isExplicitNoDirDraft =
+      !isCloudSandbox &&
+      !isEphemeral &&
+      (resolvedPendingProjectId === null || (Boolean(targetProject) && !targetProjectPrimary));
+
     const inheritedRoot = !isCloudSandbox
       ? prevWorktreeRepoRoot ||
         prevPendingWorkspaceRoot?.trim() ||
         environment?.activeRoot?.trim() ||
-        (prevActiveSession &&
-        (!unified || resolveSessionOrigin(preState, prevActiveSession.id) === "local")
-          ? prevActiveSession.workspaceRoot?.trim()
-          : null) ||
+        (prevIsLocalSession ? prevActiveSession?.workspaceRoot?.trim() : null) ||
         null
       : null;
-    const targetRoot = preset?.workspaceRoots.find((r) => Boolean(r && r.trim())) ?? null;
-    const draftWorkspaceRoot = targetRoot ?? inheritedRoot;
+    const targetRoot =
+      preset?.workspaceRoots.find((r) => Boolean(r && r.trim())) ??
+      (targetProjectPrimary ? targetProjectPrimary.path : null) ??
+      null;
+    const draftWorkspaceRoot = isExplicitNoDirDraft ? null : (targetRoot ?? inheritedRoot);
     const prevRoot = environment?.activeRoot ?? "";
     const defaultUseWorktree =
-      !isEphemeral && !isCloudSandbox && isEnvironmentGitRepo(environment)
+      !isEphemeral && !isCloudSandbox && !isExplicitNoDirDraft && isEnvironmentGitRepo(environment)
         ? (options?.useWorktree ?? Boolean(settings?.worktreePreferences?.defaultUseWorktree))
         : false;
 
@@ -435,11 +465,50 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
       browserAutoOpenedForTakeover: false,
       pendingSessionGroupId: isEphemeral ? null : (options?.groupId ?? null),
       pendingSessionPermissionMode: preset?.permissionMode ?? null,
+      pendingSessionProjectId: resolvedPendingProjectId,
       pendingSessionWorkspaceRoot: draftWorkspaceRoot,
       pendingSessionUseWorktree: defaultUseWorktree,
       pendingSessionIsEphemeral: isEphemeral,
+      ...(isExplicitNoDirDraft ? { workspaceTree: [] } : {}),
       activePresetId: preset?.id ?? null
     }));
+
+    if (!preset && !isCloudSandbox && targetProjectPrimary) {
+      const rootChanged =
+        normalizeWorkspacePathKey(prevRoot) !== normalizeWorkspacePathKey(targetProjectPrimary.path);
+      if (rootChanged) {
+        try {
+          storeRuntime.workspaceMountSeq += 1;
+          const mountedEnv = await client.call("workspace.mount", {
+            rootPath: targetProjectPrimary.path
+          });
+          const [tree, skills, memories, latestSettings] = await Promise.all([
+            client.call("workspace.tree", { maxDepth: 3 }).catch(() => null),
+            client.call("skills.list").catch(() => null),
+            client.call("memories.list").catch(() => null),
+            client.call("settings.get").catch(() => null)
+          ]);
+          if (startEpoch === storeRuntime.serverEpoch && get().activeSessionId === null) {
+            set((s) => ({
+              environment: mountedEnv,
+              ...(Array.isArray(tree) ? { workspaceTree: tree } : {}),
+              ...(Array.isArray(skills) ? { skills } : {}),
+              ...(Array.isArray(memories) ? { memories } : {}),
+              ...(latestSettings && Array.isArray(latestSettings.mcpServers)
+                ? { settings: latestSettings }
+                : {}),
+              pendingSessionWorkspaceRoot: mountedEnv.activeRoot || targetProjectPrimary.path,
+              pendingSessionUseWorktree: isEnvironmentGitRepo(mountedEnv)
+                ? (options?.useWorktree ??
+                  Boolean((latestSettings ?? settings)?.worktreePreferences?.defaultUseWorktree))
+                : false
+            }));
+          }
+        } catch {
+          // 忽略挂载失败（如目录已移动或测试简化 mock）
+        }
+      }
+    }
 
     if (preset) {
       const rootChanged =

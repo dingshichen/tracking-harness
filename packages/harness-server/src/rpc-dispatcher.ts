@@ -599,6 +599,73 @@ async function executeRpcMethod(
       );
     case "session.update":
       return engine.updateSession(params as Parameters<HarnessEngine["updateSession"]>[0]);
+    case "session.setProject": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式不支持切换本地项目。");
+      }
+      const p = params as { sessionId: string; projectId: string | null };
+      return engine.setSessionProject(p.sessionId, p.projectId);
+    }
+    case "project.list":
+      return engine.listProjects();
+    case "project.create": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式不支持创建本地项目。");
+      }
+      return engine.createProject(params as Parameters<HarnessEngine["createProject"]>[0]);
+    }
+    case "project.update": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式不支持修改本地项目。");
+      }
+      return engine.updateProject(params as Parameters<HarnessEngine["updateProject"]>[0]);
+    }
+    case "project.delete": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式不支持删除本地项目。");
+      }
+      const p = params as { projectId: string };
+      return engine.deleteProject(p.projectId);
+    }
+    case "project.addDirectory": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式不支持管理本地项目目录。");
+      }
+      return engine.addProjectDirectory(
+        params as Parameters<HarnessEngine["addProjectDirectory"]>[0]
+      );
+    }
+    case "project.removeDirectory": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式不支持管理本地项目目录。");
+      }
+      return engine.removeProjectDirectory(
+        params as Parameters<HarnessEngine["removeProjectDirectory"]>[0]
+      );
+    }
+    case "project.setPrimaryDirectory": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        throw new Error("云端沙箱模式不支持管理本地项目目录。");
+      }
+      return engine.setProjectPrimaryDirectory(
+        params as Parameters<HarnessEngine["setProjectPrimaryDirectory"]>[0]
+      );
+    }
+    case "project.importLegacyRoots": {
+      const envInfo = await driver.env.getEnvironmentInfo(driver.fs.getRootPath()).catch(() => null);
+      if (driver.mode === "sandbox" || envInfo?.mode === "sandbox") {
+        return { created: [], projects: [] };
+      }
+      const p = params as { paths: string[] };
+      return engine.importLegacyProjectRoots(p.paths);
+    }
     case "session.delete": {
       const p = params as {
         sessionId: string;

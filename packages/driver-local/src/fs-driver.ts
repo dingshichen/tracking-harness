@@ -40,13 +40,39 @@ const IGNORED_TREE_DIRS = new Set([
 export class LocalFileSystemDriver implements IFileSystemDriver {
   readonly id = "local-fs";
   private rootPath: string;
+  private readonly additionalRoots: string[];
 
-  constructor(rootPath: string) {
+  constructor(rootPath: string, additionalRoots: readonly string[] = []) {
     this.rootPath = path.resolve(rootPath);
+    this.additionalRoots = this.normalizeAdditionalRoots(this.rootPath, additionalRoots);
+  }
+
+  private normalizeAdditionalRoots(
+    primaryRoot: string,
+    roots: readonly string[]
+  ): string[] {
+    const isWin = process.platform === "win32";
+    const keyOf = (p: string) => (isWin ? p.toLowerCase() : p);
+    const seen = new Set<string>([keyOf(primaryRoot)]);
+    const out: string[] = [];
+    for (const raw of roots) {
+      const trimmed = raw?.trim();
+      if (!trimmed) continue;
+      const resolved = path.resolve(trimmed);
+      const key = keyOf(resolved);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(resolved);
+    }
+    return out;
   }
 
   getRootPath(): string {
     return this.rootPath;
+  }
+
+  getAdditionalRoots(): readonly string[] {
+    return this.additionalRoots;
   }
 
   async setRootPath(nextRoot: string): Promise<void> {
@@ -59,43 +85,94 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
   }
 
   withRootPath(rootPath: string): IFileSystemDriver {
-    return new LocalFileSystemDriver(rootPath);
+    return new LocalFileSystemDriver(rootPath, this.additionalRoots);
   }
 
-  private resolveSafe(
-    targetPath: string,
-    options?: { allowWorkspaceAlias?: boolean }
-  ): { abs: string; relPosix: string } {
-    return resolveSafeWorkspacePath(this.rootPath, targetPath, {
-      traversalErrorPrefix: "Path traversal denied outside workspace root",
-      allowWorkspaceAlias: options?.allowWorkspaceAlias
-    });
+  withAdditionalRoots(
+    rootPath: string,
+    additionalRoots: readonly string[]
+  ): IFileSystemDriver {
+    return new LocalFileSystemDriver(rootPath, additionalRoots);
+  }
+
+  private isExplicitAbsolutePath(targetPath: string): boolean {
+    const trimmed = targetPath.trim();
+    if (!trimmed) return false;
+    const slashed = trimmed.replaceAll("\\", "/");
+    if (process.platform === "win32") {
+      return /^\/?[A-Za-z]:(?:\/|$)/.test(slashed);
+    }
+    return slashed.startsWith("/");
+  }
+
+  private matchesRootPrefix(rootDir: string, targetPath: string): boolean {
+    const trimmed = targetPath.trim();
+    if (!trimmed) return false;
+    const isWin = process.platform === "win32";
+    const slashed = trimmed.replaceAll("\\", "/");
+    const unprefixed =
+      isWin && /^\/+[A-Za-z]:(?:\/|$)/.test(slashed) ? slashed.replace(/^\/+/, "") : slashed;
+    const rootPosix = path.resolve(rootDir).replaceAll("\\", "/").replace(/\/+$/, "") || "/";
+    const rootCmp = isWin ? rootPosix.toLowerCase() : rootPosix;
+    const inputCmp = isWin ? unprefixed.toLowerCase() : unprefixed;
+    return inputCmp === rootCmp || inputCmp.startsWith(`${rootCmp}/`);
   }
 
   private resolveSafeReal(
     targetPath: string,
     options?: { allowWorkspaceAlias?: boolean; allowWrite?: boolean }
-  ): Promise<{ abs: string; relPosix: string }> {
-    return resolveRealSafeWorkspacePath(this.rootPath, targetPath, {
+  ): Promise<{ abs: string; relPosix: string; matchedRoot: string; isAdditionalRoot: boolean }> {
+    return this.resolveSafeRealWithRoots(targetPath, options);
+  }
+
+  private async resolveSafeRealWithRoots(
+    targetPath: string,
+    options?: { allowWorkspaceAlias?: boolean; allowWrite?: boolean }
+  ): Promise<{ abs: string; relPosix: string; matchedRoot: string; isAdditionalRoot: boolean }> {
+    if (this.additionalRoots.length > 0 && this.isExplicitAbsolutePath(targetPath)) {
+      for (const extraRoot of this.additionalRoots) {
+        if (!this.matchesRootPrefix(extraRoot, targetPath)) continue;
+        const matched = await resolveRealSafeWorkspacePath(extraRoot, targetPath, {
+          traversalErrorPrefix: "Path traversal denied outside workspace root",
+          allowWorkspaceAlias: false,
+          allowWrite: options?.allowWrite
+        });
+        return {
+          abs: matched.abs,
+          relPosix: matched.abs.replaceAll("\\", "/"),
+          matchedRoot: extraRoot,
+          isAdditionalRoot: true
+        };
+      }
+    }
+
+    const primary = await resolveRealSafeWorkspacePath(this.rootPath, targetPath, {
       traversalErrorPrefix: "Path traversal denied outside workspace root",
       allowWorkspaceAlias: options?.allowWorkspaceAlias,
       allowWrite: options?.allowWrite
     });
+    return { ...primary, matchedRoot: this.rootPath, isAdditionalRoot: false };
   }
 
   async lsInfo(dirPath: string): Promise<FileEntryInfo[]> {
-    const { abs, relPosix } = await this.resolveSafeReal(dirPath || "/");
+    const { abs, relPosix, matchedRoot, isAdditionalRoot } = await this.resolveSafeReal(
+      dirPath || "/"
+    );
     const entries = await fs.readdir(abs, { withFileTypes: true });
     const out: FileEntryInfo[] = [];
 
     for (const entry of entries) {
       const childAbs = path.join(abs, entry.name);
-      if (entry.isSymbolicLink() && !(await isRealPathInsideWorkspace(this.rootPath, childAbs))) {
+      if (entry.isSymbolicLink() && !(await isRealPathInsideWorkspace(matchedRoot, childAbs))) {
         continue;
       }
       const st = await fs.stat(childAbs).catch(() => null);
-      const base = relPosix === "/" ? "" : relPosix;
       const isDir = st ? st.isDirectory() : entry.isDirectory();
+      const base = isAdditionalRoot
+        ? relPosix.replace(/\/+$/, "")
+        : relPosix === "/"
+          ? ""
+          : relPosix;
       out.push({
         path: `${base}/${entry.name}${isDir ? "/" : ""}`,
         name: entry.name,

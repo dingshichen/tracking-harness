@@ -3,6 +3,7 @@ import type {
   EnvironmentPreset,
   HarnessSettings,
   MemoryFileSummary,
+  Project,
   RoutineDefinition,
   SessionGroup,
   SessionSummary,
@@ -114,6 +115,44 @@ type ConnectionAndSyncSliceKeys =
   | "init"
   | "setServerUrl"
   | "setPlatformBridge";
+
+const LEGACY_ROOTS_IMPORTED_FLAG_KEY = "tracking-harness:legacy-roots-imported-v1";
+
+/**
+ * 加载本地守护进程的项目列表，并在首次升级时一次性将浏览器缓存的历史 `recentWorkspaceRoots` 导入为初始项目。
+ * 对未实现 `project.*` RPC 的旧版服务端或测试简化 mock 静默回退为空列表。
+ * @author ding.shichen
+ */
+async function loadLocalProjectsWithLegacyImport(
+  rpcClient: { call: (...args: any[]) => Promise<any> },
+  legacyRoots: readonly string[]
+): Promise<Project[] | null> {
+  if (!rpcClient || typeof rpcClient.call !== "function") return null;
+  try {
+    const initial = await rpcClient.call("project.list");
+    if (!Array.isArray(initial)) return null;
+    const alreadyImported =
+      typeof globalThis.localStorage !== "undefined" &&
+      globalThis.localStorage.getItem(LEGACY_ROOTS_IMPORTED_FLAG_KEY) === "1";
+    const candidates = legacyRoots.filter((p) => typeof p === "string" && p.trim().length > 0);
+    if (!alreadyImported && candidates.length > 0) {
+      const importRes = await rpcClient
+        .call("project.importLegacyRoots", { paths: candidates })
+        .catch(() => null);
+      try {
+        globalThis.localStorage?.setItem(LEGACY_ROOTS_IMPORTED_FLAG_KEY, "1");
+      } catch {
+        // 忽略存储限制
+      }
+      if (importRes && Array.isArray(importRes.projects)) {
+        return importRes.projects as Project[];
+      }
+    }
+    return initial as Project[];
+  } catch {
+    return null;
+  }
+}
 
 export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSliceKeys> = (set, get) => ({
   workspaces: [],
@@ -967,7 +1006,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
       await get().syncLocalDaemonRuntimeContext();
       if (startEpoch !== storeRuntime.serverEpoch) return;
 
-      const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env] =
+      const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env, localProjects] =
         await Promise.all([
           localClient.call("session.list"),
           localClient.call("sessionGroup.list").catch(() => [] as SessionGroup[]),
@@ -977,7 +1016,8 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
           localClient.call("preset.list"),
           localClient.call("routine.list"),
           localClient.call("workspace.tree", { maxDepth: 3 }),
-          localClient.call("workspace.env")
+          localClient.call("workspace.env"),
+          loadLocalProjectsWithLegacyImport(localClient, get().recentWorkspaceRoots)
         ]);
       if (startEpoch !== storeRuntime.serverEpoch) return;
 
@@ -1022,6 +1062,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
           sessionGroups: mergedGroups,
           sessionGroupOriginById,
           sessionsLoading: s.cloudSessionsLoading,
+          ...(localProjects ? { projects: localProjects } : {}),
           recentWorkspaceRoots: nextRecentRoots
         };
       });
@@ -1160,7 +1201,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
         if (currentEpoch !== storeRuntime.serverEpoch || currentInitSeq !== storeRuntime.initSeq) {
           return false;
         }
-        const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env] =
+        const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env, localProjects] =
           await Promise.all([
             localClient.call("session.list"),
             localClient.call("sessionGroup.list").catch(() => [] as SessionGroup[]),
@@ -1170,7 +1211,8 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             localClient.call("preset.list"),
             localClient.call("routine.list"),
             localClient.call("workspace.tree", { maxDepth: 3 }),
-            localClient.call("workspace.env")
+            localClient.call("workspace.env"),
+            loadLocalProjectsWithLegacyImport(localClient, get().recentWorkspaceRoots)
           ]);
         if (currentEpoch !== storeRuntime.serverEpoch || currentInitSeq !== storeRuntime.initSeq) {
           return false;
@@ -1236,6 +1278,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             sessionGroupOriginById,
             sessionsLoading: s.cloudSessionsLoading && mergedSessions.length === 0,
             isShowingCachedBucket: false,
+            ...(localProjects ? { projects: localProjects } : {}),
             recentWorkspaceRoots: nextRecentRoots,
             sessionSyncById: nextSyncById,
             ...(s.executionMode === "local-daemon" && s.activeSessionId === null
@@ -2098,7 +2141,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             if (currentSeq !== storeRuntime.initSeq || currentEpoch !== storeRuntime.serverEpoch) return;
           }
         }
-        const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env] =
+        const [sessions, sessionGroupsRaw, settings, skills, memories, presets, routines, tree, env, localProjects] =
           await Promise.all([
             client.call("session.list"),
             client.call("sessionGroup.list").catch(() => [] as SessionGroup[]),
@@ -2108,7 +2151,10 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             client.call("preset.list"),
             client.call("routine.list"),
             client.call("workspace.tree", { maxDepth: 3 }),
-            client.call("workspace.env")
+            client.call("workspace.env"),
+            get().executionMode !== "cloud"
+              ? loadLocalProjectsWithLegacyImport(client, get().recentWorkspaceRoots)
+              : Promise.resolve(null)
           ]);
         if (currentSeq !== storeRuntime.initSeq || currentEpoch !== storeRuntime.serverEpoch) return;
         if (get().executionMode === "cloud") {
@@ -2240,6 +2286,7 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
             routines,
             workspaceTree: preserveCurrentEnvironment ? s.workspaceTree : tree,
             environment: effectiveEnv,
+            ...(localProjects ? { projects: localProjects } : {}),
             recentWorkspaceRoots: recentRootsChanged ? nextRecentRoots : s.recentWorkspaceRoots,
             sessionDrafts: prunedDrafts,
             cloudSyncStatus: isCloud && isOffline ? "offline" : "synced",

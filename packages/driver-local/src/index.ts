@@ -14,6 +14,7 @@ export * from "./ripgrep.js";
 export * from "./shell-driver.js";
 export * from "./sqlite-checkpointer.js";
 export * from "./sqlite-persistence.js";
+export * from "./sqlite-project-repository.js";
 export * from "./browser-driver.js";
 export * from "./env-driver.js";
 export * from "./git-worktree.js";

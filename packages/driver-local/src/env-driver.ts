@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -254,6 +255,44 @@ export class LocalEnvMetadataDriver implements IEnvMetadataDriver {
     const resolvedData = this.getDataDir();
     if (!resolvedData) return false;
     return deleteDiskSessionPlans(resolvedData, sessionId);
+  }
+
+  private resolveScratchBaseDir(): string {
+    const resolvedData = this.getDataDir();
+    if (resolvedData) {
+      return path.join(resolvedData, "scratch");
+    }
+    return path.join(os.tmpdir(), "tracking-harness-scratch");
+  }
+
+  private resolveSafeSessionScratchPath(sessionId: string): string {
+    const safeId = sessionId.trim().replace(/[^a-zA-Z0-9._-]/g, "_");
+    if (!safeId || safeId === "." || safeId === "..") {
+      throw new Error("无效的会话标识，无法分配临时工作空间。");
+    }
+    const baseDir = path.resolve(this.resolveScratchBaseDir());
+    const target = path.resolve(baseDir, safeId);
+    const basePrefix = baseDir.endsWith(path.sep) ? baseDir : `${baseDir}${path.sep}`;
+    if (!target.startsWith(basePrefix)) {
+      throw new Error("会话临时工作空间路径非法。");
+    }
+    return target;
+  }
+
+  async getSessionScratchDir(sessionId: string): Promise<string> {
+    const target = this.resolveSafeSessionScratchPath(sessionId);
+    await fs.mkdir(target, { recursive: true });
+    return target;
+  }
+
+  async deleteSessionScratchDir(sessionId: string): Promise<boolean> {
+    try {
+      const target = this.resolveSafeSessionScratchPath(sessionId);
+      await fs.rm(target, { recursive: true, force: true });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private resolveEffectiveDataDir(): string {

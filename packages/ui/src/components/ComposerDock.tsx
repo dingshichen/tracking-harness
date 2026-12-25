@@ -101,6 +101,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     effectiveCatalog,
     environment,
     recentWorkspaceRoots,
+    projects,
+    pendingSessionProjectId,
+    selectSessionProject,
+    createProject,
     contextSnapshot,
     rightInspectorOpen,
     sideChatOpen,
@@ -178,6 +182,10 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       effectiveCatalog: s.effectiveCatalog,
       environment: s.environment,
       recentWorkspaceRoots: s.recentWorkspaceRoots,
+      projects: s.projects,
+      pendingSessionProjectId: s.pendingSessionProjectId,
+      selectSessionProject: s.selectSessionProject,
+      createProject: s.createProject,
       contextSnapshot: s.contextSnapshot,
       rightInspectorOpen: s.rightInspectorOpen,
       sideChatOpen: s.sideChatOpen,
@@ -292,9 +300,30 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const canRunSlashWhileRemoteReadOnly =
     !isCloudImSession && isRemoteReadOnly && isLocalSlashCommand(inputValue);
   const isEphemeralMode = Boolean(pendingSessionIsEphemeral || activeEphemeralSession);
+  const activeProject = useMemo(() => {
+    if (isCloudMode) return null;
+    if (activeSession?.projectId) {
+      return projects.find((p) => p.id === activeSession.projectId) ?? null;
+    }
+    if (!activeSession && typeof pendingSessionProjectId === "string") {
+      return projects.find((p) => p.id === pendingSessionProjectId) ?? null;
+    }
+    return null;
+  }, [activeSession, isCloudMode, pendingSessionProjectId, projects]);
+  const isScratchWorkspace = Boolean(
+    !isCloudMode &&
+      (activeSession
+        ? activeSession.isScratchWorkspace
+        : pendingSessionProjectId === null ||
+          (Boolean(activeProject) && activeProject!.directories.length === 0))
+  );
   const canToggleDraftWorktree =
-    !isCloudMode && activeSessionId === null && !isEphemeralMode && isEnvironmentGitRepo(environment);
-  const hasActiveSessionWorktree = !isCloudMode && Boolean(activeSession?.worktree);
+    !isCloudMode &&
+    !isScratchWorkspace &&
+    activeSessionId === null &&
+    !isEphemeralMode &&
+    isEnvironmentGitRepo(environment);
+  const hasActiveSessionWorktree = !isCloudMode && !isScratchWorkspace && Boolean(activeSession?.worktree);
   const showWorktreeToggle = canToggleDraftWorktree || hasActiveSessionWorktree;
   const worktreeChecked = hasActiveSessionWorktree ? true : pendingSessionUseWorktree;
 
@@ -1257,6 +1286,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
       <ComposerStatusBar
         isCloudImSession={isCloudImSession}
         isCloudMode={isCloudMode}
+        isScratchWorkspace={isScratchWorkspace}
         isSessionReadOnly={isSessionReadOnly}
         canSwitchCloud={isUnifiedDesktop}
         canCrossSwitch={canCrossSwitch}
@@ -1265,7 +1295,13 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
         activeSession={activeSession}
         sessions={sessions}
         recentWorkspaceRoots={recentWorkspaceRoots}
+        projects={projects}
+        pendingSessionProjectId={pendingSessionProjectId}
         isRunning={isRunning}
+        onSelectProject={selectSessionProject}
+        onCreateProject={createProject}
+        onManageProject={(projectId) => openSettings("projects", { projectId })}
+        onPickFolderPath={platformBridge.pickFolder ? () => platformBridge.pickFolder!() : undefined}
         mountFolder={handleMountFolderFromPopover}
         handlePickFolder={handlePickFolder}
         listGitBranches={listGitBranches}
