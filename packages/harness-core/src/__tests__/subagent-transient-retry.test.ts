@@ -159,6 +159,7 @@ function createSubagentTestDriver(): IHarnessDriver {
         ...prev,
         ...patch,
         groupId: patch.groupId === null ? undefined : (patch.groupId ?? prev.groupId),
+        projectId: patch.projectId === null ? undefined : (patch.projectId ?? prev.projectId),
         reasoningEffort:
           patch.reasoningEffort === null
             ? undefined

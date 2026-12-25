@@ -4,6 +4,7 @@ import {
   extractSearchDocsFromSessionEvents,
   formatSessionExport,
   getPermissionModeLabel,
+  getProjectPrimaryDirectory,
   normalizePermissionMode,
   shouldAutoArchiveSession,
   type EnvironmentInfo,
@@ -11,6 +12,7 @@ import {
   type HarnessSettings,
   type IHarnessDriver,
   type PermissionMode,
+  type Project,
   type ReasoningEffort,
   type SearchableSessionDoc,
   type SessionDetail,
@@ -62,11 +64,28 @@ export class SessionAndWorkspaceService {
     this.controlManager = deps.controlManager;
   }
 
-  /** 创建会话，可同时指定工作区、权限模式、模型和独立 worktree。 */
+  private requireProjectRepo() {
+    const repo = this.driver.persistence.projects;
+    if (!repo) {
+      throw new Error("当前运行驱动不支持本地项目管理。");
+    }
+    return repo;
+  }
+
+  /** 为无项目或 0 目录项目会话分配隔离临时空间目录。 */
+  private async resolveScratchRootForSession(sessionId: string): Promise<string> {
+    if (this.driver.env.getSessionScratchDir) {
+      return await this.driver.env.getSessionScratchDir(sessionId);
+    }
+    return this.driver.fs.getRootPath();
+  }
+
+  /** 创建会话，可同时指定所属项目（或无项目）、工作区、权限模式、模型和独立 worktree。 */
   async createSession(input: {
     id?: string;
     title?: string;
     workspaceRoot?: string;
+    projectId?: string | null;
     permissionMode?: PermissionMode;
     modelId?: string;
     reasoningEffort?: ReasoningEffort;
@@ -78,7 +97,6 @@ export class SessionAndWorkspaceService {
     const settings = await this.settingsService.getRawSettings();
     const now = nowIso();
     const isEphemeral = Boolean(input.isEphemeral);
-    const baseWorkspaceRoot = input.workspaceRoot?.trim() || this.driver.fs.getRootPath();
 
     if (!isEphemeral && input.groupId) {
       const group = await this.driver.persistence.sessionGroups.get(input.groupId);
@@ -103,6 +121,40 @@ export class SessionAndWorkspaceService {
       throw new Error("无效的会话标识。");
     }
     const sessionId = requestedId || createId("sess");
+
+    let resolvedProjectId: string | undefined;
+    let isScratchWorkspace = false;
+    let baseWorkspaceRoot = input.workspaceRoot?.trim() || this.driver.fs.getRootPath();
+
+    if (!isEphemeral && input.projectId === null) {
+      // 显式要求「无项目」工作：使用会话级隔离临时空间
+      if (input.useWorktree) {
+        throw new Error("无项目模式不支持创建独立 Git Worktree。");
+      }
+      resolvedProjectId = undefined;
+      isScratchWorkspace = true;
+      baseWorkspaceRoot = await this.resolveScratchRootForSession(sessionId);
+    } else if (!isEphemeral && typeof input.projectId === "string" && input.projectId.trim()) {
+      const projectRepo = this.requireProjectRepo();
+      const project = await projectRepo.get(input.projectId.trim());
+      if (!project) {
+        throw new Error(`项目不存在：${input.projectId}`);
+      }
+      resolvedProjectId = project.id;
+      await projectRepo.update(project.id, { lastUsedAt: now, updatedAt: project.updatedAt }).catch(() => {});
+      const primaryDir = getProjectPrimaryDirectory(project);
+      if (primaryDir) {
+        baseWorkspaceRoot = primaryDir.path;
+        isScratchWorkspace = false;
+      } else {
+        if (input.useWorktree) {
+          throw new Error("该项目未关联任何工作目录，无法创建独立 Git Worktree。");
+        }
+        baseWorkspaceRoot = await this.resolveScratchRootForSession(sessionId);
+        isScratchWorkspace = true;
+      }
+    }
+
     let worktreeInfo: SessionWorktreeInfo | undefined;
     let resolvedWorkspaceRoot = baseWorkspaceRoot;
 
@@ -118,7 +170,11 @@ export class SessionAndWorkspaceService {
         branchName: input.worktreeBranch
       });
       resolvedWorkspaceRoot = worktreeInfo.path;
-    } else if (baseWorkspaceRoot && baseWorkspaceRoot !== this.driver.fs.getRootPath()) {
+    } else if (
+      !isScratchWorkspace &&
+      baseWorkspaceRoot &&
+      baseWorkspaceRoot !== this.driver.fs.getRootPath()
+    ) {
       await this.driver.fs.setRootPath(baseWorkspaceRoot);
       resolvedWorkspaceRoot = this.driver.fs.getRootPath();
     }
@@ -129,6 +185,8 @@ export class SessionAndWorkspaceService {
       status: "idle",
       permissionMode: normalizePermissionMode(input.permissionMode ?? settings.permissionMode),
       workspaceRoot: resolvedWorkspaceRoot,
+      ...(resolvedProjectId ? { projectId: resolvedProjectId } : {}),
+      ...(isScratchWorkspace ? { isScratchWorkspace: true } : {}),
       modelId: (input.modelId || settings.activeModelId) || undefined,
       ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
       lastSeq: 0,
@@ -286,6 +344,7 @@ export class SessionAndWorkspaceService {
     isPinned?: boolean;
     isArchived?: boolean;
     groupId?: string | null;
+    projectId?: string | null;
   }): Promise<SessionSummary> {
     const session = await this.driver.persistence.sessions.get(input.sessionId);
     if (!session) {
@@ -313,19 +372,39 @@ export class SessionAndWorkspaceService {
         throw new Error(`Session group not found: ${input.groupId}`);
       }
     }
-    const unarchiving = Boolean(session.isArchived) && input.isArchived === false;
+
+    if (!session.isEphemeral && input.projectId !== undefined) {
+      await this.setSessionProject(input.sessionId, input.projectId);
+    }
+
+    const latestSession =
+      !session.isEphemeral && input.projectId !== undefined
+        ? ((await this.driver.persistence.sessions.get(input.sessionId)) ?? session)
+        : session;
+
+    const unarchiving = Boolean(latestSession.isArchived) && input.isArchived === false;
     const groupChanged =
-      !session.isEphemeral &&
+      !latestSession.isEphemeral &&
       input.groupId !== undefined &&
-      (input.groupId || undefined) !== session.groupId;
-    const updated = await this.driver.persistence.sessions.update(input.sessionId, {
-      ...(nextTitle !== undefined ? { title: nextTitle } : {}),
-      ...(input.isUnread !== undefined ? { isUnread: input.isUnread } : {}),
-      ...(input.isPinned !== undefined ? { isPinned: input.isPinned } : {}),
-      ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {}),
-      ...(!session.isEphemeral && input.groupId !== undefined ? { groupId: input.groupId } : {}),
-      ...(unarchiving ? { updatedAt: nowIso() } : {})
-    });
+      (input.groupId || undefined) !== latestSession.groupId;
+    const hasNonProjectPatch =
+      nextTitle !== undefined ||
+      input.isUnread !== undefined ||
+      input.isPinned !== undefined ||
+      input.isArchived !== undefined ||
+      (!latestSession.isEphemeral && input.groupId !== undefined);
+    const updated = hasNonProjectPatch
+      ? await this.driver.persistence.sessions.update(input.sessionId, {
+          ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+          ...(input.isUnread !== undefined ? { isUnread: input.isUnread } : {}),
+          ...(input.isPinned !== undefined ? { isPinned: input.isPinned } : {}),
+          ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {}),
+          ...(!latestSession.isEphemeral && input.groupId !== undefined
+            ? { groupId: input.groupId }
+            : {}),
+          ...(unarchiving ? { updatedAt: nowIso() } : {})
+        })
+      : latestSession;
     if (groupChanged) {
       this.runtimeState.activeAgents.delete(input.sessionId);
       if (updated.lastSeq > 0) {
@@ -336,6 +415,246 @@ export class SessionAndWorkspaceService {
       }
     }
     return updated;
+  }
+
+  /**
+   * 切换指定本地会话的所属项目（或传 `null` 切换为无项目临时空间），同步更新工作区根目录并刷新代理缓存。
+   * @author ding.shichen
+   */
+  async setSessionProject(
+    sessionId: string,
+    projectId: string | null
+  ): Promise<{ session: SessionSummary; environment: EnvironmentInfo }> {
+    const existing = await this.driver.persistence.sessions.get(sessionId);
+    if (!existing) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    if (this.runtimeState.isSessionBusy(sessionId) || existing.status === "running") {
+      throw new Error("当前会话正在运行中，请等待完成或先停止后再切换项目。");
+    }
+
+    const now = nowIso();
+    let nextWorkspaceRoot: string;
+    let nextIsScratch = false;
+    let nextProjectId: string | null = null;
+
+    if (projectId === null || !projectId.trim()) {
+      nextProjectId = null;
+      nextIsScratch = true;
+      nextWorkspaceRoot = await this.resolveScratchRootForSession(sessionId);
+    } else {
+      const repo = this.requireProjectRepo();
+      const project = await repo.get(projectId.trim());
+      if (!project) {
+        throw new Error(`项目不存在：${projectId}`);
+      }
+      nextProjectId = project.id;
+      await repo.update(project.id, { lastUsedAt: now, updatedAt: project.updatedAt }).catch(() => {});
+      const primaryDir = getProjectPrimaryDirectory(project);
+      if (primaryDir) {
+        await this.driver.fs.setRootPath(primaryDir.path);
+        nextWorkspaceRoot = this.driver.fs.getRootPath();
+        nextIsScratch = false;
+      } else {
+        nextWorkspaceRoot = await this.resolveScratchRootForSession(sessionId);
+        nextIsScratch = true;
+      }
+    }
+
+    const keepWorktree = Boolean(
+      !nextIsScratch &&
+        existing.worktree?.repoRoot &&
+        normalizeWorkspaceOverrideKey(existing.worktree.repoRoot) ===
+          normalizeWorkspaceOverrideKey(nextWorkspaceRoot)
+    );
+
+    const updated = await this.driver.persistence.sessions.update(sessionId, {
+      projectId: nextProjectId,
+      workspaceRoot: keepWorktree && existing.worktree ? existing.worktree.path : nextWorkspaceRoot,
+      isScratchWorkspace: nextIsScratch,
+      ...(existing.worktree && !keepWorktree ? { worktree: null } : {}),
+      updatedAt: now
+    });
+
+    this.runtimeState.activeAgents.delete(sessionId);
+    this.runtimeState.sessionReadTrackers.delete(sessionId);
+
+    const environment = await this.driver.env.getEnvironmentInfo(updated.workspaceRoot);
+    return { session: updated, environment };
+  }
+
+  /** 列出全部本地项目。 */
+  async listProjects(): Promise<Project[]> {
+    if (!this.driver.persistence.projects) return [];
+    return this.driver.persistence.projects.list();
+  }
+
+  /** 新建本地项目，可同时关联 0~N 个本地工作目录。 */
+  async createProject(input: {
+    name: string;
+    directoryPaths?: string[];
+  }): Promise<Project> {
+    const repo = this.requireProjectRepo();
+    const cleanedPaths: string[] = [];
+    for (const raw of input.directoryPaths ?? []) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      cleanedPaths.push(path.resolve(trimmed));
+    }
+    return repo.create({
+      name: input.name,
+      directoryPaths: cleanedPaths
+    });
+  }
+
+  /** 更新项目自定义名称。 */
+  async updateProject(input: { projectId: string; name?: string }): Promise<Project> {
+    const repo = this.requireProjectRepo();
+    const updated = await repo.update(input.projectId, {
+      ...(input.name !== undefined ? { name: input.name } : {})
+    });
+    this.invalidateAgentsForProject(updated.id);
+    return updated;
+  }
+
+  /** 删除项目，保留全部历史会话并将其转为「无项目」临时空间状态。 */
+  async deleteProject(
+    projectId: string
+  ): Promise<{ deleted: boolean; detachedSessionCount: number }> {
+    const repo = this.requireProjectRepo();
+    const allSessions = await this.driver.persistence.sessions.list();
+    const affectedSessions = allSessions.filter((s) => s.projectId === projectId);
+    const res = await repo.delete(projectId);
+    if (res.deleted) {
+      for (const s of affectedSessions) {
+        if (!s.isScratchWorkspace) {
+          const scratchDir = await this.resolveScratchRootForSession(s.id).catch(
+            () => s.workspaceRoot
+          );
+          await this.driver.persistence.sessions
+            .update(s.id, {
+              projectId: null,
+              workspaceRoot: scratchDir,
+              isScratchWorkspace: true,
+              ...(s.worktree ? { worktree: null } : {})
+            })
+            .catch(() => {});
+        }
+        this.runtimeState.activeAgents.delete(s.id);
+        this.runtimeState.sessionReadTrackers.delete(s.id);
+      }
+    }
+    return res;
+  }
+
+  /** 向项目新增一个关联工作目录，并刷新相关会话代理缓存。 */
+  async addProjectDirectory(input: {
+    projectId: string;
+    path: string;
+    isPrimary?: boolean;
+  }): Promise<Project> {
+    const repo = this.requireProjectRepo();
+    const resolvedPath = path.resolve(input.path.trim());
+    const updated = await repo.addDirectory(input.projectId, resolvedPath, {
+      isPrimary: input.isPrimary
+    });
+    await this.syncSessionsAfterProjectDirectoryChange(updated);
+    return updated;
+  }
+
+  /** 从项目移除一个关联工作目录（删主目录时自动顺延，允许清空为 0 目录项目）。 */
+  async removeProjectDirectory(input: {
+    projectId: string;
+    directoryId?: string;
+    path?: string;
+  }): Promise<Project> {
+    const repo = this.requireProjectRepo();
+    const target = input.directoryId?.trim() || input.path?.trim() || "";
+    const updated = await repo.removeDirectory(input.projectId, target);
+    await this.syncSessionsAfterProjectDirectoryChange(updated);
+    return updated;
+  }
+
+  /** 将项目下指定目录设为主工作目录。 */
+  async setProjectPrimaryDirectory(input: {
+    projectId: string;
+    directoryId?: string;
+    path?: string;
+  }): Promise<Project> {
+    const repo = this.requireProjectRepo();
+    const target = input.directoryId?.trim() || input.path?.trim() || "";
+    const updated = await repo.setPrimaryDirectory(input.projectId, target);
+    await this.syncSessionsAfterProjectDirectoryChange(updated);
+    return updated;
+  }
+
+  /** 将旧版历史目录路径列表去重导入为初始项目。 */
+  async importLegacyProjectRoots(
+    paths: readonly string[]
+  ): Promise<{ created: Project[]; projects: Project[] }> {
+    const repo = this.requireProjectRepo();
+    const created = repo.importLegacyPaths
+      ? (await repo.importLegacyPaths(paths)).created
+      : [];
+    const projects = await repo.list();
+    return { created, projects };
+  }
+
+  private invalidateAgentsForProject(projectId: string): void {
+    void this.driver.persistence.sessions
+      .list()
+      .then((sessions) => {
+        for (const s of sessions) {
+          if (s.projectId !== projectId) continue;
+          if (
+            !this.runtimeState.activeAbortControllers.has(s.id) &&
+            !this.runtimeState.startingRuns.has(s.id)
+          ) {
+            this.runtimeState.activeAgents.delete(s.id);
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
+  private async syncSessionsAfterProjectDirectoryChange(project: Project): Promise<void> {
+    const primaryDir = getProjectPrimaryDirectory(project);
+    const allSessions = await this.driver.persistence.sessions.list();
+    for (const s of allSessions) {
+      if (s.projectId !== project.id) continue;
+      if (
+        !this.runtimeState.activeAbortControllers.has(s.id) &&
+        !this.runtimeState.startingRuns.has(s.id)
+      ) {
+        this.runtimeState.activeAgents.delete(s.id);
+        this.runtimeState.sessionReadTrackers.delete(s.id);
+      }
+      if (s.worktree) continue;
+      if (primaryDir) {
+        if (
+          s.isScratchWorkspace ||
+          normalizeWorkspaceOverrideKey(s.workspaceRoot) !==
+            normalizeWorkspaceOverrideKey(primaryDir.path)
+        ) {
+          await this.driver.persistence.sessions
+            .update(s.id, {
+              workspaceRoot: primaryDir.path,
+              isScratchWorkspace: false
+            })
+            .catch(() => {});
+        }
+      } else if (!s.isScratchWorkspace) {
+        const scratchDir = await this.resolveScratchRootForSession(s.id).catch(
+          () => s.workspaceRoot
+        );
+        await this.driver.persistence.sessions
+          .update(s.id, {
+            workspaceRoot: scratchDir,
+            isScratchWorkspace: true
+          })
+          .catch(() => {});
+      }
+    }
   }
 
   /**
@@ -491,6 +810,7 @@ export class SessionAndWorkspaceService {
     await this.runtimeState.deleteCheckpointerThread(sessionId);
     this.runtimeState.sessionMemoryPlanFiles?.delete(sessionId);
     await this.driver.env.deleteSessionPlans?.(sessionId).catch(() => {});
+    await this.driver.env.deleteSessionScratchDir?.(sessionId).catch(() => {});
     const deleted = await this.driver.persistence.sessions.delete(sessionId);
     return {
       deleted,

@@ -6,6 +6,7 @@ import {
   classifyLibraryCategoryFromPath,
   CLOUD_ONE_CLICK_GITHUB_ID,
   getEnabledModels,
+  getProjectAdditionalDirectories,
   inferMimeTypeFromFilename,
   isCloudOneClickMcpServer,
   isExcludedLibraryFilePath,
@@ -348,9 +349,19 @@ export class SessionAgentBuilder {
       )
     );
     await this.runtimeState.flushEmits(session.id);
-    const effectiveSettings =
-      normalizeWorkspaceOverrideKey(session.workspaceRoot) ===
-      normalizeWorkspaceOverrideKey(this.driver.fs.getRootPath())
+    const isScratchWorkspace = Boolean(session.isScratchWorkspace);
+    const sessionProject =
+      session.projectId && this.driver.persistence.projects
+        ? await this.driver.persistence.projects.get(session.projectId).catch(() => null)
+        : null;
+    const additionalProjectRoots = isScratchWorkspace
+      ? []
+      : getProjectAdditionalDirectories(sessionProject).map((d) => d.path);
+
+    const effectiveSettings = isScratchWorkspace
+      ? settings
+      : normalizeWorkspaceOverrideKey(session.workspaceRoot) ===
+          normalizeWorkspaceOverrideKey(this.driver.fs.getRootPath())
         ? settings
         : await this.settingsService.getRawSettings(session.workspaceRoot);
     const allowedMcpServers = this.settingsService.getAllowedMcpServers(effectiveSettings);
@@ -362,7 +373,7 @@ export class SessionAgentBuilder {
     });
 
     try {
-      const [loadedToolset, { skills, memoryFiles }, existingEvents, groupCtx] = await Promise.all([
+      const [loadedToolset, rawSkillsAndMemories, existingEvents, groupCtx] = await Promise.all([
         mcpToolsetPromise,
         this.skillsAndMemoryService.loadActiveSkillsAndMemories(
           session.workspaceRoot,
@@ -371,6 +382,12 @@ export class SessionAgentBuilder {
         this.driver.persistence.events.readAfter(session.id, 0),
         resolveSessionGroupContext(this.driver, session.groupId, session.workspaceRoot)
       ]);
+      const skills = isScratchWorkspace
+        ? rawSkillsAndMemories.skills.filter((s) => s.scope !== "project")
+        : rawSkillsAndMemories.skills;
+      const memoryFiles = isScratchWorkspace
+        ? rawSkillsAndMemories.memoryFiles.filter((m) => m.scope !== "project")
+        : rawSkillsAndMemories.memoryFiles;
       mcpToolset = loadedToolset;
 
     await this.mcpService.syncLoadedSessionMcpToolset({
@@ -439,10 +456,24 @@ export class SessionAgentBuilder {
         ? `\n\n[Available MCP Resources]\nWhen helpful, call the listed \`<serverId>__read_mcp_resource\` tool by URI or resource name:\n${mcpResourcesPromptLines.join("\n")}`
         : "";
 
-    const systemPrompt = `${buildSystemPrompt(managedCtx, settings, groupCtx, { includeReferences: true, permissionMode: session.permissionMode })}${mcpResourcesPromptBlock}`;
+    let projectContextBlock = "";
+    if (isScratchWorkspace) {
+      projectContextBlock = `[Workspace Mode: Scratch / No Project]
+This session is running in an isolated scratch workspace (\`/\`) with no user project directory attached.
+Use \`/\` only for temporary working files, uploaded attachments, and generated deliverables.`;
+    } else if (sessionProject && additionalProjectRoots.length > 0) {
+      const extraLines = additionalProjectRoots.map((p) => `- ${p}`).join("\n");
+      projectContextBlock = `[Project Multi-Directory Access: ${sessionProject.name}]
+Primary working directory (mounted at \`/\`, default shell cwd): ${session.workspaceRoot}
+Additional authorized project directories (accessible via absolute paths with filesystem tools and shell commands):
+${extraLines}`;
+    }
+
+    const systemPrompt = `${buildSystemPrompt(managedCtx, settings, groupCtx, { includeReferences: true, permissionMode: session.permissionMode, projectContextBlock })}${mcpResourcesPromptBlock}`;
     const telemetrySystemPromptText = buildSystemPrompt(managedCtx, settings, groupCtx, {
       includeReferences: false,
-      permissionMode: session.permissionMode
+      permissionMode: session.permissionMode,
+      projectContextBlock
     });
 
     const initialPermissionMode = normalizePermissionMode(session.permissionMode);
@@ -547,7 +578,7 @@ export class SessionAgentBuilder {
     const staticOverheadTokens = computeStaticContextTokens(telemetryBaseOptions);
 
     const workspaceRoot = session.workspaceRoot;
-    const sessionFs = resolveFsForRoot(this.driver, workspaceRoot);
+    const sessionFs = resolveFsForRoot(this.driver, workspaceRoot, additionalProjectRoots);
     const activeSkillIds = new Set(skills.map((s) => s.id));
     const activeMemoryPaths = new Set(memoryFiles.map((m) => m.path));
     const listSkillEntries = this.driver.env.listSkillEntries?.bind(this.driver.env);

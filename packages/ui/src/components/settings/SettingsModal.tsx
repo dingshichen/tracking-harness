@@ -7,6 +7,7 @@ import { ConfigScopeSwitch, useScopedConfigData } from "../ConfigScopeSwitch.js"
 import { ControlCenterProvidersSection } from "../ControlCenterSettingsSection.js";
 import { ModalBackdrop } from "../Modals.js";
 import { PermissionSettingsSection } from "../PermissionSettingsSection.js";
+import { ProjectSettingsSection } from "../ProjectSettingsSection.js";
 import { SettingsMcpSection, SettingsPluginsSection } from "../SettingsMcpPluginsSections.js";
 import { TraceSettingsSection } from "../TraceSettingsSection.js";
 import { WorktreePreferencesSection } from "../WorktreePreferencesSection.js";
@@ -332,6 +333,13 @@ export const SettingsModal: React.FC = () => {
         return isControlCenterMode ? (
           <AccountUsageSection mode="usage" highlightedAnchor={highlightedAnchor} />
         ) : null;
+      case "projects":
+        return (
+          <ProjectSettingsSection
+            modalOpen={settingsModalOpen}
+            highlightedAnchor={highlightedAnchor}
+          />
+        );
       case "providers":
         return isControlCenterMode ? (
           <ControlCenterProvidersSection highlightedAnchor={highlightedAnchor} />

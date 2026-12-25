@@ -17,6 +17,7 @@ import {
   Ghost,
   GitBranch,
   Laptop,
+  Layers,
   LogOut,
   MoreHorizontal,
   PanelLeftClose,
@@ -35,8 +36,12 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_BOT_AVATAR,
+  getProjectPrimaryDirectory,
+  normalizeProjectPathKey,
+  resolveSessionSortTimestamp,
   type BotAvatar,
   type BotSummary,
+  type Project,
   type SessionGroup,
   type SessionGroupReference,
   type SessionSummary,
@@ -134,6 +139,105 @@ function groupSessionsByDate(sessions: SessionSummary[]): Array<{
   }
 
   return Array.from(buckets.entries()).map(([label, items]) => ({ label, items }));
+}
+
+interface SessionProjectGroupBucket {
+  key: string;
+  kind: "project" | "no_project" | "cloud";
+  label: string;
+  projectId?: string;
+  items: SessionSummary[];
+  latestTs: number;
+}
+
+/**
+ * 将普通会话按项目归属分组：组内按用户最后发消息时间/创建时间倒序，项目组之间按组内最新会话时间倒序排列；
+ * 无项目本地会话归入「无项目」组，桌面统一模式下的云端普通会话归入「云端」组。
+ * @author ding.shichen
+ */
+function groupSessionsByProject(
+  sessions: readonly SessionSummary[],
+  projects: readonly Project[],
+  resolveOrigin: (sessionId: string) => "local" | "cloud"
+): SessionProjectGroupBucket[] {
+  const projectById = new Map<string, Project>();
+  const projectIdByPrimaryPathKey = new Map<string, string>();
+  for (const project of projects) {
+    projectById.set(project.id, project);
+    const primary = getProjectPrimaryDirectory(project);
+    if (primary) {
+      const key = normalizeProjectPathKey(primary.path);
+      if (key && !projectIdByPrimaryPathKey.has(key)) {
+        projectIdByPrimaryPathKey.set(key, project.id);
+      }
+    }
+  }
+
+  const buckets = new Map<string, SessionProjectGroupBucket>();
+
+  for (const item of sessions) {
+    const origin = resolveOrigin(item.id);
+    const ts = resolveSessionSortTimestamp(item);
+    let bucketKey: string;
+    let bucketKind: SessionProjectGroupBucket["kind"];
+    let label: string;
+    let projectId: string | undefined;
+
+    if (origin === "cloud") {
+      bucketKey = "__project_cloud__";
+      bucketKind = "cloud";
+      label = "云端";
+    } else {
+      let matchedProject: Project | undefined = item.projectId
+        ? projectById.get(item.projectId)
+        : undefined;
+      if (!matchedProject && !item.isScratchWorkspace) {
+        const rootCandidate = item.worktree?.repoRoot || item.workspaceRoot;
+        if (rootCandidate) {
+          const matchedId = projectIdByPrimaryPathKey.get(normalizeProjectPathKey(rootCandidate));
+          if (matchedId) {
+            matchedProject = projectById.get(matchedId);
+          }
+        }
+      }
+      if (matchedProject) {
+        bucketKey = `project:${matchedProject.id}`;
+        bucketKind = "project";
+        label = matchedProject.name;
+        projectId = matchedProject.id;
+      } else {
+        bucketKey = "__project_none__";
+        bucketKind = "no_project";
+        label = "无项目";
+      }
+    }
+
+    const existing = buckets.get(bucketKey);
+    if (existing) {
+      existing.items.push(item);
+      if (ts > existing.latestTs) {
+        existing.latestTs = ts;
+      }
+    } else {
+      buckets.set(bucketKey, {
+        key: bucketKey,
+        kind: bucketKind,
+        label,
+        ...(projectId ? { projectId } : {}),
+        items: [item],
+        latestTs: ts
+      });
+    }
+  }
+
+  const out = Array.from(buckets.values());
+  for (const bucket of out) {
+    bucket.items.sort(
+      (a, b) => resolveSessionSortTimestamp(b) - resolveSessionSortTimestamp(a)
+    );
+  }
+  out.sort((a, b) => b.latestTs - a.latestTs || a.label.localeCompare(b.label, "zh-CN"));
+  return out;
 }
 
 interface GroupDialogState {
@@ -275,6 +379,9 @@ export const LeftSidebar: React.FC = () => {
     logoutFromControlCenter,
     presets,
     localPresets,
+    projects,
+    sessionSortMode,
+    setSessionSortMode,
     environment,
     localEnvironment,
     workspaceTree,
@@ -458,6 +565,38 @@ export const LeftSidebar: React.FC = () => {
   const grouped = useMemo(
     () => (isPureCloudGroupedMode ? [] : groupSessionsByDate(ungroupedSessions)),
     [isPureCloudGroupedMode, ungroupedSessions]
+  );
+  const projectGrouped = useMemo(
+    () =>
+      isPureCloudGroupedMode || sessionSortMode !== "project"
+        ? []
+        : groupSessionsByProject(ungroupedSessions, projects, (sid) =>
+            resolveSessionOrigin(
+              {
+                platformBridge,
+                currentUser,
+                authStatus,
+                executionMode,
+                sessionOriginById,
+                localSessions,
+                cloudSessions
+              },
+              sid
+            )
+          ),
+    [
+      isPureCloudGroupedMode,
+      sessionSortMode,
+      ungroupedSessions,
+      projects,
+      platformBridge,
+      currentUser,
+      authStatus,
+      executionMode,
+      sessionOriginById,
+      localSessions,
+      cloudSessions
+    ]
   );
   const botsById = useMemo(() => {
     const map = new Map<string, (typeof bots)[number]>();
@@ -2056,6 +2195,49 @@ export const LeftSidebar: React.FC = () => {
                 data-testid={isUnifiedDesktop ? "sidebar-unified-ordinary-sessions" : undefined}
                 className={isUnifiedDesktop ? "pt-2.5 border-t border-subtle" : undefined}
               >
+                {ungroupedSessions.length > 0 && (
+                  <div
+                    data-testid="sidebar-session-sort-bar"
+                    className="mb-2 flex items-center justify-between gap-2 px-1.5"
+                  >
+                    <span className="text-[11px] font-medium text-fg-muted">
+                      {sessionSortMode === "project" ? "按项目" : "按时间"}
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="会话排序方式"
+                      className="inline-flex items-center rounded-lg border border-subtle bg-elevated p-0.5 text-[10.5px]"
+                    >
+                      <button
+                        type="button"
+                        data-testid="sidebar-sort-mode-time"
+                        aria-pressed={sessionSortMode === "time"}
+                        onClick={() => setSessionSortMode("time")}
+                        className={`rounded-md px-2 py-0.5 transition ${
+                          sessionSortMode === "time"
+                            ? "bg-hover font-medium text-fg"
+                            : "text-fg-muted hover:text-fg"
+                        }`}
+                      >
+                        按时间
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="sidebar-sort-mode-project"
+                        aria-pressed={sessionSortMode === "project"}
+                        onClick={() => setSessionSortMode("project")}
+                        className={`rounded-md px-2 py-0.5 transition ${
+                          sessionSortMode === "project"
+                            ? "bg-hover font-medium text-fg"
+                            : "text-fg-muted hover:text-fg"
+                        }`}
+                      >
+                        按项目
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {isUnifiedDesktop && pinnedSessions.length > 0 && (
                   <div className="mb-3" data-testid="sidebar-pinned-sessions-section">
                     <SidebarListRow
@@ -2091,36 +2273,108 @@ export const LeftSidebar: React.FC = () => {
                   renderSessionGroup(grp, { inCloudChatSection: false })
                 )}
 
-                {grouped.map((group) => {
-                  const isCollapsed = collapsedGroups[group.label] ?? false;
-                  return (
-                    <div key={group.label} className="mb-3">
-                      <SidebarListRow
-                        size="compact"
-                        tone="muted"
-                        className="mb-1"
-                        ariaExpanded={!isCollapsed}
-                        onClick={() =>
-                          setCollapsedGroups((p) => ({ ...p, [group.label]: !isCollapsed }))
-                        }
-                        mainGapClassName="gap-1"
-                      >
-                        <span className="uppercase">{group.label}</span>
-                        <ChevronDown
-                          className={`h-3 w-3 shrink-0 transition-transform ${
-                            isCollapsed ? "-rotate-90" : ""
-                          }`}
-                        />
-                      </SidebarListRow>
+                {sessionSortMode === "project"
+                  ? projectGrouped.map((bucket) => {
+                      const isCollapsed = collapsedGroups[bucket.key] ?? false;
+                      const leadingIcon =
+                        bucket.kind === "cloud" ? (
+                          <Cloud className="h-3 w-3 shrink-0 text-accent" />
+                        ) : bucket.kind === "no_project" ? (
+                          <Layers className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <Folder className="h-3 w-3 shrink-0" />
+                        );
+                      return (
+                        <div
+                          key={bucket.key}
+                          className="mb-3"
+                          data-testid={`sidebar-project-group-${bucket.projectId ?? bucket.kind}`}
+                        >
+                          <SidebarListRow
+                            size="compact"
+                            tone="muted"
+                            className="mb-1"
+                            ariaExpanded={!isCollapsed}
+                            onClick={() =>
+                              setCollapsedGroups((p) => ({ ...p, [bucket.key]: !isCollapsed }))
+                            }
+                            mainGapClassName="gap-1"
+                            leading={leadingIcon}
+                            actions={
+                              <SidebarRowActionButton
+                                tone="secondary"
+                                data-testid={`sidebar-project-group-add-${bucket.projectId ?? bucket.kind}`}
+                                aria-label={`在${bucket.label}下新建对话`}
+                                title={`在${bucket.label}下新建对话`}
+                                onClick={() => {
+                                  if (bucket.kind === "cloud") {
+                                    void createNewSession({ targetMode: "cloud" });
+                                  } else if (bucket.kind === "no_project") {
+                                    void createNewSession({
+                                      targetMode: "local-daemon",
+                                      projectId: null
+                                    });
+                                  } else if (bucket.projectId) {
+                                    void createNewSession({
+                                      targetMode: "local-daemon",
+                                      projectId: bucket.projectId
+                                    });
+                                  }
+                                }}
+                              >
+                                <Plus className="h-3.5 w-3.5" />
+                              </SidebarRowActionButton>
+                            }
+                          >
+                            <span className="truncate">{bucket.label}</span>
+                            <span className="font-code shrink-0 text-[10px] text-fg-muted">
+                              {bucket.items.length}
+                            </span>
+                            <ChevronDown
+                              className={`h-3 w-3 shrink-0 transition-transform ${
+                                isCollapsed ? "-rotate-90" : ""
+                              }`}
+                            />
+                          </SidebarListRow>
 
-                      {!isCollapsed && (
-                        <div className="space-y-0.5">
-                          {group.items.map((item) => renderSessionRow(item))}
+                          {!isCollapsed && (
+                            <div className="space-y-0.5">
+                              {bucket.items.map((item) => renderSessionRow(item))}
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+                      );
+                    })
+                  : grouped.map((group) => {
+                      const isCollapsed = collapsedGroups[group.label] ?? false;
+                      return (
+                        <div key={group.label} className="mb-3">
+                          <SidebarListRow
+                            size="compact"
+                            tone="muted"
+                            className="mb-1"
+                            ariaExpanded={!isCollapsed}
+                            onClick={() =>
+                              setCollapsedGroups((p) => ({ ...p, [group.label]: !isCollapsed }))
+                            }
+                            mainGapClassName="gap-1"
+                          >
+                            <span className="uppercase">{group.label}</span>
+                            <ChevronDown
+                              className={`h-3 w-3 shrink-0 transition-transform ${
+                                isCollapsed ? "-rotate-90" : ""
+                              }`}
+                            />
+                          </SidebarListRow>
+
+                          {!isCollapsed && (
+                            <div className="space-y-0.5">
+                              {group.items.map((item) => renderSessionRow(item))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
               </div>
             )}
           </>

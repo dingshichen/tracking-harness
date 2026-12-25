@@ -42,6 +42,7 @@ import {
   TerminalSessionSummarySchema,
   WorkspaceStorageStatsSchema
 } from "./models.js";
+import { ProjectSchema } from "./project.js";
 import { SessionLibraryFileRecordSchema } from "./library.js";
 import {
   BotTicketAttentionSchema,
@@ -301,6 +302,7 @@ export const RpcMethodSchemas = {
       participantUserIds: z.array(z.string().trim().min(1)).optional(),
       participantBotIds: z.array(z.string().trim().min(1)).optional(),
       workspaceRoot: z.string().optional(),
+      projectId: z.string().nullable().optional(),
       permissionMode: PermissionModeSchema.optional(),
       modelId: z.string().optional(),
       reasoningEffort: ReasoningEffortSchema.optional(),
@@ -319,9 +321,80 @@ export const RpcMethodSchemas = {
       isPinned: z.boolean().optional(),
       isArchived: z.boolean().optional(),
       isMuted: z.boolean().optional(),
-      groupId: z.string().nullable().optional()
+      groupId: z.string().nullable().optional(),
+      projectId: z.string().nullable().optional()
     }),
     result: SessionSummarySchema
+  },
+  "session.setProject": {
+    params: z.object({
+      sessionId: z.string().min(1),
+      projectId: z.string().nullable()
+    }),
+    result: z.object({
+      session: SessionSummarySchema,
+      environment: EnvironmentInfoSchema
+    })
+  },
+  "project.list": {
+    params: z.object({}).optional(),
+    result: z.array(ProjectSchema)
+  },
+  "project.create": {
+    params: z.object({
+      name: z.string().trim().min(1).max(120),
+      directoryPaths: z.array(z.string().trim().min(1)).optional()
+    }),
+    result: ProjectSchema
+  },
+  "project.update": {
+    params: z.object({
+      projectId: z.string().min(1),
+      name: z.string().trim().min(1).max(120).optional()
+    }),
+    result: ProjectSchema
+  },
+  "project.delete": {
+    params: z.object({
+      projectId: z.string().min(1)
+    }),
+    result: z.object({
+      deleted: z.boolean(),
+      detachedSessionCount: z.number().int().nonnegative()
+    })
+  },
+  "project.addDirectory": {
+    params: z.object({
+      projectId: z.string().min(1),
+      path: z.string().trim().min(1),
+      isPrimary: z.boolean().optional()
+    }),
+    result: ProjectSchema
+  },
+  "project.removeDirectory": {
+    params: z.object({
+      projectId: z.string().min(1),
+      directoryId: z.string().min(1).optional(),
+      path: z.string().trim().min(1).optional()
+    }),
+    result: ProjectSchema
+  },
+  "project.setPrimaryDirectory": {
+    params: z.object({
+      projectId: z.string().min(1),
+      directoryId: z.string().min(1).optional(),
+      path: z.string().trim().min(1).optional()
+    }),
+    result: ProjectSchema
+  },
+  "project.importLegacyRoots": {
+    params: z.object({
+      paths: z.array(z.string().trim().min(1))
+    }),
+    result: z.object({
+      created: z.array(ProjectSchema),
+      projects: z.array(ProjectSchema)
+    })
   },
   "session.delete": {
     params: z.object({

@@ -134,6 +134,10 @@ export const SessionSummarySchema = z.object({
   status: SessionStatusSchema,
   permissionMode: PermissionModeSchema.default("auto"),
   workspaceRoot: z.string(),
+  /** 所属本地项目 ID；缺失表示无项目工作或云端会话 */
+  projectId: z.string().optional(),
+  /** 当前会话是否运行于无项目/无目录的会话隔离临时空间 */
+  isScratchWorkspace: z.boolean().optional(),
   modelId: z.string().optional(),
   reasoningEffort: ReasoningEffortSchema.optional(),
   lastSeq: z.number().int().nonnegative().default(0),

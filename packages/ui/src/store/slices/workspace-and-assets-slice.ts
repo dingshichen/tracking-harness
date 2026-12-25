@@ -1,12 +1,14 @@
-import type {
-  ArtifactRecord,
-  AssetScope,
-  GitBranchList,
-  McpServerConfig,
-  PluginConfig,
-  RoutineDefinition,
-  SkillImportFileEntry,
-  SkillSummary
+import {
+  getProjectPrimaryDirectory,
+  type ArtifactRecord,
+  type AssetScope,
+  type GitBranchList,
+  type McpServerConfig,
+  type PluginConfig,
+  type Project,
+  type RoutineDefinition,
+  type SkillImportFileEntry,
+  type SkillSummary
 } from "@tracking-harness/protocol";
 import {
   resolveArtifactWorkspacePath
@@ -61,9 +63,19 @@ type WorkspaceAndAssetsSliceKeys =
   | "cloudRoutines"
   | "workspaceTree"
   | "localWorkspaceTree"
+  | "projects"
+  | "projectsLoading"
   | "mcpCapabilitiesByServer"
   | "mcpCapabilitiesLoadingByServer"
   | "mountFolder"
+  | "refreshProjects"
+  | "createProject"
+  | "renameProject"
+  | "deleteProject"
+  | "addProjectDirectory"
+  | "removeProjectDirectory"
+  | "setProjectPrimaryDirectory"
+  | "selectSessionProject"
   | "listGitBranches"
   | "checkoutGitBranch"
   | "refreshSettings"
@@ -140,6 +152,10 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   workspaceTree: [],
 
   localWorkspaceTree: [],
+
+  projects: [],
+
+  projectsLoading: false,
 
   mcpCapabilitiesByServer: {},
 
@@ -221,6 +237,343 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
               : false
           }
         : {})
+    }));
+    await refreshBaselineContext(get, set);
+  },
+
+  refreshProjects: async () => {
+    const state = get();
+    const localClient = isUnifiedDesktopMode(state)
+      ? resolveClientForMode(state, "local-daemon")
+      : state.executionMode === "cloud"
+        ? null
+        : state.client;
+    if (!localClient || typeof localClient.call !== "function") {
+      return state.projects;
+    }
+    set({ projectsLoading: true });
+    try {
+      const list = await localClient.call("project.list");
+      const normalized = Array.isArray(list) ? list : [];
+      set({ projects: normalized, projectsLoading: false });
+      return normalized;
+    } catch {
+      set({ projectsLoading: false });
+      return get().projects;
+    }
+  },
+
+  createProject: async (input) => {
+    const state = get();
+    const localClient = isUnifiedDesktopMode(state)
+      ? resolveClientForMode(state, "local-daemon")
+      : state.client;
+    const created = await localClient.call("project.create", {
+      name: input.name,
+      ...(input.directoryPaths && input.directoryPaths.length > 0
+        ? { directoryPaths: input.directoryPaths }
+        : {})
+    });
+    const nextList = await localClient.call("project.list").catch(() => null);
+    set((s) => ({
+      projects: Array.isArray(nextList)
+        ? nextList
+        : [created, ...s.projects.filter((p) => p.id !== created.id)]
+    }));
+    return created;
+  },
+
+  renameProject: async (projectId, name) => {
+    const state = get();
+    const localClient = isUnifiedDesktopMode(state)
+      ? resolveClientForMode(state, "local-daemon")
+      : state.client;
+    const updated = await localClient.call("project.update", { projectId, name });
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === updated.id ? updated : p))
+    }));
+    return updated;
+  },
+
+  deleteProject: async (projectId) => {
+    const state = get();
+    const localClient = isUnifiedDesktopMode(state)
+      ? resolveClientForMode(state, "local-daemon")
+      : state.client;
+    const res = await localClient.call("project.delete", { projectId });
+    const [nextProjects, nextSessions] = await Promise.all([
+      localClient.call("project.list").catch(() => null),
+      localClient.call("session.list").catch(() => null)
+    ]);
+    set((s) => {
+      const detachedPending = s.pendingSessionProjectId === projectId;
+      const sessionsPatch = Array.isArray(nextSessions)
+        ? buildSessionPoolUpdatePatch(s, "local", () =>
+            nextSessions.filter((item) => !item.isEphemeral)
+          )
+        : buildSessionPoolUpdatePatch(s, "local", (list) =>
+            list.map((item) =>
+              item.projectId === projectId
+                ? { ...item, projectId: undefined, isScratchWorkspace: true }
+                : item
+            )
+          );
+      return {
+        projects: Array.isArray(nextProjects)
+          ? nextProjects
+          : s.projects.filter((p) => p.id !== projectId),
+        ...sessionsPatch,
+        ...(detachedPending
+          ? {
+              pendingSessionProjectId: null,
+              pendingSessionWorkspaceRoot: null,
+              pendingSessionUseWorktree: false,
+              workspaceTree: []
+            }
+          : {})
+      };
+    });
+    const after = get();
+    const active = after.activeSessionId
+      ? after.sessions.find((s) => s.id === after.activeSessionId)
+      : undefined;
+    if (active && active.isScratchWorkspace) {
+      set((s) => buildScopedAssetsPatch(s, "local-daemon", { workspaceTree: [] }));
+    }
+    return res;
+  },
+
+  addProjectDirectory: async (projectId, dirPath, options) => {
+    const state = get();
+    const localClient = isUnifiedDesktopMode(state)
+      ? resolveClientForMode(state, "local-daemon")
+      : state.client;
+    const updated = await localClient.call("project.addDirectory", {
+      projectId,
+      path: dirPath,
+      ...(options?.isPrimary !== undefined ? { isPrimary: options.isPrimary } : {})
+    });
+    const nextSessions = await localClient.call("session.list").catch(() => null);
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === updated.id ? updated : p)),
+      ...(Array.isArray(nextSessions)
+        ? buildSessionPoolUpdatePatch(s, "local", () =>
+            nextSessions.filter((item) => !item.isEphemeral)
+          )
+        : {})
+    }));
+    const after = get();
+    const active = after.activeSessionId
+      ? after.sessions.find((s) => s.id === after.activeSessionId)
+      : undefined;
+    const isTargetingThisProject =
+      active?.projectId === projectId ||
+      (after.activeSessionId === null && after.pendingSessionProjectId === projectId);
+    const primaryDir = getProjectPrimaryDirectory(updated);
+    if (isTargetingThisProject && primaryDir && after.executionMode !== "cloud") {
+      await get().mountFolder(primaryDir.path).catch(() => {});
+    }
+    return updated;
+  },
+
+  removeProjectDirectory: async (projectId, target) => {
+    const state = get();
+    const localClient = isUnifiedDesktopMode(state)
+      ? resolveClientForMode(state, "local-daemon")
+      : state.client;
+    const updated = await localClient.call("project.removeDirectory", {
+      projectId,
+      ...(target.directoryId ? { directoryId: target.directoryId } : {}),
+      ...(target.path ? { path: target.path } : {})
+    });
+    const nextSessions = await localClient.call("session.list").catch(() => null);
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === updated.id ? updated : p)),
+      ...(Array.isArray(nextSessions)
+        ? buildSessionPoolUpdatePatch(s, "local", () =>
+            nextSessions.filter((item) => !item.isEphemeral)
+          )
+        : {})
+    }));
+    const after = get();
+    const active = after.activeSessionId
+      ? after.sessions.find((s) => s.id === after.activeSessionId)
+      : undefined;
+    const isTargetingThisProject =
+      active?.projectId === projectId ||
+      (after.activeSessionId === null && after.pendingSessionProjectId === projectId);
+    if (isTargetingThisProject && after.executionMode !== "cloud") {
+      const nextPrimary = getProjectPrimaryDirectory(updated);
+      if (nextPrimary) {
+        await get().mountFolder(nextPrimary.path).catch(() => {});
+      } else {
+        set((s) => ({
+          ...buildScopedAssetsPatch(s, "local-daemon", { workspaceTree: [] }),
+          ...(s.activeSessionId === null
+            ? { pendingSessionWorkspaceRoot: null, pendingSessionUseWorktree: false }
+            : {})
+        }));
+      }
+    }
+    return updated;
+  },
+
+  setProjectPrimaryDirectory: async (projectId, target) => {
+    const state = get();
+    const localClient = isUnifiedDesktopMode(state)
+      ? resolveClientForMode(state, "local-daemon")
+      : state.client;
+    const updated = await localClient.call("project.setPrimaryDirectory", {
+      projectId,
+      ...(target.directoryId ? { directoryId: target.directoryId } : {}),
+      ...(target.path ? { path: target.path } : {})
+    });
+    const nextSessions = await localClient.call("session.list").catch(() => null);
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === updated.id ? updated : p)),
+      ...(Array.isArray(nextSessions)
+        ? buildSessionPoolUpdatePatch(s, "local", () =>
+            nextSessions.filter((item) => !item.isEphemeral)
+          )
+        : {})
+    }));
+    const after = get();
+    const active = after.activeSessionId
+      ? after.sessions.find((s) => s.id === after.activeSessionId)
+      : undefined;
+    const isTargetingThisProject =
+      active?.projectId === projectId ||
+      (after.activeSessionId === null && after.pendingSessionProjectId === projectId);
+    const nextPrimary = getProjectPrimaryDirectory(updated);
+    if (isTargetingThisProject && nextPrimary && after.executionMode !== "cloud") {
+      await get().mountFolder(nextPrimary.path).catch(() => {});
+    }
+    return updated;
+  },
+
+  selectSessionProject: async (projectId) => {
+    const state = get();
+    const unified = isUnifiedDesktopMode(state);
+    const isCloudMode =
+      state.environment?.mode === "sandbox" ||
+      (state.executionMode === "cloud" &&
+        (state.authStatus === "authenticated" || Boolean(state.currentUser)));
+
+    if (isCloudMode) {
+      if (!unified) {
+        throw new Error("云端会话不支持切换本地项目。");
+      }
+      if (state.activeSessionId) {
+        throw new Error("已有消息的云端会话不可切换到本地项目，请新建对话。");
+      }
+      await get().createNewSession({ targetMode: "local-daemon", projectId });
+      return;
+    }
+
+    const localClient = unified ? resolveClientForMode(state, "local-daemon") : state.client;
+    const { activeSessionId } = get();
+
+    if (activeSessionId && get().activeEphemeralSession?.id !== activeSessionId) {
+      storeRuntime.workspaceMountSeq += 1;
+      const res = await localClient.call("session.setProject", {
+        sessionId: activeSessionId,
+        projectId
+      });
+      const updatedSession = res.session;
+      const env = res.environment;
+      const isScratch = Boolean(updatedSession.isScratchWorkspace);
+      const [treeRes, skillsRes, memoriesRes, settingsRes, nextProjects] = await Promise.all([
+        isScratch
+          ? Promise.resolve([] as import("@tracking-harness/protocol").WorkspaceTreeNode[])
+          : localClient
+              .call("workspace.tree", { sessionId: activeSessionId, maxDepth: 3 })
+              .catch(() => null),
+        localClient.call("skills.list").catch(() => null),
+        localClient.call("memories.list").catch(() => null),
+        localClient.call("settings.get").catch(() => null),
+        localClient.call("project.list").catch(() => null)
+      ]);
+      set((s) => ({
+        connected: true,
+        connectionError: null,
+        ...(Array.isArray(nextProjects) ? { projects: nextProjects } : {}),
+        ...buildScopedAssetsPatch(s, "local-daemon", {
+          environment: env,
+          workspaceTree: Array.isArray(treeRes) ? treeRes : s.workspaceTree,
+          skills: Array.isArray(skillsRes) ? skillsRes : s.skills,
+          memories: Array.isArray(memoriesRes) ? memoriesRes : s.memories,
+          ...(settingsRes && Array.isArray(settingsRes.mcpServers) ? { settings: settingsRes } : {})
+        }),
+        ...buildSessionPoolUpdatePatch(s, "local", (list) =>
+          list.map((item) => (item.id === updatedSession.id ? updatedSession : item))
+        )
+      }));
+      await refreshBaselineContext(get, set);
+      return;
+    }
+
+    // 空草稿会话切换目标项目 / 无项目
+    if (projectId === null) {
+      set((s) => ({
+        pendingSessionProjectId: null,
+        pendingSessionWorkspaceRoot: null,
+        pendingSessionUseWorktree: false,
+        activePresetId: null,
+        ...buildScopedAssetsPatch(s, "local-daemon", {
+          workspaceTree: []
+        })
+      }));
+      await refreshBaselineContext(get, set);
+      return;
+    }
+
+    const project =
+      get().projects.find((p) => p.id === projectId) ??
+      (await get().refreshProjects()).find((p) => p.id === projectId);
+    if (!project) {
+      throw new Error("未找到指定项目。");
+    }
+
+    const primaryDir = getProjectPrimaryDirectory(project);
+    if (!primaryDir) {
+      set((s) => ({
+        pendingSessionProjectId: project.id,
+        pendingSessionWorkspaceRoot: null,
+        pendingSessionUseWorktree: false,
+        activePresetId: null,
+        ...buildScopedAssetsPatch(s, "local-daemon", {
+          workspaceTree: []
+        })
+      }));
+      await refreshBaselineContext(get, set);
+      return;
+    }
+
+    storeRuntime.workspaceMountSeq += 1;
+    const env = await localClient.call("workspace.mount", { rootPath: primaryDir.path });
+    const [treeRes, skillsRes, memoriesRes, settingsRes] = await Promise.all([
+      localClient.call("workspace.tree", { maxDepth: 3 }).catch(() => null),
+      localClient.call("skills.list").catch(() => null),
+      localClient.call("memories.list").catch(() => null),
+      localClient.call("settings.get").catch(() => null)
+    ]);
+    const nextWorkspaceRoot = env.activeRoot || primaryDir.path;
+    set((s) => ({
+      connected: true,
+      connectionError: null,
+      pendingSessionProjectId: project.id,
+      pendingSessionWorkspaceRoot: nextWorkspaceRoot,
+      pendingSessionUseWorktree: isEnvironmentGitRepo(env)
+        ? Boolean((settingsRes ?? s.settings)?.worktreePreferences?.defaultUseWorktree)
+        : false,
+      activePresetId: null,
+      ...buildScopedAssetsPatch(s, "local-daemon", {
+        environment: env,
+        workspaceTree: Array.isArray(treeRes) ? treeRes : s.workspaceTree,
+        skills: Array.isArray(skillsRes) ? skillsRes : s.skills,
+        memories: Array.isArray(memoriesRes) ? memoriesRes : s.memories,
+        ...(settingsRes && Array.isArray(settingsRes.mcpServers) ? { settings: settingsRes } : {})
+      })
     }));
     await refreshBaselineContext(get, set);
   },

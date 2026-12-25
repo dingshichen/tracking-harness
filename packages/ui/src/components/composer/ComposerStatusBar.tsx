@@ -6,6 +6,7 @@ import type {
   GitBranchList,
   ModelConfig,
   PermissionMode,
+  Project,
   ReasoningEffort,
   SessionSummary
 } from "@tracking-harness/protocol";
@@ -13,6 +14,7 @@ import { Select } from "../../primitives/index.js";
 import type { SettingsSection } from "../../store/useHarnessStore.js";
 import { formatReasoningEffortBilingualLabel } from "../../utils/labels.js";
 import { useOptionalContextMenu } from "../ContextMenu.js";
+import { GitBranchPopover } from "../GitBranchPopover.js";
 import { PermissionModeMenu } from "../PermissionModeMenu.js";
 import { WorkspaceFolderPopover } from "../WorkspaceFolderPopover.js";
 import { ContextRingGauge } from "./ContextRingGauge.js";
@@ -20,6 +22,7 @@ import { ContextRingGauge } from "./ContextRingGauge.js";
 export interface ComposerStatusBarProps {
   isCloudImSession: boolean;
   isCloudMode: boolean;
+  isScratchWorkspace?: boolean;
   isSessionReadOnly?: boolean;
   canSwitchCloud?: boolean;
   canCrossSwitch?: boolean;
@@ -28,7 +31,13 @@ export interface ComposerStatusBarProps {
   activeSession: SessionSummary | undefined;
   sessions: SessionSummary[];
   recentWorkspaceRoots: string[];
+  projects?: Project[];
+  pendingSessionProjectId?: string | null | undefined;
   isRunning: boolean;
+  onSelectProject?: (projectId: string | null) => Promise<void>;
+  onCreateProject?: (input: { name: string; directoryPaths?: string[] }) => Promise<Project>;
+  onManageProject?: (projectId: string) => void;
+  onPickFolderPath?: () => Promise<string | null>;
   mountFolder: (folderPath: string) => Promise<void>;
   handlePickFolder: () => Promise<void>;
   listGitBranches: () => Promise<GitBranchList>;
@@ -40,7 +49,7 @@ export interface ComposerStatusBarProps {
   hasActiveSessionWorktree: boolean;
   pendingSessionUseWorktree: boolean;
   setPendingSessionUseWorktree: (v: boolean) => void;
-  openSettings: (section?: SettingsSection) => void;
+  openSettings: (section?: SettingsSection, options?: { projectId?: string | null }) => void;
   enabledModels: ModelConfig[];
   modelGroups: Array<{ label: string; models: ModelConfig[] }>;
   activeModel: ModelConfig | undefined;
@@ -67,6 +76,7 @@ export interface ComposerStatusBarProps {
 export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
   isCloudImSession,
   isCloudMode,
+  isScratchWorkspace = false,
   isSessionReadOnly = false,
   canSwitchCloud = false,
   canCrossSwitch = false,
@@ -75,7 +85,13 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
   activeSession,
   sessions,
   recentWorkspaceRoots,
+  projects,
+  pendingSessionProjectId,
   isRunning,
+  onSelectProject,
+  onCreateProject,
+  onManageProject,
+  onPickFolderPath,
   mountFolder,
   handlePickFolder,
   listGitBranches,
@@ -119,13 +135,28 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
             activeSession={activeSession}
             sessions={sessions}
             recentWorkspaceRoots={recentWorkspaceRoots}
+            projects={projects}
+            pendingSessionProjectId={pendingSessionProjectId}
             isRunning={isRunning}
             canSwitchCloud={canSwitchCloud}
             isCloudMode={isCloudMode}
             canCrossSwitch={canCrossSwitch}
             onSelectCloud={onSelectCloud}
+            onSelectProject={onSelectProject}
+            onCreateProject={onCreateProject}
+            onManageProject={onManageProject}
+            onPickFolderPath={onPickFolderPath}
             onMountFolder={mountFolder}
             onOpenFolder={handlePickFolder}
+            onToast={showToast}
+            onCloseFocusRestore={() => focusComposerInput()}
+          />
+        )}
+
+        {!isCloudMode && !isScratchWorkspace && (
+          <GitBranchPopover
+            environment={environment}
+            isRunning={isRunning}
             onListGitBranches={listGitBranches}
             onCheckoutGitBranch={checkoutGitBranch}
             onToast={showToast}

@@ -28,6 +28,7 @@ import type {
   ModelCatalogResponse,
   ModelCatalogSyncStatus,
   PermissionMode,
+  Project,
   ReasoningEffort,
   RoutineDefinition,
   SessionControlState,
@@ -493,6 +494,7 @@ export class HarnessEngine {
     id?: string;
     title?: string;
     workspaceRoot?: string;
+    projectId?: string | null;
     permissionMode?: PermissionMode;
     modelId?: string;
     reasoningEffort?: ReasoningEffort;
@@ -562,8 +564,67 @@ export class HarnessEngine {
     isPinned?: boolean;
     isArchived?: boolean;
     groupId?: string | null;
+    projectId?: string | null;
   }): Promise<SessionSummary> {
     return this.sessionService.updateSession(input);
+  }
+
+  setSessionProject(
+    sessionId: string,
+    projectId: string | null
+  ): Promise<{ session: SessionSummary; environment: EnvironmentInfo }> {
+    return this.sessionService.setSessionProject(sessionId, projectId);
+  }
+
+  listProjects(): Promise<Project[]> {
+    return this.sessionService.listProjects();
+  }
+
+  createProject(input: {
+    name: string;
+    directoryPaths?: string[];
+  }): Promise<Project> {
+    return this.sessionService.createProject(input);
+  }
+
+  updateProject(input: { projectId: string; name?: string }): Promise<Project> {
+    return this.sessionService.updateProject(input);
+  }
+
+  deleteProject(
+    projectId: string
+  ): Promise<{ deleted: boolean; detachedSessionCount: number }> {
+    return this.sessionService.deleteProject(projectId);
+  }
+
+  addProjectDirectory(input: {
+    projectId: string;
+    path: string;
+    isPrimary?: boolean;
+  }): Promise<Project> {
+    return this.sessionService.addProjectDirectory(input);
+  }
+
+  removeProjectDirectory(input: {
+    projectId: string;
+    directoryId?: string;
+    path?: string;
+  }): Promise<Project> {
+    return this.sessionService.removeProjectDirectory(input);
+  }
+
+  setProjectPrimaryDirectory(input: {
+    projectId: string;
+    directoryId?: string;
+    path?: string;
+  }): Promise<Project> {
+    return this.sessionService.setProjectPrimaryDirectory(input);
+  }
+
+  importLegacyProjectRoots(
+    paths: readonly string[]
+  ): Promise<{ created: Project[]; projects: Project[] }> {
+    return this.sessionService.importLegacyProjectRoots(paths);
   }
 
   getSessionWorktreeStatus(sessionId: string): Promise<SessionWorktreeStatus> {

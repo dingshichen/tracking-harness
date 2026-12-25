@@ -111,6 +111,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   pendingSessionReasoningEffort: null as ReasoningEffort | null,
   pendingSessionGroupId: null as string | null,
   pendingSessionPermissionMode: null as PermissionMode | null,
+  pendingSessionProjectId: undefined as string | null | undefined,
   pendingSessionWorkspaceRoot: null as string | null,
   pendingSessionUseWorktree: false,
   pendingSessionIsEphemeral: false,
@@ -857,6 +858,7 @@ export async function materializeDraftSession(
       pendingSessionReasoningEffort,
       pendingSessionGroupId,
       pendingSessionPermissionMode,
+      pendingSessionProjectId,
       pendingSessionWorkspaceRoot,
       pendingSessionUseWorktree,
       pendingSessionIsEphemeral
@@ -871,18 +873,26 @@ export async function materializeDraftSession(
     const isCloudSandbox =
       environment?.mode === "sandbox" ||
       (executionMode === "cloud" && (authStatus === "authenticated" || Boolean(currentUser)));
-    const resolvedWorkspaceRoot =
-      pendingSessionWorkspaceRoot?.trim() ||
-      (!isCloudSandbox ? environment?.activeRoot?.trim() || undefined : undefined);
+    const isExplicitNoProject = !isCloudSandbox && !isEphemeral && pendingSessionProjectId === null;
+    const resolvedWorkspaceRoot = isExplicitNoProject
+      ? undefined
+      : pendingSessionWorkspaceRoot?.trim() ||
+        (!isCloudSandbox ? environment?.activeRoot?.trim() || undefined : undefined);
 
     const created = await client.call("session.create", {
       ...(normalizedTitle ? { title: normalizedTitle } : {}),
       modelId: preferred || undefined,
       reasoningEffort: pendingSessionReasoningEffort ?? undefined,
       ...(!isEphemeral && pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
+      ...(!isCloudSandbox && !isEphemeral && pendingSessionProjectId !== undefined
+        ? { projectId: pendingSessionProjectId }
+        : {}),
       ...(resolvedWorkspaceRoot ? { workspaceRoot: resolvedWorkspaceRoot } : {}),
       ...(pendingSessionPermissionMode ? { permissionMode: pendingSessionPermissionMode } : {}),
-      ...(!isEphemeral && pendingSessionUseWorktree && isEnvironmentGitRepo(environment)
+      ...(!isEphemeral &&
+      !isExplicitNoProject &&
+      pendingSessionUseWorktree &&
+      isEnvironmentGitRepo(environment)
         ? { useWorktree: true }
         : {}),
       ...(isEphemeral ? { isEphemeral: true } : {})
@@ -920,6 +930,7 @@ export async function materializeDraftSession(
         pendingSessionReasoningEffort: null,
         pendingSessionGroupId: null,
         pendingSessionPermissionMode: null,
+        pendingSessionProjectId: undefined,
         pendingSessionWorkspaceRoot: null,
         pendingSessionUseWorktree: false,
         pendingSessionIsEphemeral: false,

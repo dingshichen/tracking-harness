@@ -73,12 +73,16 @@ export function normalizeWorkspaceOverrideKey(workspaceRoot: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-/** 选择当前回合应读写的文件系统；独立 Git Worktree 会切到对应根目录。 */
+/** 选择当前回合应读写的文件系统；独立 Git Worktree 会切到对应根目录，项目附加目录通过 `additionalRoots` 放开读写边界。 */
 export function resolveFsForRoot(
   driver: IHarnessDriver,
-  workspaceRoot?: string
+  workspaceRoot?: string,
+  additionalRoots?: readonly string[]
 ): IFileSystemDriver {
   const targetRoot = workspaceRoot?.trim() || driver.fs.getRootPath();
+  if (targetRoot && additionalRoots && additionalRoots.length > 0 && driver.fs.withAdditionalRoots) {
+    return driver.fs.withAdditionalRoots(targetRoot, additionalRoots);
+  }
   if (targetRoot && driver.fs.withRootPath) {
     return driver.fs.withRootPath(targetRoot);
   }
@@ -223,7 +227,7 @@ export async function resolveSessionGroupContext(
   };
 }
 
-/** 按组织策略、规划模式、分组材料和用户说明拼出本轮系统提示。 */
+/** 按组织策略、规划模式、项目多目录/临时空间上下文、分组材料和用户说明拼出本轮系统提示。 */
 export function buildSystemPrompt(
   managedContext: ManagedRuntimeContext | null,
   settings: HarnessSettings,
@@ -232,13 +236,20 @@ export function buildSystemPrompt(
     instructions: string;
     referencesPromptBlock: string;
   },
-  options?: { includeReferences?: boolean; permissionMode?: PermissionMode }
+  options?: {
+    includeReferences?: boolean;
+    permissionMode?: PermissionMode;
+    projectContextBlock?: string;
+  }
 ): string {
   const orgPrefix = managedContext?.managed
     ? managedContext.policy?.systemInstructionsPrefix?.trim()
     : "";
   const planGuidance =
     options?.permissionMode === "plan" ? `\n\n${PLAN_MODE_SUBAGENT_GUIDANCE}` : "";
+  const projectBlock = options?.projectContextBlock?.trim()
+    ? `\n\n${options.projectContextBlock.trim()}`
+    : "";
   const groupInstructions =
     groupCtx?.group && groupCtx.instructions
       ? `\n\n[Project Instructions: ${groupCtx.group.name}]\n${groupCtx.instructions}`
@@ -250,6 +261,7 @@ export function buildSystemPrompt(
   return [
     DEFAULT_SYSTEM_PROMPT,
     planGuidance,
+    projectBlock,
     orgPrefix ? `\n\n[Organization Policy Instructions]\n${orgPrefix}` : "",
     groupInstructions,
     settings.systemInstructions ? `\n\n[User Custom Instructions]\n${settings.systemInstructions}` : "",

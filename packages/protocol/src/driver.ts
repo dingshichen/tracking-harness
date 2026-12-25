@@ -13,6 +13,7 @@ import type {
   WorkspaceStorageStats
 } from "./models.js";
 import type { HarnessEventEnvelope } from "./events.js";
+import type { Project } from "./project.js";
 import type { WorkspaceTreeNode } from "./rpc.js";
 import type { SessionSearchParams, SessionSearchResponse } from "./session-search.js";
 import type { SessionGroup, SessionStatus, SessionSummary } from "./state-machine.js";
@@ -259,6 +260,13 @@ export interface IFileSystemDriver {
   setRootPath(rootPath: string): Promise<void>;
   /** 返回绑定到指定根路径的独立文件系统驱动实例（不修改当前共享驱动根路径） */
   withRootPath?(rootPath: string): IFileSystemDriver;
+  /** 返回绑定到指定主根路径及额外授权根目录集合的独立文件系统驱动实例 */
+  withAdditionalRoots?(
+    rootPath: string,
+    additionalRoots: readonly string[]
+  ): IFileSystemDriver;
+  /** 获取当前驱动额外授权访问的工作目录根路径列表 */
+  getAdditionalRoots?(): readonly string[];
   /** 列出指定目录下的文件与子目录条目 */
   lsInfo(dirPath: string): Promise<FileEntryInfo[]>;
   /** 获取单个文件或目录的基础元数据（大小、是否为目录、修改时间） */
@@ -474,6 +482,7 @@ export type SessionUpdatePatch = Partial<
     | "status"
     | "permissionMode"
     | "workspaceRoot"
+    | "isScratchWorkspace"
     | "modelId"
     | "lastSeq"
     | "isUnread"
@@ -485,6 +494,7 @@ export type SessionUpdatePatch = Partial<
   >
 > & {
   groupId?: string | null;
+  projectId?: string | null;
   reasoningEffort?: ReasoningEffort | null;
   worktree?: SessionWorktreeInfo | null;
 };
@@ -629,6 +639,49 @@ export interface ITraceRepository {
 }
 
 /**
+ * 本地项目更新补丁类型。
+ * @author ding.shichen
+ */
+export interface ProjectUpdatePatch {
+  name?: string;
+  lastUsedAt?: string;
+  updatedAt?: string;
+}
+
+/**
+ * 本地项目（Project）持久化仓储接口，支持项目及关联多目录 CRUD 与存量迁移导入。
+ * @author ding.shichen
+ */
+export interface IProjectRepository {
+  /** 列出全部项目（含关联工作目录） */
+  list(): Promise<Project[]>;
+  /** 根据项目 ID 查询单个项目 */
+  get(projectId: string): Promise<Project | null>;
+  /** 创建项目并初始化关联工作目录 */
+  create(input: {
+    id?: string;
+    name: string;
+    directoryPaths?: readonly string[];
+  }): Promise<Project>;
+  /** 更新项目名称或最近使用时间 */
+  update(projectId: string, patch: ProjectUpdatePatch): Promise<Project>;
+  /** 删除项目并将该项目下历史会话归属转为无项目（`projectId = null`） */
+  delete(projectId: string): Promise<{ deleted: boolean; detachedSessionCount: number }>;
+  /** 向项目新增一个关联工作目录 */
+  addDirectory(
+    projectId: string,
+    dirPath: string,
+    options?: { isPrimary?: boolean }
+  ): Promise<Project>;
+  /** 从项目移除一个关联工作目录（按目录 ID 或路径匹配；删主目录时自动顺延） */
+  removeDirectory(projectId: string, directoryIdOrPath: string): Promise<Project>;
+  /** 将指定关联工作目录设为项目主目录 */
+  setPrimaryDirectory(projectId: string, directoryIdOrPath: string): Promise<Project>;
+  /** 将旧版历史目录路径列表去重导入为初始项目 */
+  importLegacyPaths?(paths: readonly string[]): Promise<{ created: Project[]; total: number }>;
+}
+
+/**
  * 持久化驱动聚合接口，统一暴露检查点、键值存储与各类业务仓储。
  * @author ding.shichen
  */
@@ -643,6 +696,8 @@ export interface IPersistenceDriver {
   readonly sessions: ISessionRepository;
   /** 会话分组仓储 */
   readonly sessionGroups: ISessionGroupRepository;
+  /** 可选的本地项目仓储（由本地守护进程提供） */
+  readonly projects?: IProjectRepository;
   /** 会话事件日志存储 */
   readonly events: IEventLogStore;
   /** 自动化任务仓储 */
@@ -771,6 +826,10 @@ export interface IEnvMetadataDriver {
   ): SessionPlanStorageHandle | undefined;
   /** 安全删除指定会话在磁盘上的 Plan 目录（用于会话删除时同步清理） */
   deleteSessionPlans?(sessionId: string): Promise<boolean>;
+  /** 为无项目/无目录会话准备并返回隔离临时工作空间路径（如 ~/.tracking-harness/scratch/<sessionId>） */
+  getSessionScratchDir?(sessionId: string): Promise<string> | string;
+  /** 安全删除指定会话的隔离临时工作空间目录 */
+  deleteSessionScratchDir?(sessionId: string): Promise<boolean>;
 }
 
 /**

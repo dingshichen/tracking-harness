@@ -14,6 +14,7 @@ export * from "./theme.js";
 export type FontSizePreset = "sm" | "md" | "lg" | "xl";
 export type SendShortcutMode = "enter" | "ctrl_enter";
 export type UpdateCheckMode = "off" | "notify" | "auto";
+export type SessionSortMode = "time" | "project";
 
 export type TaskNotificationKind =
   | "awaiting_approval"
@@ -36,7 +37,8 @@ export const UI_PREF_KEYS = [
   "viewDensity",
   "leftSidebarOpen",
   "rightInspectorOpen",
-  "recentWorkspaceRoots"
+  "recentWorkspaceRoots",
+  "sessionSortMode"
 ] as const;
 
 export const SCOPED_SESSION_PREF_KEYS = [
@@ -215,6 +217,7 @@ export function parseInitialUiPrefs(
   preventSleepEnabled: boolean;
   updateCheckMode: UpdateCheckMode;
   recentWorkspaceRoots: string[];
+  sessionSortMode: SessionSortMode;
 } {
   const themePreference = parseThemePreference(
     stored.themePreference,
@@ -255,6 +258,8 @@ export function parseInitialUiPrefs(
         stored.recentWorkspaceRoots.filter((item): item is string => typeof item === "string")
       )
     : [];
+  const sessionSortMode: SessionSortMode =
+    stored.sessionSortMode === "project" ? "project" : "time";
 
   return {
     themePreference,
@@ -265,7 +270,8 @@ export function parseInitialUiPrefs(
     notificationsEnabled,
     preventSleepEnabled,
     updateCheckMode,
-    recentWorkspaceRoots
+    recentWorkspaceRoots,
+    sessionSortMode
   };
 }
 

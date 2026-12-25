@@ -102,6 +102,8 @@ type UiLayoutAndPanelsSliceKeys =
   | "routinesModalOpen"
   | "settingsModalOpen"
   | "settingsFocusSection"
+  | "settingsFocusProjectId"
+  | "sessionSortMode"
   | "worktreeCleanupModal"
   | "filePreviewTarget"
   | "toastMessage"
@@ -170,6 +172,8 @@ type UiLayoutAndPanelsSliceKeys =
   | "setModalOpen"
   | "openSettings"
   | "clearSettingsFocusSection"
+  | "clearSettingsFocusProjectId"
+  | "setSessionSortMode"
   | "openWorktreeCleanupModal"
   | "closeWorktreeCleanupModal"
   | "openFilePreview"
@@ -269,6 +273,10 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
   settingsModalOpen: false,
 
   settingsFocusSection: null,
+
+  settingsFocusProjectId: null,
+
+  sessionSortMode: initialUiPrefs.sessionSortMode,
 
   worktreeCleanupModal: null,
 
@@ -1608,6 +1616,7 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
         set({
           settingsModalOpen: open,
           settingsFocusSection: null,
+          settingsFocusProjectId: null,
           ...(open && unified ? { configTargetMode: "local-daemon" as const } : {}),
           ...(open ? { toastMessage: null } : {})
         });
@@ -1621,7 +1630,7 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
     }
   },
 
-  openSettings: (section) => {
+  openSettings: (section, options) => {
     if (storeRuntime.toastTimer) {
       clearTimeout(storeRuntime.toastTimer);
       storeRuntime.toastTimer = null;
@@ -1630,16 +1639,24 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
     set({
       settingsModalOpen: true,
       settingsFocusSection: section ?? null,
+      settingsFocusProjectId: options?.projectId ?? null,
       ...(unified ? { configTargetMode: "local-daemon" as const } : {}),
       toastMessage: null
     });
     const stateAfter = get();
     if (unified ? stateAfter.localConnected : stateAfter.connected) {
       void get().refreshSettings();
+      if (section === "projects") {
+        void get().refreshProjects();
+      }
     }
   },
 
   clearSettingsFocusSection: () => set({ settingsFocusSection: null }),
+
+  clearSettingsFocusProjectId: () => set({ settingsFocusProjectId: null }),
+
+  setSessionSortMode: (mode) => set({ sessionSortMode: mode }),
 
   openWorktreeCleanupModal: (session, mode) =>
     set({ worktreeCleanupModal: { session, mode } }),
