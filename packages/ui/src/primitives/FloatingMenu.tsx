@@ -15,12 +15,15 @@ export interface FloatingRectLike {
 export interface FloatingPosition {
   left: number;
   top: number;
-  maxHeight: number;
+  maxHeight?: number;
   minWidth?: number;
 }
 
+export const FLOATING_MENU_SURFACE_BASE_CLASS =
+  "rounded-2xl border border-strong bg-elevated p-1.5 text-xs text-fg shadow-popover";
+
 export const FLOATING_MENU_SURFACE_CLASS =
-  "slim-scroll overflow-y-auto rounded-2xl border border-strong bg-elevated p-1.5 text-xs text-fg shadow-popover";
+  `slim-scroll overflow-y-auto ${FLOATING_MENU_SURFACE_BASE_CLASS}`;
 
 export const FLOATING_MENU_GROUP_LABEL_CLASS =
   "px-2.5 py-1 text-[10.5px] font-medium text-fg-muted";
@@ -65,6 +68,7 @@ export function computeFloatingMenuPosition(
     margin?: number;
     gap?: number;
     maxHeightLimit?: number;
+    unboundedHeight?: boolean;
     matchTriggerWidth?: boolean;
     minWidthFloor?: number;
   } = {}
@@ -74,6 +78,7 @@ export function computeFloatingMenuPosition(
     margin = 8,
     gap = 6,
     maxHeightLimit = 256,
+    unboundedHeight = false,
     matchTriggerWidth = false,
     minWidthFloor = 144
   } = options;
@@ -90,19 +95,22 @@ export function computeFloatingMenuPosition(
   const spaceBelow = Math.max(0, vpH - anchorRect.bottom - gap - margin);
   const spaceAbove = Math.max(0, anchorRect.top - gap - margin);
   const preferTop = placement.startsWith("top");
+  const verticalCheckHeight = unboundedHeight ? rawHeight : Math.min(rawHeight, maxHeightLimit);
 
   let openAbove = preferTop;
   if (preferTop) {
-    if (spaceAbove < Math.min(rawHeight, maxHeightLimit) && spaceBelow > spaceAbove) {
+    if (spaceAbove < verticalCheckHeight && spaceBelow > spaceAbove) {
       openAbove = false;
     }
-  } else if (spaceBelow < Math.min(rawHeight, maxHeightLimit) && spaceAbove > spaceBelow) {
+  } else if (spaceBelow < verticalCheckHeight && spaceAbove > spaceBelow) {
     openAbove = true;
   }
 
   const availableVertical = openAbove ? spaceAbove : spaceBelow;
-  const maxHeight = Math.max(96, Math.min(maxHeightLimit, Math.floor(availableVertical || maxHeightLimit)));
-  const effectiveHeight = Math.min(rawHeight, maxHeight);
+  const maxHeight = unboundedHeight
+    ? undefined
+    : Math.max(96, Math.min(maxHeightLimit, Math.floor(availableVertical || maxHeightLimit)));
+  const effectiveHeight = maxHeight !== undefined ? Math.min(rawHeight, maxHeight) : rawHeight;
 
   let top = openAbove
     ? anchorRect.top - gap - effectiveHeight
@@ -125,6 +133,7 @@ export interface FloatingMenuPortalProps {
   matchTriggerWidth?: boolean;
   minWidthFloor?: number;
   maxHeightLimit?: number;
+  unboundedHeight?: boolean;
   deps?: unknown[];
   children: (ctx: {
     menuRef: React.RefObject<HTMLDivElement | null>;
@@ -145,6 +154,7 @@ export const FloatingMenuPortal: React.FC<FloatingMenuPortalProps> = ({
   matchTriggerWidth = false,
   minWidthFloor = 144,
   maxHeightLimit = 256,
+  unboundedHeight = false,
   deps = [],
   children
 }) => {
@@ -153,7 +163,7 @@ export const FloatingMenuPortal: React.FC<FloatingMenuPortalProps> = ({
   const [pos, setPos] = useState<FloatingPosition>({
     left: 8,
     top: 8,
-    maxHeight: maxHeightLimit,
+    maxHeight: unboundedHeight ? undefined : maxHeightLimit,
     minWidth: matchTriggerWidth ? minWidthFloor : undefined
   });
 
@@ -174,7 +184,8 @@ export const FloatingMenuPortal: React.FC<FloatingMenuPortalProps> = ({
         placement,
         matchTriggerWidth,
         minWidthFloor,
-        maxHeightLimit
+        maxHeightLimit,
+        unboundedHeight
       }
     );
     setPos((prev) =>
@@ -185,7 +196,7 @@ export const FloatingMenuPortal: React.FC<FloatingMenuPortalProps> = ({
         ? prev
         : next
     );
-  }, [anchorRef, placement, matchTriggerWidth, minWidthFloor, maxHeightLimit]);
+  }, [anchorRef, placement, matchTriggerWidth, minWidthFloor, maxHeightLimit, unboundedHeight]);
 
   useLayoutEffect(() => {
     if (open) {
@@ -294,7 +305,7 @@ export const FloatingMenuPortal: React.FC<FloatingMenuPortalProps> = ({
     top: pos.top,
     zIndex: 60,
     maxWidth: "calc(100vw - 16px)",
-    maxHeight: pos.maxHeight,
+    ...(pos.maxHeight !== undefined ? { maxHeight: pos.maxHeight } : {}),
     ...(pos.minWidth !== undefined ? { minWidth: pos.minWidth } : {})
   };
 

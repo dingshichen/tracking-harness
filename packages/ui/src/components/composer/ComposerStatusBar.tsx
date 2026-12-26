@@ -225,6 +225,7 @@ export const ComposerStatusBar: React.FC<ComposerStatusBarProps> = ({
           hideChevron
           placement="top-start"
           alignWidth="content"
+          menuLayout="adaptive"
           open={statusMenu === "model"}
           onOpenChange={(next) =>
             setStatusMenu((cur) => (next ? "model" : cur === "model" ? null : cur))
