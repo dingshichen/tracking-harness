@@ -132,6 +132,8 @@ export const SessionSummarySchema = z.object({
   lastMessagePreview: z.string().optional(),
   participants: z.array(SessionParticipantSchema).optional(),
   status: SessionStatusSchema,
+  /** 该会话当前仍在运行中的交互式后台任务数（Shell / 子代理），主回合完成后若大于 0 仍视为运行中。 */
+  runningBackgroundTaskCount: z.number().int().nonnegative().optional(),
   permissionMode: PermissionModeSchema.default("auto"),
   workspaceRoot: z.string(),
   /** 所属本地项目 ID；缺失表示无项目工作或云端会话 */

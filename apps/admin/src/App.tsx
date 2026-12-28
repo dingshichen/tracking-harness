@@ -464,7 +464,10 @@ const AdminPortalRoot: React.FC<{
     setAuthState("unauthenticated");
   };
 
-  const handleInteractiveAuthenticated = async (tokens: AuthTokensResponse) => {
+  const handleInteractiveAuthenticated = async (
+    tokens: AuthTokensResponse,
+    meta?: { isBootstrap?: boolean }
+  ) => {
     applyTokens(tokens);
     if (ssoParsed.isSsoRoute && ssoParsed.params) {
       setSsoAuthorizing(true);
@@ -479,6 +482,13 @@ const AdminPortalRoot: React.FC<{
           deviceLabel: ssoParsed.params.deviceLabel,
           orgId: tokens.activeOrg.id
         });
+        // SSO 首次初始化引导完成后自动撤销一次性引导会话，避免长期残留活跃引导设备
+        if (meta?.isBootstrap) {
+          await client.logout().catch(() => {});
+          savePersistedAdminSession(null);
+          refreshTokenRef.current = null;
+          client.setTokens(null, null);
+        }
         const callbackUrl = new URL(authRes.redirectUri);
         callbackUrl.searchParams.set("code", authRes.code);
         callbackUrl.searchParams.set("state", authRes.state);
@@ -652,7 +662,7 @@ const AdminPortalRoot: React.FC<{
       <AdminLoginView
         client={client}
         controlCenterUrl={ccUrl}
-        onAuthenticated={(tokens) => void handleInteractiveAuthenticated(tokens)}
+        onAuthenticated={(tokens, meta) => void handleInteractiveAuthenticated(tokens, meta)}
         initialError={authError}
         ssoContext={ssoContext}
         themePreference={themePreference}

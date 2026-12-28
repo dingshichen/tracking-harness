@@ -30,6 +30,7 @@ import type {
   UiCompactionRecord
 } from "../types.js";
 import {
+  countRunningBackgroundTasks,
   stripRightSplitPanels,
   isBotOrGroupSession,
   isControlCenterVncUrl,
@@ -62,6 +63,7 @@ import {
 import {
   buildSessionPoolUpdatePatch,
   isUnifiedDesktopMode,
+  resolveSessionOrigin,
   sortSessionsChronologically
 } from "../helpers/unified-desktop.js";
 
@@ -198,6 +200,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             built.sessionTickets.some((t) => t.ticketId === s.selectedTicketDetail?.ticketId)
               ? s.selectedTicketDetail
               : null;
+          const rewoundRunningBgCount = countRunningBackgroundTasks(built.backgroundTasks);
           return {
             lastSeenSeq: env.seq,
             activeEvents: nextActiveEvents,
@@ -205,6 +208,13 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             messages: built.messages,
             subagentRuns: built.subagentRuns,
             backgroundTasks: built.backgroundTasks,
+            ...buildSessionPoolUpdatePatch(s, resolveSessionOrigin(s, env.sessionId), (list) =>
+              list.map((item) =>
+                item.id === env.sessionId
+                  ? { ...item, status: "idle", runningBackgroundTaskCount: rewoundRunningBgCount }
+                  : item
+              )
+            ),
             planRecords: built.planRecords,
             todos: aux.todos,
             diffs: aux.diffs,
@@ -254,12 +264,21 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
           ev.toSeq === 0
             ? []
             : s.messages.filter((m) => m.seq !== undefined && m.seq <= ev.toSeq);
+        const nextFallbackBgTasks = ev.toSeq === 0 ? [] : s.backgroundTasks;
+        const nextFallbackRunningBgCount = countRunningBackgroundTasks(nextFallbackBgTasks);
         return {
           lastSeenSeq: env.seq,
           activeEvents: nextActiveEvents,
           messages: trimmedMessages,
           subagentRuns: ev.toSeq === 0 ? [] : s.subagentRuns,
-          backgroundTasks: ev.toSeq === 0 ? [] : s.backgroundTasks,
+          backgroundTasks: nextFallbackBgTasks,
+          ...buildSessionPoolUpdatePatch(s, resolveSessionOrigin(s, env.sessionId), (list) =>
+            list.map((item) =>
+              item.id === env.sessionId
+                ? { ...item, status: "idle", runningBackgroundTaskCount: nextFallbackRunningBgCount }
+                : item
+            )
+          ),
           planRecords: ev.toSeq === 0 ? [] : s.planRecords,
           ...(ev.toSeq === 0
             ? {

@@ -21,7 +21,7 @@ import {
   WifiOff,
   X
 } from "lucide-react";
-import type { IPlatformBridge } from "../bridge/platform-bridge.js";
+import { WEB_AUTH_STORAGE_KEY, type IPlatformBridge } from "../bridge/platform-bridge.js";
 import { Button, DropdownButton } from "../primitives/index.js";
 import { useHarnessRuntime } from "../runtime/useHarnessRuntime.js";
 import {
@@ -31,6 +31,7 @@ import {
   resolveActiveExpandedPane,
   resolveActiveSession,
   resolveRightPaneVisibility,
+  resolveSessionDisplayStatus,
   useHarnessStore
 } from "../store/useHarnessStore.js";
 import {
@@ -236,6 +237,14 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     init,
     bootstrapControlCenter,
     authStatus,
+    authError,
+    sessionRecoveryState,
+    ssoFlowState,
+    startBrowserSsoLogin,
+    cancelBrowserSsoLogin,
+    ensureFreshAuthSession,
+    retrySessionAuthRecovery,
+    dismissSessionAuthRecovery,
     activeOrg,
     controlCenterClient,
     executionMode,
@@ -366,28 +375,83 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
       currentUser,
       authStatus
     });
-    const syncRemoteState = () => {
+    const syncRemoteState = async (fromForeground = false) => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") {
         return;
+      }
+      const latest = useHarnessStore.getState();
+      if (latest.sessionRecoveryState) {
+        return;
+      }
+      if (fromForeground || latest.controlCenterClient.isAccessTokenExpiringSoon(120_000)) {
+        const fresh = await ensureFreshAuthSession({
+          bufferMs: 120_000,
+          syncAfterRefresh: fromForeground
+        });
+        if (!fresh) return;
       }
       void refreshActiveCloudSessions();
       if (isUnified || (executionMode === "cloud" && connected)) {
         void refreshSessions();
       }
     };
-    const timer = window.setInterval(syncRemoteState, 3500);
-    window.addEventListener("focus", syncRemoteState);
-    document.addEventListener("visibilitychange", syncRemoteState);
+    const handleForeground = () => {
+      void syncRemoteState(true);
+    };
+    const handleStorageSync = (ev: StorageEvent) => {
+      if (ev.key !== WEB_AUTH_STORAGE_KEY || !ev.newValue) return;
+      try {
+        const parsed = JSON.parse(ev.newValue) as {
+          controlCenterUrl?: string;
+          refreshToken?: string;
+        };
+        const savedCcUrl = parsed.controlCenterUrl?.trim().replace(/\/+$/, "");
+        if (
+          parsed.refreshToken &&
+          (!savedCcUrl || savedCcUrl === useHarnessStore.getState().controlCenterUrl)
+        ) {
+          controlCenterClient.syncRefreshToken(parsed.refreshToken);
+        }
+      } catch {
+        // 忽略跨标签页损坏存储项
+      }
+    };
+    const timer = window.setInterval(() => void syncRemoteState(false), 3500);
+    const proactiveAuthTimer = window.setInterval(() => {
+      const latest = useHarnessStore.getState();
+      if (latest.sessionRecoveryState) return;
+      if (latest.controlCenterClient.isAccessTokenExpiringSoon(120_000)) {
+        void ensureFreshAuthSession({ bufferMs: 120_000, syncAfterRefresh: false });
+      }
+    }, 30_000);
+    window.addEventListener("focus", handleForeground);
+    window.addEventListener("online", handleForeground);
+    document.addEventListener("visibilitychange", handleForeground);
+    window.addEventListener("storage", handleStorageSync);
     return () => {
       window.clearInterval(timer);
-      window.removeEventListener("focus", syncRemoteState);
-      document.removeEventListener("visibilitychange", syncRemoteState);
+      window.clearInterval(proactiveAuthTimer);
+      window.removeEventListener("focus", handleForeground);
+      window.removeEventListener("online", handleForeground);
+      document.removeEventListener("visibilitychange", handleForeground);
+      window.removeEventListener("storage", handleStorageSync);
     };
-  }, [authStatus, platformBridge, connected, currentUser, executionMode, refreshActiveCloudSessions, refreshSessions]);
+  }, [
+    authStatus,
+    platformBridge,
+    connected,
+    controlCenterClient,
+    currentUser,
+    ensureFreshAuthSession,
+    executionMode,
+    refreshActiveCloudSessions,
+    refreshSessions
+  ]);
 
   useEffect(() => {
     if (
       authStatus !== "authenticated" ||
+      sessionRecoveryState !== null ||
       !currentUser?.id ||
       typeof controlCenterClient.subscribeChatNotifications !== "function"
     ) {
@@ -396,23 +460,32 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
     return controlCenterClient.subscribeChatNotifications((event) => {
       useHarnessStore.getState().handleChatNotificationEvent(event);
     });
-  }, [authStatus, activeOrg?.id, currentUser?.id, controlCenterClient]);
+  }, [authStatus, sessionRecoveryState, activeOrg?.id, currentUser?.id, controlCenterClient]);
 
   const hasBackgroundActiveLocalSession = useMemo(
     () =>
       executionMode === "local-daemon" &&
       sessions.some(
-        (item) => item.id !== activeSessionId && isSessionActiveOrAwaiting(item.status)
+        (item) =>
+          item.id !== activeSessionId &&
+          isSessionActiveOrAwaiting(
+            resolveSessionDisplayStatus(item, activeSessionId, backgroundTasks)
+          )
       ),
-    [activeSessionId, executionMode, sessions]
+    [activeSessionId, backgroundTasks, executionMode, sessions]
   );
 
   const hasAnyActiveLocalSession = useMemo(
     () =>
       executionMode === "local-daemon" &&
       (isSessionActiveOrAwaiting(activeSessionStatus) ||
-        sessions.some((item) => isSessionActiveOrAwaiting(item.status))),
-    [activeSessionStatus, executionMode, sessions]
+        backgroundTasks.some((task) => task.status === "running") ||
+        sessions.some((item) =>
+          isSessionActiveOrAwaiting(
+            resolveSessionDisplayStatus(item, activeSessionId, backgroundTasks)
+          )
+        )),
+    [activeSessionId, activeSessionStatus, backgroundTasks, executionMode, sessions]
   );
 
   // 本地守护进程存在运行中/待处理会话时，定期在短时 llmToken 临期前自动续期并同步给本地守护进程，防止长回合 15 分钟后 401 中断
@@ -1615,6 +1688,45 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           </div>
         </header>
 
+        {!isMainAreaExpanded && sessionRecoveryState?.dismissed && (
+          <div
+            role="alert"
+            data-testid="session-auth-recovery-banner"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-danger/30 bg-status-danger-bg px-4 py-2 text-xs text-danger"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {sessionRecoveryState.message} 当前会话内容与输入草稿已保留。
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                disabled={sessionRecoveryState.retrying}
+                data-testid="session-recovery-banner-retry-btn"
+                onClick={() => void retrySessionAuthRecovery()}
+                className="whitespace-nowrap font-normal"
+              >
+                {sessionRecoveryState.retrying ? "重试中..." : "重试"}
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="xs"
+                disabled={ssoFlowState === "waiting_browser" || ssoFlowState === "exchanging"}
+                data-testid="session-recovery-banner-relogin-btn"
+                onClick={() => void startBrowserSsoLogin()}
+                className="whitespace-nowrap"
+              >
+                重新登录
+              </Button>
+            </div>
+          </div>
+        )}
+
         {!isMainAreaExpanded && deepLinkError && (
           <div
             role="alert"
@@ -2000,6 +2112,105 @@ const WorkbenchShell: React.FC<{ platformBridge: IPlatformBridge }> = ({
           mode={worktreeCleanupModal.mode}
           onClose={closeWorktreeCleanupModal}
         />
+      )}
+
+      {sessionRecoveryState && !sessionRecoveryState.dismissed && (
+        <div
+          data-modal-backdrop="true"
+          className="fixed inset-0 z-[105] flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="session-auth-recovery-title"
+            data-testid="session-auth-recovery-modal"
+            className="w-full max-w-md rounded-2xl border border-strong bg-elevated p-5 text-fg shadow-popover"
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-status-danger-bg text-danger">
+                <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <h2 id="session-auth-recovery-title" className="text-sm font-semibold text-fg">
+                  {sessionRecoveryState.reason === "disabled" ? "账号已停用" : "登录会话已失效"}
+                </h2>
+                <p className="text-xs leading-relaxed text-fg-secondary">
+                  {sessionRecoveryState.message}
+                </p>
+                <p className="text-xs leading-relaxed text-fg-muted">
+                  当前会话、输入草稿与面板状态已保留。重新登录后将原位恢复连接，也可先返回工作台查看内容。
+                </p>
+                {authError && authError !== sessionRecoveryState.message && (
+                  <div
+                    role="alert"
+                    className="rounded-lg bg-danger/10 px-2.5 py-1.5 text-[11px] text-danger"
+                  >
+                    {authError}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {ssoFlowState === "waiting_browser" || ssoFlowState === "exchanging" ? (
+              <div className="mt-4 flex items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2 text-xs text-fg-secondary">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" aria-hidden="true" />
+                  <span>
+                    {ssoFlowState === "exchanging"
+                      ? "正在恢复工作台会话..."
+                      : "请在浏览器中完成登录授权..."}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void cancelBrowserSsoLogin()}
+                >
+                  取消
+                </Button>
+              </div>
+            ) : null}
+
+            <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="md"
+                data-testid="session-recovery-return-btn"
+                onClick={dismissSessionAuthRecovery}
+                className="mr-auto text-fg-secondary"
+              >
+                返回工作台
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                disabled={sessionRecoveryState.retrying}
+                data-testid="session-recovery-retry-btn"
+                onClick={() => void retrySessionAuthRecovery()}
+                className="gap-1.5"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${sessionRecoveryState.retrying ? "animate-spin" : ""}`}
+                  aria-hidden="true"
+                />
+                <span>{sessionRecoveryState.retrying ? "重试中..." : "重试"}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="md"
+                disabled={ssoFlowState === "waiting_browser" || ssoFlowState === "exchanging"}
+                data-testid="session-recovery-relogin-btn"
+                onClick={() => void startBrowserSsoLogin()}
+              >
+                重新登录
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
 
       {toastMessage && (() => {

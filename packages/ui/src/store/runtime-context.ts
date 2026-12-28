@@ -126,8 +126,11 @@ export function syncDesktopPreventSleep(
   );
   const hasRunningTask =
     state.activeSessionStatus === "running" ||
+    state.backgroundTasks.some((task) => task.status === "running") ||
     (state.executionMode === "local-daemon" &&
-      state.sessions.some((item) => item.status === "running"));
+      state.sessions.some(
+        (item) => item.status === "running" || (item.runningBackgroundTaskCount ?? 0) > 0
+      ));
   const shouldBeActive = canPreventSleep && state.preventSleepEnabled && hasRunningTask;
 
   if (storeRuntime.lastSleepBridge && storeRuntime.lastSleepBridge !== bridge && storeRuntime.lastSleepActive) {

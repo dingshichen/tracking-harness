@@ -27,8 +27,12 @@ export interface HarnessClientAuthOptions {
     workspaceId?: string | null,
     options?: { sessionId?: string; terminalId?: string }
   ) => Promise<string | null>;
+  /** 发出请求或建立订阅前，如有临期 Access Token 则先行静默续期。 */
+  ensureFreshAccessToken?: () => Promise<boolean>;
   /** 当收到 401 时尝试刷新 Access Token；成功返回 true 以重试请求。 */
   onUnauthorized?: () => Promise<boolean>;
+  /** 返回最近一次刷新是否因 401/403 被中控明确拒绝（用于中止无意义的 401 死循环重试）。 */
+  isAuthRejected?: () => boolean;
 }
 
 const TRANSIENT_RPC_HTTP_STATUSES = new Set([502, 503, 504]);
@@ -115,7 +119,9 @@ export class HarnessRpcClient {
   private eventListener: ((env: HarnessEventEnvelope) => void) | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private subscriptionDormant = false;
+  private subscriptionAuthPaused = false;
   private resumeSubscriptionFn: (() => void) | null = null;
+  private reconnectSubscriptionFn: (() => void) | null = null;
   private dormantChangeListener: ((dormant: boolean) => void) | null = null;
   private authOptions: HarnessClientAuthOptions;
 
@@ -177,6 +183,9 @@ export class HarnessRpcClient {
     params?: RpcParams<M>,
     allowRefreshRetry = true
   ): Promise<RpcResult<M>> {
+    if (allowRefreshRetry && this.authOptions.ensureFreshAccessToken) {
+      await this.authOptions.ensureFreshAccessToken().catch(() => false);
+    }
     const paramSessionId =
       params && typeof params === "object" && "sessionId" in params && typeof (params as { sessionId?: unknown }).sessionId === "string"
         ? (params as { sessionId: string }).sessionId
@@ -283,6 +292,30 @@ export class HarnessRpcClient {
   }
 
   /**
+   * 在会话令牌续期恢复或页面重回前台后，主动恢复已因鉴权暂停或断线的事件流订阅（保持原 lastSeq）。
+   * @author ding.shichen
+   */
+  reconnectActiveSubscription(sessionId?: string): boolean {
+    if (!this.subscribedSessionId || !this.reconnectSubscriptionFn) {
+      return false;
+    }
+    if (this.subscriptionDormant) {
+      return false;
+    }
+    if (sessionId && sessionId !== this.subscribedSessionId) {
+      return false;
+    }
+    const needsReconnect =
+      this.subscriptionAuthPaused ||
+      (this.ws === null && this.sseAbortController === null);
+    if (!needsReconnect) {
+      return false;
+    }
+    this.reconnectSubscriptionFn();
+    return true;
+  }
+
+  /**
    * 通过 keepalive POST 尽力发送单向 JSON-RPC（用于页面卸载或刷新时清理临时会话）。
    * @author ding.shichen
    */
@@ -313,6 +346,9 @@ export class HarnessRpcClient {
     },
     allowRefreshRetry = true
   ): Promise<AttachmentRef> {
+    if (allowRefreshRetry && this.authOptions.ensureFreshAccessToken) {
+      await this.authOptions.ensureFreshAccessToken().catch(() => false);
+    }
     const res = await fetch(`${this.baseUrl}/upload`, {
       method: "POST",
       headers: this.buildHeaders({ "Content-Type": "application/json" }, input.sessionId),
@@ -426,6 +462,7 @@ export class HarnessRpcClient {
     this.eventListener = onEvent;
     this.dormantChangeListener = options?.onDormantChange ?? null;
     this.subscriptionDormant = Boolean(options?.startDormant);
+    this.subscriptionAuthPaused = false;
     let disposed = false;
     let consecutiveWsFailures = 0;
 
@@ -444,14 +481,19 @@ export class HarnessRpcClient {
       this.eventListener?.(envelope);
     };
 
-    const connectSseFallback = async () => {
+    const connectSseFallback = async (allowRefreshRetry = true) => {
       if (disposed || this.subscribedSessionId !== sessionId || typeof fetch !== "function") {
         return;
       }
       this.sseAbortController?.abort();
       const controller = new AbortController();
       this.sseAbortController = controller;
+      let skipReconnect = false;
       try {
+        if (allowRefreshRetry && this.authOptions.ensureFreshAccessToken) {
+          await this.authOptions.ensureFreshAccessToken().catch(() => false);
+          if (disposed || this.subscribedSessionId !== sessionId) return;
+        }
         const res = await fetch(
           `${this.baseUrl}/events/${encodeURIComponent(sessionId)}?afterSeq=${this.lastSeq}`,
           {
@@ -460,9 +502,29 @@ export class HarnessRpcClient {
             signal: controller.signal
           }
         );
+        if (res.status === 401 && allowRefreshRetry && this.authOptions.onUnauthorized) {
+          const refreshed = await this.authOptions.onUnauthorized();
+          if (disposed || this.subscribedSessionId !== sessionId) return;
+          if (refreshed) {
+            skipReconnect = true;
+            await connectSseFallback(false);
+            return;
+          }
+          if (this.authOptions.isAuthRejected?.()) {
+            this.subscriptionAuthPaused = true;
+            skipReconnect = true;
+            return;
+          }
+        }
+        if ((res.status === 401 || res.status === 403) && this.authOptions.isAuthRejected?.()) {
+          this.subscriptionAuthPaused = true;
+          skipReconnect = true;
+          return;
+        }
         if (!res.ok || !res.body) {
           throw new Error(`SSE HTTP ${res.status}`);
         }
+        this.subscriptionAuthPaused = false;
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -502,9 +564,14 @@ export class HarnessRpcClient {
       } catch {
         // 连接断开或被代理阻断时延迟重试
       } finally {
+        if (this.sseAbortController === controller) {
+          this.sseAbortController = null;
+        }
         if (
           !disposed &&
+          !skipReconnect &&
           !this.subscriptionDormant &&
+          !this.subscriptionAuthPaused &&
           this.subscribedSessionId === sessionId &&
           !controller.signal.aborted
         ) {
@@ -536,6 +603,10 @@ export class HarnessRpcClient {
           const msg = err instanceof Error ? err.message : String(err);
           if (status === 404 || code === "SESSION_NOT_FOUND" || msg.includes("SESSION_NOT_FOUND")) {
             disposed = true;
+            return;
+          }
+          if ((status === 401 || status === 403) && this.authOptions.isAuthRejected?.()) {
+            this.subscriptionAuthPaused = true;
             return;
           }
           consecutiveWsFailures += 1;
@@ -634,7 +705,19 @@ export class HarnessRpcClient {
     this.resumeSubscriptionFn = () => {
       if (disposed || this.subscribedSessionId !== sessionId) return;
       setDormant(false);
+      this.subscriptionAuthPaused = false;
       consecutiveWsFailures = 0;
+      void connect();
+    };
+
+    this.reconnectSubscriptionFn = () => {
+      if (disposed || this.subscribedSessionId !== sessionId || this.subscriptionDormant) return;
+      this.subscriptionAuthPaused = false;
+      consecutiveWsFailures = 0;
+      if (this.reconnectTimer) {
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = null;
+      }
       void connect();
     };
 
@@ -648,7 +731,9 @@ export class HarnessRpcClient {
         this.eventListener = null;
         this.dormantChangeListener = null;
         this.subscriptionDormant = false;
+        this.subscriptionAuthPaused = false;
         this.resumeSubscriptionFn = null;
+        this.reconnectSubscriptionFn = null;
         this.disconnectWs();
       }
     };

@@ -271,15 +271,19 @@ describe("interactive session background tasks", () => {
       const [task] = engine.listBackgroundTasks(session.id);
       expect(task!.status).toBe("running");
 
-      // 中止主对话时，后台任务互不连带继续运行
+      // 中止主对话时，后台任务互不连带继续运行，会话列表与详情摘要仍报告 runningBackgroundTaskCount=1 (#766)
       await engine.abortRun(session.id);
       expect(engine.listBackgroundTasks(session.id)[0]?.status).toBe("running");
       expect(engine.getActivitySnapshot().activeBackgroundTasks).toBe(1);
       expect(engine.getActivitySnapshot().busy).toBe(true);
+      const listWhileRunning = await engine.listSessions();
+      expect(listWhileRunning.find((s) => s.id === session.id)?.runningBackgroundTaskCount).toBe(1);
+      const detailWhileRunning = await engine.getSessionDetail(session.id);
+      expect(detailWhileRunning.session.runningBackgroundTaskCount).toBe(1);
 
       const completedCountBeforeStop = events.filter((e) => e.event.type === "message.completed").length;
 
-      // 用户手动停止该后台任务
+      // 用户手动停止该后台任务后，会话摘要的 runningBackgroundTaskCount 立即收敛为 0
       const stopRes = await engine.stopBackgroundTask({
         sessionId: session.id,
         taskId: task!.taskId
@@ -287,6 +291,10 @@ describe("interactive session background tasks", () => {
       expect(stopRes.stopped).toBe(true);
       expect(stopRes.task?.status).toBe("stopped");
       expect(engine.getActivitySnapshot().activeBackgroundTasks).toBe(0);
+      const listAfterStop = await engine.listSessions();
+      expect(listAfterStop.find((s) => s.id === session.id)?.runningBackgroundTaskCount).toBe(0);
+      const detailAfterStop = await engine.getSessionDetail(session.id);
+      expect(detailAfterStop.session.runningBackgroundTaskCount).toBe(0);
 
       // 等待超过防抖唤醒窗口，确认手动停止不会触发额外自动唤醒回复
       await new Promise((r) => setTimeout(r, 450));

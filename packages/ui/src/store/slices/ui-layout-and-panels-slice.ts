@@ -20,11 +20,13 @@ import type {
   HarnessStoreSlice
 } from "../types.js";
 import {
+  countRunningBackgroundTasks,
   RIGHT_SPLIT_PANELS,
   stripRightSplitPanels,
   clearConsumedCloudVncTicketOnHide,
   isBotOrGroupSession,
   isControlCenterVncUrl,
+  isSessionActiveOrAwaiting,
   hasVncTicketParam,
   stripVncTicketParam,
   buildControlCenterVncBaseUrl,
@@ -41,9 +43,11 @@ import {
 } from "../helpers/auth-and-takeover-helpers.js";
 import {
   buildScopedAssetsPatch,
+  buildSessionPoolUpdatePatch,
   isUnifiedDesktopMode,
   resolveActiveConfigMode,
-  resolveClientForMode
+  resolveClientForMode,
+  resolveSessionOrigin
 } from "../helpers/unified-desktop.js";
 import {
   applyBackgroundTaskOutputPage,
@@ -1306,9 +1310,42 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
         sessionId: targetSessionId
       });
       if (get().activeSessionId !== targetSessionId) return;
-      set((s) => ({
-        backgroundTasks: reconcileBackgroundTasksWithLiveSnapshot(s.backgroundTasks, liveRecords)
-      }));
+      set((s) => {
+        const nextTasks = reconcileBackgroundTasksWithLiveSnapshot(s.backgroundTasks, liveRecords);
+        const runningCount = countRunningBackgroundTasks(nextTasks);
+        return {
+          backgroundTasks: nextTasks,
+          ...(s.activeEphemeralSession?.id === targetSessionId
+            ? {
+                activeEphemeralSession: {
+                  ...s.activeEphemeralSession,
+                  runningBackgroundTaskCount: runningCount
+                }
+              }
+            : {}),
+          ...buildSessionPoolUpdatePatch(s, resolveSessionOrigin(s, targetSessionId), (list) =>
+            list.map((item) =>
+              item.id === targetSessionId
+                ? { ...item, runningBackgroundTaskCount: runningCount }
+                : item
+            )
+          ),
+          activeCloudSessions:
+            runningCount === 0 && !isSessionActiveOrAwaiting(s.activeSessionStatus)
+              ? s.activeCloudSessions.filter((entry) => entry.session.id !== targetSessionId)
+              : s.activeCloudSessions.map((entry) =>
+                  entry.session.id === targetSessionId
+                    ? {
+                        ...entry,
+                        session: {
+                          ...entry.session,
+                          runningBackgroundTaskCount: runningCount
+                        }
+                      }
+                    : entry
+                )
+        };
+      });
     } catch {
       // 忽略旧版服务端或离线态查询失败，保留事件流回放结果
     }
@@ -1365,11 +1402,44 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
         taskId
       });
       if (get().activeSessionId === targetSessionId && res.task) {
-        set((s) => ({
-          backgroundTasks: s.backgroundTasks.map((t) =>
+        set((s) => {
+          const nextTasks = s.backgroundTasks.map((t) =>
             t.taskId === taskId ? { ...t, ...res.task } : t
-          )
-        }));
+          );
+          const runningCount = countRunningBackgroundTasks(nextTasks);
+          return {
+            backgroundTasks: nextTasks,
+            ...(s.activeEphemeralSession?.id === targetSessionId
+              ? {
+                  activeEphemeralSession: {
+                    ...s.activeEphemeralSession,
+                    runningBackgroundTaskCount: runningCount
+                  }
+                }
+              : {}),
+            ...buildSessionPoolUpdatePatch(s, resolveSessionOrigin(s, targetSessionId), (list) =>
+              list.map((item) =>
+                item.id === targetSessionId
+                  ? { ...item, runningBackgroundTaskCount: runningCount }
+                  : item
+              )
+            ),
+            activeCloudSessions:
+              runningCount === 0 && !isSessionActiveOrAwaiting(s.activeSessionStatus)
+                ? s.activeCloudSessions.filter((entry) => entry.session.id !== targetSessionId)
+                : s.activeCloudSessions.map((entry) =>
+                    entry.session.id === targetSessionId
+                      ? {
+                          ...entry,
+                          session: {
+                            ...entry.session,
+                            runningBackgroundTaskCount: runningCount
+                          }
+                        }
+                      : entry
+                  )
+          };
+        });
       }
       if (res.stopped) {
         get().showToast("已停止后台任务");

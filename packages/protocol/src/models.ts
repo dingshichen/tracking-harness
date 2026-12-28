@@ -356,6 +356,17 @@ export const PERMISSION_MODES = [
 ] as const;
 
 /**
+ * 新建组织与安全回退场景默认允许的权限模式列表（默认关闭高危的 bypass_permissions）。
+ * @author ding.shichen
+ */
+export const DEFAULT_ALLOWED_PERMISSION_MODES = [
+  "auto",
+  "manual",
+  "accept_edits",
+  "plan"
+] as const;
+
+/**
  * 规范化后的会话工具执行权限模式严格枚举 Schema。
  * @author ding.shichen
  */

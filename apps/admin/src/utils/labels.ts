@@ -39,6 +39,38 @@ export function formatUserStatusLabel(status: string): string {
   }
 }
 
+const SESSION_DEVICE_LABEL_MAP: Record<string, string> = {
+  "Bootstrap Console": "初始化引导控制台",
+  "Control Center Portal": "中控门户",
+  "Web Workbench": "Web 工作台",
+  "Desktop Client": "桌面端",
+  "Workbench Client": "工作台客户端",
+  "Web Browser": "Web 浏览器"
+};
+
+/**
+ * 判断登录会话是否为初始化引导会话（兼容历史英文设备名与 sessionKind 属性）。
+ * @author ding.shichen
+ */
+export function isBootstrapSession(session: {
+  sessionKind?: "standard" | "bootstrap" | null;
+  deviceLabel?: string | null;
+}): boolean {
+  if (session.sessionKind === "bootstrap") return true;
+  const label = session.deviceLabel?.trim() ?? "";
+  return label === "Bootstrap Console" || label === "初始化引导控制台";
+}
+
+/**
+ * 将登录会话设备来源映射为面向用户的简体中文名称，避免裸露英文来源标识。
+ * @author ding.shichen
+ */
+export function formatSessionDeviceLabel(deviceLabel: string | null | undefined): string {
+  const clean = deviceLabel?.trim() ?? "";
+  if (!clean) return "未知设备";
+  return SESSION_DEVICE_LABEL_MAP[clean] ?? clean;
+}
+
 export function formatSandboxStatusLabel(status: string): string {
   switch (status) {
     case "running":
@@ -725,11 +757,13 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "auth.bootstrap": "初始化组织与管理员",
   "auth.login": "登录账号",
   "auth.logout": "退出登录",
+  "auth.refresh": "刷新登录会话",
   "auth.refresh.reuse_detected": "检测到令牌重放异常",
   "auth.sso.authorize": "签发单点登录授权",
   "auth.sso.exchange": "换取单点登录令牌",
   "auth.session.revoke": "吊销登录会话",
   "auth.session.revoke_all": "吊销全部登录会话",
+  "auth.session.revoke_org": "吊销组织登录会话",
   "user.create": "创建组织成员",
   "user.update": "更新成员角色或状态",
   "user.profile.update": "更新个人资料",
@@ -996,7 +1030,12 @@ const AUDIT_DETAIL_KEY_LABELS: Record<string, string> = {
   maxTokens: "Token 上限",
   maxTotalTokens: "Token 上限",
   defaultPermissionMode: "默认权限模式",
+  previousDefaultPermissionMode: "原默认权限模式",
   allowedPermissionModes: "允许的权限模式",
+  previousAllowedPermissionModes: "原允许的权限模式",
+  confirmBypassPermissions: "高危跳过权限确认",
+  bypassPermissionsConfirmed: "跳过权限风险已确认",
+  confirmationResult: "风险确认结果",
   deniedTools: "强制禁用工具",
   maxSandboxes: "最大保留会话空间数",
   maxRetainedSessionSpaces: "最大保留会话空间数",
@@ -1086,7 +1125,21 @@ const AUDIT_REASON_LABELS: Record<string, string> = {
   not_found: "对象不存在",
   refresh_token_reuse: "检测到刷新令牌重放",
   concurrent_rotation_conflict: "并发刷新令牌冲突",
+  bypass_permissions_confirmation_required: "启用跳过权限缺少高危风险确认",
+  invalid_refresh_token: "刷新令牌无效或已被吊销",
+  session_revoked: "登录会话已被吊销",
+  session_expired: "登录会话已过期",
+  user_disabled: "账号已被禁用",
+  no_active_organization: "成员未加入任何可用组织",
+  org_access_denied: "无目标组织访问权限",
+  org_suspended: "目标组织已暂停",
   platform_admin_required_to_raise_max_browser_slots: "提高浏览器并发上限需要平台管理员权限"
+};
+
+const AUDIT_CONFIRMATION_RESULT_LABELS: Record<string, string> = {
+  confirmed: "已确认",
+  not_required: "无需确认",
+  rejected: "未确认（已拦截）"
 };
 
 const AUDIT_OUTCOME_LABELS: Record<string, string> = {
@@ -1186,8 +1239,12 @@ function formatSingleAuditDetailValue(key: string, val: string, action?: string)
     case "credentialSource":
       return formatWebToolCredentialSourceLabel(val);
     case "defaultPermissionMode":
+    case "previousDefaultPermissionMode":
     case "allowedPermissionModes":
+    case "previousAllowedPermissionModes":
       return formatPermissionModeLabel(val);
+    case "confirmationResult":
+      return AUDIT_CONFIRMATION_RESULT_LABELS[val] ?? val;
     case "reasoningEffort":
     case "supportedReasoningEfforts":
     case "botReasoningEffort":

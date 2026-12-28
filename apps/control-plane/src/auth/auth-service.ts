@@ -1,12 +1,12 @@
 import crypto from "node:crypto";
 import { jwtVerify, SignJWT } from "jose";
 import {
+  DEFAULT_ALLOWED_PERMISSION_MODES,
   DEFAULT_MCP_SECURITY_POLICY,
   McpSecurityPolicySchema,
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
   normalizeToolRulePatternList,
-  PERMISSION_MODES,
   type AuthBootstrapRequest,
   type AuthLoginRequest,
   type AuthMeResponse,
@@ -84,6 +84,7 @@ export interface AuthServiceOptions {
   jwtSecret?: string;
   accessTokenTtlSec?: number;
   refreshTokenTtlSec?: number;
+  bootstrapSessionTtlSec?: number;
   wsTicketTtlSec?: number;
   ssoCodeTtlSec?: number;
   portalUrl?: string;
@@ -186,12 +187,23 @@ interface AuthSessionRow extends Record<string, unknown> {
   active_org_id: string;
   refresh_token_hash: string;
   device_label: string;
+  session_kind?: "standard" | "bootstrap" | null;
   ip_address: string | null;
   user_agent: string | null;
   expires_at: unknown;
   revoked_at: unknown;
   created_at: unknown;
   last_seen_at: unknown;
+}
+
+const BOOTSTRAP_SESSION_DEVICE_LABEL = "初始化引导控制台";
+
+function isBootstrapSessionRow(row: Pick<AuthSessionRow, "session_kind" | "device_label">): boolean {
+  return (
+    row.session_kind === "bootstrap" ||
+    row.device_label === "Bootstrap Console" ||
+    row.device_label === BOOTSTRAP_SESSION_DEVICE_LABEL
+  );
 }
 
 interface RotatedRefreshTokenRow extends Record<string, unknown> {
@@ -219,7 +231,8 @@ function parseMcpPolicy(raw: unknown): McpSecurityPolicy {
 
 export function mapOrgRow(row: OrgRow): OrganizationSummary {
   const allowed = normalizeAllowedPermissionModes(toStringArray(row.allowed_permission_modes));
-  const safeAllowed: PermissionMode[] = allowed.length > 0 ? allowed : [...PERMISSION_MODES];
+  const safeAllowed: PermissionMode[] =
+    allowed.length > 0 ? allowed : [...DEFAULT_ALLOWED_PERMISSION_MODES];
   const normalizedDefault = normalizePermissionMode(row.default_permission_mode);
   const safeDefault = safeAllowed.includes(normalizedDefault) ? normalizedDefault : safeAllowed[0]!;
   const deniedTools = normalizeToolRulePatternList(toStringArray(row.denied_tools));
@@ -309,6 +322,7 @@ export class AuthService {
   private readonly jwtKey: Uint8Array;
   private readonly accessTokenTtlSec: number;
   private readonly refreshTokenTtlSec: number;
+  private readonly bootstrapSessionTtlSec: number;
   private readonly wsTicketTtlSec: number;
   private readonly ssoCodeTtlSec: number;
   private readonly configuredPortalUrl?: string;
@@ -337,6 +351,8 @@ export class AuthService {
     this.jwtKey = new TextEncoder().encode(rawSecret);
     this.accessTokenTtlSec = options.accessTokenTtlSec ?? 900;
     this.refreshTokenTtlSec = options.refreshTokenTtlSec ?? 7 * 24 * 3600;
+    const rawBootstrapTtl = options.bootstrapSessionTtlSec ?? 900;
+    this.bootstrapSessionTtlSec = Math.max(1, Math.min(rawBootstrapTtl, this.refreshTokenTtlSec));
     this.wsTicketTtlSec = options.wsTicketTtlSec ?? 60;
     this.ssoCodeTtlSec = options.ssoCodeTtlSec ?? 120;
     const rawPortal = options.portalUrl?.trim() || process.env.CONTROL_PLANE_PORTAL_URL?.trim();
@@ -398,13 +414,13 @@ export class AuthService {
         displayName: process.env.CONTROL_PLANE_BOOTSTRAP_ADMIN_NAME?.trim() || "平台管理员",
         password
       },
-      { sourceIp: "127.0.0.1", userAgent: "bootstrap-env" }
+      { sourceIp: "127.0.0.1", userAgent: "bootstrap-env", autoRevoke: true }
     );
   }
 
   async bootstrapAdmin(
     input: AuthBootstrapRequest,
-    meta: { sourceIp?: string; userAgent?: string } = {}
+    meta: { sourceIp?: string; userAgent?: string; autoRevoke?: boolean } = {}
   ): Promise<AuthTokensResponse> {
     const normalizedEmail = input.email.trim().toLowerCase();
     const passwordHash = await hashPassword(input.password);
@@ -415,7 +431,10 @@ export class AuthService {
     const sessionId = newId("auths");
     const refreshToken = randomTokenHex(32);
     const refreshHash = sha256Hex(refreshToken);
-    const expiresAt = new Date(Date.now() + this.refreshTokenTtlSec * 1000).toISOString();
+    const bootstrapTtlSec = this.bootstrapSessionTtlSec;
+    const accessTtlSec = Math.max(1, Math.min(this.accessTokenTtlSec, bootstrapTtlSec));
+    const expiresAt = new Date(Date.now() + bootstrapTtlSec * 1000).toISOString();
+    const revokedAtIso = meta.autoRevoke ? new Date().toISOString() : null;
 
     const created = await this.db.transaction(async (tx) => {
       const existing = await tx.query<{ cnt: string | number }>("SELECT COUNT(*)::int AS cnt FROM cc_users");
@@ -446,18 +465,19 @@ export class AuthService {
         [identityId, userId, normalizedEmail]
       );
       await tx.query(
-        `INSERT INTO cc_auth_sessions (id, family_id, user_id, active_org_id, refresh_token_hash, device_label, ip_address, user_agent, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::timestamptz)`,
+        `INSERT INTO cc_auth_sessions (id, family_id, user_id, active_org_id, refresh_token_hash, device_label, session_kind, ip_address, user_agent, expires_at, revoked_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'bootstrap', $7, $8, $9::timestamptz, $10::timestamptz)`,
         [
           sessionId,
           sessionId,
           userId,
           orgId,
           refreshHash,
-          "Bootstrap Console",
+          BOOTSTRAP_SESSION_DEVICE_LABEL,
           meta.sourceIp ?? null,
           meta.userAgent ?? null,
-          expiresAt
+          expiresAt,
+          revokedAtIso
         ]
       );
       await this.audit.record(
@@ -470,7 +490,12 @@ export class AuthService {
           targetId: orgId,
           sourceIp: meta.sourceIp,
           result: "success",
-          detail: { orgName: input.orgName }
+          detail: {
+            orgName: input.orgName,
+            sessionId,
+            autoRevokedBootstrapSession: Boolean(meta.autoRevoke),
+            bootstrapSessionTtlSec: bootstrapTtlSec
+          }
         },
         tx
       );
@@ -480,19 +505,22 @@ export class AuthService {
       };
     });
 
-    const accessToken = await this.signAccessToken({
-      userId: created.user.id,
-      email: created.user.email,
-      orgId: created.org.id,
-      orgRole: "org_admin",
-      platformRole: created.user.platformRole,
-      sessionId
-    });
+    const accessToken = await this.signAccessToken(
+      {
+        userId: created.user.id,
+        email: created.user.email,
+        orgId: created.org.id,
+        orgRole: "org_admin",
+        platformRole: created.user.platformRole,
+        sessionId
+      },
+      accessTtlSec
+    );
 
     return {
       accessToken,
       refreshToken,
-      expiresInSec: this.accessTokenTtlSec,
+      expiresInSec: accessTtlSec,
       user: created.user,
       activeOrg: created.org,
       orgRole: "org_admin",
@@ -717,6 +745,33 @@ export class AuthService {
     targetOrgId?: string,
     meta: { sourceIp?: string } = {}
   ): Promise<AuthTokensResponse> {
+    const recordRefreshFailure = async (params: {
+      orgId?: string | null;
+      actorUserId?: string | null;
+      actorEmail?: string | null;
+      sessionId?: string | null;
+      result: "failed" | "denied";
+      reason: string;
+      errorCode: string;
+    }) => {
+      await this.audit
+        .record({
+          orgId: params.orgId ?? null,
+          actorUserId: params.actorUserId ?? null,
+          actorEmail: params.actorEmail ?? null,
+          action: "auth.refresh",
+          targetType: "auth_session",
+          targetId: params.sessionId ?? null,
+          sourceIp: meta.sourceIp,
+          result: params.result,
+          detail: {
+            reason: params.reason,
+            errorCode: params.errorCode
+          }
+        })
+        .catch(() => {});
+    };
+
     const hash = sha256Hex(refreshToken);
     const sessRes = await this.db.query<AuthSessionRow>(
       "SELECT * FROM cc_auth_sessions WHERE refresh_token_hash = $1",
@@ -738,19 +793,59 @@ export class AuthService {
           sourceIp: meta.sourceIp,
           trigger: "rotated_token_replay"
         });
+      } else {
+        await recordRefreshFailure({
+          result: "failed",
+          reason: "invalid_refresh_token",
+          errorCode: "SESSION_REVOKED"
+        });
       }
       throw new HttpError(401, "SESSION_REVOKED", "Session is invalid or has been revoked.");
     }
+    const lookupActorEmail = async (userId: string): Promise<string | null> => {
+      const emailRes = await this.db
+        .query<{ email: string }>("SELECT email FROM cc_users WHERE id = $1 LIMIT 1", [userId])
+        .catch(() => ({ rows: [] as Array<{ email: string }> }));
+      return emailRes.rows[0]?.email ?? null;
+    };
     if (sess.revoked_at != null) {
+      await recordRefreshFailure({
+        orgId: sess.active_org_id,
+        actorUserId: sess.user_id,
+        actorEmail: await lookupActorEmail(sess.user_id),
+        sessionId: sess.id,
+        result: "denied",
+        reason: "session_revoked",
+        errorCode: "SESSION_REVOKED"
+      });
       throw new HttpError(401, "SESSION_REVOKED", "Session is invalid or has been revoked.");
     }
-    if (Date.parse(toIso(sess.expires_at)) <= Date.now()) {
+    const currentExpiresAtMs = Date.parse(toIso(sess.expires_at));
+    if (currentExpiresAtMs <= Date.now()) {
+      await recordRefreshFailure({
+        orgId: sess.active_org_id,
+        actorUserId: sess.user_id,
+        actorEmail: await lookupActorEmail(sess.user_id),
+        sessionId: sess.id,
+        result: "failed",
+        reason: "session_expired",
+        errorCode: "SESSION_EXPIRED"
+      });
       throw new HttpError(401, "SESSION_EXPIRED", "Refresh token has expired.");
     }
 
     const userRes = await this.db.query<UserRow>("SELECT * FROM cc_users WHERE id = $1", [sess.user_id]);
     const userRow = userRes.rows[0];
     if (!userRow || userRow.status !== "active") {
+      await recordRefreshFailure({
+        orgId: sess.active_org_id,
+        actorUserId: sess.user_id,
+        actorEmail: userRow?.email ?? null,
+        sessionId: sess.id,
+        result: "denied",
+        reason: "user_disabled",
+        errorCode: "USER_DISABLED"
+      });
       throw new HttpError(403, "USER_DISABLED", "Account is disabled.");
     }
 
@@ -758,17 +853,55 @@ export class AuthService {
     const nextOrgId = targetOrgId?.trim() || sess.active_org_id;
     const chosen = memberships.find((m) => m.orgId === nextOrgId) ?? memberships[0];
     if (!chosen) {
+      await recordRefreshFailure({
+        orgId: sess.active_org_id,
+        actorUserId: userRow.id,
+        actorEmail: userRow.email,
+        sessionId: sess.id,
+        result: "denied",
+        reason: "no_active_organization",
+        errorCode: "NO_ACTIVE_ORGANIZATION"
+      });
       throw new HttpError(403, "NO_ACTIVE_ORGANIZATION", "User has no active organization.");
     }
     if (targetOrgId && chosen.orgId !== targetOrgId) {
+      await recordRefreshFailure({
+        orgId: sess.active_org_id,
+        actorUserId: userRow.id,
+        actorEmail: userRow.email,
+        sessionId: sess.id,
+        result: "denied",
+        reason: "org_access_denied",
+        errorCode: "ORG_ACCESS_DENIED"
+      });
       throw new HttpError(403, "ORG_ACCESS_DENIED", "No membership in target organization.");
     }
 
-    const org = await this.loadOrganizationOrThrow(chosen.orgId);
+    let org: OrganizationSummary;
+    try {
+      org = await this.loadOrganizationOrThrow(chosen.orgId);
+    } catch (err) {
+      const errorCode = err instanceof HttpError ? err.code : "ORG_ACCESS_DENIED";
+      await recordRefreshFailure({
+        orgId: chosen.orgId,
+        actorUserId: userRow.id,
+        actorEmail: userRow.email,
+        sessionId: sess.id,
+        result: "denied",
+        reason: errorCode === "ORG_SUSPENDED" ? "org_suspended" : "org_access_denied",
+        errorCode
+      });
+      throw err;
+    }
+
     const familyId = sess.family_id || sess.id;
     const nextRefresh = randomTokenHex(32);
     const nextHash = sha256Hex(nextRefresh);
-    const nextExpiresAt = new Date(Date.now() + this.refreshTokenTtlSec * 1000).toISOString();
+    const isBootstrap = isBootstrapSessionRow(sess);
+    // 引导会话严禁通过 refresh 续期至 7 天，始终受原始短时过期上限约束
+    const nextExpiresAt = isBootstrap
+      ? toIso(sess.expires_at)
+      : new Date(Date.now() + this.refreshTokenTtlSec * 1000).toISOString();
 
     const rotatedSession = await this.db.transaction(async (tx) => {
       const updateRes = await tx.query<AuthSessionRow>(
@@ -823,27 +956,53 @@ export class AuthService {
         throw new HttpError(401, "SESSION_REVOKED", "Session is invalid or has been revoked.");
       }
       if (latest && latest.revoked_at == null && Date.parse(toIso(latest.expires_at)) <= Date.now()) {
+        await recordRefreshFailure({
+          orgId: latest.active_org_id,
+          actorUserId: userRow.id,
+          actorEmail: userRow.email,
+          sessionId: sess.id,
+          result: "failed",
+          reason: "session_expired",
+          errorCode: "SESSION_EXPIRED"
+        });
         throw new HttpError(401, "SESSION_EXPIRED", "Refresh token has expired.");
       }
+      await recordRefreshFailure({
+        orgId: latest?.active_org_id ?? sess.active_org_id,
+        actorUserId: userRow.id,
+        actorEmail: userRow.email,
+        sessionId: sess.id,
+        result: "denied",
+        reason: "session_revoked",
+        errorCode: "SESSION_REVOKED"
+      });
       throw new HttpError(401, "SESSION_REVOKED", "Session is invalid or has been revoked.");
     }
 
     await this.purgeExpiredRotatedRefreshTokens();
 
+    const remainingBootstrapSec = isBootstrap
+      ? Math.max(1, Math.ceil((Date.parse(nextExpiresAt) - Date.now()) / 1000))
+      : this.accessTokenTtlSec;
+    const effectiveAccessTtlSec = Math.max(1, Math.min(this.accessTokenTtlSec, remainingBootstrapSec));
+
     const user = mapUserRow(userRow);
-    const accessToken = await this.signAccessToken({
-      userId: user.id,
-      email: user.email,
-      orgId: org.id,
-      orgRole: chosen.role,
-      platformRole: user.platformRole,
-      sessionId: sess.id
-    });
+    const accessToken = await this.signAccessToken(
+      {
+        userId: user.id,
+        email: user.email,
+        orgId: org.id,
+        orgRole: chosen.role,
+        platformRole: user.platformRole,
+        sessionId: sess.id
+      },
+      effectiveAccessTtlSec
+    );
 
     return {
       accessToken,
       refreshToken: nextRefresh,
-      expiresInSec: this.accessTokenTtlSec,
+      expiresInSec: effectiveAccessTtlSec,
       user,
       activeOrg: org,
       orgRole: chosen.role,
@@ -1108,7 +1267,7 @@ export class AuthService {
     const codeHash = sha256Hex(code);
     const expiresAt = new Date(Date.now() + this.ssoCodeTtlSec * 1000).toISOString();
     const deviceLabel =
-      input.deviceLabel?.trim() || (input.clientType === "desktop" ? "Desktop Client" : "Web Workbench");
+      input.deviceLabel?.trim() || (input.clientType === "desktop" ? "桌面端" : "Web 工作台");
 
     await this.db.transaction(async (tx) => {
       await tx.query("DELETE FROM cc_sso_auth_codes WHERE expires_at < NOW() - INTERVAL '1 hour'");
@@ -1233,7 +1392,7 @@ export class AuthService {
     const refreshToken = randomTokenHex(32);
     const refreshHash = sha256Hex(refreshToken);
     const expiresAt = new Date(Date.now() + this.refreshTokenTtlSec * 1000).toISOString();
-    const deviceLabel = input.deviceLabel?.trim() || codeRow.device_label || "Workbench Client";
+    const deviceLabel = input.deviceLabel?.trim() || codeRow.device_label || "工作台客户端";
 
     await this.db.transaction(async (tx) => {
       await tx.query("UPDATE cc_users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1", [
@@ -1615,11 +1774,14 @@ export class AuthService {
   }
 
   private mapAuthSessionRow(r: AuthSessionRow): AuthSessionSummary {
+    const isBootstrap = isBootstrapSessionRow(r);
     return {
       id: r.id,
       userId: r.user_id,
       activeOrgId: r.active_org_id,
-      deviceLabel: r.device_label,
+      deviceLabel:
+        r.device_label === "Bootstrap Console" ? BOOTSTRAP_SESSION_DEVICE_LABEL : r.device_label,
+      sessionKind: isBootstrap ? "bootstrap" : "standard",
       ipAddress: r.ip_address,
       userAgent: r.user_agent,
       createdAt: toIso(r.created_at),
@@ -1720,9 +1882,9 @@ export class AuthService {
       );
     }
     if (query.status === "active") {
-      clauses.push("revoked_at IS NULL");
+      clauses.push("revoked_at IS NULL AND expires_at > NOW()");
     } else if (query.status === "revoked") {
-      clauses.push("revoked_at IS NOT NULL");
+      clauses.push("(revoked_at IS NOT NULL OR expires_at <= NOW())");
     }
 
     const whereSql = `WHERE ${clauses.join(" AND ")}`;
@@ -2197,14 +2359,17 @@ export class AuthService {
     };
   }
 
-  private async signAccessToken(claims: {
-    userId: string;
-    email: string;
-    orgId: string;
-    orgRole: OrgRole;
-    platformRole: PlatformRole;
-    sessionId: string;
-  }): Promise<string> {
+  private async signAccessToken(
+    claims: {
+      userId: string;
+      email: string;
+      orgId: string;
+      orgRole: OrgRole;
+      platformRole: PlatformRole;
+      sessionId: string;
+    },
+    ttlSec = this.accessTokenTtlSec
+  ): Promise<string> {
     return new SignJWT({
       email: claims.email,
       orgId: claims.orgId,
@@ -2217,7 +2382,7 @@ export class AuthService {
       .setIssuer("tracking-harness-cc")
       .setAudience("tracking-harness-client")
       .setIssuedAt()
-      .setExpirationTime(`${this.accessTokenTtlSec}s`)
+      .setExpirationTime(`${Math.max(1, Math.trunc(ttlSec))}s`)
       .sign(this.jwtKey);
   }
 

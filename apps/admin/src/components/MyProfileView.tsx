@@ -9,8 +9,15 @@ import type {
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
 import { Button, Input, Select, Switch } from "@tracking-harness/ui/primitives";
-import { formatOrgRoleLabel, formatPlatformRoleLabel, formatUserStatusLabel } from "../utils/labels.js";
 import {
+  formatOrgRoleLabel,
+  formatPlatformRoleLabel,
+  formatSessionDeviceLabel,
+  formatUserStatusLabel,
+  isBootstrapSession
+} from "../utils/labels.js";
+import {
+  InlineConfirmAction,
   PanelCard,
   StatusBadge,
   TableEmptyState,
@@ -23,6 +30,12 @@ import {
 import { useAdminToast } from "./AdminToast.js";
 
 const SESSION_PAGE_SIZE = 10;
+
+interface RevokeSessionErrorState {
+  sessionId: string;
+  deviceLabel: string;
+  message: string;
+}
 
 /**
  * 面向所有登录用户的个人资料编辑、修改密码、组织切换与全端登录设备管理视图。
@@ -63,8 +76,10 @@ export const MyProfileView: React.FC<{
   const [appliedSessionQuery, setAppliedSessionQuery] = useState("");
   const [sessionStatusFilter, setSessionStatusFilter] = useState<"" | "active" | "revoked">("");
   const [loadingSessions, setLoadingSessions] = useState(true);
+  const [sessionsError, setSessionsError] = useState<string | null>(null);
+  const [confirmRevokeSessionId, setConfirmRevokeSessionId] = useState<string | null>(null);
+  const [revokeError, setRevokeError] = useState<RevokeSessionErrorState | null>(null);
   const [switchingOrg, setSwitchingOrg] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const toast = useAdminToast();
   const switchingOrgRef = useRef(false);
   const sessionReqSeqRef = useRef(0);
@@ -74,6 +89,12 @@ export const MyProfileView: React.FC<{
     setDisplayName(user.displayName);
   }, [user.displayName]);
 
+  const trimmedDisplayName = displayName.trim();
+  const isProfileDirty = trimmedDisplayName !== user.displayName.trim();
+  const canSaveProfile = trimmedDisplayName.length > 0 && isProfileDirty;
+  const canChangePassword =
+    currentPassword.length > 0 && newPassword.length > 0 && confirmPassword.length > 0;
+
   const loadSessions = async (
     nextPage = sessionPage,
     nextQuery = appliedSessionQuery,
@@ -81,6 +102,7 @@ export const MyProfileView: React.FC<{
   ) => {
     const seq = ++sessionReqSeqRef.current;
     setLoadingSessions(true);
+    setSessionsError(null);
     try {
       const res = await client.listMySessions({
         query: nextQuery.trim() || undefined,
@@ -103,10 +125,11 @@ export const MyProfileView: React.FC<{
       }
       setSessions(normalized.items);
       setSessionsTotal(normalized.total);
-    } catch {
+    } catch (err) {
       if (seq !== sessionReqSeqRef.current) return;
       setSessions([]);
       setSessionsTotal(null);
+      setSessionsError(err instanceof Error ? err.message : String(err));
     } finally {
       if (seq === sessionReqSeqRef.current) {
         setLoadingSessions(false);
@@ -126,6 +149,9 @@ export const MyProfileView: React.FC<{
       toast.warn("显示名称不能为空。");
       return;
     }
+    if (clean === user.displayName.trim()) {
+      return;
+    }
     setSavingProfile(true);
     try {
       const updated = await client.updateMyProfile({ displayName: clean });
@@ -140,8 +166,8 @@ export const MyProfileView: React.FC<{
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentPassword || !newPassword) {
-      toast.warn("请输入当前密码和新密码。");
+    if (!currentPassword || !newPassword || !confirmPassword) {
+      toast.warn("请输入当前密码、新密码和确认新密码。");
       return;
     }
     if (newPassword.length < 8) {
@@ -176,16 +202,24 @@ export const MyProfileView: React.FC<{
     }
   };
 
-  const handleRevokeSession = async (sessionId: string) => {
+  const handleRevokeSession = async (sessionId: string, deviceLabel?: string) => {
     await sessionBusy.run(sessionId, async () => {
-      setError(null);
+      setRevokeError(null);
       try {
         await client.revokeMySession(sessionId);
+        setConfirmRevokeSessionId((prev) => (prev === sessionId ? null : prev));
         await loadSessions();
         toast.success("已下线该登录设备");
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        toast.error(msg);
+        const resolvedLabel =
+          deviceLabel ??
+          formatSessionDeviceLabel(sessions.find((item) => item.id === sessionId)?.deviceLabel);
+        setRevokeError({
+          sessionId,
+          deviceLabel: resolvedLabel,
+          message: msg
+        });
       }
     });
   };
@@ -194,7 +228,6 @@ export const MyProfileView: React.FC<{
     if (!nextOrgId || nextOrgId === activeOrg.id || switchingOrgRef.current) return;
     switchingOrgRef.current = true;
     setSwitchingOrg(true);
-    setError(null);
     try {
       await onSwitchOrganization(nextOrgId);
       const nextOrgName = organizations.find((o) => o.orgId === nextOrgId)?.orgName ?? nextOrgId;
@@ -210,27 +243,31 @@ export const MyProfileView: React.FC<{
 
   return (
     <div className="space-y-4" data-testid="portal-my-profile-view">
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-editorial text-xl font-semibold">个人资料与安全</h1>
+        <Button
+          type="button"
+          variant="secondary"
+          size="md"
+          disabled={loadingSessions}
+          data-testid="my-profile-refresh-btn"
+          onClick={() => void loadSessions(sessionPage, appliedSessionQuery, sessionStatusFilter)}
+          className="gap-1.5 px-3 py-1.5 font-normal"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? "animate-spin" : ""}`} />
+          <span>刷新</span>
+        </Button>
       </div>
-
-      {error && (
-        <div role="alert" className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
-          {error}
-        </div>
-      )}
 
       {/* 账号概览 */}
       <PanelCard title="账号概览">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div
-              className="flex h-12 w-12 items-center justify-center rounded-2xl text-base font-bold text-on-solid bg-accent"
-            >
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-base font-bold text-on-solid">
               {(user.displayName || user.email).slice(0, 1).toUpperCase()}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-semibold">{user.displayName}</span>
                 <StatusBadge
                   tone={orgRole === "member" ? "neutral" : "accent"}
@@ -240,10 +277,9 @@ export const MyProfileView: React.FC<{
                       : formatOrgRoleLabel(orgRole)
                   }
                 />
-                <StatusBadge
-                  tone={user.status === "active" ? "success" : "danger"}
-                  label={formatUserStatusLabel(user.status)}
-                />
+                {user.status !== "active" && (
+                  <StatusBadge tone="danger" label={formatUserStatusLabel(user.status)} />
+                )}
               </div>
               <div className="font-code text-xs text-fg-secondary">
                 {user.email}
@@ -254,45 +290,46 @@ export const MyProfileView: React.FC<{
             </div>
           </div>
 
-          <div className="min-w-[200px]">
-            <label
-              htmlFor="profile-active-org"
-              className="mb-1 block text-[11px] font-medium text-fg-secondary"
-            >
-              当前激活组织
-            </label>
+          <div className="min-w-[180px]">
             {organizations.length > 1 ? (
-              <Select
-                id="profile-active-org"
-                surface="composer"
-                controlSize="md"
-                fullWidth
-                disabled={switchingOrg}
-                value={activeOrg.id}
-                onValueChange={(val) => void handleOrganizationChange(val)}
-                options={organizations.map((o) => ({
-                  value: o.orgId,
-                  label: `${o.orgName}（${formatOrgRoleLabel(o.role)}）`
-                }))}
-              />
+              <>
+                <label
+                  htmlFor="profile-active-org"
+                  className="mb-1 block text-[11px] font-medium text-fg-secondary"
+                >
+                  当前激活组织
+                </label>
+                <Select
+                  id="profile-active-org"
+                  surface="composer"
+                  controlSize="md"
+                  fullWidth
+                  disabled={switchingOrg}
+                  value={activeOrg.id}
+                  onValueChange={(val) => void handleOrganizationChange(val)}
+                  options={organizations.map((o) => ({
+                    value: o.orgId,
+                    label: `${o.orgName}（${formatOrgRoleLabel(o.role)}）`
+                  }))}
+                />
+              </>
             ) : (
-              <div
-                className="rounded-xl px-3 py-2 text-xs font-medium bg-sidebar border border-subtle"
-              >
-                {activeOrg.name}
+              <div data-testid="profile-active-org-static" className="text-left sm:text-right">
+                <div className="text-[11px] text-fg-muted">当前所属组织</div>
+                <div className="mt-0.5 text-sm font-medium text-fg">{activeOrg.name}</div>
               </div>
             )}
           </div>
         </div>
       </PanelCard>
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <div
+        data-testid="my-profile-forms-grid"
+        className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2"
+      >
         {/* 编辑个人资料 */}
-        <PanelCard title="基本信息" className="flex flex-col">
-          <form
-            onSubmit={(e) => void handleSaveProfile(e)}
-            className="flex flex-1 flex-col justify-between gap-4"
-          >
+        <PanelCard title="基本信息">
+          <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-4">
             <div className="space-y-3">
               <div>
                 <label
@@ -315,8 +352,18 @@ export const MyProfileView: React.FC<{
             </div>
 
             <div>
-              <Button type="submit" variant="primary" size="md" disabled={savingProfile} className="px-4">
-                {savingProfile ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={savingProfile || !canSaveProfile}
+                className="px-4"
+              >
+                {savingProfile ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
                 <span>保存资料</span>
               </Button>
             </div>
@@ -324,11 +371,8 @@ export const MyProfileView: React.FC<{
         </PanelCard>
 
         {/* 修改密码 */}
-        <PanelCard title="修改登录密码" className="flex flex-col">
-          <form
-            onSubmit={(e) => void handleChangePassword(e)}
-            className="flex flex-1 flex-col justify-between gap-4"
-          >
+        <PanelCard title="修改登录密码">
+          <form onSubmit={(e) => void handleChangePassword(e)} className="space-y-4">
             <div className="space-y-2.5">
               <div>
                 <label
@@ -399,8 +443,18 @@ export const MyProfileView: React.FC<{
             </div>
 
             <div>
-              <Button type="submit" variant="primary" size="md" disabled={savingPassword} className="px-4">
-                {savingPassword ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <KeyRound className="h-3.5 w-3.5" />}
+              <Button
+                type="submit"
+                variant="primary"
+                size="md"
+                disabled={savingPassword || !canChangePassword}
+                className="px-4"
+              >
+                {savingPassword ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <KeyRound className="h-3.5 w-3.5" />
+                )}
                 <span>更新密码</span>
               </Button>
             </div>
@@ -409,20 +463,7 @@ export const MyProfileView: React.FC<{
       </div>
 
       {/* 登录设备与活跃会话 */}
-      <PanelCard
-        title={formatPaginatedTitle("登录设备与会话", sessionsTotal)}
-        actions={
-          <Button
-            variant="secondary"
-            size="md"
-            onClick={() => void loadSessions(sessionPage, appliedSessionQuery, sessionStatusFilter)}
-            className="gap-1 bg-sidebar border-0 px-3 py-1.5 font-normal"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingSessions ? "animate-spin" : ""}`} />
-            <span>刷新</span>
-          </Button>
-        }
-      >
+      <PanelCard title={formatPaginatedTitle("登录设备与会话", sessionsTotal)}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -483,47 +524,144 @@ export const MyProfileView: React.FC<{
           </Button>
         </form>
 
-        {sessions.length === 0 ? (
+        {revokeError && (
+          <div
+            role="alert"
+            data-testid="my-session-revoke-error"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger"
+          >
+            <span className="min-w-0 flex-1">
+              下线「{revokeError.deviceLabel}」失败：{revokeError.message}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                disabled={sessionBusy.isBusy(revokeError.sessionId)}
+                data-testid="my-session-revoke-retry-btn"
+                onClick={() =>
+                  void handleRevokeSession(revokeError.sessionId, revokeError.deviceLabel)
+                }
+                className="whitespace-nowrap font-normal"
+              >
+                重试
+              </Button>
+              <button
+                type="button"
+                aria-label="关闭下线错误提示"
+                onClick={() => setRevokeError(null)}
+                className="rounded p-0.5 text-danger/80 hover:bg-danger/10 hover:text-danger"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {sessionsError ? (
+          <div
+            role="alert"
+            data-testid="my-sessions-load-error"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-xs text-danger"
+          >
+            <span className="min-w-0 flex-1">加载登录设备失败：{sessionsError}</span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              disabled={loadingSessions}
+              data-testid="my-sessions-retry-btn"
+              onClick={() =>
+                void loadSessions(sessionPage, appliedSessionQuery, sessionStatusFilter)
+              }
+              className="shrink-0 whitespace-nowrap font-normal"
+            >
+              重试
+            </Button>
+          </div>
+        ) : sessions.length === 0 ? (
           <TableEmptyState />
         ) : (
-          <div className="space-y-2">
+          <div data-testid="my-sessions-list" className="divide-y divide-subtle">
             {sessions.map((s) => {
               const isCurrent = Boolean(currentSessionId && s.id === currentSessionId);
               const isRevoked = Boolean(s.revokedAt);
+              const isExpired =
+                !isRevoked &&
+                Number.isFinite(Date.parse(s.expiresAt)) &&
+                Date.parse(s.expiresAt) <= Date.now();
+              const isInactive = isRevoked || isExpired;
+              const deviceLabel = formatSessionDeviceLabel(s.deviceLabel);
+              const isBootstrap = isBootstrapSession(s);
+              const isConfirming = confirmRevokeSessionId === s.id;
               return (
                 <div
                   key={s.id}
                   data-testid={`my-session-row-${s.id}`}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-xs bg-sidebar"
+                  className={`py-2.5 text-xs first:pt-0 last:pb-0 ${isInactive ? "opacity-70" : ""}`}
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <Laptop className="h-4 w-4 shrink-0 text-accent" />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium">{s.deviceLabel}</span>
-                        {isCurrent && <StatusBadge tone="accent" label="当前设备" />}
-                        <StatusBadge
-                          tone={isRevoked ? "neutral" : "success"}
-                          label={isRevoked ? "已注销" : "活跃"}
-                        />
-                      </div>
-                      <div className="font-code text-[11px] text-fg-muted">
-                        IP: {s.ipAddress || "—"} · 最近活跃: {formatDateTime(s.lastSeenAt)} · 过期: {formatDateTime(s.expiresAt)}
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <Laptop
+                        className={`h-4 w-4 shrink-0 ${isInactive ? "text-fg-muted" : "text-accent"}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate font-medium text-fg">{deviceLabel}</span>
+                          {isBootstrap && (
+                            <StatusBadge
+                              tone={isInactive ? "neutral" : "warn"}
+                              label="引导会话"
+                            />
+                          )}
+                          {isCurrent ? (
+                            <StatusBadge tone="accent" label="当前设备" />
+                          ) : isRevoked ? (
+                            <StatusBadge tone="neutral" label="已注销" />
+                          ) : isExpired ? (
+                            <StatusBadge tone="neutral" label="已过期" />
+                          ) : null}
+                        </div>
+                        <div className="font-code mt-0.5 text-[11px] text-fg-muted">
+                          IP: {s.ipAddress || "—"} · 最近活跃: {formatDateTime(s.lastSeenAt)} · 过期:{" "}
+                          {formatDateTime(s.expiresAt)}
+                        </div>
                       </div>
                     </div>
+                    {!isRevoked && !isCurrent && (
+                      <div className="shrink-0 whitespace-nowrap">
+                        <InlineConfirmAction
+                          confirming={isConfirming}
+                          busy={sessionBusy.isBusy(s.id)}
+                          triggerLabel="下线"
+                          triggerAriaLabel={`下线设备 ${deviceLabel}`}
+                          triggerIcon={<LogOut className="h-3 w-3" />}
+                          triggerTestId={`my-session-revoke-trigger-${s.id}`}
+                          confirmLabel="确认下线"
+                          confirmAriaLabel={`确认下线设备 ${deviceLabel}`}
+                          confirmIcon={<LogOut className="h-3 w-3" />}
+                          testId={`my-session-revoke-confirm-${s.id}`}
+                          onRequestConfirm={() => {
+                            setRevokeError(null);
+                            setConfirmRevokeSessionId(s.id);
+                          }}
+                          onConfirm={() => void handleRevokeSession(s.id, deviceLabel)}
+                          onCancel={() => setConfirmRevokeSessionId(null)}
+                        />
+                      </div>
+                    )}
                   </div>
-                  {!isRevoked && !isCurrent && (
-                    <Button
-                      type="button"
-                      variant="danger"
-                      size="xs"
-                      disabled={sessionBusy.isBusy(s.id)}
-                      onClick={() => void handleRevokeSession(s.id)}
-                      className="gap-1 whitespace-nowrap font-normal"
+
+                  {isConfirming && !isRevoked && !isCurrent && (
+                    <div
+                      data-testid={`my-session-revoke-hint-${s.id}`}
+                      className="mt-2 ml-6 rounded-lg border border-danger/30 bg-status-danger-bg px-2.5 py-1.5 text-[11px] text-danger"
                     >
-                      <LogOut className="h-3 w-3" />
-                      <span>下线</span>
-                    </Button>
+                      将立即下线「{deviceLabel}」{isBootstrap ? "（初始化引导会话）" : ""}
+                      {s.ipAddress ? `（IP: ${s.ipAddress}）` : ""}
+                      ，吊销其登录凭证并中断该设备的在途会话，不影响当前设备。
+                    </div>
                   )}
                 </div>
               );

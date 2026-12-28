@@ -169,6 +169,7 @@ export function registerHarnessStoreSideEffects(store: StoreApi<HarnessUiState>)
   store.subscribe((state, prev) => {
     if (
       state.activeSessionStatus !== prev.activeSessionStatus ||
+      state.backgroundTasks !== prev.backgroundTasks ||
       state.sessions !== prev.sessions ||
       state.executionMode !== prev.executionMode ||
       state.preventSleepEnabled !== prev.preventSleepEnabled ||

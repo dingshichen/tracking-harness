@@ -1549,6 +1549,7 @@ export class CloudSessionSpaceService {
       id: row.id,
       title: baseSummary.title,
       status: snapStatus,
+      runningBackgroundTaskCount: 0,
       permissionMode: baseSummary.permissionMode,
       workspaceRoot: "",
       ...(baseSummary.modelId ? { modelId: baseSummary.modelId } : {}),
@@ -1820,7 +1821,12 @@ export class CloudSessionSpaceService {
           if (!rpcRes.ok) return;
           const rpc = (await rpcRes.json()) as { result?: { session?: SessionSummary }; error?: unknown };
           const live = rpc.result?.session;
-          if (live && !live.isEphemeral && ACTIVE_SESSION_STATUSES.has(live.status)) {
+          if (
+            live &&
+            !live.isEphemeral &&
+            (ACTIVE_SESSION_STATUSES.has(live.status) ||
+              (live.runningBackgroundTaskCount ?? 0) > 0)
+          ) {
             collected.push({ session: { ...live, workspaceRoot: "" } });
           }
         } catch {

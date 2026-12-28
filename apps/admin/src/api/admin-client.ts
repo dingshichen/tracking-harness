@@ -521,6 +521,7 @@ export class AdminControlCenterClient {
     name?: string;
     defaultPermissionMode?: PermissionMode;
     allowedPermissionModes?: PermissionMode[];
+    confirmBypassPermissions?: boolean;
     deniedTools?: string[];
     maxSandboxes?: number;
     maxRunningSandboxes?: number;

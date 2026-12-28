@@ -85,6 +85,9 @@ export interface ControlPlaneOptions {
   nodeEnv?: string;
   trustProxy?: TrustProxySetting;
   rateLimit?: AuthRateLimiterOptions;
+  accessTokenTtlSec?: number;
+  refreshTokenTtlSec?: number;
+  bootstrapSessionTtlSec?: number;
   wsTicketTtlSec?: number;
   envLookup?: (key: string) => string | undefined;
   fetchImpl?: typeof fetch;
@@ -240,6 +243,9 @@ export async function createControlPlaneServer(
 
   const authService = new AuthService(db, auditService, {
     jwtSecret: options.jwtSecret,
+    accessTokenTtlSec: options.accessTokenTtlSec,
+    refreshTokenTtlSec: options.refreshTokenTtlSec,
+    bootstrapSessionTtlSec: options.bootstrapSessionTtlSec,
     portalUrl: options.portalUrl,
     allowedRedirectOrigins: options.allowedRedirectOrigins,
     nodeEnv: options.nodeEnv,

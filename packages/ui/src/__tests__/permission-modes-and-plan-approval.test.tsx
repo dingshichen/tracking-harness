@@ -195,6 +195,8 @@ describe("packages/ui Claude Desktop 5-mode selector, shortcuts & enhanced appro
     });
 
     setComposerInputValue(input, "/bypass_permissions");
+    expect(screen.getByTestId("slash-mode-item-bypass_permissions").getAttribute("data-policy-locked")).toBe("true");
+    expect(screen.getByTestId("slash-mode-locked-bypass_permissions").textContent).toBe("策略已锁定");
     fireEvent.keyDown(input, { key: "Enter" });
     await waitFor(() => {
       expect(showToast).toHaveBeenLastCalledWith("权限模式「跳过权限」已被组织策略禁用。");

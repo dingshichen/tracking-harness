@@ -129,31 +129,31 @@ describe("apps/control-plane 5 permission modes migration & policy guardrails (#
       })
     ).json()) as AuthTokensResponse;
 
-    // 默认新组织启用全部 5 种执行模式
+    // 默认新组织仅启用 4 种常规执行模式，高危的 bypass_permissions 默认关闭 (#748)
     expect(boot.activeOrg.defaultPermissionMode).toBe("auto");
     expect(boot.activeOrg.allowedPermissionModes).toEqual([
       "auto",
       "manual",
       "accept_edits",
-      "plan",
-      "bypass_permissions"
+      "plan"
     ]);
 
-    // 管理员在安全策略中关闭 bypass_permissions
-    const updatedOrg = (await (
-      await fetch(`${baseUrl}/api/admin/organization`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${boot.accessToken}`
-        },
-        body: JSON.stringify({
-          defaultPermissionMode: "auto",
-          allowedPermissionModes: ["auto", "manual", "accept_edits", "plan"]
-        })
+    // 未携带高危风险确认直接开启 bypass_permissions 必须被拒绝（400）并记录 denied 审计日志
+    const deniedRes = await fetch(`${baseUrl}/api/admin/organization`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["auto", "manual", "accept_edits", "plan", "bypass_permissions"]
       })
-    ).json()) as OrganizationSummary;
-    expect(updatedOrg.allowedPermissionModes).toEqual(["auto", "manual", "accept_edits", "plan"]);
+    });
+    expect(deniedRes.status).toBe(400);
+    const deniedBody = (await deniedRes.json()) as { code?: string; error?: string };
+    expect(deniedBody.code).toBe("BYPASS_PERMISSIONS_CONFIRMATION_REQUIRED");
+    expect(deniedBody.error).toContain("跳过权限");
 
     // 尝试通过 settings.update 启用 bypass_permissions 被中控拒绝且提示简体中文名称
     const updateRes = (await (
@@ -191,5 +191,63 @@ describe("apps/control-plane 5 permission modes migration & policy guardrails (#
       })
     ).json()) as JsonRpcResponse;
     expect(createRes.error?.message).toContain("跳过权限");
+
+    // 显式携带 confirmBypassPermissions: true 开启成功，并写入包含操作者、旧值、新值和确认结果的审计日志
+    const confirmedOrgRes = await fetch(`${baseUrl}/api/admin/organization`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${boot.accessToken}`
+      },
+      body: JSON.stringify({
+        defaultPermissionMode: "auto",
+        allowedPermissionModes: ["auto", "manual", "accept_edits", "plan", "bypass_permissions"],
+        confirmBypassPermissions: true
+      })
+    });
+    expect(confirmedOrgRes.status).toBe(200);
+    const confirmedOrg = (await confirmedOrgRes.json()) as OrganizationSummary;
+    expect(confirmedOrg.allowedPermissionModes).toContain("bypass_permissions");
+
+    const auditPage = (await (
+      await fetch(`${baseUrl}/api/admin/audit-logs?action=org.update&limit=20`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as {
+      items: Array<{
+        action: string;
+        result: string;
+        actorEmail?: string | null;
+        detailJson?: Record<string, unknown>;
+      }>;
+    };
+    const deniedLog = auditPage.items.find((item) => item.result === "denied");
+    expect(deniedLog?.actorEmail).toBe("admin@perm.test");
+    expect(deniedLog?.detailJson?.confirmationResult).toBe("rejected");
+    expect(deniedLog?.detailJson?.bypassPermissionsConfirmed).toBe(false);
+    expect(deniedLog?.detailJson?.previousAllowedPermissionModes).toEqual([
+      "auto",
+      "manual",
+      "accept_edits",
+      "plan"
+    ]);
+
+    const successLog = auditPage.items.find((item) => item.result === "success");
+    expect(successLog?.actorEmail).toBe("admin@perm.test");
+    expect(successLog?.detailJson?.confirmationResult).toBe("confirmed");
+    expect(successLog?.detailJson?.bypassPermissionsConfirmed).toBe(true);
+    expect(successLog?.detailJson?.previousAllowedPermissionModes).toEqual([
+      "auto",
+      "manual",
+      "accept_edits",
+      "plan"
+    ]);
+    expect(successLog?.detailJson?.allowedPermissionModes).toEqual([
+      "auto",
+      "manual",
+      "accept_edits",
+      "plan",
+      "bypass_permissions"
+    ]);
   }, 30_000);
 });

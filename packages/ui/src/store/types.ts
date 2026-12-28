@@ -550,6 +550,15 @@ export interface TakenOverByInfo {
   takenOverAt: string;
 }
 
+export interface SessionAuthRecoveryState {
+  reason: "revoked" | "expired" | "disabled" | "refresh_failed";
+  code?: string;
+  message: string;
+  dismissed: boolean;
+  retrying: boolean;
+  occurredAt: number;
+}
+
 export interface HarnessUiState {
   client: HarnessRpcClient;
   localClient: HarnessRpcClient | null;
@@ -560,6 +569,7 @@ export interface HarnessUiState {
   deviceLabel: string;
   authStatus: "checking" | "unauthenticated" | "authenticated";
   authError: string | null;
+  sessionRecoveryState: SessionAuthRecoveryState | null;
   controlCenterUrl: string;
   controlCenterPortalUrl: string;
   ssoFlowState: SsoFlowState;
@@ -821,6 +831,13 @@ export interface HarnessUiState {
   loginToControlCenter: (input: AuthLoginRequest) => Promise<void>;
   bootstrapControlCenterAdmin: (input: AuthBootstrapRequest) => Promise<void>;
   logoutFromControlCenter: () => Promise<void>;
+  ensureFreshAuthSession: (options?: {
+    bufferMs?: number;
+    syncAfterRefresh?: boolean;
+  }) => Promise<boolean>;
+  retrySessionAuthRecovery: () => Promise<boolean>;
+  dismissSessionAuthRecovery: () => void;
+  reopenSessionAuthRecovery: () => void;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   createWorkspace: (name: string) => Promise<WorkspaceSummary | null>;
   switchToCloudWorkspace: (workspaceId: string, sessionId?: string) => Promise<void>;

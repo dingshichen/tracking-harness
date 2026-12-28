@@ -432,3 +432,57 @@ export function isAwaitingInterruptStatus(status: SessionStatus): boolean {
     status === "awaiting_takeover"
   );
 }
+
+/**
+ * 统计后台任务列表中仍处于运行态的任务数量。
+ * @author ding.shichen
+ */
+export function countRunningBackgroundTasks(
+  tasks?: ReadonlyArray<{ status: string }>
+): number {
+  if (!Array.isArray(tasks) || tasks.length === 0) return 0;
+  let count = 0;
+  for (const task of tasks) {
+    if (task.status === "running") count += 1;
+  }
+  return count;
+}
+
+/**
+ * 判断指定会话是否仍有未结束的交互式后台任务在运行。
+ * @author ding.shichen
+ */
+export function hasRunningBackgroundTasksForSession(
+  session: Pick<SessionSummary, "id" | "runningBackgroundTaskCount">,
+  activeSessionId?: string | null,
+  activeBackgroundTasks?: ReadonlyArray<{ status: string }>
+): boolean {
+  if ((session.runningBackgroundTaskCount ?? 0) > 0) {
+    return true;
+  }
+  if (activeSessionId && session.id === activeSessionId) {
+    return countRunningBackgroundTasks(activeBackgroundTasks) > 0;
+  }
+  return false;
+}
+
+/**
+ * 解析面向侧栏会话列表与活跃度感知的展示状态：
+ * - 处于等待人工介入中断态时优先保留等待态；
+ * - 否则只要该会话仍有未结束的后台任务在运行，持续展示为 running；
+ * - 全部后台任务结束后收敛回会话真实终态。
+ * @author ding.shichen
+ */
+export function resolveSessionDisplayStatus(
+  session: Pick<SessionSummary, "id" | "status" | "runningBackgroundTaskCount">,
+  activeSessionId?: string | null,
+  activeBackgroundTasks?: ReadonlyArray<{ status: string }>
+): SessionStatus {
+  if (isAwaitingInterruptStatus(session.status)) {
+    return session.status;
+  }
+  if (hasRunningBackgroundTasksForSession(session, activeSessionId, activeBackgroundTasks)) {
+    return "running";
+  }
+  return session.status;
+}

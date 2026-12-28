@@ -31,6 +31,7 @@ import type {
   HarnessStoreSlice
 } from "../types.js";
 import {
+  countRunningBackgroundTasks,
   isEnvironmentGitRepo,
   resolveWindowDeviceLabel,
   isSessionActiveOrAwaiting,
@@ -298,7 +299,11 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
           .filter((item) => !item.isEphemeral)
           .map((item) =>
             activeSessionAdvanced && item.id === curState.activeSessionId
-              ? { ...item, status: curState.activeSessionStatus }
+              ? {
+                  ...item,
+                  status: curState.activeSessionStatus,
+                  runningBackgroundTaskCount: countRunningBackgroundTasks(curState.backgroundTasks)
+                }
               : item
           );
 
@@ -409,7 +414,11 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
           .filter((item) => !item.isEphemeral)
           .map((item) =>
             activeSessionAdvanced && item.id === s.activeSessionId
-              ? { ...item, status: s.activeSessionStatus }
+              ? {
+                  ...item,
+                  status: s.activeSessionStatus,
+                  runningBackgroundTaskCount: countRunningBackgroundTasks(s.backgroundTasks)
+                }
               : item
           );
         const filteredMap = new Map(filtered.map((item) => [item.id, item]));
@@ -420,7 +429,10 @@ export const createConnectionAndSyncSlice: HarnessStoreSlice<ConnectionAndSyncSl
           s.executionMode === "cloud"
             ? s.activeCloudSessions.filter((entry) => {
                 const live = filteredMap.get(entry.session.id);
-                return live ? isSessionActiveOrAwaiting(live.status) : false;
+                return live
+                  ? isSessionActiveOrAwaiting(live.status) ||
+                      (live.runningBackgroundTaskCount ?? 0) > 0
+                  : false;
               })
             : s.activeCloudSessions;
         const currentControlEpoch = s.activeSessionControl?.controlEpoch ?? 0;

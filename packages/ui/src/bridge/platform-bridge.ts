@@ -129,7 +129,7 @@ export function canSwitchCloudExecutionMode(bridge?: IPlatformBridge | null): bo
   return Boolean(bridge?.isDesktop && bridge?.supportsCloudSessions);
 }
 
-const WEB_AUTH_STORAGE_KEY = "tracking-harness:cc-auth-session";
+export const WEB_AUTH_STORAGE_KEY = "tracking-harness:cc-auth-session";
 
 export function createBrowserPlatformBridge(
   overrides: Partial<IPlatformBridge> = {}

@@ -130,6 +130,7 @@ export interface UpdateOrganizationInput {
   name?: string;
   defaultPermissionMode?: PermissionMode;
   allowedPermissionModes?: PermissionMode[];
+  confirmBypassPermissions?: boolean;
   deniedTools?: string[];
   maxSandboxes?: number;
   maxRunningSandboxes?: number;
@@ -209,6 +210,41 @@ export class OrgUserService {
         : current.defaultPermissionMode;
     if (!nextAllowed.includes(nextDefault)) {
       nextDefault = nextAllowed[0]!;
+    }
+    const wasBypassAllowed = current.allowedPermissionModes.includes("bypass_permissions");
+    const willBypassBeAllowed = nextAllowed.includes("bypass_permissions");
+    const enablingBypassPermissions =
+      (!wasBypassAllowed && willBypassBeAllowed) ||
+      (current.defaultPermissionMode !== "bypass_permissions" &&
+        nextDefault === "bypass_permissions" &&
+        !wasBypassAllowed);
+
+    if (enablingBypassPermissions && patch.confirmBypassPermissions !== true) {
+      await this.audit.record({
+        orgId,
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        action: "org.update",
+        targetType: "organization",
+        targetId: orgId,
+        sourceIp: actor.sourceIp,
+        result: "denied",
+        detail: {
+          reason: "bypass_permissions_confirmation_required",
+          orgName: current.name,
+          previousDefaultPermissionMode: current.defaultPermissionMode,
+          previousAllowedPermissionModes: current.allowedPermissionModes,
+          defaultPermissionMode: nextDefault,
+          allowedPermissionModes: nextAllowed,
+          bypassPermissionsConfirmed: false,
+          confirmationResult: "rejected"
+        }
+      });
+      throw new HttpError(
+        400,
+        "BYPASS_PERMISSIONS_CONFIRMATION_REQUIRED",
+        "启用「跳过权限」模式前必须完成组织范围与工具执行风险确认。"
+      );
     }
     const nextDeniedTools =
       patch.deniedTools !== undefined
@@ -520,6 +556,7 @@ export class OrgUserService {
     );
     const updated = mapOrgRow(res.rows[0] as never);
 
+    const confirmationResult = enablingBypassPermissions ? "confirmed" : "not_required";
     await this.audit.record({
       orgId,
       actorUserId: actor.userId,
@@ -529,7 +566,16 @@ export class OrgUserService {
       targetId: orgId,
       sourceIp: actor.sourceIp,
       result: "success",
-      detail: patch as unknown as Record<string, unknown>
+      detail: {
+        ...(patch as unknown as Record<string, unknown>),
+        orgName: updated.name,
+        previousDefaultPermissionMode: current.defaultPermissionMode,
+        previousAllowedPermissionModes: current.allowedPermissionModes,
+        defaultPermissionMode: updated.defaultPermissionMode,
+        allowedPermissionModes: updated.allowedPermissionModes,
+        bypassPermissionsConfirmed: enablingBypassPermissions ? true : false,
+        confirmationResult
+      }
     });
     return updated;
   }

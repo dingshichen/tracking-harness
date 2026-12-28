@@ -65,6 +65,7 @@ import {
   isUnifiedDesktopMode,
   resolveActiveSession,
   resolveGroupOrigin,
+  resolveSessionDisplayStatus,
   resolveSessionOrigin,
   useHarnessStore
 } from "../store/useHarnessStore.js";
@@ -336,6 +337,7 @@ export const LeftSidebar: React.FC = () => {
     sessionGroupOriginById,
     activeSessionId,
     activeEphemeralSession,
+    backgroundTasks,
     loadingSessionId,
     selectSession,
     createNewSession,
@@ -1249,14 +1251,20 @@ export const LeftSidebar: React.FC = () => {
                 )}
               </span>
             )}
-            {!isImSession && isSessionActiveOrAwaiting(item.status) && (() => {
+            {!isImSession && (() => {
+              const displayStatus = resolveSessionDisplayStatus(
+                item,
+                activeSessionId,
+                backgroundTasks
+              );
+              if (!isSessionActiveOrAwaiting(displayStatus)) return null;
               const isRemoteControlled = Boolean(
                 item.control?.controllerClientId && item.control.controllerClientId !== clientId
               );
-              const baseLabel = formatSessionStatusLabel(item.status);
+              const baseLabel = formatSessionStatusLabel(displayStatus);
               const statusTitle =
                 item.control?.allowRemoteControl === false
-                  ? item.status === "awaiting_takeover"
+                  ? displayStatus === "awaiting_takeover"
                     ? baseLabel
                     : `${baseLabel} · 未开放接管`
                   : isRemoteControlled

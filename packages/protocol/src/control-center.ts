@@ -357,6 +357,7 @@ export const AuthSessionSummarySchema = z.object({
   userId: z.string(),
   activeOrgId: z.string(),
   deviceLabel: z.string(),
+  sessionKind: z.enum(["standard", "bootstrap"]).optional(),
   ipAddress: z.string().nullable().optional(),
   userAgent: z.string().nullable().optional(),
   createdAt: z.string(),
