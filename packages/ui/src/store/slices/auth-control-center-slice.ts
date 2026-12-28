@@ -9,7 +9,8 @@ import {
   type IPlatformBridge
 } from "../../bridge/platform-bridge.js";
 import {
-  ControlCenterClient
+  ControlCenterClient,
+  type ControlCenterSessionExpiredReason
 } from "../../client/control-center-client.js";
 import {
   HarnessRpcClient
@@ -34,7 +35,8 @@ import {
 } from "../../utils/session-memory-cache.js";
 import { getBrowserTimeZone } from "../../utils/usage-heatmap.js";
 import type {
-  HarnessStoreSlice
+  HarnessStoreSlice,
+  SessionAuthRecoveryState
 } from "../types.js";
 import {
   resolveOrCreateWindowClientId,
@@ -52,6 +54,40 @@ import {
   executeControlCenterSignIn
 } from "../helpers/auth-and-takeover-helpers.js";
 
+function buildSessionRecoveryState(
+  reason?: ControlCenterSessionExpiredReason
+): SessionAuthRecoveryState {
+  const code = reason?.code;
+  if (code === "USER_DISABLED") {
+    return {
+      reason: "disabled",
+      code,
+      message: "当前账号已被管理员禁用，请切换账号或联系组织管理员。",
+      dismissed: false,
+      retrying: false,
+      occurredAt: Date.now()
+    };
+  }
+  if (code === "SESSION_EXPIRED") {
+    return {
+      reason: "expired",
+      code,
+      message: "登录凭证已过期，请重新登录以继续同步云端任务。",
+      dismissed: false,
+      retrying: false,
+      occurredAt: Date.now()
+    };
+  }
+  return {
+    reason: "revoked",
+    code,
+    message: "登录会话已被吊销或在其他设备下线，请重新登录以恢复连接。",
+    dismissed: false,
+    retrying: false,
+    occurredAt: Date.now()
+  };
+}
+
 type AuthControlCenterSliceKeys =
   | "client"
   | "localClient"
@@ -62,6 +98,7 @@ type AuthControlCenterSliceKeys =
   | "deviceLabel"
   | "authStatus"
   | "authError"
+  | "sessionRecoveryState"
   | "controlCenterUrl"
   | "controlCenterPortalUrl"
   | "ssoFlowState"
@@ -81,7 +118,11 @@ type AuthControlCenterSliceKeys =
   | "loginToControlCenter"
   | "bootstrapControlCenterAdmin"
   | "logoutFromControlCenter"
-  | "refreshControlCenterData";
+  | "refreshControlCenterData"
+  | "ensureFreshAuthSession"
+  | "retrySessionAuthRecovery"
+  | "dismissSessionAuthRecovery"
+  | "reopenSessionAuthRecovery";
 
 export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSliceKeys> = (set, get) => ({
   client: new HarnessRpcClient("http://127.0.0.1:14310"),
@@ -101,6 +142,8 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
   authStatus: "checking",
 
   authError: null,
+
+  sessionRecoveryState: null,
 
   controlCenterUrl: "http://127.0.0.1:17721",
 
@@ -150,6 +193,14 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
     const ccClient = get().controlCenterClient;
     ccClient.setBaseUrl(defaultCcUrl);
     ccClient.setHooks({
+      loadLatestRefreshToken: async () => {
+        const currentBridge = get().platformBridge ?? bridge;
+        const saved = await currentBridge.loadAuthSession?.().catch(() => null);
+        const savedCcUrl = saved?.controlCenterUrl?.trim().replace(/\/+$/, "");
+        if (!saved?.refreshToken) return null;
+        if (savedCcUrl && savedCcUrl !== get().controlCenterUrl) return null;
+        return saved.refreshToken;
+      },
       onTokensUpdated: async (tokens) => {
         const currentBridge = get().platformBridge ?? bridge;
         const ccUrl = get().controlCenterUrl;
@@ -168,13 +219,28 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
           currentUser: tokens.user,
           activeOrg: tokens.activeOrg,
           orgRole: tokens.orgRole,
+          sessionRecoveryState: null,
+          authError: null,
           ...(tokens.organizations ? { organizations: tokens.organizations } : {})
         });
         if (get().executionMode === "local-daemon" && !storeRuntime.inFlightLocalRuntimeSync) {
           await get().syncLocalDaemonRuntimeContext();
         }
       },
-      onSessionExpired: async () => {
+      onSessionExpired: async (reason) => {
+        const currentState = get();
+        await (currentState.platformBridge ?? bridge).saveAuthSession?.(null);
+        // 若用户已位于工作台，不销毁当前会话、草稿、面板与后台任务现场，改为展示可恢复登录提示
+        if (currentState.authStatus === "authenticated") {
+          const nextRecovery = buildSessionRecoveryState(reason);
+          set({
+            sessionRecoveryState: nextRecovery,
+            authError: nextRecovery.message,
+            ssoFlowState: "idle",
+            ssoAuthorizeUrl: null
+          });
+          return;
+        }
         clearAllSessionBuckets();
         storeRuntime.inFlightBootstrap = null;
         storeRuntime.inFlightInit = null;
@@ -192,10 +258,9 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
         storeRuntime.activeInitTracking = null;
         storeRuntime.sideChatReqSeq += 1;
         storeRuntime.clearActiveSubscription();
-        await (get().platformBridge ?? bridge).saveAuthSession?.(null);
         set({
           ...UNAUTHENTICATED_AUTH_RESET,
-          authError: "登录会话已过期或已被吊销，请重新登录。",
+          authError: buildSessionRecoveryState(reason).message,
           connected: false,
           terminalTabsBySession: {},
           activeTerminalIdBySession: {},
@@ -331,11 +396,26 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
             platformBridge: bridge,
             seq: currentBootstrapSeq
           });
-        } catch {
-          await bridge.saveAuthSession?.(null);
-          ccClient.clearTokens();
+        } catch (err) {
+          const status = (err as { status?: number } | null)?.status;
+          const isAuthRejected = status === 401 || status === 403;
+          if (isAuthRejected) {
+            await bridge.saveAuthSession?.(null);
+            ccClient.clearTokens();
+          }
           if (currentBootstrapSeq === storeRuntime.bootstrapSeq) {
-            set(UNAUTHENTICATED_AUTH_RESET);
+            set({
+              ...UNAUTHENTICATED_AUTH_RESET,
+              ...(isAuthRejected
+                ? {
+                    authError: buildSessionRecoveryState({
+                      status,
+                      code: (err as { code?: string } | null)?.code,
+                      message: err instanceof Error ? err.message : undefined
+                    }).message
+                  }
+                : { authError: "暂时无法连接中控服务以恢复登录态，请点击重试。" })
+            });
           }
         }
       } finally {
@@ -347,6 +427,89 @@ export const createAuthControlCenterSlice: HarnessStoreSlice<AuthControlCenterSl
 
     storeRuntime.inFlightBootstrap = { bridge, seq: currentBootstrapSeq, promise: run };
     return run;
+  },
+
+  ensureFreshAuthSession: async (options) => {
+    const state = get();
+    if (state.authStatus !== "authenticated") return false;
+    const ccClient = state.controlCenterClient;
+    const hadTokenBefore = ccClient.getAccessToken();
+    const ok = await ccClient.ensureFreshAccessToken(options?.bufferMs ?? 120_000);
+    if (!ok) return false;
+    const latest = get();
+    const tokenChanged = latest.controlCenterClient.getAccessToken() !== hadTokenBefore;
+    if (tokenChanged || options?.syncAfterRefresh) {
+      latest.client.reconnectActiveSubscription(latest.activeSessionId ?? undefined);
+      latest.cloudClient?.reconnectActiveSubscription(latest.activeSessionId ?? undefined);
+    }
+    if (options?.syncAfterRefresh && latest.activeSessionId) {
+      const hasRunningBg = latest.backgroundTasks.some((t) => t.status === "running");
+      if (hasRunningBg || tokenChanged) {
+        void latest.refreshBackgroundTasks(latest.activeSessionId).catch(() => {});
+      }
+    }
+    return true;
+  },
+
+  retrySessionAuthRecovery: async () => {
+    const state = get();
+    const currentRecovery = state.sessionRecoveryState;
+    if (currentRecovery?.retrying) return false;
+    set({
+      sessionRecoveryState: currentRecovery
+        ? { ...currentRecovery, retrying: true }
+        : null,
+      authError: null
+    });
+    const ccClient = state.controlCenterClient;
+    const bridge = state.platformBridge;
+    const saved = await bridge?.loadAuthSession?.().catch(() => null);
+    const savedCcUrl = saved?.controlCenterUrl?.trim().replace(/\/+$/, "");
+    if (saved?.refreshToken && (!savedCcUrl || savedCcUrl === state.controlCenterUrl)) {
+      ccClient.syncRefreshToken(saved.refreshToken);
+    }
+    const ok = await ccClient.tryRefresh();
+    if (ok) {
+      const latest = get();
+      set({ sessionRecoveryState: null, authError: null });
+      latest.client.reconnectActiveSubscription(latest.activeSessionId ?? undefined);
+      latest.cloudClient?.reconnectActiveSubscription(latest.activeSessionId ?? undefined);
+      void latest.refreshControlCenterData().catch(() => {});
+      void latest.refreshActiveCloudSessions().catch(() => {});
+      void latest.refreshSessions().catch(() => {});
+      if (latest.activeSessionId) {
+        void latest.refreshBackgroundTasks(latest.activeSessionId).catch(() => {});
+      }
+      latest.showToast("登录会话已恢复");
+      return true;
+    }
+    const latestReason = ccClient.getLastSessionExpiredReason();
+    const nextRecovery = buildSessionRecoveryState(latestReason ?? undefined);
+    set((s) => ({
+      sessionRecoveryState: {
+        ...nextRecovery,
+        dismissed: s.sessionRecoveryState?.dismissed ?? false,
+        retrying: false
+      },
+      authError: nextRecovery.message
+    }));
+    return false;
+  },
+
+  dismissSessionAuthRecovery: () => {
+    set((s) => ({
+      sessionRecoveryState: s.sessionRecoveryState
+        ? { ...s.sessionRecoveryState, dismissed: true, retrying: false }
+        : null
+    }));
+  },
+
+  reopenSessionAuthRecovery: () => {
+    set((s) => ({
+      sessionRecoveryState: s.sessionRecoveryState
+        ? { ...s.sessionRecoveryState, dismissed: false }
+        : null
+    }));
   },
 
   setControlCenterUrl: (url: string) => {

@@ -119,7 +119,15 @@ export const PLUS_ITEMS = ["files", "folder", "slash", "connectors", "plugins"] 
 export type PlusItem = (typeof PLUS_ITEMS)[number];
 
 export type SlashPaletteItem =
-  | { kind: "command"; key: string; cmd: string; label?: string; group?: "general" | "mode"; desc: string }
+  | {
+      kind: "command";
+      key: string;
+      cmd: string;
+      label?: string;
+      group?: "general" | "mode";
+      desc: string;
+      policyLocked?: boolean;
+    }
   | {
       kind: "skill";
       key: string;

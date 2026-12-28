@@ -61,6 +61,7 @@ export class SessionRuntimeState {
   private getPendingInterruptCount?: () => number;
   private getActiveBotCount?: () => number;
   private getActiveBackgroundTaskCount?: () => number;
+  private getSessionActiveBackgroundTaskCountObserver?: (sessionId: string) => number;
   private onClearControlState?: (sessionId: string) => void;
   private onStopSessionBackgroundTasks?: (sessionId: string) => void;
   private lastActivityAtMs = Date.now();
@@ -86,14 +87,20 @@ export class SessionRuntimeState {
     getPendingInterruptCount: () => number;
     getActiveBotCount: () => number;
     getActiveBackgroundTaskCount?: () => number;
+    getSessionActiveBackgroundTaskCount?: (sessionId: string) => number;
     onClearControlState: (sessionId: string) => void;
     onStopSessionBackgroundTasks?: (sessionId: string) => void;
   }): void {
     this.getPendingInterruptCount = observers.getPendingInterruptCount;
     this.getActiveBotCount = observers.getActiveBotCount;
     this.getActiveBackgroundTaskCount = observers.getActiveBackgroundTaskCount;
+    this.getSessionActiveBackgroundTaskCountObserver = observers.getSessionActiveBackgroundTaskCount;
     this.onClearControlState = observers.onClearControlState;
     this.onStopSessionBackgroundTasks = observers.onStopSessionBackgroundTasks;
+  }
+
+  getSessionActiveBackgroundTaskCount(sessionId: string): number {
+    return Math.max(0, this.getSessionActiveBackgroundTaskCountObserver?.(sessionId) ?? 0);
   }
 
   isSessionBusy(sessionId: string): boolean {

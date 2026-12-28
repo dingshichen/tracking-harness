@@ -244,9 +244,13 @@ export class SessionControlAndInterruptManager {
       (session.lastSeq > 0 || (prefetchedEvents && prefetchedEvents.length > 0)
         ? await this.resolveSessionControl(session.id, prefetchedEvents)
         : undefined);
+    const runningBackgroundTaskCount = this.runtimeState.getSessionActiveBackgroundTaskCount(
+      session.id
+    );
     return {
       ...session,
       status,
+      runningBackgroundTaskCount,
       ...(control ? { control } : {})
     };
   }

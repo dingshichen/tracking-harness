@@ -755,11 +755,14 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                       ? `slash-mode-item-${c.cmd.trim().replace(/^\//, "")}`
                       : undefined
                 }
+                data-policy-locked={c.kind === "command" && c.policyLocked ? "true" : undefined}
                 onClick={() => void handleSlashExecute(c)}
                 className={itemCls(
                   "slash",
                   i,
-                  "flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left"
+                  `flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left${
+                    c.kind === "command" && c.policyLocked ? " opacity-65" : ""
+                  }`
                 )}
               >
                 <span
@@ -770,6 +773,14 @@ export const ComposerAutocompleteMenus: React.FC<ComposerAutocompleteMenusProps>
                   {primaryText}
                 </span>
                 <span className="flex min-w-0 items-center justify-end gap-1.5">
+                  {c.kind === "command" && c.policyLocked && (
+                    <span
+                      data-testid={`slash-mode-locked-${c.cmd.trim().replace(/^\//, "")}`}
+                      className="shrink-0 rounded border border-subtle bg-sidebar px-1.5 py-0.5 text-[10px] text-fg-muted"
+                    >
+                      策略已锁定
+                    </span>
+                  )}
                   {c.kind === "skill" && c.allowedTools && c.allowedTools.length > 0 && (
                     <span
                       data-testid={`slash-skill-tools-${c.skillId}`}

@@ -51,9 +51,38 @@ export interface ControlCenterApiError extends Error {
   code?: string;
 }
 
+export interface ControlCenterSessionExpiredReason {
+  status?: number;
+  code?: string;
+  message?: string;
+}
+
 export interface ControlCenterClientHooks {
   onTokensUpdated?: (tokens: AuthTokensResponse) => void | Promise<void>;
-  onSessionExpired?: () => void | Promise<void>;
+  onSessionExpired?: (reason?: ControlCenterSessionExpiredReason) => void | Promise<void>;
+  loadLatestRefreshToken?: () => string | null | Promise<string | null>;
+}
+
+/**
+ * 尝试从 JWT Payload 解析 exp 过期时间戳（毫秒），解析失败时返回 null（兼容测试桩非 JWT 令牌）。
+ * @author ding.shichen
+ */
+function decodeJwtExpMs(token: string | null): number | null {
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(base64.length + ((4 - (base64.length % 4)) % 4), "=");
+    const jsonStr = typeof atob === "function" ? atob(padded) : "";
+    if (!jsonStr) return null;
+    const payload = JSON.parse(jsonStr) as { exp?: unknown };
+    return typeof payload.exp === "number" && Number.isFinite(payload.exp)
+      ? payload.exp * 1000
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 const TRANSIENT_GATEWAY_STATUSES = new Set([502, 503, 504]);
@@ -100,10 +129,14 @@ export class ControlCenterClient {
   private baseUrl: string;
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
-  private inflightRefresh: Promise<boolean> | null = null;
-  private inflightRefreshWithToken = new Map<string, Promise<AuthTokensResponse>>();
+  private accessTokenExpiresAtMs: number | null = null;
+  private inflightRefresh: Promise<AuthTokensResponse | null> | null = null;
+  private inflightRefreshToken: string | null = null;
+  private inflightRefreshOrgId: string | undefined = undefined;
   private hooks: ControlCenterClientHooks = {};
   private lastRefreshAuthRejected = false;
+  private lastSessionExpiredReason: ControlCenterSessionExpiredReason | null = null;
+  private sessionExpiredNotified = false;
 
   constructor(baseUrl = "http://127.0.0.1:17721") {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
@@ -129,14 +162,234 @@ export class ControlCenterClient {
     return this.refreshToken;
   }
 
-  setTokens(accessToken: string | null, refreshToken: string | null): void {
+  getAccessTokenExpiresAt(): number | null {
+    return this.accessTokenExpiresAtMs;
+  }
+
+  wasLastRefreshAuthRejected(): boolean {
+    return this.lastRefreshAuthRejected;
+  }
+
+  getLastSessionExpiredReason(): ControlCenterSessionExpiredReason | null {
+    return this.lastSessionExpiredReason;
+  }
+
+  setTokens(
+    accessToken: string | null,
+    refreshToken: string | null,
+    expiresInSec?: number
+  ): void {
     this.accessToken = accessToken;
     this.refreshToken = refreshToken;
+    if (accessToken) {
+      if (typeof expiresInSec === "number" && Number.isFinite(expiresInSec) && expiresInSec > 0) {
+        this.accessTokenExpiresAtMs = Date.now() + expiresInSec * 1000;
+      } else {
+        this.accessTokenExpiresAtMs = decodeJwtExpMs(accessToken);
+      }
+    } else {
+      this.accessTokenExpiresAtMs = null;
+    }
+    if (accessToken && refreshToken) {
+      this.lastRefreshAuthRejected = false;
+      this.lastSessionExpiredReason = null;
+      this.sessionExpiredNotified = false;
+    }
+  }
+
+  /**
+   * 仅同步来自其他标签页轮换后的最新 Refresh Token，不中断当前 Access Token。
+   * @author ding.shichen
+   */
+  syncRefreshToken(refreshToken: string | null): void {
+    if (refreshToken && refreshToken !== this.refreshToken) {
+      this.refreshToken = refreshToken;
+      this.lastRefreshAuthRejected = false;
+      this.sessionExpiredNotified = false;
+    }
   }
 
   clearTokens(): void {
     this.accessToken = null;
     this.refreshToken = null;
+    this.accessTokenExpiresAtMs = null;
+  }
+
+  /**
+   * 判断当前 Access Token 是否已过期或将在指定缓冲窗口内过期。
+   * @author ding.shichen
+   */
+  isAccessTokenExpiringSoon(bufferMs = 120_000): boolean {
+    if (!this.accessToken) {
+      return Boolean(this.refreshToken);
+    }
+    if (this.accessTokenExpiresAtMs === null) {
+      return false;
+    }
+    return this.accessTokenExpiresAtMs - Date.now() <= bufferMs;
+  }
+
+  /**
+   * 在 Access Token 临期或已过期时自动静默续期；未临期则立即返回 true。
+   * @author ding.shichen
+   */
+  async ensureFreshAccessToken(bufferMs = 120_000): Promise<boolean> {
+    if (this.accessToken && !this.isAccessTokenExpiringSoon(bufferMs)) {
+      return true;
+    }
+    if (!this.refreshToken && this.hooks.loadLatestRefreshToken) {
+      const latest = await Promise.resolve(this.hooks.loadLatestRefreshToken()).catch(() => null);
+      if (latest) {
+        this.refreshToken = latest;
+      }
+    }
+    if (!this.refreshToken) {
+      return Boolean(this.accessToken && !this.isAccessTokenExpiringSoon(0));
+    }
+    return this.tryRefresh();
+  }
+
+  private async notifySessionExpiredOnce(reason: ControlCenterSessionExpiredReason): Promise<void> {
+    this.lastSessionExpiredReason = reason;
+    if (this.sessionExpiredNotified) return;
+    this.sessionExpiredNotified = true;
+    await this.hooks.onSessionExpired?.(reason);
+  }
+
+  private async executeRefresh(
+    explicitRefreshToken?: string,
+    orgId?: string,
+    options: { throwOnError?: boolean; notifyOnAuthReject?: boolean } = {}
+  ): Promise<AuthTokensResponse | null> {
+    let tokenToUse = explicitRefreshToken?.trim() || this.refreshToken;
+    if (!explicitRefreshToken && this.hooks.loadLatestRefreshToken) {
+      const latest = await Promise.resolve(this.hooks.loadLatestRefreshToken()).catch(() => null);
+      if (latest && latest.trim() && latest.trim() !== tokenToUse) {
+        tokenToUse = latest.trim();
+        this.refreshToken = tokenToUse;
+      }
+    }
+    if (!tokenToUse) {
+      this.lastRefreshAuthRejected = true;
+      const reason: ControlCenterSessionExpiredReason = {
+        status: 401,
+        code: "SESSION_REVOKED",
+        message: "登录会话已失效，请重新登录。"
+      };
+      if (options.notifyOnAuthReject !== false) {
+        await this.notifySessionExpiredOnce(reason);
+      }
+      if (options.throwOnError) {
+        const err: ControlCenterApiError = new Error(reason.message);
+        err.status = 401;
+        err.code = reason.code;
+        throw err;
+      }
+      return null;
+    }
+
+    // 统一单飞锁：同一时刻合并并发续期请求，避免同一 refreshToken 并发触发后端 CAS 吊销
+    if (
+      this.inflightRefresh &&
+      (!explicitRefreshToken || this.inflightRefreshToken === tokenToUse) &&
+      this.inflightRefreshOrgId === orgId
+    ) {
+      const shared = await this.inflightRefresh;
+      if (!shared && options.throwOnError) {
+        const reason = this.lastSessionExpiredReason;
+        const err: ControlCenterApiError = new Error(reason?.message || "刷新登录会话失败。");
+        err.status = reason?.status ?? 401;
+        err.code = reason?.code;
+        throw err;
+      }
+      return shared;
+    }
+
+    // 若当前已有另一笔在途续期且切换了参数/令牌，等待其完成后再评估，避免并发撞锁
+    if (this.inflightRefresh) {
+      const prevResult = await this.inflightRefresh.catch(() => null);
+      if (prevResult && !orgId && (!explicitRefreshToken || explicitRefreshToken === this.inflightRefreshToken)) {
+        return prevResult;
+      }
+      if (!explicitRefreshToken && this.refreshToken) {
+        tokenToUse = this.refreshToken;
+      }
+    }
+
+    this.inflightRefreshToken = tokenToUse;
+    this.inflightRefreshOrgId = orgId;
+    let thrownError: ControlCenterApiError | null = null;
+    let run!: Promise<AuthTokensResponse | null>;
+    run = (async (): Promise<AuthTokensResponse | null> => {
+      try {
+        const res = await fetchWithTransientRetry(
+          `${this.baseUrl}/api/auth/refresh`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ refreshToken: tokenToUse, ...(orgId ? { orgId } : {}) })
+          },
+          true
+        );
+        if (!res.ok) {
+          let message = `HTTP ${res.status}`;
+          let code: string | undefined;
+          try {
+            const json = (await res.json()) as { error?: string; message?: string; code?: string };
+            message = json.error || json.message || message;
+            code = json.code;
+          } catch {
+            // 忽略非 JSON 响应体
+          }
+          const err: ControlCenterApiError = new Error(message);
+          err.status = res.status;
+          err.code = code;
+          thrownError = err;
+
+          if (res.status === 401 || res.status === 403) {
+            this.lastRefreshAuthRejected = true;
+            this.clearTokens();
+            const reason: ControlCenterSessionExpiredReason = {
+              status: res.status,
+              code,
+              message
+            };
+            if (options.notifyOnAuthReject !== false) {
+              await this.notifySessionExpiredOnce(reason);
+            } else {
+              this.lastSessionExpiredReason = reason;
+            }
+          } else {
+            this.lastRefreshAuthRejected = false;
+          }
+          return null;
+        }
+        const tokens = (await res.json()) as AuthTokensResponse;
+        this.lastRefreshAuthRejected = false;
+        this.lastSessionExpiredReason = null;
+        this.sessionExpiredNotified = false;
+        this.setTokens(tokens.accessToken, tokens.refreshToken, tokens.expiresInSec);
+        await this.hooks.onTokensUpdated?.(tokens);
+        return tokens;
+      } catch (err) {
+        this.lastRefreshAuthRejected = false;
+        thrownError = err instanceof Error ? (err as ControlCenterApiError) : new Error(String(err));
+        return null;
+      } finally {
+        if (this.inflightRefresh === run) {
+          this.inflightRefresh = null;
+          this.inflightRefreshToken = null;
+          this.inflightRefreshOrgId = undefined;
+        }
+      }
+    })();
+
+    this.inflightRefresh = run;
+    const result = await run;
+    if (!result && options.throwOnError) {
+      throw thrownError ?? new Error("刷新登录会话失败。");
+    }
+    return result;
   }
 
   private async request<T>(
@@ -145,6 +398,9 @@ export class ControlCenterClient {
   ): Promise<T> {
     const authRequired = options.auth !== false;
     const retryOn401 = options.retryOn401 !== false;
+    if (authRequired && retryOn401 && this.refreshToken && this.isAccessTokenExpiringSoon(30_000)) {
+      await this.tryRefresh();
+    }
     const method = (options.method ?? "GET").toUpperCase();
     const allowTransientRetry =
       method === "GET" || method === "HEAD" || IDEMPOTENT_POST_PATHS.has(path.split("?")[0] ?? "");
@@ -165,15 +421,12 @@ export class ControlCenterClient {
       allowTransientRetry
     );
 
-    if (res.status === 401 && authRequired && retryOn401 && this.refreshToken) {
+    if (res.status === 401 && authRequired && retryOn401 && (this.refreshToken || this.hooks.loadLatestRefreshToken)) {
       const refreshed = await this.tryRefresh();
       if (refreshed) {
         return this.request<T>(path, { ...options, retryOn401: false });
       }
-      // 仅当刷新接口明确返回 401/403 拒绝会话时触发登出；中控短暂 502/503/断网期间保留登录态
-      if (this.lastRefreshAuthRejected) {
-        await this.hooks.onSessionExpired?.();
-      }
+      // tryRefresh 内部已在 401/403 明确拒绝时去重触发 onSessionExpired；502/503/断网期间保留登录态
     }
 
     if (!res.ok) {
@@ -196,47 +449,11 @@ export class ControlCenterClient {
   }
 
   async tryRefresh(orgId?: string): Promise<boolean> {
-    if (!this.refreshToken) {
-      this.lastRefreshAuthRejected = true;
-      return false;
-    }
-    if (this.inflightRefresh) {
-      return this.inflightRefresh;
-    }
-    const tokenToUse = this.refreshToken;
-    this.inflightRefresh = (async () => {
-      try {
-        const res = await fetchWithTransientRetry(
-          `${this.baseUrl}/api/auth/refresh`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ refreshToken: tokenToUse, ...(orgId ? { orgId } : {}) })
-          },
-          true
-        );
-        if (!res.ok) {
-          if (res.status === 401 || res.status === 403) {
-            this.lastRefreshAuthRejected = true;
-            this.clearTokens();
-          } else {
-            this.lastRefreshAuthRejected = false;
-          }
-          return false;
-        }
-        const tokens = (await res.json()) as AuthTokensResponse;
-        this.lastRefreshAuthRejected = false;
-        this.setTokens(tokens.accessToken, tokens.refreshToken);
-        await this.hooks.onTokensUpdated?.(tokens);
-        return true;
-      } catch {
-        this.lastRefreshAuthRejected = false;
-        return false;
-      } finally {
-        this.inflightRefresh = null;
-      }
-    })();
-    return this.inflightRefresh;
+    const tokens = await this.executeRefresh(undefined, orgId, {
+      throwOnError: false,
+      notifyOnAuthReject: true
+    });
+    return tokens !== null;
   }
 
   async getAuthStatus(): Promise<AuthStatusResponse> {
@@ -249,7 +466,7 @@ export class ControlCenterClient {
       auth: false,
       body: JSON.stringify(input)
     });
-    this.setTokens(tokens.accessToken, tokens.refreshToken);
+    this.setTokens(tokens.accessToken, tokens.refreshToken, tokens.expiresInSec);
     await this.hooks.onTokensUpdated?.(tokens);
     return tokens;
   }
@@ -260,7 +477,7 @@ export class ControlCenterClient {
       auth: false,
       body: JSON.stringify(input)
     });
-    this.setTokens(tokens.accessToken, tokens.refreshToken);
+    this.setTokens(tokens.accessToken, tokens.refreshToken, tokens.expiresInSec);
     await this.hooks.onTokensUpdated?.(tokens);
     return tokens;
   }
@@ -275,33 +492,20 @@ export class ControlCenterClient {
       auth: false,
       body: JSON.stringify(input)
     });
-    this.setTokens(tokens.accessToken, tokens.refreshToken);
+    this.setTokens(tokens.accessToken, tokens.refreshToken, tokens.expiresInSec);
     await this.hooks.onTokensUpdated?.(tokens);
     return tokens;
   }
 
   async refreshWithToken(refreshToken: string, orgId?: string): Promise<AuthTokensResponse> {
-    const cacheKey = `${this.baseUrl}::${refreshToken}::${orgId ?? ""}`;
-    const existing = this.inflightRefreshWithToken.get(cacheKey);
-    if (existing) {
-      return existing;
-    }
-
-    const promise = (async () => {
-      const tokens = await this.request<AuthTokensResponse>("/api/auth/refresh", {
-        method: "POST",
-        auth: false,
-        body: JSON.stringify({ refreshToken, ...(orgId ? { orgId } : {}) })
-      });
-      this.setTokens(tokens.accessToken, tokens.refreshToken);
-      await this.hooks.onTokensUpdated?.(tokens);
-      return tokens;
-    })().finally(() => {
-      this.inflightRefreshWithToken.delete(cacheKey);
+    const tokens = await this.executeRefresh(refreshToken, orgId, {
+      throwOnError: true,
+      notifyOnAuthReject: false
     });
-
-    this.inflightRefreshWithToken.set(cacheKey, promise);
-    return promise;
+    if (!tokens) {
+      throw new Error("刷新登录会话失败。");
+    }
+    return tokens;
   }
 
   async logout(): Promise<void> {
@@ -741,14 +945,17 @@ export class ControlCenterClient {
           signal: controller.signal
         });
 
-        if (res.status === 401 && allowRefreshRetry && this.refreshToken) {
+        if (res.status === 401 && allowRefreshRetry && (this.refreshToken || this.hooks.loadLatestRefreshToken)) {
           const refreshed = await this.tryRefresh();
           if (disposed) return;
           if (refreshed) {
             await connect(false);
             return;
           }
-          shouldStop = true;
+          // 仅在会话明确被 401/403 吊销时停止重连；瞬时 502/503/断网保持退避重连
+          if (this.lastRefreshAuthRejected) {
+            shouldStop = true;
+          }
           return;
         }
 

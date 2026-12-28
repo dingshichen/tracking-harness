@@ -186,6 +186,14 @@ export class SessionBackgroundTaskManager {
     return count;
   }
 
+  /**
+   * 返回指定会话当前仍在运行的后台任务数，供会话列表与详情摘要同步运行态。
+   * @author ding.shichen
+   */
+  getActiveTaskCountForSession(sessionId: string): number {
+    return this.countRunningInSession(sessionId);
+  }
+
   private assertConcurrencyLimit(sessionId: string): void {
     const running = this.countRunningInSession(sessionId);
     if (running >= this.maxRunningPerSession) {

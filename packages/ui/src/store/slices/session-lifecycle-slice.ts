@@ -28,6 +28,7 @@ import type {
   HarnessStoreSlice
 } from "../types.js";
 import {
+  countRunningBackgroundTasks,
   stripRightSplitPanels,
   isBotOrGroupSession,
   isEnvironmentGitRepo,
@@ -54,6 +55,9 @@ import {
 import {
   buildMessagesFromEvents
 } from "../helpers/history-event-replay.js";
+import {
+  reconcileBackgroundTasksWithLiveSnapshot
+} from "../helpers/background-tasks.js";
 import {
   attachFallbackTodosToMessages
 } from "../helpers/message-segment-reducers.js";
@@ -979,13 +983,24 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             (!preserveCollapsedTakeover && !wasBrowserVisible)
           : false;
 
+      const reconciledBackgroundTasks =
+        isDormantCloudSpace || detail.session.runningBackgroundTaskCount === 0
+          ? reconcileBackgroundTasksWithLiveSnapshot(built.backgroundTasks, [])
+          : built.backgroundTasks;
+      const resolvedRunningBgCount = isDormantCloudSpace
+        ? 0
+        : (detail.session.runningBackgroundTaskCount ??
+          countRunningBackgroundTasks(reconciledBackgroundTasks));
+
       return {
         activeSessionId: sessionId,
         loadingSessionId: null,
         sessionLoadError: null,
         backgroundRefreshError: null,
         isShowingCachedBucket: false,
-        activeEphemeralSession: isEphemeralTarget ? detail.session : null,
+        activeEphemeralSession: isEphemeralTarget
+          ? { ...detail.session, runningBackgroundTaskCount: resolvedRunningBgCount }
+          : null,
         activeSessionStatus: detail.session.status,
         activeSessionSpaceStatus: detail.spaceStatus ?? null,
         activeSessionSnapshotUnavailable: Boolean(detail.snapshotUnavailable),
@@ -1008,7 +1023,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
                 detail.session.updatedAt
               ),
         subagentRuns: built.subagentRuns,
-        backgroundTasks: built.backgroundTasks,
+        backgroundTasks: reconciledBackgroundTasks,
         planRecords: built.planRecords,
         activeBackgroundTaskId: nextActiveBackgroundTaskId,
         activePlanId: nextActivePlanId,
@@ -1189,6 +1204,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
               return {
                 ...item,
                 status: detail.session.status,
+                runningBackgroundTaskCount: resolvedRunningBgCount,
                 title: detail.session.title,
                 ...(detail.session.kind ? { kind: detail.session.kind } : {}),
                 ...(detail.session.botId ? { botId: detail.session.botId } : {}),
@@ -1212,6 +1228,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
               return [
                 {
                   ...detail.session,
+                  runningBackgroundTaskCount: resolvedRunningBgCount,
                   ...(wasUnread ? { isUnread: false } : {})
                 },
                 ...mapped

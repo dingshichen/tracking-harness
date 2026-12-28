@@ -272,7 +272,11 @@ describe("apps/admin auth, SSO & member portal", () => {
     });
 
     const desktopSessionRow = await screen.findByTestId("my-session-row-sess-desktop");
-    fireEvent.click(within(desktopSessionRow).getByRole("button", { name: "下线" }));
+    fireEvent.click(within(desktopSessionRow).getByTestId("my-session-revoke-trigger-sess-desktop"));
+    const confirmWrap = within(desktopSessionRow).getByTestId(
+      "my-session-revoke-confirm-sess-desktop"
+    );
+    fireEvent.click(within(confirmWrap).getByRole("button", { name: /确认下线/ }));
     await waitFor(() => {
       expect(revokeMySessionSpy).toHaveBeenCalledWith("sess-desktop");
     });
@@ -475,19 +479,23 @@ describe("apps/admin auth, SSO & member portal", () => {
     });
     fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "关闭通知" }));
 
-    // 远程下线会话挂起锁定与报错显示 role="alert"
+    // 远程下线会话内联确认、挂起锁定与报错显示 role="alert"
     const desktopRow = screen.getByTestId("my-session-row-sess-desktop");
-    const revokeBtn = within(desktopRow).getByRole("button", { name: "下线" }) as HTMLButtonElement;
-    fireEvent.click(revokeBtn);
-    fireEvent.click(revokeBtn);
+    fireEvent.click(within(desktopRow).getByTestId("my-session-revoke-trigger-sess-desktop"));
+    const confirmWrap = within(desktopRow).getByTestId("my-session-revoke-confirm-sess-desktop");
+    const confirmRevokeBtn = within(confirmWrap).getByRole("button", {
+      name: /确认下线/
+    }) as HTMLButtonElement;
+    fireEvent.click(confirmRevokeBtn);
+    fireEvent.click(confirmRevokeBtn);
     expect(revokeMySessionSpy).toHaveBeenCalledTimes(1);
     await waitFor(() => {
-      expect(revokeBtn.disabled).toBe(true);
+      expect(confirmRevokeBtn.disabled).toBe(true);
     });
     revokeDef.reject(new Error("Remote session revoke error"));
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain("Remote session revoke error");
-      expect(revokeBtn.disabled).toBe(false);
+      expect(confirmRevokeBtn.disabled).toBe(false);
     });
   });
 

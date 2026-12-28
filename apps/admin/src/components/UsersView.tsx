@@ -24,7 +24,9 @@ import { Button, DropdownButton, Input, Select } from "@tracking-harness/ui/prim
 import {
   formatOrgRoleLabel,
   formatPlatformRoleLabel,
-  formatUserStatusLabel
+  formatSessionDeviceLabel,
+  formatUserStatusLabel,
+  isBootstrapSession
 } from "../utils/labels.js";
 import {
   AdminModal,
@@ -988,6 +990,12 @@ export const UsersView: React.FC<{
                     !s.revokedAt &&
                     s.canRevoke !== false &&
                     !(selectedUser.platformRole === "platform_admin" && !isPlatformAdmin);
+                  const deviceLabel = formatSessionDeviceLabel(s.deviceLabel);
+                  const isBootstrap = isBootstrapSession(s);
+                  const isExpired =
+                    !s.revokedAt &&
+                    Number.isFinite(Date.parse(s.expiresAt)) &&
+                    Date.parse(s.expiresAt) <= Date.now();
                   return (
                     <div
                       key={s.id}
@@ -995,11 +1003,17 @@ export const UsersView: React.FC<{
                       className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-xs"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 font-medium">
-                          <span className="truncate">{s.deviceLabel}</span>
+                        <div className="flex flex-wrap items-center gap-2 font-medium">
+                          <span className="truncate">{deviceLabel}</span>
+                          {isBootstrap && (
+                            <StatusBadge
+                              tone={s.revokedAt || isExpired ? "neutral" : "warn"}
+                              label="引导会话"
+                            />
+                          )}
                           <StatusBadge
-                            tone={s.revokedAt ? "danger" : "success"}
-                            label={s.revokedAt ? "已吊销" : "有效"}
+                            tone={s.revokedAt ? "danger" : isExpired ? "neutral" : "success"}
+                            label={s.revokedAt ? "已吊销" : isExpired ? "已过期" : "有效"}
                           />
                         </div>
                         <div className="font-code mt-0.5 text-[11px] text-fg-muted">
@@ -1012,10 +1026,10 @@ export const UsersView: React.FC<{
                           confirming={confirmRevokeSessionId === s.id}
                           busy={sessionBusy.isBusy(s.id)}
                           triggerLabel="强踢吊销"
-                          triggerAriaLabel={`强踢吊销会话 ${s.deviceLabel}`}
+                          triggerAriaLabel={`强踢吊销会话 ${deviceLabel}`}
                           triggerIcon={<ShieldAlert className="h-3 w-3" />}
                           confirmLabel="确认吊销"
-                          confirmAriaLabel={`确认吊销会话 ${s.deviceLabel}`}
+                          confirmAriaLabel={`确认吊销会话 ${deviceLabel}`}
                           confirmIcon={<ShieldAlert className="h-3 w-3" />}
                           testId={`session-revoke-confirm-${s.id}`}
                           onRequestConfirm={() => setConfirmRevokeSessionId(s.id)}

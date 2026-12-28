@@ -22,12 +22,16 @@ export function formatUpdateBytes(bytes: number): string {
 export function hasRunningLocalTasks(state: {
   executionMode: "cloud" | "local-daemon";
   activeSessionStatus: string;
-  sessions: ReadonlyArray<{ id?: string; status: string }>;
-  localSessions?: ReadonlyArray<{ status: string }>;
+  sessions: ReadonlyArray<{ id?: string; status: string; runningBackgroundTaskCount?: number }>;
+  localSessions?: ReadonlyArray<{ status: string; runningBackgroundTaskCount?: number }>;
   sessionOriginById?: Record<string, "local" | "cloud">;
   backgroundTasks?: ReadonlyArray<{ status: string }>;
 }): boolean {
-  if (state.localSessions?.some((session) => session.status === "running")) {
+  if (
+    state.localSessions?.some(
+      (session) => session.status === "running" || (session.runningBackgroundTaskCount ?? 0) > 0
+    )
+  ) {
     return true;
   }
   if (state.executionMode !== "local-daemon") {
@@ -42,7 +46,9 @@ export function hasRunningLocalTasks(state: {
   const hasOriginMap =
     Boolean(state.sessionOriginById) && Object.keys(state.sessionOriginById!).length > 0;
   return state.sessions.some((session) => {
-    if (session.status !== "running") return false;
+    const running =
+      session.status === "running" || (session.runningBackgroundTaskCount ?? 0) > 0;
+    if (!running) return false;
     if (hasOriginMap && session.id && state.sessionOriginById?.[session.id] === "cloud") {
       return false;
     }

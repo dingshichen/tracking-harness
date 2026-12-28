@@ -317,6 +317,8 @@ export class HarnessEngine {
       getPendingInterruptCount: () => this.controlManager.getPendingInterruptCount(),
       getActiveBotCount: () => this.superagentHost.getActiveCount(),
       getActiveBackgroundTaskCount: () => this.backgroundTasks.getActiveTaskCount(),
+      getSessionActiveBackgroundTaskCount: (sessionId) =>
+        this.backgroundTasks.getActiveTaskCountForSession(sessionId),
       onClearControlState: (sessionId) => this.controlManager.clearControlStateForSession(sessionId),
       onStopSessionBackgroundTasks: (sessionId) => {
         this.runExecutor.clearBackgroundWakeupTimer(sessionId);

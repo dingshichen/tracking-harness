@@ -237,7 +237,9 @@ export function createRpcClientForTarget(
         );
         return res.ticket;
       },
-      onUnauthorized: () => get().controlCenterClient.tryRefresh()
+      ensureFreshAccessToken: () => get().controlCenterClient.ensureFreshAccessToken(30_000),
+      onUnauthorized: () => get().controlCenterClient.tryRefresh(),
+      isAuthRejected: () => get().controlCenterClient.wasLastRefreshAuthRejected()
     });
   }
 

@@ -8,6 +8,7 @@ import {
   type BotSummary,
   type HarnessSettings,
   type OrgDirectoryMember,
+  type PermissionMode,
   type SessionSummary,
   type SkillSummary,
   type WorkspaceTreeNode
@@ -66,6 +67,7 @@ interface UseComposerDraftAndMenusParams {
   workspaceTree: WorkspaceTreeNode[];
   skills: SkillSummary[];
   settings: HarnessSettings | null;
+  allowedPermissionModes?: PermissionMode[];
   bots: BotSummary[];
   orgMembers: OrgDirectoryMember[];
   toggleMcpServer: (id: string, enabled: boolean) => Promise<void>;
@@ -98,6 +100,7 @@ export function useComposerDraftAndMenus({
   workspaceTree,
   skills,
   settings,
+  allowedPermissionModes,
   bots,
   orgMembers,
   toggleMcpServer,
@@ -527,14 +530,24 @@ export function useComposerDraftAndMenus({
         }
       }
       return false;
-    }).map((c) => ({
-      kind: "command" as const,
-      key: `cmd:${c.cmd}`,
-      cmd: c.cmd,
-      ...(c.label ? { label: c.label } : {}),
-      group: c.group ?? "general",
-      desc: c.desc
-    }));
+    }).map((c) => {
+      const modeName = c.group === "mode" ? (c.cmd.trim().slice(1).toLowerCase() as PermissionMode) : null;
+      const policyLocked = Boolean(
+        modeName &&
+          allowedPermissionModes &&
+          allowedPermissionModes.length > 0 &&
+          !allowedPermissionModes.includes(modeName)
+      );
+      return {
+        kind: "command" as const,
+        key: `cmd:${c.cmd}`,
+        cmd: c.cmd,
+        ...(c.label ? { label: c.label } : {}),
+        group: c.group ?? "general",
+        desc: c.desc,
+        ...(policyLocked ? { policyLocked: true } : {})
+      };
+    });
     const generalItems: SlashPaletteItem[] = builtinItems.filter(
       (item) => item.kind === "command" && item.group !== "mode"
     );
@@ -563,7 +576,7 @@ export function useComposerDraftAndMenus({
       }));
     // 将已启用 Skills 前置至权限模式前，确保敲 `/` 首屏立即可见 Skills (#705)
     return [...generalItems, ...skillItems, ...modeItems];
-  }, [slashMode, inputValue, skills]);
+  }, [slashMode, inputValue, skills, allowedPermissionModes]);
 
   // 键盘可导航的浮层：+ 菜单优先，其次 @ 补全，再次 / 命令面板；无条目则不接管按键
   const activeMenu: "plus" | "at" | "slash" | null =

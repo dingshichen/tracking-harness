@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Plus, RefreshCw, RotateCcw, Save, ShieldAlert, X } from "lucide-react";
 import {
+  DEFAULT_ALLOWED_PERMISSION_MODES,
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
   normalizeToolRulePatternList,
@@ -10,12 +11,15 @@ import {
   type PermissionMode
 } from "@tracking-harness/protocol";
 import type { AdminControlCenterClient } from "../api/admin-client.js";
-import { Button, Input, Select, Textarea } from "@tracking-harness/ui/primitives";
+import { Button, Input, Select, Switch, Textarea } from "@tracking-harness/ui/primitives";
 import { formatPermissionModeLabel } from "../utils/labels.js";
-import { PanelCard, StatusBadge } from "./AdminPrimitives.js";
+import { AdminModal, PanelCard, StatusBadge } from "./AdminPrimitives.js";
 import { useAdminToast } from "./AdminToast.js";
 
 const ALL_MODES: PermissionMode[] = [...PERMISSION_MODES];
+const DEFAULT_ALLOWED_MODES: PermissionMode[] = [...DEFAULT_ALLOWED_PERMISSION_MODES];
+const STANDARD_MODE_METADATA = PERMISSION_MODE_METADATA.filter((meta) => !meta.dangerous);
+const DANGEROUS_MODE_METADATA = PERMISSION_MODE_METADATA.filter((meta) => meta.dangerous);
 const SUGGESTED_SENSITIVE_TOOLS = ["execute", "delete", "edit_file", "write_file", "browser_*", "web_*", "mcp__*"];
 
 interface PolicyDraftSnapshot {
@@ -78,7 +82,7 @@ function parseStrictIntField(
 
 function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
   const allowed = normalizeAllowedPermissionModes(org.allowedPermissionModes);
-  const safeAllowed = allowed.length > 0 ? allowed : [...ALL_MODES];
+  const safeAllowed = allowed.length > 0 ? allowed : [...DEFAULT_ALLOWED_MODES];
   const normalizedDefault = normalizePermissionMode(org.defaultPermissionMode);
   const safeDefault = safeAllowed.includes(normalizedDefault)
     ? normalizedDefault
@@ -102,7 +106,7 @@ function normalizeOrgSnapshot(org: OrganizationSummary): PolicyDraftSnapshot {
 
 function serializeComparableSnapshot(draft: PolicyDraftSnapshot): string {
   const allowed = ALL_MODES.filter((m) => draft.allowedModes.includes(m));
-  const safeAllowed = allowed.length > 0 ? allowed : [...ALL_MODES];
+  const safeAllowed = allowed.length > 0 ? allowed : [...DEFAULT_ALLOWED_MODES];
   const safeDefault = safeAllowed.includes(draft.defaultMode)
     ? draft.defaultMode
     : safeAllowed[0]!;
@@ -136,7 +140,7 @@ export const PolicyView: React.FC<{
   const [loading, setLoading] = useState(true);
   const [name, setName] = useState("");
   const [defaultMode, setDefaultMode] = useState<PermissionMode>("auto");
-  const [allowedModes, setAllowedModes] = useState<PermissionMode[]>(ALL_MODES);
+  const [allowedModes, setAllowedModes] = useState<PermissionMode[]>(DEFAULT_ALLOWED_MODES);
   const [deniedTools, setDeniedTools] = useState<string[]>([]);
   const [toolPatternDraft, setToolPatternDraft] = useState("");
   const [maxSandboxes, setMaxSandboxes] = useState("50");
@@ -153,6 +157,11 @@ export const PolicyView: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [resourcesOpen, setResourcesOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [pendingBypassConfirm, setPendingBypassConfirm] = useState<{
+    payload: Parameters<AdminControlCenterClient["updateOrganization"]>[0];
+    autoMergedCount: number;
+  } | null>(null);
+  const [bypassConfirmChecked, setBypassConfirmChecked] = useState(false);
   const toast = useAdminToast();
 
   const applyOrgSnapshot = (data: OrganizationSummary) => {
@@ -259,6 +268,35 @@ export const PolicyView: React.FC<{
     setError(null);
   };
 
+  const savedAllowedModes = useMemo(
+    () => (org ? normalizeOrgSnapshot(org).allowedModes : DEFAULT_ALLOWED_MODES),
+    [org]
+  );
+
+  const commitSave = async (
+    payload: Parameters<AdminControlCenterClient["updateOrganization"]>[0],
+    autoMergedCount: number
+  ) => {
+    setSaving(true);
+    try {
+      const updated = await client.updateOrganization(payload);
+      setOrg(updated);
+      applyOrgSnapshot(updated);
+      setPendingBypassConfirm(null);
+      setBypassConfirmChecked(false);
+      toast.success(
+        autoMergedCount > 0
+          ? `已自动合入 ${autoMergedCount} 条黑名单草稿并保存组织安全策略`
+          : "已保存组织安全策略并同步生效"
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      toast.error(msg);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWrite || saving) return;
@@ -321,39 +359,36 @@ export const PolicyView: React.FC<{
     const mergedDeniedTools = normalizeToolRulePatternList([...baseDenied, ...pendingDeniedTools]);
     const autoMergedCount = mergedDeniedTools.length - baseDenied.length;
 
-    setSaving(true);
-    try {
-      const nextAllowed = ALL_MODES.filter((m) => allowedModes.includes(m));
-      const safeAllowed = nextAllowed.length > 0 ? nextAllowed : [...ALL_MODES];
-      const safeDefault = safeAllowed.includes(defaultMode) ? defaultMode : safeAllowed[0]!;
-      const updated = await client.updateOrganization({
-        name: trimmedName,
-        defaultPermissionMode: safeDefault,
-        allowedPermissionModes: safeAllowed,
-        deniedTools: mergedDeniedTools,
-        maxRunningSessionSpaces: maxRunningRes.value!,
-        maxRetainedSessionSpaces: maxSandboxesRes.value!,
-        sessionSpaceRetentionDays: retentionDaysRes.value!,
-        sessionSpaceIdleTimeoutMinutes: idleTimeoutRes.value!,
-        maxBrowserSlots: maxBrowserSlotsRes.value!,
-        browserLeaseIdleTimeoutSec: browserIdleRes.value!,
-        browserTakeoverTimeoutSec: browserTakeoverRes.value!,
-        sandboxImage: sandboxImage.trim(),
-        systemInstructionsPrefix: prefix
-      });
-      setOrg(updated);
-      applyOrgSnapshot(updated);
-      toast.success(
-        autoMergedCount > 0
-          ? `已自动合入 ${autoMergedCount} 条黑名单草稿并保存组织安全策略`
-          : "已保存组织安全策略并同步生效"
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      toast.error(msg);
-    } finally {
-      setSaving(false);
+    const nextAllowed = ALL_MODES.filter((m) => allowedModes.includes(m));
+    const safeAllowed = nextAllowed.length > 0 ? nextAllowed : [...DEFAULT_ALLOWED_MODES];
+    const safeDefault = safeAllowed.includes(defaultMode) ? defaultMode : safeAllowed[0]!;
+    const payload: Parameters<AdminControlCenterClient["updateOrganization"]>[0] = {
+      name: trimmedName,
+      defaultPermissionMode: safeDefault,
+      allowedPermissionModes: safeAllowed,
+      deniedTools: mergedDeniedTools,
+      maxRunningSessionSpaces: maxRunningRes.value!,
+      maxRetainedSessionSpaces: maxSandboxesRes.value!,
+      sessionSpaceRetentionDays: retentionDaysRes.value!,
+      sessionSpaceIdleTimeoutMinutes: idleTimeoutRes.value!,
+      maxBrowserSlots: maxBrowserSlotsRes.value!,
+      browserLeaseIdleTimeoutSec: browserIdleRes.value!,
+      browserTakeoverTimeoutSec: browserTakeoverRes.value!,
+      sandboxImage: sandboxImage.trim(),
+      systemInstructionsPrefix: prefix
+    };
+
+    const enablingBypassPermissions =
+      !savedAllowedModes.includes("bypass_permissions") &&
+      safeAllowed.includes("bypass_permissions");
+
+    if (enablingBypassPermissions) {
+      setBypassConfirmChecked(false);
+      setPendingBypassConfirm({ payload, autoMergedCount });
+      return;
     }
+
+    await commitSave(payload, autoMergedCount);
   };
 
   const visibleAllowedModes = ALL_MODES.filter((m) => allowedModes.includes(m));
@@ -503,51 +538,116 @@ export const PolicyView: React.FC<{
                 />
               </div>
 
-              <div>
-                <div className="mb-1.5 font-medium text-fg-secondary">
-                  允许使用的权限模式
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {PERMISSION_MODE_METADATA.map((meta) => {
-                    const m = meta.value;
-                    const checked = allowedModes.includes(m);
-                    const isLastChecked = checked && allowedModes.length <= 1;
-                    const label = formatPermissionModeLabel(m);
-                    const activeClass = meta.dangerous
-                      ? "bg-status-danger-bg text-danger border-danger/50"
-                      : "bg-accent-soft text-accent border-accent";
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        role="checkbox"
-                        aria-checked={checked}
-                        disabled={!canWrite || isLastChecked}
-                        data-testid={`policy-mode-toggle-${m}`}
-                        onClick={() => toggleAllowedMode(m)}
-                        className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
-                          checked
-                            ? activeClass
-                            : "border-subtle bg-composer text-fg-secondary hover:border-strong hover:bg-hover"
-                        }`}
-                      >
-                        <span
-                          aria-hidden="true"
-                          className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
+              <div className="space-y-3">
+                <div>
+                  <div className="mb-1.5 font-medium text-fg-secondary">
+                    允许使用的权限模式
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {STANDARD_MODE_METADATA.map((meta) => {
+                      const m = meta.value;
+                      const checked = allowedModes.includes(m);
+                      const isLastChecked = checked && allowedModes.length <= 1;
+                      const label = formatPermissionModeLabel(m);
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          disabled={!canWrite || isLastChecked}
+                          data-testid={`policy-mode-toggle-${m}`}
+                          onClick={() => toggleAllowedMode(m)}
+                          className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
                             checked
-                              ? meta.dangerous
-                                ? "border-danger bg-danger text-on-solid"
-                                : "border-accent bg-accent text-on-solid"
-                              : "border-strong bg-elevated"
+                              ? "border-accent bg-accent-soft text-accent"
+                              : "border-subtle bg-composer text-fg-secondary hover:border-strong hover:bg-hover"
                           }`}
                         >
-                          {checked && <Check className="h-2.5 w-2.5" />}
-                        </span>
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                              checked
+                                ? "border-accent bg-accent text-on-solid"
+                                : "border-strong bg-elevated"
+                            }`}
+                          >
+                            {checked && <Check className="h-2.5 w-2.5" />}
+                          </span>
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
+
+                {DANGEROUS_MODE_METADATA.map((meta) => {
+                  const m = meta.value;
+                  const checked = allowedModes.includes(m);
+                  const isLastChecked = checked && allowedModes.length <= 1;
+                  const label = formatPermissionModeLabel(m);
+                  const scopeOrgName = name.trim() || org.name;
+                  return (
+                    <div
+                      key={m}
+                      data-testid="policy-bypass-section"
+                      className="border-t border-subtle pt-3"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          role="checkbox"
+                          aria-checked={checked}
+                          disabled={!canWrite || isLastChecked}
+                          data-testid={`policy-mode-toggle-${m}`}
+                          onClick={() => toggleAllowedMode(m)}
+                          className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                            checked
+                              ? "border-danger/50 bg-status-danger-bg text-danger"
+                              : "border-subtle bg-composer text-fg-secondary hover:border-strong hover:bg-hover"
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                              checked
+                                ? "border-danger bg-danger text-on-solid"
+                                : "border-strong bg-elevated"
+                            }`}
+                          >
+                            {checked && <Check className="h-2.5 w-2.5" />}
+                          </span>
+                          <span>{label}</span>
+                        </button>
+                        <StatusBadge
+                          tone={checked ? "danger" : "warn"}
+                          label={checked ? "高风险已开启" : "高风险 · 默认关闭"}
+                        />
+                        <span className="text-[11px] text-fg-muted">
+                          放行工具审批，保存需二次确认并记录审计
+                        </span>
+                      </div>
+
+                      {checked && (
+                        <div
+                          role="note"
+                          data-testid="policy-bypass-risk-banner"
+                          className="mt-2.5 flex items-start gap-2 rounded-xl border border-danger/30 bg-status-danger-bg px-3 py-2.5 text-[11px] leading-relaxed text-danger"
+                        >
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <div className="space-y-1">
+                            <div className="font-medium">
+                              影响范围：组织「{scopeOrgName}」全部成员与工作台会话
+                            </div>
+                            <div className="text-fg-secondary">
+                              开启后，成员切换至「{label}」将自动跳过命令执行、文件修改与外部工具调用审批（组织级强制禁用工具黑名单仍保持生效）。本次变更及确认结果将写入组织审计日志。
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="space-y-2">
@@ -943,6 +1043,86 @@ export const PolicyView: React.FC<{
           </PanelCard>
         </form>
       )}
+
+      <AdminModal
+        open={Boolean(pendingBypassConfirm)}
+        title="确认启用「跳过权限」模式"
+        subtitle="高危权限策略变更需确认组织影响范围与工具执行风险"
+        data-testid="policy-bypass-confirm-modal"
+        maxWidthClass="max-w-lg"
+        onClose={() => {
+          if (saving) return;
+          setPendingBypassConfirm(null);
+          setBypassConfirmChecked(false);
+        }}
+      >
+        <div className="space-y-4 text-xs">
+          <div className="rounded-xl border border-danger/40 bg-status-danger-bg p-3 text-danger">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <div className="space-y-1.5 leading-relaxed">
+                <div className="font-semibold">
+                  组织范围：{pendingBypassConfirm?.payload.name || org?.name || "当前组织"}（全部成员与会话）
+                </div>
+                <div className="text-fg-secondary">
+                  启用后，组织内成员在对话中选择「跳过权限」时，终端命令执行、文件修改与删除以及外部工具调用将直接放行，不再要求逐项确认（仅组织强制禁用工具黑名单仍保持拦截）。
+                </div>
+                <div className="text-fg-secondary">
+                  本次操作人、策略前后变更及风险确认结果将完整记录至组织审计日志。
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-subtle bg-sidebar px-3 py-2.5 text-fg">
+            <Switch
+              checked={bypassConfirmChecked}
+              onCheckedChange={setBypassConfirmChecked}
+              disabled={saving}
+              aria-label="我已了解上述组织范围与工具执行风险，确认启用「跳过权限」"
+              data-testid="policy-bypass-confirm-switch"
+            />
+            <span className="leading-snug">
+              我已了解上述组织范围与工具执行风险，确认启用「跳过权限」
+            </span>
+          </label>
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              disabled={saving}
+              data-testid="policy-bypass-confirm-cancel"
+              onClick={() => {
+                setPendingBypassConfirm(null);
+                setBypassConfirmChecked(false);
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="dangerSolid"
+              size="md"
+              disabled={!bypassConfirmChecked || saving}
+              data-testid="policy-bypass-confirm-submit"
+              onClick={() => {
+                if (!pendingBypassConfirm || !bypassConfirmChecked || saving) return;
+                void commitSave(
+                  {
+                    ...pendingBypassConfirm.payload,
+                    confirmBypassPermissions: true
+                  },
+                  pendingBypassConfirm.autoMergedCount
+                );
+              }}
+            >
+              {saving ? "保存中..." : "确认启用并保存"}
+            </Button>
+          </div>
+        </div>
+      </AdminModal>
     </div>
   );
 };

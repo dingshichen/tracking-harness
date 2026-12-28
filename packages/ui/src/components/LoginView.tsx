@@ -315,7 +315,7 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                 className="flex items-center justify-between gap-2 rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger"
               >
                 <span>{displayError}</span>
-                {statusError && !localError && !authError && (
+                {statusError && !localError && !authError ? (
                   <Button
                     variant="ghost"
                     size="xs"
@@ -325,7 +325,17 @@ export const LoginView: React.FC<{ platformBridge: IPlatformBridge }> = ({ platf
                   >
                     {checkingServer ? "重试中..." : "重试"}
                   </Button>
-                )}
+                ) : authError ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    data-testid="login-retry-btn"
+                    onClick={() => void useHarnessStore.getState().bootstrapControlCenter(platformBridge)}
+                    className="shrink-0 py-0.5 text-danger underline hover:bg-transparent hover:text-danger"
+                  >
+                    重试
+                  </Button>
+                ) : null}
               </div>
             )}
 

@@ -25,7 +25,7 @@ export interface AdminLoginSsoContext {
 export const AdminLoginView: React.FC<{
   client: AdminControlCenterClient;
   controlCenterUrl: string;
-  onAuthenticated: (tokens: AuthTokensResponse) => void;
+  onAuthenticated: (tokens: AuthTokensResponse, meta?: { isBootstrap?: boolean }) => void;
   initialError?: string | null;
   ssoContext?: AdminLoginSsoContext | null;
   themePreference?: ThemePreference;
@@ -85,20 +85,20 @@ export const AdminLoginView: React.FC<{
     setSubmitting(true);
     try {
       client.setBaseUrl(configuredControlCenterUrl);
-      const tokens =
-        initialized === false
-          ? await client.bootstrapAdmin({
-              orgName: orgName.trim() || "默认组织",
-              displayName: displayName.trim() || "管理员",
-              email: email.trim(),
-              password
-            })
-          : await client.login({
-              email: email.trim(),
-              password,
-              deviceLabel: "中控门户"
-            });
-      onAuthenticated(tokens);
+      const isBootstrap = initialized === false;
+      const tokens = isBootstrap
+        ? await client.bootstrapAdmin({
+            orgName: orgName.trim() || "默认组织",
+            displayName: displayName.trim() || "管理员",
+            email: email.trim(),
+            password
+          })
+        : await client.login({
+            email: email.trim(),
+            password,
+            deviceLabel: "中控门户"
+          });
+      onAuthenticated(tokens, { isBootstrap });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

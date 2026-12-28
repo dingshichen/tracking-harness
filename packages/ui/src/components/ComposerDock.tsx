@@ -451,6 +451,7 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
     workspaceTree,
     skills,
     settings,
+    allowedPermissionModes,
     bots,
     orgMembers,
     toggleMcpServer,

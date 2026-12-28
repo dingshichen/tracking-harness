@@ -42,6 +42,7 @@ import {
 } from "../../utils/session-memory-cache.js";
 import type {
   PendingInterruptState,
+  SessionAuthRecoveryState,
   SsoFlowState,
   HarnessUiState
 } from "../types.js";
@@ -329,6 +330,7 @@ export async function resolveTakeoverVncUrlIfNeeded(
 export const UNAUTHENTICATED_AUTH_RESET = {
   authStatus: "unauthenticated" as const,
   authError: null as string | null,
+  sessionRecoveryState: null as SessionAuthRecoveryState | null,
   ssoFlowState: "idle" as SsoFlowState,
   ssoAuthorizeUrl: null as string | null,
   currentUser: null,
@@ -649,9 +651,53 @@ export async function executeControlCenterSignIn(
 ): Promise<void> {
   const { controlCenterClient, platformBridge, controlCenterUrl } = get();
   const executionMode = resolveBridgeRuntimeMode(platformBridge);
+  const prevState = get();
+  const canRecoverInPlace =
+    prevState.authStatus === "authenticated" &&
+    prevState.sessionRecoveryState !== null &&
+    Boolean(prevState.currentUser?.id);
   const currentBootstrapSeq = ++storeRuntime.bootstrapSeq;
   const tokens = await authenticate();
   if (currentBootstrapSeq !== storeRuntime.bootstrapSeq) return;
+
+  // 若用户在原工作台会话失效提示中以同一账号、同一组织重新登录，原地恢复令牌与订阅，完整保留当前会话、草稿与面板现场
+  if (
+    canRecoverInPlace &&
+    prevState.currentUser?.id === tokens.user.id &&
+    prevState.activeOrg?.id === tokens.activeOrg.id
+  ) {
+    await platformBridge?.saveAuthSession?.({
+      controlCenterUrl,
+      refreshToken: tokens.refreshToken
+    });
+    if (currentBootstrapSeq !== storeRuntime.bootstrapSeq) return;
+    set({
+      authStatus: "authenticated",
+      authError: null,
+      sessionRecoveryState: null,
+      ssoFlowState: "idle",
+      ssoAuthorizeUrl: null,
+      currentUser: tokens.user,
+      activeOrg: tokens.activeOrg,
+      orgRole: tokens.orgRole,
+      organizations: tokens.organizations ?? prevState.organizations
+    });
+    const latest = get();
+    latest.client.reconnectActiveSubscription(latest.activeSessionId ?? undefined);
+    latest.cloudClient?.reconnectActiveSubscription(latest.activeSessionId ?? undefined);
+    void latest.refreshControlCenterData().catch(() => {});
+    void latest.refreshActiveCloudSessions().catch(() => {});
+    void latest.refreshSessions().catch(() => {});
+    if (latest.activeSessionId) {
+      void latest.refreshBackgroundTasks(latest.activeSessionId).catch(() => {});
+    }
+    if (latest.executionMode === "local-daemon") {
+      void latest.syncLocalDaemonRuntimeContext().catch(() => {});
+    }
+    latest.showToast("登录会话已恢复");
+    return;
+  }
+
   try {
     await hydrateControlCenterSession(get, set, {
       tokens,
@@ -661,6 +707,14 @@ export async function executeControlCenterSignIn(
       seq: currentBootstrapSeq
     });
   } catch (err) {
+    if (canRecoverInPlace) {
+      set({
+        ssoFlowState: "idle",
+        ssoAuthorizeUrl: null,
+        authError: err instanceof Error ? err.message : String(err)
+      });
+      throw err;
+    }
     controlCenterClient.clearTokens();
     await platformBridge?.saveAuthSession?.(null);
     if (currentBootstrapSeq === storeRuntime.bootstrapSeq) {

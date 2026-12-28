@@ -20,6 +20,7 @@ import type {
   HarnessUiState
 } from "../types.js";
 import {
+  countRunningBackgroundTasks,
   stripRightSplitPanels,
   isBotOrGroupSession,
   isControlCenterVncUrl,
@@ -832,13 +833,23 @@ export function reduceLiveMessageAndStatusEvent(
         }
       }
 
+      const backgroundTasksChanged = nextBackgroundTasks !== s.backgroundTasks;
+      const nextRunningBgCount = countRunningBackgroundTasks(nextBackgroundTasks);
+      const shouldSyncSessionSummaryPool =
+        ev.type === "session.status" ||
+        ev.type === "session.permission_mode_changed" ||
+        ev.type === "control.transferred" ||
+        ev.type === "message.user" ||
+        backgroundTasksChanged ||
+        nextPreviewUpdate !== undefined;
+
       return {
         lastSeenSeq: env.seq,
         activeEvents: [...s.activeEvents, env],
         checkpoints: nextCheckpoints,
         messages: nextMsgs,
         ...(nextSubagentRuns !== s.subagentRuns ? { subagentRuns: nextSubagentRuns } : {}),
-        ...(nextBackgroundTasks !== s.backgroundTasks
+        ...(backgroundTasksChanged
           ? { backgroundTasks: nextBackgroundTasks }
           : {}),
         ...(nextPlanRecords !== s.planRecords ? { planRecords: nextPlanRecords } : {}),
@@ -848,11 +859,14 @@ export function reduceLiveMessageAndStatusEvent(
           : {}),
         activeSessionStatus: nextStatus,
         ...(s.activeEphemeralSession?.id === env.sessionId &&
-        s.activeEphemeralSession.status !== nextStatus
+        (s.activeEphemeralSession.status !== nextStatus ||
+          (backgroundTasksChanged &&
+            (s.activeEphemeralSession.runningBackgroundTaskCount ?? 0) !== nextRunningBgCount))
           ? {
               activeEphemeralSession: {
                 ...s.activeEphemeralSession,
-                status: nextStatus
+                status: nextStatus,
+                ...(backgroundTasksChanged ? { runningBackgroundTaskCount: nextRunningBgCount } : {})
               }
             }
           : {}),
@@ -897,11 +911,7 @@ export function reduceLiveMessageAndStatusEvent(
               sessionLibrarySessionId: nextSessionLibrarySessionId
             }
           : {}),
-        ...(ev.type === "session.status" ||
-        ev.type === "session.permission_mode_changed" ||
-        ev.type === "control.transferred" ||
-        ev.type === "message.user" ||
-        nextPreviewUpdate !== undefined
+        ...(shouldSyncSessionSummaryPool
           ? {
               ...buildSessionPoolUpdatePatch(
                 s,
@@ -925,6 +935,9 @@ export function reduceLiveMessageAndStatusEvent(
                     return {
                       ...item,
                       ...(ev.type === "session.status" ? { status: nextStatus } : {}),
+                      ...(backgroundTasksChanged
+                        ? { runningBackgroundTaskCount: nextRunningBgCount }
+                        : {}),
                       ...(nextPermissionModeUpdate
                         ? { permissionMode: nextPermissionModeUpdate }
                         : {}),
@@ -944,7 +957,9 @@ export function reduceLiveMessageAndStatusEvent(
                 }
               ),
               activeCloudSessions:
-                ev.type === "session.status" && !isSessionActiveOrAwaiting(nextStatus)
+                (ev.type === "session.status" || backgroundTasksChanged) &&
+                !isSessionActiveOrAwaiting(nextStatus) &&
+                nextRunningBgCount === 0
                   ? s.activeCloudSessions.filter((entry) => entry.session.id !== env.sessionId)
                   : s.activeCloudSessions.map((entry) =>
                       entry.session.id !== env.sessionId
@@ -954,6 +969,9 @@ export function reduceLiveMessageAndStatusEvent(
                             session: {
                               ...entry.session,
                               ...(ev.type === "session.status" ? { status: nextStatus } : {}),
+                              ...(backgroundTasksChanged
+                                ? { runningBackgroundTaskCount: nextRunningBgCount }
+                                : {}),
                               ...(nextPermissionModeUpdate
                                 ? { permissionMode: nextPermissionModeUpdate }
                                 : {}),
