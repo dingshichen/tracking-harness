@@ -1614,4 +1614,150 @@ describe("工作台账户与个人用量/配额看板 & 会话 Token 统计 (#96
     expect(screen.getByTestId("gateway-usage-logs-count").textContent).toBe("最近 2 条");
     expect(logsCard.querySelectorAll("tbody tr").length).toBe(2);
   });
+
+  it("对话框底部模型选择按钮展开的菜单无滚动轴，并按视口自适应展示全部可选模型", async () => {
+    const now = new Date().toISOString();
+    const sess: SessionSummary = {
+      id: "sess-adaptive-models",
+      title: "Adaptive Model Drawer Session",
+      status: "idle",
+      permissionMode: "auto",
+      workspaceRoot: "/repo",
+      lastSeq: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const providers = [
+      {
+        id: "prov-openai",
+        name: "OpenAI",
+        type: "openai" as const,
+        baseUrl: "https://api.openai.com/v1",
+        enabled: true
+      },
+      {
+        id: "prov-anthropic",
+        name: "Anthropic",
+        type: "anthropic" as const,
+        baseUrl: "https://api.anthropic.com",
+        enabled: true
+      },
+      {
+        id: "prov-gemini",
+        name: "Google Gemini",
+        type: "google-genai" as const,
+        baseUrl: "https://generativelanguage.googleapis.com",
+        enabled: true
+      }
+    ];
+
+    const models = providers.flatMap((prov) =>
+      Array.from({ length: 6 }, (_, idx) => ({
+        id: `${prov.id}::m-${idx + 1}`,
+        providerId: prov.id,
+        provider: prov.type,
+        model: `${prov.type}-model-${idx + 1}`,
+        label: `${prov.name} Model ${idx + 1}`,
+        enabled: true,
+        supportsVision: true,
+        supportsReasoning: false,
+        supportedReasoningEfforts: [],
+        reasoningEffort: "low" as const,
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 8_192,
+        temperature: 0.2,
+        fallbackModels: []
+      }))
+    );
+
+    const settings: HarnessSettings = {
+      activeModelId: models[0]!.id,
+      providers,
+      models,
+      systemInstructions: "",
+      permissionMode: "auto",
+      autocompactThresholdRatio: 0.82,
+      autocompactBufferRatio: 0.15,
+      mcpServers: [],
+      plugins: [],
+      disabledSkillIds: [],
+      disabledMemoryPaths: [],
+      activeGatewayId: "local-daemon",
+      gateways: []
+    };
+
+    const callMock = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      if (method === "session.updateMode") {
+        return {
+          ...sess,
+          modelId: (params as { modelId?: string })?.modelId
+        };
+      }
+      if (method === "settings.update") {
+        return { ...settings, ...(params as Partial<HarnessSettings>) };
+      }
+      return {};
+    });
+
+    useHarnessStore.setState({
+      client: {
+        call: callMock,
+        subscribe: vi.fn(() => () => {}),
+        uploadFile: vi.fn(),
+        getBaseUrl: () => "http://127.0.0.1:14310"
+      } as never,
+      init: vi.fn(async () => {}),
+      setActiveModel: REAL_SET_ACTIVE_MODEL,
+      connected: true,
+      authStatus: "unauthenticated",
+      sessions: [sess],
+      activeSessionId: sess.id,
+      activeSessionStatus: "idle",
+      settings,
+      pendingAttachments: []
+    });
+
+    const origInnerHeight = window.innerHeight;
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 460 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1280 });
+
+    try {
+      const bridge = createBrowserPlatformBridge({ isDesktop: false, platform: "web" });
+      render(<WorkbenchLayout platformBridge={bridge} />);
+
+      const modelTrigger = screen.getByLabelText("当前模型");
+      vi.spyOn(modelTrigger, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(520, 420, 120, 20)
+      );
+
+      fireEvent.click(modelTrigger);
+      const modelMenu = screen.getByRole("listbox", { name: "当前模型列表" });
+      expect(modelMenu.getAttribute("data-menu-layout")).toBe("adaptive");
+      expect(modelMenu.className).toContain("overflow-visible");
+      expect(modelMenu.className).not.toContain("overflow-y-auto");
+      expect(modelMenu.className).not.toContain("slim-scroll");
+      expect(modelMenu.style.maxHeight).toBe("");
+      expect(Number(modelMenu.getAttribute("data-menu-columns"))).toBeGreaterThanOrEqual(2);
+      expect(within(modelMenu).getAllByRole("option")).toHaveLength(18);
+
+      // 点击最后一个模型可正常切换并关闭菜单
+      fireEvent.click(within(modelMenu).getByRole("option", { name: "Google Gemini Model 6" }));
+      await waitFor(() => {
+        expect(callMock).toHaveBeenCalledWith(
+          "session.updateMode",
+          expect.objectContaining({
+            sessionId: sess.id,
+            modelId: "prov-gemini::m-6"
+          })
+        );
+      });
+      expect(screen.queryByRole("listbox", { name: "当前模型列表" })).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+      useHarnessStore.setState({ init: REAL_INIT, setActiveModel: REAL_SET_ACTIVE_MODEL });
+    }
+  });
 });

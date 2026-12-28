@@ -9,7 +9,10 @@ import {
   DropdownButton,
   Input,
   Select,
-  Textarea
+  Textarea,
+  computeAdaptiveSelectLayout,
+  computeFloatingMenuPosition,
+  estimateAdaptiveColumnHeight
 } from "../primitives/index.js";
 import { ModalBackdrop } from "../components/Modals.js";
 
@@ -358,6 +361,100 @@ describe("UI primitives", () => {
       expect(maxDepthErrors).toEqual([]);
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+
+  it("supports adaptive no-scroll Select layout with unbounded height and multi-column distribution", () => {
+    // 1. computeFloatingMenuPosition 在 unboundedHeight=true 时不限制 maxHeight，按完整高度向上定位
+    const pos = computeFloatingMenuPosition(
+      { left: 400, right: 500, top: 740, bottom: 760, width: 100, height: 20 },
+      { width: 220, height: 420 },
+      { width: 1280, height: 800 },
+      { placement: "top-start", unboundedHeight: true }
+    );
+    expect(pos.maxHeight).toBeUndefined();
+    expect(pos.top).toBe(740 - 6 - 420);
+
+    // 2. computeAdaptiveSelectLayout：常规高度保持单列，空间不足时优先按整组自动分列，单组过大时均衡拆分并标记续组
+    const groupedModels = [
+      {
+        label: "OpenAI · 组织网关",
+        options: Array.from({ length: 8 }, (_, i) => ({ value: `o-${i}`, label: `GPT-${i + 1}` }))
+      },
+      {
+        label: "Anthropic · 组织网关",
+        options: Array.from({ length: 6 }, (_, i) => ({ value: `a-${i}`, label: `Claude-${i + 1}` }))
+      },
+      {
+        label: "Google Gemini · 组织网关",
+        options: Array.from({ length: 6 }, (_, i) => ({ value: `g-${i}`, label: `Gemini-${i + 1}` }))
+      }
+    ];
+
+    const tallViewport = computeAdaptiveSelectLayout(groupedModels, 820, 1200);
+    expect(tallViewport.columnCount).toBe(1);
+
+    // 可用高度 500px：整组打包可将第 1 组（276px）与第 2、3 组（441px）拆为 2 列且不打断任何分组
+    const mediumViewport = computeAdaptiveSelectLayout(groupedModels, 500, 1200);
+    expect(mediumViewport.columnCount).toBe(2);
+    expect(mediumViewport.columns.every((col) => estimateAdaptiveColumnHeight(col) <= 500)).toBe(true);
+    expect(mediumViewport.columns.flat().every((seg) => !seg.isContinuation)).toBe(true);
+
+    // 单一超长分组在矮视口下均衡拆分为多列并标记后续分片
+    const singleHugeGroup = [
+      {
+        label: "聚合网关 · 组织网关",
+        options: Array.from({ length: 24 }, (_, i) => ({ value: `m-${i}`, label: `Model ${i + 1}` }))
+      }
+    ];
+    const shortViewport = computeAdaptiveSelectLayout(singleHugeGroup, 420, 1200);
+    expect(shortViewport.columnCount).toBeGreaterThanOrEqual(2);
+    expect(shortViewport.columns.flatMap((col) => col.flatMap((seg) => seg.items))).toHaveLength(24);
+    expect(shortViewport.columns[1]?.[0]?.isContinuation).toBe(true);
+
+    // 3. DOM 渲染：menuLayout="adaptive" 无 overflow-y-auto / slim-scroll / maxHeight，并在矮视口自动分列且支持左右方向键切换
+    const origInnerHeight = window.innerHeight;
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 440 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+
+    const onValueChange = vi.fn();
+    try {
+      render(
+        <Select
+          aria-label="自适应模型"
+          placement="top-start"
+          alignWidth="content"
+          menuLayout="adaptive"
+          value="o-0"
+          groups={groupedModels}
+          onValueChange={onValueChange}
+        />
+      );
+
+      const trigger = screen.getByRole("button", { name: "自适应模型" });
+      vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(360, 400, 110, 20)
+      );
+
+      fireEvent.click(trigger);
+      const listbox = screen.getByRole("listbox", { name: "自适应模型列表" });
+      expect(listbox.getAttribute("data-menu-layout")).toBe("adaptive");
+      expect(Number(listbox.getAttribute("data-menu-columns"))).toBeGreaterThanOrEqual(2);
+      expect(listbox.className).toContain("overflow-visible");
+      expect(listbox.className).not.toContain("overflow-y-auto");
+      expect(listbox.className).not.toContain("slim-scroll");
+      expect(listbox.style.maxHeight).toBe("");
+      expect(within(listbox).getAllByRole("option")).toHaveLength(20);
+
+      // 按 ArrowRight 跳转到右侧列对应行并回车确认
+      fireEvent.keyDown(trigger, { key: "ArrowRight" });
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      expect(onValueChange).toHaveBeenCalledTimes(1);
+      expect(onValueChange).not.toHaveBeenCalledWith("o-0");
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
     }
   });
 });
