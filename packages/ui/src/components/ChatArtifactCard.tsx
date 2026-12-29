@@ -12,6 +12,7 @@ import {
   type ForwardArtifactSource
 } from "../store/useHarnessStore.js";
 import { ARTIFACT_KIND_LABEL } from "../utils/artifact-preview.js";
+import { sanitizeUserVisiblePath } from "../utils/library-provenance.js";
 import {
   buildImagePreviewDataUrl,
   formatPreviewFileSize,
@@ -68,11 +69,16 @@ export function resolveFileCardTypeLabel(name: string, mimeType?: string): strin
  */
 export function buildArtifactCardSubtitle(
   artifact: ArtifactRecord,
-  options?: { showVersion?: boolean }
+  options?: { showVersion?: boolean; projectName?: string; taskTitle?: string }
 ): string {
   const parts: string[] = [ARTIFACT_KIND_LABEL[artifact.kind] ?? "文档"];
   if (artifact.kind === "code" && artifact.language?.trim()) {
     parts.push(artifact.language.trim());
+  }
+  if (options?.taskTitle?.trim()) {
+    parts.push(options.taskTitle.trim());
+  } else if (options?.projectName?.trim()) {
+    parts.push(options.projectName.trim());
   }
   if (options?.showVersion) {
     parts.push(`v${artifact.version}`);
@@ -81,7 +87,8 @@ export function buildArtifactCardSubtitle(
 }
 
 /**
- * 构建文件或附件产物的单行二级标题（中文类型 + 文件大小或路径）。
+ * 构建文件或附件产物的单行二级标题（中文类型 + 文件大小或脱敏后的项目相对路径）。
+ * 彻底隐藏 `/work/...`、`/data/sandbox/...` 等沙箱内部路径。
  * @author ding.shichen
  */
 export function buildFileCardSubtitle(
@@ -90,24 +97,35 @@ export function buildFileCardSubtitle(
     mimeType?: string;
     sizeBytes?: number;
     path?: string;
+    projectName?: string;
+    taskTitle?: string;
+    version?: number;
   }
 ): string {
   const typeLabel = resolveFileCardTypeLabel(name, options?.mimeType);
+  const parts: string[] = [typeLabel];
+  if (options?.taskTitle?.trim()) {
+    parts.push(options.taskTitle.trim());
+  } else if (options?.projectName?.trim()) {
+    parts.push(options.projectName.trim());
+  }
   const sizeLabel = formatPreviewFileSize(options?.sizeBytes);
   if (sizeLabel) {
-    return `${typeLabel} · ${sizeLabel}`;
+    parts.push(sizeLabel);
+  } else if (options?.path) {
+    const sanitized = sanitizeUserVisiblePath(options.path, name);
+    if (
+      sanitized.relativePath &&
+      sanitized.relativePath !== name &&
+      sanitized.relativePath !== sanitized.fileName
+    ) {
+      parts.push(sanitized.relativePath);
+    }
   }
-  const cleanPath = options?.path?.replaceAll("\\", "/").trim();
-  if (
-    cleanPath &&
-    cleanPath !== `/${name}` &&
-    cleanPath !== name &&
-    !cleanPath.startsWith("/.tracking-harness/uploads/") &&
-    !cleanPath.startsWith("/chat-attachments/")
-  ) {
-    return `${typeLabel} · ${cleanPath}`;
+  if (typeof options?.version === "number" && options.version > 1) {
+    parts.push(`v${options.version}`);
   }
-  return typeLabel;
+  return parts.join(" · ");
 }
 
 export interface ChatArtifactCardProps {

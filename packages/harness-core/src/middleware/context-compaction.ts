@@ -347,6 +347,36 @@ export interface AutoCompactionMiddlewareOptions {
   emit: (event: HarnessEvent) => void;
 }
 
+export interface PreCompactionPreviewItem {
+  role: "user" | "assistant";
+  preview: string;
+  tokens: number;
+}
+
+/**
+ * 为即将被压缩归约的历史消息生成轻量压缩前摘要清单，供前端「查看压缩前摘要」使用。
+ * @author ding.shichen
+ */
+export function buildPreCompactionPreviewItems(
+  messages: readonly BaseMessage[],
+  maxItems = 12
+): PreCompactionPreviewItem[] {
+  const items: PreCompactionPreviewItem[] = [];
+  for (const msg of messages) {
+    const type = typeof msg.getType === "function" ? msg.getType() : "generic";
+    if (type !== "human" && type !== "ai") continue;
+    const text = extractTextContent(msg.content).replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    items.push({
+      role: type === "human" ? "user" : "assistant",
+      preview: text.length > 120 ? `${text.slice(0, 120)}…` : text,
+      tokens: estimateMessagesTokens([msg])
+    });
+    if (items.length >= maxItems) break;
+  }
+  return items;
+}
+
 /**
  * 基于 LangChain summarizationMiddleware 封装自动上下文摘要压缩中间件，
  * 并利用同名的 `SummarizationMiddleware` 槽位替换 Deep Agents 内置默认配置，
@@ -459,6 +489,7 @@ export function createAutoCompactionMiddleware(options: AutoCompactionMiddleware
       skippedNoGainSignatures.clear();
       const preservedCount = Math.max(0, nextMessages.length - 1);
       const summarizedCount = Math.max(1, prevMessages.length - preservedCount);
+      const preCompactionItems = buildPreCompactionPreviewItems(candidateToSummarize);
       options.emit({
         type: "context.compacted",
         trigger: "auto",
@@ -466,7 +497,8 @@ export function createAutoCompactionMiddleware(options: AutoCompactionMiddleware
         afterTokens,
         summarizedCount,
         preservedCount,
-        summaryPreview: summaryBody.slice(0, 200) || undefined
+        summaryPreview: summaryBody.slice(0, 200) || undefined,
+        ...(preCompactionItems.length > 0 ? { preCompactionItems } : {})
       });
       return result;
     }) as typeof innerHook;
@@ -476,13 +508,16 @@ export function createAutoCompactionMiddleware(options: AutoCompactionMiddleware
 }
 
 /**
- * 手动将现有对话历史摘要化为单一上下文摘要消息（支持保留可选焦点指令）。
+ * 手动将现有对话历史摘要化为上下文摘要消息（支持保留可选焦点指令、固定消息、固定资产及排除低价值工具输出）。
  * @author ding.shichen
  */
 export async function compactConversationMessages(options: {
   messages: BaseMessage[];
   model: BaseChatModel;
   focus?: string;
+  pinnedMessageIds?: readonly string[];
+  excludedToolCallIds?: readonly string[];
+  pinnedAssets?: readonly string[];
   trimTokensToSummarize?: number;
 }): Promise<{
   compacted: boolean;
@@ -490,6 +525,7 @@ export async function compactConversationMessages(options: {
   summarizedMessages: number;
   preservedMessages: number;
   summaryPreview?: string;
+  preCompactionItems?: PreCompactionPreviewItem[];
 }> {
   const systemPrompt =
     options.messages.length > 0 && SystemMessage.isInstance(options.messages[0])
@@ -508,11 +544,25 @@ export async function compactConversationMessages(options: {
     };
   }
 
-  const focusTrimmed = options.focus?.trim();
+  const pinnedIdSet = new Set(
+    (options.pinnedMessageIds ?? []).map((id) => id.trim()).filter(Boolean)
+  );
+  const excludedToolIdSet = new Set(
+    (options.excludedToolCallIds ?? []).map((id) => id.trim()).filter(Boolean)
+  );
+  const pinnedAssetNames = (options.pinnedAssets ?? []).map((a) => a.trim()).filter(Boolean);
+
+  const focusParts: string[] = [];
+  if (options.focus?.trim()) focusParts.push(options.focus.trim());
+  if (pinnedAssetNames.length > 0) {
+    focusParts.push(`必须保留以下已固定文件/规则/工具上下文：${pinnedAssetNames.join("、")}`);
+  }
+  const focusTrimmed = focusParts.join("；");
+
   const isAlreadySingleSummary =
     conversationMessages.length === 1 &&
     conversationMessages[0]?.additional_kwargs?.lc_source === "summarization";
-  if (isAlreadySingleSummary && !focusTrimmed) {
+  if (isAlreadySingleSummary && !focusTrimmed && excludedToolIdSet.size === 0) {
     return {
       compacted: false,
       messages: options.messages,
@@ -521,13 +571,45 @@ export async function compactConversationMessages(options: {
     };
   }
 
+  const filteredConversation = conversationMessages.filter((msg) => {
+    if (excludedToolIdSet.size === 0) return true;
+    if (ToolMessage.isInstance(msg) && typeof msg.tool_call_id === "string") {
+      return !excludedToolIdSet.has(msg.tool_call_id);
+    }
+    return true;
+  });
+
+  const pinnedMessages: BaseMessage[] = [];
+  const candidateMessages: BaseMessage[] = [];
+  for (const msg of filteredConversation) {
+    const msgId =
+      (typeof msg.id === "string" && msg.id) ||
+      (typeof msg.additional_kwargs?.messageId === "string"
+        ? (msg.additional_kwargs.messageId as string)
+        : "");
+    if (msgId && pinnedIdSet.has(msgId)) {
+      pinnedMessages.push(msg);
+    } else {
+      candidateMessages.push(msg);
+    }
+  }
+
+  if (candidateMessages.length === 0) {
+    return {
+      compacted: false,
+      messages: options.messages,
+      summarizedMessages: 0,
+      preservedMessages: pinnedMessages.length
+    };
+  }
+
   const maxSummaryInputTokens = options.trimTokensToSummarize ?? 16_000;
-  let messagesToSummarize = conversationMessages;
-  if (estimateMessagesTokens(conversationMessages) > maxSummaryInputTokens) {
+  let messagesToSummarize = candidateMessages;
+  if (estimateMessagesTokens(candidateMessages) > maxSummaryInputTokens) {
     const trimmed: BaseMessage[] = [];
     let runningTokens = 0;
-    for (let i = conversationMessages.length - 1; i >= 0; i--) {
-      const msg = conversationMessages[i]!;
+    for (let i = candidateMessages.length - 1; i >= 0; i--) {
+      const msg = candidateMessages[i]!;
       const msgTokens = estimateMessagesTokens([msg]);
       if (trimmed.length > 0 && runningTokens + msgTokens > maxSummaryInputTokens) {
         break;
@@ -538,6 +620,7 @@ export async function compactConversationMessages(options: {
     messagesToSummarize = trimmed;
   }
 
+  const preCompactionItems = buildPreCompactionPreviewItems(candidateMessages);
   const formattedHistory = formatMessagesForCompactionSummary(messagesToSummarize);
   const focusBlock = focusTrimmed
     ? `\n<compaction_focus>\nPrioritize and retain key facts, decisions, code identifiers, and constraints related to: ${focusTrimmed}\n</compaction_focus>`
@@ -565,19 +648,22 @@ export async function compactConversationMessages(options: {
 
   const summaryMessage = new HumanMessage({
     content: `Here is a summary of the conversation to date:\n\n${summaryBody}`,
-    id: conversationMessages[0]?.id ?? createId("msg_sum"),
+    id: candidateMessages[0]?.id ?? createId("msg_sum"),
     additional_kwargs: {
       lc_source: "summarization",
       ...(focusTrimmed ? { compaction_focus: focusTrimmed } : {})
     }
   });
 
-  const nextMessages = systemPrompt ? [systemPrompt, summaryMessage] : [summaryMessage];
+  const nextMessages = systemPrompt
+    ? [systemPrompt, summaryMessage, ...pinnedMessages]
+    : [summaryMessage, ...pinnedMessages];
   return {
     compacted: true,
     messages: nextMessages,
-    summarizedMessages: conversationMessages.length,
-    preservedMessages: 0,
-    summaryPreview: summaryBody.slice(0, 200)
+    summarizedMessages: candidateMessages.length,
+    preservedMessages: pinnedMessages.length,
+    summaryPreview: summaryBody.slice(0, 200),
+    ...(preCompactionItems.length > 0 ? { preCompactionItems } : {})
   };
 }

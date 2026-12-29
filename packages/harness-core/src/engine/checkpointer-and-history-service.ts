@@ -380,6 +380,9 @@ export class CheckpointerAndHistoryService {
   async compactSession(input: {
     sessionId: string;
     focus?: string;
+    pinnedMessageIds?: string[];
+    excludedToolCallIds?: string[];
+    pinnedAssets?: string[];
     clientId?: string;
     deviceLabel?: string;
   }): Promise<{
@@ -388,6 +391,8 @@ export class CheckpointerAndHistoryService {
     afterTokens: number;
     summarizedMessages: number;
     preservedMessages: number;
+    beforeCheckpointId?: string;
+    summaryPreview?: string;
     snapshot: ContextSnapshot;
   }> {
     if (this.runtimeState.isSessionBusy(input.sessionId)) {
@@ -481,6 +486,9 @@ export class CheckpointerAndHistoryService {
           messages: currentMessages,
           model,
           focus: input.focus,
+          pinnedMessageIds: input.pinnedMessageIds,
+          excludedToolCallIds: input.excludedToolCallIds,
+          pinnedAssets: input.pinnedAssets,
           trimTokensToSummarize: Math.max(4000, Math.floor(modelConfig.contextWindowTokens * 0.5))
         });
 
@@ -580,7 +588,9 @@ export class CheckpointerAndHistoryService {
           afterTokens: afterSnapshot.usedTokens,
           summarizedCount: compaction.summarizedMessages,
           preservedCount: compaction.preservedMessages,
-          summaryPreview: compaction.summaryPreview
+          summaryPreview: compaction.summaryPreview,
+          ...(beforeCheckpointId ? { beforeCheckpointId } : {}),
+          ...(compaction.preCompactionItems ? { preCompactionItems: compaction.preCompactionItems } : {})
         });
         await this.runtimeState.emitEvent(session.id, runId, {
           type: "context.snapshot",
@@ -602,6 +612,8 @@ export class CheckpointerAndHistoryService {
           afterTokens: afterSnapshot.usedTokens,
           summarizedMessages: compaction.summarizedMessages,
           preservedMessages: compaction.preservedMessages,
+          ...(beforeCheckpointId ? { beforeCheckpointId } : {}),
+          ...(compaction.summaryPreview ? { summaryPreview: compaction.summaryPreview } : {}),
           snapshot: afterSnapshot
         };
       } finally {

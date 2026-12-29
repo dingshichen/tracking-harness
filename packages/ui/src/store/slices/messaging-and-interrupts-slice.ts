@@ -63,6 +63,10 @@ type MessagingAndInterruptsSliceKeys =
   | "pendingComposerInsertion"
   | "compactions"
   | "compactingSessionId"
+  | "pinnedContextMessageIdsBySession"
+  | "pinnedContextAssetIdsBySession"
+  | "pinnedContextToolCallIdsBySession"
+  | "excludedContextToolCallIdsBySession"
   | "pendingInterrupt"
   | "interruptSubmitting"
   | "interruptError"
@@ -77,6 +81,11 @@ type MessagingAndInterruptsSliceKeys =
   | "forkSession"
   | "rewindSession"
   | "compactSession"
+  | "togglePinContextMessage"
+  | "togglePinContextAsset"
+  | "togglePinContextToolCall"
+  | "toggleExcludeContextToolCall"
+  | "restoreBeforeCompaction"
   | "clearSessionError"
   | "clearSessionLoadError"
   | "clearMcpWarnings"
@@ -117,6 +126,14 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
   compactions: [],
 
   compactingSessionId: null,
+
+  pinnedContextMessageIdsBySession: {},
+
+  pinnedContextAssetIdsBySession: {},
+
+  pinnedContextToolCallIdsBySession: {},
+
+  excludedContextToolCallIdsBySession: {},
 
   pendingInterrupt: null,
 
@@ -1006,15 +1023,49 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         await get().syncLocalDaemonRuntimeContext();
       }
       const trimmedFocus = focus?.trim();
+      const pinnedMessageIds = preState.pinnedContextMessageIdsBySession[targetSessionId] ?? [];
+      const pinnedAssetIds = preState.pinnedContextAssetIdsBySession[targetSessionId] ?? [];
+      const pinnedToolIds = preState.pinnedContextToolCallIdsBySession[targetSessionId] ?? [];
+      const excludedToolCallIds =
+        preState.excludedContextToolCallIdsBySession[targetSessionId] ?? [];
+      const allPinnedAssets = [
+        ...pinnedAssetIds,
+        ...pinnedToolIds.map((id) => `tool:${id}`)
+      ];
+      const preCompactionCheckpointId =
+        preState.checkpoints.length > 0
+          ? preState.checkpoints[preState.checkpoints.length - 1]?.checkpointId
+          : undefined;
       const res = await get().client.call("session.compact", {
         sessionId: targetSessionId,
-        ...(trimmedFocus ? { focus: trimmedFocus } : {})
+        ...(trimmedFocus ? { focus: trimmedFocus } : {}),
+        ...(pinnedMessageIds.length > 0 ? { pinnedMessageIds } : {}),
+        ...(excludedToolCallIds.length > 0 ? { excludedToolCallIds } : {}),
+        ...(allPinnedAssets.length > 0 ? { pinnedAssets: allPinnedAssets } : {})
       });
       if (get().activeSessionId === targetSessionId) {
-        set((s) => ({
-          contextSnapshot: res.snapshot ?? s.contextSnapshot,
-          compactingSessionId: null
-        }));
+        set((s) => {
+          const fallbackCheckpoint = res.beforeCheckpointId ?? preCompactionCheckpointId;
+          const nextCompactions =
+            res.compacted && fallbackCheckpoint && s.compactions.length > 0
+              ? s.compactions.map((item, idx) =>
+                  idx === s.compactions.length - 1 && !item.beforeCheckpointId
+                    ? {
+                        ...item,
+                        beforeCheckpointId: fallbackCheckpoint,
+                        ...(res.summaryPreview && !item.summaryPreview
+                          ? { summaryPreview: res.summaryPreview }
+                          : {})
+                      }
+                    : item
+                )
+              : s.compactions;
+          return {
+            contextSnapshot: res.snapshot ?? s.contextSnapshot,
+            compactingSessionId: null,
+            compactions: nextCompactions
+          };
+        });
       } else if (get().compactingSessionId === targetSessionId) {
         set({ compactingSessionId: null });
       }
@@ -1034,6 +1085,107 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
       get().showToast(`压缩上下文失败：${msg}`);
       return false;
     }
+  },
+
+  togglePinContextMessage: (messageId: string) => {
+    const sid = get().activeSessionId ?? "__draft__";
+    if (!messageId) return;
+    set((s) => {
+      const cur = s.pinnedContextMessageIdsBySession[sid] ?? [];
+      const next = cur.includes(messageId)
+        ? cur.filter((id) => id !== messageId)
+        : [...cur, messageId];
+      return {
+        pinnedContextMessageIdsBySession: {
+          ...s.pinnedContextMessageIdsBySession,
+          [sid]: next
+        }
+      };
+    });
+  },
+
+  togglePinContextAsset: (assetId: string) => {
+    const sid = get().activeSessionId ?? "__draft__";
+    if (!assetId) return;
+    set((s) => {
+      const cur = s.pinnedContextAssetIdsBySession[sid] ?? [];
+      const next = cur.includes(assetId)
+        ? cur.filter((id) => id !== assetId)
+        : [...cur, assetId];
+      return {
+        pinnedContextAssetIdsBySession: {
+          ...s.pinnedContextAssetIdsBySession,
+          [sid]: next
+        }
+      };
+    });
+  },
+
+  togglePinContextToolCall: (toolCallId: string) => {
+    const sid = get().activeSessionId ?? "__draft__";
+    if (!toolCallId) return;
+    set((s) => {
+      const curPins = s.pinnedContextToolCallIdsBySession[sid] ?? [];
+      const curExcluded = s.excludedContextToolCallIdsBySession[sid] ?? [];
+      const willPin = !curPins.includes(toolCallId);
+      return {
+        pinnedContextToolCallIdsBySession: {
+          ...s.pinnedContextToolCallIdsBySession,
+          [sid]: willPin ? [...curPins, toolCallId] : curPins.filter((id) => id !== toolCallId)
+        },
+        ...(willPin && curExcluded.includes(toolCallId)
+          ? {
+              excludedContextToolCallIdsBySession: {
+                ...s.excludedContextToolCallIdsBySession,
+                [sid]: curExcluded.filter((id) => id !== toolCallId)
+              }
+            }
+          : {})
+      };
+    });
+  },
+
+  toggleExcludeContextToolCall: (toolCallId: string) => {
+    const sid = get().activeSessionId ?? "__draft__";
+    if (!toolCallId) return;
+    set((s) => {
+      const curExcluded = s.excludedContextToolCallIdsBySession[sid] ?? [];
+      const curPins = s.pinnedContextToolCallIdsBySession[sid] ?? [];
+      const willExclude = !curExcluded.includes(toolCallId);
+      return {
+        excludedContextToolCallIdsBySession: {
+          ...s.excludedContextToolCallIdsBySession,
+          [sid]: willExclude
+            ? [...curExcluded, toolCallId]
+            : curExcluded.filter((id) => id !== toolCallId)
+        },
+        ...(willExclude && curPins.includes(toolCallId)
+          ? {
+              pinnedContextToolCallIdsBySession: {
+                ...s.pinnedContextToolCallIdsBySession,
+                [sid]: curPins.filter((id) => id !== toolCallId)
+              }
+            }
+          : {})
+      };
+    });
+  },
+
+  restoreBeforeCompaction: async (compactionId?: string) => {
+    const state = get();
+    const target = compactionId
+      ? state.compactions.find((c) => c.id === compactionId)
+      : state.compactions[state.compactions.length - 1];
+    const checkpointId =
+      target?.beforeCheckpointId ??
+      (state.checkpoints.length >= 2
+        ? state.checkpoints[state.checkpoints.length - 2]?.checkpointId
+        : state.checkpoints[0]?.checkpointId);
+    if (!checkpointId) {
+      state.showToast("当前会话暂无可恢复的压缩前检查点");
+      return false;
+    }
+    return state.rewindSession({ checkpointId, restoreFiles: false });
   },
 
   clearSessionError: () => set({ sessionError: null }),

@@ -88,10 +88,26 @@ export const BotTicketAssignmentSummarySchema = z.object({
 });
 export type BotTicketAssignmentSummary = z.infer<typeof BotTicketAssignmentSummarySchema>;
 
+export const BotTicketPrioritySchema = z.enum(["high", "medium", "low"]);
+export type BotTicketPriority = z.infer<typeof BotTicketPrioritySchema>;
+
+export const BotTicketDependencySchema = z.object({
+  ticketId: z.string().min(1),
+  title: z.string().optional(),
+  state: BotTicketStateSchema.optional()
+});
+export type BotTicketDependency = z.infer<typeof BotTicketDependencySchema>;
+
 export const BotTicketCardSchema = z.object({
   ticketId: z.string().min(1),
   botId: z.string().min(1),
   botName: z.string().min(1),
+  assigneeName: z.string().optional(),
+  priority: BotTicketPrioritySchema.optional(),
+  dependsOn: z.array(BotTicketDependencySchema).optional(),
+  blockedReason: z.string().optional(),
+  checkpointLabel: z.string().optional(),
+  goalKey: z.string().optional(),
   sessionId: z.string().optional(),
   threadRootId: z.string().optional(),
   title: z.string().min(1),

@@ -27,6 +27,10 @@ import {
   enhanceArtifactSrcDoc
 } from "../utils/artifact-preview.js";
 import {
+  isAdminUserRole,
+  sanitizeUserVisiblePath
+} from "../utils/library-provenance.js";
+import {
   resolveActiveSession,
   useHarnessStore,
   type ForwardArtifactSource
@@ -63,6 +67,8 @@ function extractBaseName(filePath: string): string {
 export const ArtifactsPane: React.FC = () => {
   const {
     authStatus,
+    currentUser,
+    orgRole,
     artifacts,
     activeArtifactId,
     activeArtifactFile,
@@ -254,6 +260,8 @@ export const ArtifactsPane: React.FC = () => {
     const displayName =
       activeArtifactFile.name || filePreview?.name || extractBaseName(activeArtifactFile.path);
     const displayPath = filePreview?.path || activeArtifactFile.path;
+    const sanitizedFilePath = sanitizeUserVisiblePath(displayPath, displayName);
+    const isAdmin = isAdminUserRole(currentUser?.platformRole) || isAdminUserRole(orgRole);
     const displayMime = filePreview?.mimeType || activeArtifactFile.mimeType;
     const displaySize = formatPreviewFileSize(
       filePreview?.sizeBytes ?? activeArtifactFile.sizeBytes
@@ -567,10 +575,42 @@ export const ArtifactsPane: React.FC = () => {
                 <div className="text-xs text-fg-secondary">
                   {filePreview?.reason || "暂不支持预览此文件类型。"}
                 </div>
-                <div className="font-code break-all pt-1 text-[11px] text-fg-muted">
-                  {displayPath}
+                <div
+                  data-testid="file-preview-sanitized-path"
+                  className="font-code break-all pt-1 text-[11px] text-fg-muted"
+                >
+                  {sanitizedFilePath.relativePath}
                   {displaySize ? ` · ${displaySize}` : ""}
                 </div>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    data-testid="file-preview-copy-relative-path-btn"
+                    onClick={() =>
+                      void copyTextToClipboard(
+                        sanitizedFilePath.relativePath,
+                        showToast,
+                        "已复制项目相对路径"
+                      )
+                    }
+                    className="rounded-md border border-subtle bg-sidebar px-2 py-0.5 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+                  >
+                    复制相对路径
+                  </button>
+                </div>
+                {isAdmin && sanitizedFilePath.isInternalPath && (
+                  <details
+                    data-testid="file-preview-admin-debug-path"
+                    className="mt-2 rounded-lg border border-subtle bg-sidebar px-2.5 py-1.5 text-left text-[10.5px] text-fg-muted"
+                  >
+                    <summary className="cursor-pointer font-medium text-fg-secondary">
+                      调试详情（仅管理员可见）
+                    </summary>
+                    <div className="font-code mt-1 break-all text-fg-muted">
+                      {sanitizedFilePath.internalPath}
+                    </div>
+                  </details>
+                )}
               </div>
             </div>
           )}

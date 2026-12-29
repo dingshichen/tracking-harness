@@ -8,7 +8,10 @@ import {
   BackgroundTaskRecordSchema,
   BackgroundTaskStatusSchema
 } from "./background-tasks.js";
-import { SessionLibraryFileRecordSchema } from "./library.js";
+import {
+  DeliverableAcceptanceStatusSchema,
+  SessionLibraryFileRecordSchema
+} from "./library.js";
 import {
   AttachmentRefSchema,
   LlmProviderIdSchema,
@@ -186,6 +189,10 @@ export const ArtifactRecordSchema = z.object({
   filePath: z.string().optional(),
   deliveryRole: ArtifactDeliveryRoleSchema.optional(),
   deliverableId: z.string().min(1).optional(),
+  botId: z.string().min(1).optional(),
+  ticketId: z.string().min(1).optional(),
+  runIndex: z.number().int().positive().optional(),
+  acceptanceStatus: DeliverableAcceptanceStatusSchema.optional(),
   createdAt: z.string()
 });
 /**
@@ -564,7 +571,17 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     afterTokens: z.number().int().nonnegative(),
     summarizedCount: z.number().int().nonnegative(),
     preservedCount: z.number().int().nonnegative().default(0),
-    summaryPreview: z.string().optional()
+    summaryPreview: z.string().optional(),
+    beforeCheckpointId: z.string().optional(),
+    preCompactionItems: z
+      .array(
+        z.object({
+          role: z.enum(["user", "assistant"]),
+          preview: z.string(),
+          tokens: z.number().int().nonnegative()
+        })
+      )
+      .optional()
   }),
   z.object({
     type: z.literal("steer.accepted"),

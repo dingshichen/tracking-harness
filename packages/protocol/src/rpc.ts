@@ -620,7 +620,10 @@ export const RpcMethodSchemas = {
   "session.compact": {
     params: z.object({
       sessionId: z.string(),
-      focus: z.string().optional()
+      focus: z.string().optional(),
+      pinnedMessageIds: z.array(z.string().min(1)).optional(),
+      excludedToolCallIds: z.array(z.string().min(1)).optional(),
+      pinnedAssets: z.array(z.string().min(1)).optional()
     }),
     result: z.object({
       compacted: z.boolean(),
@@ -628,6 +631,8 @@ export const RpcMethodSchemas = {
       afterTokens: z.number().int().nonnegative(),
       summarizedMessages: z.number().int().nonnegative(),
       preservedMessages: z.number().int().nonnegative(),
+      beforeCheckpointId: z.string().optional(),
+      summaryPreview: z.string().optional(),
       snapshot: ContextSnapshotSchema
     })
   },

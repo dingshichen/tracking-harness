@@ -16,9 +16,11 @@ import {
   MoreHorizontal,
   PanelRightClose,
   Pencil,
+  Pin,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Settings,
   Terminal,
   Trash2,
@@ -47,6 +49,7 @@ import {
   formatContextPercent,
   orderContextCategories
 } from "../utils/context-metrics.js";
+import { buildCompactionManagementPlan } from "../utils/context-compaction-manager.js";
 import {
   formatContextCategoryLabel,
   formatPermissionModeLabel
@@ -65,6 +68,8 @@ interface CollapsibleAssetListProps {
   expanded: boolean;
   onToggle: () => void;
   emptyHint: React.ReactNode;
+  pinnedAssetIds?: ReadonlySet<string>;
+  onTogglePinAsset?: (assetKey: string) => void;
 }
 
 const CollapsibleAssetList: React.FC<CollapsibleAssetListProps> = ({
@@ -73,7 +78,9 @@ const CollapsibleAssetList: React.FC<CollapsibleAssetListProps> = ({
   items,
   expanded,
   onToggle,
-  emptyHint
+  emptyHint,
+  pinnedAssetIds,
+  onTogglePinAsset
 }) => (
   <div>
     <button
@@ -103,12 +110,37 @@ const CollapsibleAssetList: React.FC<CollapsibleAssetListProps> = ({
         {items.length === 0 ? (
           <div>{emptyHint}</div>
         ) : (
-          items.map((item) => (
-            <div key={item.id} className="flex justify-between gap-2" title={item.source}>
-              <span className="truncate">{item.name}</span>
-              <span className="font-code shrink-0">{formatCompactTokens(item.tokens)}</span>
-            </div>
-          ))
+          items.map((item) => {
+            const assetKey = `${id}:${item.name}`;
+            const isPinned = Boolean(pinnedAssetIds?.has(assetKey));
+            return (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-1.5"
+                title={item.source}
+              >
+                <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                <span className="font-code shrink-0">{formatCompactTokens(item.tokens)}</span>
+                {onTogglePinAsset && (
+                  <button
+                    type="button"
+                    data-testid={`context-pin-asset-${item.id}`}
+                    aria-pressed={isPinned}
+                    aria-label={isPinned ? `取消固定 ${item.name}` : `固定 ${item.name}`}
+                    title={isPinned ? "已固定（压缩时保留）" : "固定到压缩保留列表"}
+                    onClick={() => onTogglePinAsset(assetKey)}
+                    className={`shrink-0 rounded p-0.5 transition ${
+                      isPinned
+                        ? "bg-accent-soft text-accent"
+                        : "text-fg-muted hover:bg-hover hover:text-fg"
+                    }`}
+                  >
+                    <Pin className="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            );
+          })
         )}
       </div>
     )}
@@ -166,6 +198,16 @@ export const RightInspector: React.FC<{
     contextSnapshot,
     compactions,
     compactingSessionId,
+    checkpoints,
+    pinnedContextMessageIdsBySession,
+    pinnedContextAssetIdsBySession,
+    pinnedContextToolCallIdsBySession,
+    excludedContextToolCallIdsBySession,
+    togglePinContextMessage,
+    togglePinContextAsset,
+    togglePinContextToolCall,
+    toggleExcludeContextToolCall,
+    restoreBeforeCompaction,
     activeSessionStatus,
     activeSessionSpaceStatus,
     wakingSessionSpace,
@@ -210,6 +252,9 @@ export const RightInspector: React.FC<{
 
   const ctxMenu = useOptionalContextMenu();
   const [contextSectionExpanded, setContextSectionExpanded] = useState(false);
+  const [compactionManagerExpanded, setCompactionManagerExpanded] = useState(false);
+  const [compactionHistoryOpen, setCompactionHistoryOpen] = useState(false);
+  const [restoringCompaction, setRestoringCompaction] = useState(false);
   const [connectorsSectionExpanded, setConnectorsSectionExpanded] = useState(false);
   const [retryingMcpId, setRetryingMcpId] = useState<string | null>(null);
   const [expandedMcpCapById, setExpandedMcpCapById] = useState<Record<string, boolean>>({});
@@ -307,6 +352,28 @@ export const RightInspector: React.FC<{
     pendingSessionPermissionMode ??
     settings?.permissionMode ??
     "auto";
+
+  const sessionKeyForContext = activeSessionId ?? "__draft__";
+  const pinnedMessageIds =
+    pinnedContextMessageIdsBySession[sessionKeyForContext] ?? [];
+  const pinnedAssetIds =
+    pinnedContextAssetIdsBySession[sessionKeyForContext] ?? [];
+  const pinnedToolCallIds =
+    pinnedContextToolCallIdsBySession[sessionKeyForContext] ?? [];
+  const excludedToolCallIds =
+    excludedContextToolCallIdsBySession[sessionKeyForContext] ?? [];
+  const pinnedAssetSet = useMemo(() => new Set(pinnedAssetIds), [pinnedAssetIds]);
+  const compactionPlan = useMemo(
+    () =>
+      buildCompactionManagementPlan({
+        messages,
+        contextSnapshot,
+        pinnedMessageIds,
+        excludedToolCallIds,
+        pinnedToolCallIds
+      }),
+    [contextSnapshot, excludedToolCallIds, messages, pinnedMessageIds, pinnedToolCallIds]
+  );
 
   // 紧凑屏覆盖抽屉态支持 Esc 收起；模态弹窗打开或浮层已消费 Esc 时跳过
   useEffect(() => {
@@ -517,6 +584,11 @@ export const RightInspector: React.FC<{
   const thresholdPct = Math.round(thresholdRatio * 100);
   const lastCompaction =
     compactions.length > 0 ? compactions[compactions.length - 1] : null;
+  const canRestoreCompaction = Boolean(
+    lastCompaction &&
+      !isRunningOrAwaiting &&
+      (lastCompaction.beforeCheckpointId || checkpoints.length > 0)
+  );
   const orderedCategories = orderContextCategories(categories);
   const barSegments = orderedCategories.filter(
     (c) => c.key !== "free_space" && c.tokens > 0
@@ -1420,12 +1492,278 @@ export const RightInspector: React.FC<{
           {lastCompaction && (
             <div
               data-testid="right-inspector-compaction-receipt"
-              className="font-code mb-2 truncate rounded-md px-2 py-1 text-[10px] bg-accent-soft text-accent"
+              className="mb-2 space-y-1.5 rounded-lg border border-subtle bg-accent-soft p-2 text-[10.5px] text-accent"
               title={lastCompaction.focus ? `保留焦点：${lastCompaction.focus}` : undefined}
             >
-              最近压缩 ({lastCompaction.trigger === "auto" ? "自动" : "手动"}):{" "}
-              {formatCompactTokens(lastCompaction.beforeTokens)} →{" "}
-              {formatCompactTokens(lastCompaction.afterTokens)}
+              <div className="font-code truncate font-medium">
+                最近压缩 ({lastCompaction.trigger === "auto" ? "自动" : "手动"}):{" "}
+                {formatCompactTokens(lastCompaction.beforeTokens)} →{" "}
+                {formatCompactTokens(lastCompaction.afterTokens)}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="compaction-view-summary-btn"
+                  aria-expanded={compactionHistoryOpen}
+                  onClick={() => setCompactionHistoryOpen((v) => !v)}
+                  className="rounded border border-subtle bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-fg transition hover:bg-hover"
+                >
+                  {compactionHistoryOpen ? "收起压缩前摘要" : "查看压缩前摘要"}
+                </button>
+                {canRestoreCompaction && (
+                  <button
+                    type="button"
+                    data-testid="compaction-restore-btn"
+                    disabled={restoringCompaction}
+                    onClick={() => {
+                      setRestoringCompaction(true);
+                      void restoreBeforeCompaction(lastCompaction.id).finally(() =>
+                        setRestoringCompaction(false)
+                      );
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-subtle bg-elevated px-1.5 py-0.5 text-[10px] font-medium text-fg transition hover:bg-hover disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-2.5 w-2.5" aria-hidden="true" />
+                    <span>{restoringCompaction ? "恢复中..." : "恢复压缩前"}</span>
+                  </button>
+                )}
+              </div>
+              {compactionHistoryOpen && (
+                <div
+                  data-testid="compaction-pre-summary-panel"
+                  className="space-y-1.5 rounded-md border border-subtle bg-elevated p-2 text-[10.5px] text-fg-secondary"
+                >
+                  {lastCompaction.summaryPreview && (
+                    <div>
+                      <div className="font-medium text-fg">压缩摘要</div>
+                      <p className="mt-0.5 whitespace-pre-wrap break-words leading-relaxed">
+                        {lastCompaction.summaryPreview}
+                      </p>
+                    </div>
+                  )}
+                  {lastCompaction.preCompactionItems &&
+                    lastCompaction.preCompactionItems.length > 0 && (
+                      <div>
+                        <div className="font-medium text-fg">
+                          压缩前归约内容（{lastCompaction.summarizedCount} 条）
+                        </div>
+                        <div className="mt-1 max-h-32 space-y-1 overflow-y-auto slim-scroll">
+                          {lastCompaction.preCompactionItems.map((entry, idx) => (
+                            <div
+                              key={idx}
+                              className="flex items-start justify-between gap-2 rounded bg-sidebar px-1.5 py-1"
+                            >
+                              <span className="min-w-0 flex-1 truncate">
+                                <span className="font-medium text-fg">
+                                  {entry.role === "user" ? "用户" : "助手"}：
+                                </span>
+                                {entry.preview}
+                              </span>
+                              <span className="font-code shrink-0 text-[10px] text-fg-muted">
+                                {formatCompactTokens(entry.tokens)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  {!lastCompaction.summaryPreview &&
+                    (!lastCompaction.preCompactionItems ||
+                      lastCompaction.preCompactionItems.length === 0) && (
+                      <div className="text-fg-muted">
+                        已归约 {lastCompaction.summarizedCount} 条历史消息
+                        {lastCompaction.focus ? `（保留焦点：${lastCompaction.focus}）` : ""}。
+                      </div>
+                    )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 压缩前候选预览、固定与低价值工具排除管理 */}
+          {(compactionPlan.messages.length > 0 || compactionPlan.toolOutputs.length > 0) && (
+            <div
+              data-testid="context-compaction-manager"
+              className="mb-2.5 rounded-lg border border-subtle bg-elevated p-2 text-[11px]"
+            >
+              <button
+                type="button"
+                data-testid="context-compaction-manager-toggle"
+                aria-expanded={compactionManagerExpanded}
+                onClick={() => setCompactionManagerExpanded((v) => !v)}
+                className="flex w-full items-center justify-between gap-1 text-left"
+              >
+                <span className="flex items-center gap-1 font-medium text-fg">
+                  <ChevronRight
+                    className={`h-3 w-3 shrink-0 transition-transform ${
+                      compactionManagerExpanded ? "rotate-90" : ""
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>压缩内容管理</span>
+                </span>
+                <span
+                  data-testid="context-estimated-freed-tokens"
+                  className="font-code shrink-0 text-[10px] text-accent"
+                >
+                  预计释放 {formatCompactTokens(compactionPlan.estimatedFreedTokens)}
+                </span>
+              </button>
+
+              <div
+                data-testid="context-compaction-budget-impact"
+                className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-fg-muted"
+              >
+                <span>
+                  候选 {compactionPlan.candidateMessages.length} 条 · 已固定{" "}
+                  {compactionPlan.pinnedMessageCount +
+                    pinnedAssetIds.length +
+                    compactionPlan.pinnedToolCount}{" "}
+                  项
+                </span>
+                {compactionPlan.excludedToolCount > 0 ? (
+                  <span data-testid="context-excluded-impact" className="font-code text-accent">
+                    排除节省 {formatCompactTokens(compactionPlan.excludedSavedTokens)} → 预计{" "}
+                    {formatContextPercent(
+                      compactionPlan.projectedUsedPercent,
+                      compactionPlan.projectedUsedTokens
+                    )}
+                  </span>
+                ) : (
+                  <span className="font-code">
+                    压缩后预计 {formatCompactTokens(compactionPlan.projectedUsedTokens)}
+                  </span>
+                )}
+              </div>
+
+              {compactionManagerExpanded && (
+                <div className="mt-2 space-y-2 border-t border-subtle pt-2">
+                  {compactionPlan.messages.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10.5px] font-medium text-fg-secondary">
+                        候选消息（可固定以跳过压缩）
+                      </div>
+                      <div
+                        data-testid="context-candidate-messages-list"
+                        className="slim-scroll max-h-36 space-y-1 overflow-y-auto"
+                      >
+                        {compactionPlan.messages.map((item) => (
+                          <div
+                            key={item.messageId}
+                            data-testid={`context-candidate-msg-${item.messageId}`}
+                            className="flex items-center justify-between gap-1.5 rounded-md bg-sidebar px-1.5 py-1 text-[10.5px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1">
+                                <span className="shrink-0 font-medium text-fg">
+                                  {item.role === "user" ? "用户" : "助手"}
+                                </span>
+                                <span
+                                  className={`shrink-0 rounded px-1 text-[9.5px] ${
+                                    item.pinned
+                                      ? "bg-accent-soft text-accent"
+                                      : item.willCompact
+                                        ? "bg-status-warn-bg text-status-warn-fg"
+                                        : "bg-status-neutral-bg text-fg-muted"
+                                  }`}
+                                >
+                                  {item.pinned ? "已固定" : item.willCompact ? "待压缩" : "近期保留"}
+                                </span>
+                              </div>
+                              <div className="truncate text-fg-muted">{item.preview}</div>
+                            </div>
+                            <span className="font-code shrink-0 text-[10px] text-fg-secondary">
+                              {formatCompactTokens(item.estimatedTokens)}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`context-pin-msg-${item.messageId}`}
+                              aria-pressed={item.pinned}
+                              onClick={() => togglePinContextMessage(item.messageId)}
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] transition ${
+                                item.pinned
+                                  ? "bg-accent-soft text-accent"
+                                  : "bg-elevated text-fg-secondary hover:bg-hover hover:text-fg"
+                              }`}
+                            >
+                              {item.pinned ? "已固定" : "固定"}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {compactionPlan.toolOutputs.length > 0 && (
+                    <div className="space-y-1 border-t border-subtle pt-1.5">
+                      <div className="text-[10.5px] font-medium text-fg-secondary">
+                        工具结果（可固定重要结果或排除低价值输出）
+                      </div>
+                      <div
+                        data-testid="context-tool-outputs-list"
+                        className="slim-scroll max-h-36 space-y-1 overflow-y-auto"
+                      >
+                        {compactionPlan.toolOutputs.map((tool) => (
+                          <div
+                            key={tool.toolCallId}
+                            data-testid={`context-tool-output-${tool.toolCallId}`}
+                            className="space-y-1 rounded-md bg-sidebar px-1.5 py-1 text-[10.5px]"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="min-w-0 truncate font-code font-medium text-fg">
+                                {tool.toolName}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                {tool.isLowValue && !tool.excluded && (
+                                  <span className="rounded bg-status-warn-bg px-1 text-[9.5px] text-status-warn-fg">
+                                    低价值
+                                  </span>
+                                )}
+                                <span className="font-code text-[10px] text-fg-muted">
+                                  {formatCompactTokens(tool.estimatedTokens)}
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="min-w-0 flex-1 truncate text-[10px] text-fg-muted">
+                                {tool.preview}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  data-testid={`context-pin-tool-${tool.toolCallId}`}
+                                  aria-pressed={tool.pinned}
+                                  onClick={() => togglePinContextToolCall(tool.toolCallId)}
+                                  className={`rounded px-1.5 py-0.5 text-[10px] transition ${
+                                    tool.pinned
+                                      ? "bg-accent-soft text-accent"
+                                      : "bg-elevated text-fg-secondary hover:bg-hover hover:text-fg"
+                                  }`}
+                                >
+                                  {tool.pinned ? "已固定" : "固定"}
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`context-exclude-tool-${tool.toolCallId}`}
+                                  aria-pressed={tool.excluded}
+                                  onClick={() => toggleExcludeContextToolCall(tool.toolCallId)}
+                                  className={`rounded px-1.5 py-0.5 text-[10px] transition ${
+                                    tool.excluded
+                                      ? "bg-status-danger-bg text-status-danger-fg"
+                                      : "bg-elevated text-fg-secondary hover:bg-hover hover:text-fg"
+                                  }`}
+                                >
+                                  {tool.excluded ? "已排除" : "排除"}
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1491,6 +1829,8 @@ export const RightInspector: React.FC<{
                 items={contextSnapshot?.mcpToolsList ?? []}
                 expanded={mcpExpanded}
                 onToggle={() => setMcpExpanded((v) => !v)}
+                pinnedAssetIds={pinnedAssetSet}
+                onTogglePinAsset={togglePinContextAsset}
                 emptyHint={
                   isCloudExecution ? null : (
                     <button
@@ -1506,10 +1846,12 @@ export const RightInspector: React.FC<{
             )}
             <CollapsibleAssetList
               id="context-assets-memory"
-              label="记忆文件"
+              label="记忆文件与项目规则"
               items={contextSnapshot?.memoryFilesList ?? []}
               expanded={memoryExpanded}
               onToggle={() => setMemoryExpanded((v) => !v)}
+              pinnedAssetIds={pinnedAssetSet}
+              onTogglePinAsset={togglePinContextAsset}
               emptyHint={
                 <button
                   type="button"
@@ -1527,6 +1869,8 @@ export const RightInspector: React.FC<{
                 items={contextSnapshot?.groupReferencesList ?? []}
                 expanded={groupRefsExpanded}
                 onToggle={() => setGroupRefsExpanded((v) => !v)}
+                pinnedAssetIds={pinnedAssetSet}
+                onTogglePinAsset={togglePinContextAsset}
                 emptyHint={<span>当前分组未关联参考资料</span>}
               />
             )}
@@ -1536,6 +1880,8 @@ export const RightInspector: React.FC<{
               items={contextSnapshot?.skillsList ?? []}
               expanded={skillsExpanded}
               onToggle={() => setSkillsExpanded((v) => !v)}
+              pinnedAssetIds={pinnedAssetSet}
+              onTogglePinAsset={togglePinContextAsset}
               emptyHint={
                 <button
                   type="button"
