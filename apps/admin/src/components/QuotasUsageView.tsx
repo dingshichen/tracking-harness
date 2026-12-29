@@ -973,7 +973,27 @@ export const QuotasUsageView: React.FC<{
             加载中...
           </div>
         ) : logs.length === 0 ? (
-          <TableEmptyState testId="usage-logs-empty-state" />
+          <TableEmptyState
+            testId="usage-logs-empty-state"
+            isFiltered={Boolean(
+              appliedLogsQuery.trim() ||
+                billingFilter ||
+                statusFilter ||
+                selectedUserFilter ||
+                selectedModelFilter
+            )}
+            emptyMessage="当前时段暂无调用流水"
+            onResetFilters={() => {
+              setLogsQuery("");
+              setAppliedLogsQuery("");
+              setBillingFilter("");
+              setStatusFilter("");
+              setSelectedUserFilter(null);
+              setSelectedModelFilter(null);
+              setLogsPage(1);
+              void loadLogs(1, "", "", "", range, "");
+            }}
+          />
         ) : (
           <div
             className={`slim-scroll overflow-x-auto transition-opacity ${

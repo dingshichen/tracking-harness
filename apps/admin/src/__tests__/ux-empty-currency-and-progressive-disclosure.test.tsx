@@ -147,7 +147,7 @@ describe("apps/admin UX empty states, currency, quotas, runtime, policy & web to
     expect(screen.queryByText("按工作区统计")).toBeNull();
     expect(screen.queryByText(/活跃工作区/)).toBeNull();
     expect(screen.getByTestId("my-usage-logs-empty").textContent).toContain("暂无调用记录");
-    expect(screen.getByText("组织支出")).toBeTruthy();
+    expect(screen.getByText("个人估算费用（组织模型）")).toBeTruthy();
   });
 
   it("hides internal org IDs in quota target selector/rows and collapses create form when rules exist (#543 #544 #554)", async () => {

@@ -596,12 +596,13 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
       expect(deleteBotSpy).toHaveBeenCalledWith("bot-2");
     });
 
-    // 搜索无结果使用统一空态「没有匹配的结果」，标题不写「共 0 条」(#576)
+    // 搜索无结果使用统一筛选空态「没有匹配的结果」附「重置筛选」，标题不写「共 0 条」(#576 #729)
     const searchInput = screen.getByLabelText("按名称搜索 Bot") as HTMLInputElement;
     fireEvent.change(searchInput, { target: { value: "不存在的名字" } });
     fireEvent.submit(searchInput.closest("form")!);
     const emptyState = await screen.findByTestId("bots-empty-state");
-    expect(emptyState.textContent).toBe("没有匹配的结果");
+    expect(emptyState.textContent).toContain("没有匹配的结果");
+    expect(within(emptyState).getByTestId("bots-empty-state-reset")).toBeTruthy();
     expect(screen.queryByText(/暂无 Bot|共 0 条/)).toBeNull();
     adminApp.unmount();
 
@@ -654,9 +655,9 @@ describe("apps/admin users, bots management & destructive confirmations", () => 
     );
 
     const emptyBox = await screen.findByTestId("bots-empty-state");
-    expect(emptyBox.textContent).toBe("没有匹配的结果");
+    expect(emptyBox.textContent).toBe("暂无 Bot");
     expect(screen.getByText("Bot 名单")).toBeTruthy();
-    expect(screen.queryByText(/暂无 Bot|共 0 条/)).toBeNull();
+    expect(screen.queryByText(/共 0 条/)).toBeNull();
     emptyView.unmount();
 
     const botWithoutInstructions: AdminBotProfile = {

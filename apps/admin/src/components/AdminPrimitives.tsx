@@ -493,14 +493,48 @@ export function normalizePaginatedResult<T>(
 }
 
 /**
- * 服务端分页列表统一空结果提示。
+ * 服务端分页列表统一空结果提示：区分「初始零数据」与「筛选无命中（支持一键重置筛选）」。
  * @author ding.shichen
  */
-export const TableEmptyState: React.FC<{ testId?: string }> = ({ testId }) => (
-  <div data-testid={testId} className="py-6 text-center text-xs text-fg-muted">
-    没有匹配的结果
-  </div>
-);
+export const TableEmptyState: React.FC<{
+  testId?: string;
+  isFiltered?: boolean;
+  emptyMessage?: string;
+  filteredMessage?: string;
+  onResetFilters?: () => void;
+  resetLabel?: string;
+}> = ({
+  testId,
+  isFiltered,
+  emptyMessage,
+  filteredMessage = "没有匹配的结果",
+  onResetFilters,
+  resetLabel = "重置筛选"
+}) => {
+  const showFiltered = isFiltered ?? !emptyMessage;
+  const message = showFiltered ? filteredMessage : (emptyMessage ?? "暂无数据");
+  return (
+    <div
+      data-testid={testId}
+      data-empty-state={showFiltered ? "filtered" : "initial"}
+      className="flex flex-col items-center justify-center gap-2 py-8 text-center text-xs text-fg-muted"
+    >
+      <div>{message}</div>
+      {showFiltered && onResetFilters && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="xs"
+          data-testid={testId ? `${testId}-reset` : "table-empty-reset-btn"}
+          onClick={onResetFilters}
+          className="font-normal"
+        >
+          {resetLabel}
+        </Button>
+      )}
+    </div>
+  );
+};
 
 /**
  * 精简底部分页器：仅保留上一页 / 页码 / 下一页，不堆叠冗余数量说明文案。

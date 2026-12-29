@@ -588,13 +588,19 @@ export const WorkspacesView: React.FC<{
             加载中...
           </div>
         ) : displayedSpaces.length === 0 ? (
-          hasActiveFilter ? (
-            <TableEmptyState testId="admin-workspaces-filtered-empty" />
-          ) : (
-            <div className="py-6 text-center text-xs text-fg-muted">
-              暂无会话空间
-            </div>
-          )
+          <TableEmptyState
+            testId={hasActiveFilter ? "admin-workspaces-filtered-empty" : "admin-workspaces-empty"}
+            isFiltered={hasActiveFilter}
+            emptyMessage="暂无会话空间"
+            onResetFilters={() => {
+              setSearchQuery("");
+              setAppliedSearchQuery("");
+              setStatusFilter("all");
+              setUpgradeFilter("all");
+              setPage(1);
+              void loadSpacesPage(1, "", "all", "all");
+            }}
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">

@@ -497,7 +497,19 @@ export const UsersView: React.FC<{
         </form>
 
         {users.length === 0 ? (
-          <TableEmptyState />
+          <TableEmptyState
+            testId="admin-users-empty-state"
+            isFiltered={Boolean(appliedUserQuery.trim() || roleFilter || statusFilter)}
+            emptyMessage="暂无组织成员"
+            onResetFilters={() => {
+              setUserQuery("");
+              setAppliedUserQuery("");
+              setRoleFilter("");
+              setStatusFilter("");
+              setUserPage(1);
+              void load(1, "", "", "");
+            }}
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -981,7 +993,20 @@ export const UsersView: React.FC<{
             {sessionsLoading && sessions.length === 0 ? (
               <div className="py-6 text-center text-xs text-fg-muted">加载会话中...</div>
             ) : sessionsError && sessions.length === 0 ? null : sessions.length === 0 ? (
-              <TableEmptyState />
+              <TableEmptyState
+                testId="admin-user-sessions-empty-state"
+                isFiltered={Boolean(appliedSessionQuery.trim() || sessionStatusFilter)}
+                emptyMessage="暂无登录会话"
+                onResetFilters={() => {
+                  setSessionQuery("");
+                  setAppliedSessionQuery("");
+                  setSessionStatusFilter("");
+                  setSessionPage(1);
+                  if (selectedUser) {
+                    void loadUserSessions(selectedUser, 1, "", "");
+                  }
+                }}
+              />
             ) : (
               <div className="space-y-2">
                 {sessions.map((s) => {

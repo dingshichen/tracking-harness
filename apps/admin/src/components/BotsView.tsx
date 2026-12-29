@@ -38,6 +38,7 @@ import {
 } from "../utils/labels.js";
 import {
   PanelCard,
+  SegmentedControl,
   StatusBadge,
   TableEmptyState,
   TablePagination,
@@ -753,25 +754,56 @@ export const BotsView: React.FC<{
   const totalAlertCount = overview
     ? overview.errorBots + overview.offlineBots + overview.errorTickets + overview.failedEffects
     : 0;
+  const hasAnyBotActivity = Boolean(showOverviewCards || bots.length > 0 || tickets.length > 0);
+  const hasBotFilters = Boolean(
+    appliedQuery.trim() || ownerFilter || statusFilter || runtimeFilter !== "all"
+  );
+  const hasTicketFilters = Boolean(
+    appliedTicketQuery.trim() || ticketBotFilter || ticketStateGroup !== "all"
+  );
+
+  const handleResetBotFilters = () => {
+    setQuery("");
+    setAppliedQuery("");
+    setOwnerFilter("");
+    setStatusFilter("");
+    setRuntimeFilter("all");
+    setPage(1);
+    void loadBots(1, "", "", "", "all");
+  };
+
+  const handleResetTicketFilters = () => {
+    setTicketQuery("");
+    setAppliedTicketQuery("");
+    setTicketBotFilter("");
+    setTicketStateGroup("all");
+    setTicketsPage(1);
+    void loadTickets(1, "", "", "all");
+  };
 
   return (
     <div className="space-y-4" data-testid="admin-bots-view">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-editorial text-xl font-semibold">Bot</h1>
         <div className="flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-1.5 rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-xs text-fg-secondary">
-            <Switch
-              checked={autoRefresh}
-              onCheckedChange={setAutoRefresh}
-              aria-label="开启 Bot 列表自动刷新"
-            />
-            <span>自动刷新</span>
-          </label>
+          {hasAnyBotActivity && (
+            <label
+              data-testid="bots-auto-refresh-toggle"
+              className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-xl border border-subtle bg-elevated px-3 text-xs text-fg-secondary transition hover:bg-hover/60"
+            >
+              <Switch
+                checked={autoRefresh}
+                onCheckedChange={setAutoRefresh}
+                aria-label="开启 Bot 列表自动刷新"
+              />
+              <span>自动刷新</span>
+            </label>
+          )}
           <Button
             variant="secondary"
             size="md"
             onClick={handleRefreshAll}
-            className="px-3 py-1.5 font-normal"
+            className="h-8 px-3 py-0 font-normal"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading || ticketsLoading ? "animate-spin" : ""}`} />
             <span>刷新</span>
@@ -937,7 +969,8 @@ export const BotsView: React.FC<{
       <div
         role="tablist"
         aria-label="Bot 监控视角切换"
-        className="flex items-center gap-1.5 border-b border-subtle pb-2"
+        data-testid="bots-view-tablist"
+        className="flex items-center gap-5 border-b border-subtle"
       >
         <button
           type="button"
@@ -945,10 +978,10 @@ export const BotsView: React.FC<{
           aria-selected={viewMode === "bots"}
           data-testid="bots-view-tab-bots"
           onClick={() => setViewMode("bots")}
-          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`relative -mb-px inline-flex cursor-pointer items-center gap-1.5 border-b-2 px-1 py-2 text-xs font-medium transition-colors ${
             viewMode === "bots"
-              ? "bg-accent-soft text-accent"
-              : "text-fg-secondary hover:bg-hover hover:text-fg"
+              ? "border-accent text-accent"
+              : "border-transparent text-fg-secondary hover:border-strong hover:text-fg"
           }`}
         >
           按 Bot 查看
@@ -959,15 +992,15 @@ export const BotsView: React.FC<{
           aria-selected={viewMode === "tickets"}
           data-testid="bots-view-tab-tickets"
           onClick={() => setViewMode("tickets")}
-          className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+          className={`relative -mb-px inline-flex cursor-pointer items-center gap-1.5 border-b-2 px-1 py-2 text-xs font-medium transition-colors ${
             viewMode === "tickets"
-              ? "bg-accent-soft text-accent"
-              : "text-fg-secondary hover:bg-hover hover:text-fg"
+              ? "border-accent text-accent"
+              : "border-transparent text-fg-secondary hover:border-strong hover:text-fg"
           }`}
         >
           <span>全部任务 / 异常</span>
           {ticketTabBadgeCount > 0 && (
-            <span className="font-code ml-1.5 text-[11px] opacity-80">
+            <span className="font-code text-[11px] opacity-80">
               {ticketTabBadgeCount}
             </span>
           )}
@@ -986,40 +1019,35 @@ export const BotsView: React.FC<{
           <PanelCard
             title={formatPaginatedTitle("Bot 名单", total)}
             actions={
-              <div
-                role="group"
-                aria-label="Bot 展示视图切换"
-                className="inline-flex items-center rounded-lg border border-subtle bg-sidebar p-0.5 text-xs"
-              >
-                <button
-                  type="button"
-                  aria-pressed={layoutMode === "office"}
-                  data-testid="bots-layout-office"
-                  onClick={() => setLayoutMode("office")}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                    layoutMode === "office"
-                      ? "bg-elevated text-fg shadow-xs"
-                      : "text-fg-secondary hover:text-fg"
-                  }`}
-                >
-                  <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>工位</span>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={layoutMode === "table"}
-                  data-testid="bots-layout-table"
-                  onClick={() => setLayoutMode("table")}
-                  className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                    layoutMode === "table"
-                      ? "bg-elevated text-fg shadow-xs"
-                      : "text-fg-secondary hover:text-fg"
-                  }`}
-                >
-                  <List className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>列表</span>
-                </button>
-              </div>
+              <SegmentedControl<BotsLayoutMode>
+                size="xs"
+                ariaLabel="Bot 展示视图切换"
+                testId="bots-layout-segmented"
+                value={layoutMode}
+                onChange={setLayoutMode}
+                options={[
+                  {
+                    value: "office",
+                    testId: "bots-layout-office",
+                    label: (
+                      <>
+                        <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>工位</span>
+                      </>
+                    )
+                  },
+                  {
+                    value: "table",
+                    testId: "bots-layout-table",
+                    label: (
+                      <>
+                        <List className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>列表</span>
+                      </>
+                    )
+                  }
+                ]}
+              />
             }
           >
             <form
@@ -1123,7 +1151,12 @@ export const BotsView: React.FC<{
                   加载中...
                 </div>
               ) : (
-                <TableEmptyState testId="bots-empty-state" />
+                <TableEmptyState
+                  testId="bots-empty-state"
+                  isFiltered={hasBotFilters}
+                  emptyMessage="暂无 Bot"
+                  onResetFilters={handleResetBotFilters}
+                />
               )
             ) : layoutMode === "office" ? (
               <div
@@ -1793,7 +1826,12 @@ export const BotsView: React.FC<{
                   加载中...
                 </div>
               ) : (
-                <TableEmptyState testId="bot-tickets-empty-state" />
+                <TableEmptyState
+                  testId="bot-tickets-empty-state"
+                  isFiltered={hasTicketFilters}
+                  emptyMessage="暂无任务工单"
+                  onResetFilters={handleResetTicketFilters}
+                />
               )
             ) : (
               <div className="overflow-x-auto">

@@ -147,13 +147,14 @@ describe("apps/admin security policy & MCP catalog", () => {
     expect(screen.getByText("自动（默认）")).toBeTruthy();
     expect(screen.getByText("已授权的组织模型")).toBeTruthy();
     expect(screen.queryByText(/暂未分配可用组织模型/)).toBeNull();
-    expect(screen.queryByText(/组织强制禁用工具|未配置强制禁用工具/)).toBeNull();
+    expect(screen.getByTestId("my-resources-denied-tools-empty").textContent).toBe("未限制");
+    expect(screen.getByTestId("my-resources-system-instructions-empty").textContent).toBe("未配置");
 
     fireEvent.click(screen.getByRole("button", { name: "刷新" }));
-    expect(await screen.findByText("已授权的组织模型 (1)")).toBeTruthy();
+    expect(await screen.findByText("已授权的组织模型（1）")).toBeTruthy();
     expect(screen.getByText("GPT-4o Enterprise")).toBeTruthy();
     expect(within(screen.getByTestId("my-resources-denied-tools")).getByText("execute")).toBeTruthy();
-    expect(screen.getByText("组织统一系统指令")).toBeTruthy();
+    expect(screen.getByText("统一系统指令")).toBeTruthy();
     expect(screen.getByText("遵守组织安全要求")).toBeTruthy();
     expect(screen.queryByText(/前缀/)).toBeNull();
     expect(getMyCatalog).toHaveBeenCalledTimes(2);

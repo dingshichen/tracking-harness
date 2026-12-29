@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Bot,
   Check,
@@ -789,6 +789,14 @@ export const ProvidersModelsView: React.FC<{
     (org?.defaultVideoModelId ?? "") !== defaultVideoModelDraft;
 
   const hasEnabledOrgModels = enabledOrgModels.length > 0;
+  const prevHasEnabledModelsRef = useRef(hasEnabledOrgModels);
+  useEffect(() => {
+    if (!prevHasEnabledModelsRef.current && hasEnabledOrgModels) {
+      setBotModelExpandedOverride(null);
+      setSessionMediaExpandedOverride(null);
+    }
+    prevHasEnabledModelsRef.current = hasEnabledOrgModels;
+  }, [hasEnabledOrgModels]);
   const botModelExpanded =
     botModelExpandedOverride ??
     (hasEnabledOrgModels || isConfiguredBotModelInvalid || isConfiguredRouterModelInvalid);
@@ -796,6 +804,16 @@ export const ProvidersModelsView: React.FC<{
     sessionMediaExpandedOverride ?? (hasEnabledOrgModels || invalidSessionMediaLabels.length > 0);
   const showHeaderAddProviderBtn =
     canWrite && activeSubTab === "providers" && providers.length > 0;
+  const botReasoningDisabledReason = !hasEnabledOrgModels
+    ? "请先添加并启用组织模型"
+    : !botSupportsReasoning
+      ? "当前模型不支持深度推理"
+      : undefined;
+  const routerReasoningDisabledReason = !hasEnabledOrgModels
+    ? "请先添加并启用组织模型"
+    : !routerSupportsReasoning
+      ? "当前模型不支持深度推理"
+      : undefined;
 
   const botModelCardNode = (
     <PanelCard
@@ -819,7 +837,9 @@ export const ProvidersModelsView: React.FC<{
             </span>
             <h2 className="whitespace-nowrap text-sm font-semibold">Bot 运行模型</h2>
             {!botModelExpanded && !hasEnabledOrgModels && (
-              <span className="text-[11px] font-normal text-fg-muted">暂无已启用模型</span>
+              <span className="text-[11px] font-normal text-fg-muted">
+                暂无已启用模型 · 添加供应商并启用模型后可配置
+              </span>
             )}
             {isConfiguredBotModelInvalid && (
               <StatusBadge tone="warn" label="当前指定的执行模型已停用，请重新选择" />
@@ -842,16 +862,19 @@ export const ProvidersModelsView: React.FC<{
               <Select
                 aria-label="Bot 运行模型"
                 data-testid="admin-bot-model-select"
+                title={!hasEnabledOrgModels ? "请先添加并启用组织模型" : undefined}
                 surface="composer"
                 controlSize="md"
                 fullWidth
-                disabled={!canWrite || savingBotModel}
+                disabled={!canWrite || savingBotModel || !hasEnabledOrgModels}
                 value={botModelDraft}
                 onValueChange={handleBotModelChange}
                 options={[
                   {
                     value: "",
-                    label: "未指定（默认使用首个已启用模型）"
+                    label: hasEnabledOrgModels
+                      ? "未指定（默认使用首个已启用模型）"
+                      : "请先添加并启用组织模型"
                   },
                   ...enabledOrgModels.map((m) => ({
                     value: m.id,
@@ -867,6 +890,7 @@ export const ProvidersModelsView: React.FC<{
               <Select
                 aria-label="Bot 推理强度"
                 data-testid="admin-bot-reasoning-effort-select"
+                title={botReasoningDisabledReason}
                 surface="composer"
                 controlSize="md"
                 fullWidth
@@ -890,7 +914,7 @@ export const ProvidersModelsView: React.FC<{
                             label: formatReasoningEffortLabel(eff)
                           }))
                       ]
-                    : [{ value: "", label: "当前模型不支持深度推理" }]
+                    : [{ value: "", label: botReasoningDisabledReason ?? "当前模型不支持深度推理" }]
                 }
               />
             </div>
@@ -905,16 +929,17 @@ export const ProvidersModelsView: React.FC<{
               <Select
                 aria-label="Bot 调度模型"
                 data-testid="admin-bot-router-model-select"
+                title={!hasEnabledOrgModels ? "请先添加并启用组织模型" : undefined}
                 surface="composer"
                 controlSize="md"
                 fullWidth
-                disabled={!canWrite || savingBotModel}
+                disabled={!canWrite || savingBotModel || !hasEnabledOrgModels}
                 value={botRouterModelDraft}
                 onValueChange={handleRouterModelChange}
                 options={[
                   {
                     value: "",
-                    label: "跟随执行模型"
+                    label: hasEnabledOrgModels ? "跟随执行模型" : "请先添加并启用组织模型"
                   },
                   ...enabledOrgModels.map((m) => ({
                     value: m.id,
@@ -930,6 +955,7 @@ export const ProvidersModelsView: React.FC<{
               <Select
                 aria-label="Bot 调度推理强度"
                 data-testid="admin-bot-router-reasoning-effort-select"
+                title={routerReasoningDisabledReason}
                 surface="composer"
                 controlSize="md"
                 fullWidth
@@ -953,7 +979,7 @@ export const ProvidersModelsView: React.FC<{
                             label: formatReasoningEffortLabel(eff)
                           }))
                       ]
-                    : [{ value: "", label: "当前模型不支持深度推理" }]
+                    : [{ value: "", label: routerReasoningDisabledReason ?? "当前模型不支持深度推理" }]
                 }
               />
             </div>
@@ -1018,7 +1044,9 @@ export const ProvidersModelsView: React.FC<{
             </span>
             <h2 className="whitespace-nowrap text-sm font-semibold">会话与媒体默认模型</h2>
             {!sessionMediaExpanded && !hasEnabledOrgModels && (
-              <span className="text-[11px] font-normal text-fg-muted">暂无已启用模型</span>
+              <span className="text-[11px] font-normal text-fg-muted">
+                暂无已启用模型 · 添加供应商并启用模型后可配置
+              </span>
             )}
             {invalidSessionMediaLabels.length > 0 && (
               <StatusBadge
@@ -1208,12 +1236,13 @@ export const ProvidersModelsView: React.FC<{
           </Button>
           {showHeaderAddProviderBtn && (
             <Button
+              type="button"
               variant="primary"
               size="md"
               data-testid="admin-providers-add-btn"
               aria-expanded={formOpen}
               onClick={() => setFormOpen(true)}
-              className="shrink-0 whitespace-nowrap px-3 py-1.5"
+              className="shrink-0 whitespace-nowrap"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>新增组织供应商</span>
@@ -1267,7 +1296,7 @@ export const ProvidersModelsView: React.FC<{
                 data-testid="admin-providers-empty-add-btn"
                 aria-expanded={formOpen}
                 onClick={() => setFormOpen(true)}
-                className="px-4 py-2"
+                className="shrink-0 whitespace-nowrap"
               >
                 <Plus className="h-3.5 w-3.5" />
                 <span>新增组织供应商</span>
