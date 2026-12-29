@@ -998,7 +998,6 @@ ${extraLines}`;
                     {
                       configurable: { thread_id: `${session.id}:${bgRunId}` },
                       streamMode: ["updates"],
-                      recursionLimit: 60,
                       signal
                     }
                   );
