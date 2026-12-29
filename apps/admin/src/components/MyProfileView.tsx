@@ -581,7 +581,18 @@ export const MyProfileView: React.FC<{
             </Button>
           </div>
         ) : sessions.length === 0 ? (
-          <TableEmptyState />
+          <TableEmptyState
+            testId="my-sessions-empty-state"
+            isFiltered={Boolean(appliedSessionQuery.trim() || sessionStatusFilter)}
+            emptyMessage="暂无登录设备记录"
+            onResetFilters={() => {
+              setSessionQuery("");
+              setAppliedSessionQuery("");
+              setSessionStatusFilter("");
+              setSessionPage(1);
+              void loadSessions(1, "", "");
+            }}
+          />
         ) : (
           <div data-testid="my-sessions-list" className="divide-y divide-subtle">
             {sessions.map((s) => {

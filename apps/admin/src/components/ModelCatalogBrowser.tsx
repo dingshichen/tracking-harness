@@ -366,7 +366,12 @@ export const ModelCatalogBrowser: React.FC<ModelCatalogBrowserProps> = ({
         {loading && items.length === 0 ? (
           <div className="py-10 text-center text-xs text-fg-muted">加载标准模型目录中...</div>
         ) : items.length === 0 ? (
-          <TableEmptyState testId="admin-catalog-empty" />
+          <TableEmptyState
+            testId="admin-catalog-empty"
+            isFiltered={hasFilters}
+            emptyMessage="暂无标准模型目录数据"
+            onResetFilters={resetFilters}
+          />
         ) : (
           <>
             <div className="divide-y divide-subtle" data-testid="admin-catalog-list">

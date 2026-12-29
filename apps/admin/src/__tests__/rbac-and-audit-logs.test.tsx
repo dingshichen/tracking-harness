@@ -434,12 +434,12 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
 
     const myUsageView = render(<MyUsageView client={usageClient} />);
     await screen.findByTestId("portal-my-usage-view");
-    expect(screen.getByRole("button", { name: "近 30 天" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "近 7 天" }).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByRole("button", { name: "今日" }).getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(screen.getByRole("button", { name: "今日" }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "今日" }).getAttribute("aria-pressed")).toBe("true");
-      expect(screen.getByRole("button", { name: "近 30 天" }).getAttribute("aria-pressed")).toBe("false");
+      expect(screen.getByRole("button", { name: "近 7 天" }).getAttribute("aria-pressed")).toBe("false");
     });
     const myRefreshBtn = screen.getByRole("button", { name: "刷新个人用量" });
     expect(myRefreshBtn.getAttribute("title")).toBe("刷新");
@@ -477,8 +477,8 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
     expect(screen.getByText("80%")).toBeTruthy();
     expect(screen.getByText("Token：8.0K / 10.0K")).toBeTruthy();
     expect(getMyUsage.mock.calls).toEqual([
-      ["30d", { limit: 20, offset: 0 }],
-      ["30d", { limit: 20, offset: 0 }]
+      ["7d", { limit: 20, offset: 0 }],
+      ["7d", { limit: 20, offset: 0 }]
     ]);
     expect(getMyQuotas).toHaveBeenCalledTimes(2);
   });
@@ -716,7 +716,7 @@ describe("apps/admin RBAC, audit logs & server-side pagination", () => {
       });
     });
     fireEvent.click(screen.getByRole("button", { name: "在线会话" }));
-    await screen.findByText("没有匹配的结果");
+    await screen.findByText("暂无登录会话");
     expect(listUserSessionsSpy).toHaveBeenCalledWith("u-1", {
       query: undefined,
       status: undefined,

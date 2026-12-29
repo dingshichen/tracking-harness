@@ -478,7 +478,23 @@ export const AuditLogsView: React.FC<{ client: AdminControlCenterClient }> = ({ 
             <span>正在加载审计日志...</span>
           </div>
         ) : logs.length === 0 ? (
-          <TableEmptyState />
+          <TableEmptyState
+            testId="audit-logs-empty-state"
+            isFiltered={Boolean(
+              appliedSearchQuery.trim() || resultFilter || categoryFilter !== "all" || timeRange !== "all"
+            )}
+            emptyMessage="暂无审计日志"
+            onResetFilters={() => {
+              setSearchInput("");
+              setAppliedSearchQuery("");
+              setResultFilter("");
+              setCategoryFilter("all");
+              setTimeRange("all");
+              setPage(1);
+              resetDetailExpansion();
+              void load(1, "", "", "all", "all");
+            }}
+          />
         ) : (
           <div className="slim-scroll overflow-x-auto" data-testid="audit-logs-table-container">
             <table className="w-full table-fixed text-left text-xs">

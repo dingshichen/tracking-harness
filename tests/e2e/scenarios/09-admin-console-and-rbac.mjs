@@ -276,21 +276,22 @@ export async function runAdminConsoleAndRbacScenarios(ctx) {
           const emptyBotsEl = adminPage.locator('[data-testid="bots-empty-state"]');
           await emptyBotsEl.waitFor({ state: "visible", timeout: 10_000 });
           const emptyBotsText = (await emptyBotsEl.textContent())?.trim() || "";
-          if (emptyBotsText !== "没有匹配的结果") {
-            throw new Error(`16 Bot 空名单应使用统一空态「没有匹配的结果」(#576): ${emptyBotsText}`);
+          if (emptyBotsText !== "暂无 Bot") {
+            throw new Error(`16 Bot 初始空名单应显示「暂无 Bot」(#729): ${emptyBotsText}`);
           }
         }
-        // #576: 筛选无结果使用统一空态「没有匹配的结果」
+        // #729: 筛选无结果使用筛选空态「没有匹配的结果」并支持一键「重置筛选」
         const botSearchInput16 = adminPage.getByLabel("按名称搜索 Bot");
         await botSearchInput16.fill("__no_such_bot_376__");
         await botSearchInput16.press("Enter");
         const filteredEmptyBotsEl = adminPage.locator('[data-testid="bots-empty-state"]');
         await filteredEmptyBotsEl.waitFor({ state: "visible", timeout: 10_000 });
         const filteredEmptyText = (await filteredEmptyBotsEl.textContent())?.trim() || "";
-        if (filteredEmptyText !== "没有匹配的结果") {
-          throw new Error(`16 Bot 筛选无结果应使用统一空态「没有匹配的结果」(#576): ${filteredEmptyText}`);
+        if (!filteredEmptyText.includes("没有匹配的结果")) {
+          throw new Error(`16 Bot 筛选无结果应包含「没有匹配的结果」(#729): ${filteredEmptyText}`);
         }
-        await adminPage.getByLabel("清空 Bot 名称搜索").click();
+        await adminPage.locator('[data-testid="bots-empty-state-reset"]').waitFor({ state: "visible", timeout: 5_000 });
+        await adminPage.locator('[data-testid="bots-empty-state-reset"]').click();
 
         await nav.getByText("会话空间").click();
         await adminPage.locator('[data-testid="admin-workspaces-view"]').waitFor({ state: "visible", timeout: 10_000 });

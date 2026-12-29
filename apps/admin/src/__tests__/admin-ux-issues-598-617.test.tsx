@@ -370,12 +370,12 @@ describe("apps/admin UX issues #598-#617", () => {
     expect(within(byokView).getByTestId("quotas-usage-stats-grid").className).toContain("lg:grid-cols-4");
     byokRender.unmount();
 
-    // MyUsageView：无配额隐藏按 UTC 周期统计，无调用时组织支出卡片隐藏「暂无调用」副行
+    // MyUsageView：无配额隐藏按 UTC 周期统计，无调用时个人估算费用卡片隐藏「暂无调用」副行（#602 #732）
     render(<MyUsageView client={zeroClient} />);
     const myView = await screen.findByTestId("portal-my-usage-view");
     expect(within(myView).queryByTestId("portal-quotas-timezone")).toBeNull();
     expect(myView.textContent).not.toContain("按 UTC 周期统计");
-    const orgSpendCard = within(myView).getByText("组织支出").parentElement!;
+    const orgSpendCard = within(myView).getByText("个人估算费用（组织模型）").parentElement!;
     expect(orgSpendCard.textContent).not.toContain("暂无调用");
   });
 

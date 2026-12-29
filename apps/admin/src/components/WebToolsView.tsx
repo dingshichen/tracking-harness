@@ -665,7 +665,9 @@ export const WebToolsView: React.FC<{
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="font-medium">开放网页搜索</div>
+                  <div className={`font-medium ${config.enabled ? "text-fg" : "text-fg-muted"}`}>
+                    开放网页搜索
+                  </div>
                   <div className="font-code text-[11px] text-fg-muted">
                     {config.enabled ? "web_search" : "web_search · 需先启用组织联网工具"}
                   </div>
@@ -675,6 +677,7 @@ export const WebToolsView: React.FC<{
                   disabled={!canWrite || !config.enabled}
                   aria-label="开放网页搜索"
                   data-testid="web-tools-search-switch"
+                  data-disabled-reason={!config.enabled ? "master-off" : undefined}
                   onCheckedChange={(checked) => {
                     setConfig((p) => ({ ...p, searchEnabled: checked }));
                   }}
@@ -699,7 +702,9 @@ export const WebToolsView: React.FC<{
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="font-medium">开放网页抓取</div>
+                  <div className={`font-medium ${config.enabled ? "text-fg" : "text-fg-muted"}`}>
+                    开放网页抓取
+                  </div>
                   <div className="font-code text-[11px] text-fg-muted">
                     {config.enabled ? "web_fetch" : "web_fetch · 需先启用组织联网工具"}
                   </div>
@@ -709,6 +714,7 @@ export const WebToolsView: React.FC<{
                   disabled={!canWrite || !config.enabled}
                   aria-label="开放网页抓取"
                   data-testid="web-tools-fetch-switch"
+                  data-disabled-reason={!config.enabled ? "master-off" : undefined}
                   onCheckedChange={(checked) => {
                     setConfig((p) => ({ ...p, fetchEnabled: checked }));
                   }}
@@ -719,17 +725,32 @@ export const WebToolsView: React.FC<{
 
           <div
             data-testid="web-tools-routing-section"
+            aria-disabled={!config.enabled || undefined}
             className={`grid gap-3 transition-opacity md:grid-cols-2 ${
               !config.enabled ? "opacity-55" : ""
             }`}
           >
             <div className="space-y-1 text-xs">
-              <label htmlFor="web-tools-default-search-provider" className="block font-medium">
-                默认搜索供应商
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="web-tools-default-search-provider"
+                  className={`block font-medium ${config.enabled && config.searchEnabled ? "text-fg" : "text-fg-muted"}`}
+                >
+                  默认搜索供应商
+                </label>
+                {(!config.enabled || !config.searchEnabled) && (
+                  <span
+                    data-testid="web-tools-search-provider-disabled-hint"
+                    className="text-[11px] text-fg-muted"
+                  >
+                    {!config.enabled ? "总开关已关闭" : "网页搜索已关闭"}
+                  </span>
+                )}
+              </div>
               <Select
                 id="web-tools-default-search-provider"
                 aria-label="默认搜索供应商"
+                title={!config.enabled ? "总开关已关闭，默认搜索供应商暂不可用" : !config.searchEnabled ? "已关闭网页搜索" : undefined}
                 value={config.defaultSearchProviderId ?? ""}
                 disabled={!canWrite || !config.enabled || !config.searchEnabled}
                 onValueChange={(val) => {
@@ -752,12 +773,26 @@ export const WebToolsView: React.FC<{
             </div>
 
             <div className="space-y-1 text-xs">
-              <label htmlFor="web-tools-default-fetch-provider" className="block font-medium">
-                默认抓取供应商
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="web-tools-default-fetch-provider"
+                  className={`block font-medium ${config.enabled && config.fetchEnabled ? "text-fg" : "text-fg-muted"}`}
+                >
+                  默认抓取供应商
+                </label>
+                {(!config.enabled || !config.fetchEnabled) && (
+                  <span
+                    data-testid="web-tools-fetch-provider-disabled-hint"
+                    className="text-[11px] text-fg-muted"
+                  >
+                    {!config.enabled ? "总开关已关闭" : "网页抓取已关闭"}
+                  </span>
+                )}
+              </div>
               <Select
                 id="web-tools-default-fetch-provider"
                 aria-label="默认抓取供应商"
+                title={!config.enabled ? "总开关已关闭，默认抓取供应商暂不可用" : !config.fetchEnabled ? "已关闭网页抓取" : undefined}
                 value={config.defaultFetchProviderId ?? ""}
                 disabled={!canWrite || !config.enabled || !config.fetchEnabled}
                 onValueChange={(val) => {
@@ -1743,7 +1778,19 @@ export const WebToolsView: React.FC<{
         </form>
 
         {usageLogs.length === 0 ? (
-          <TableEmptyState />
+          <TableEmptyState
+            testId="web-tools-usage-empty-state"
+            isFiltered={Boolean(appliedUsageQuery.trim() || usageToolFilter || usageStatusFilter)}
+            emptyMessage="暂无联网调用记录"
+            onResetFilters={() => {
+              setUsageQuery("");
+              setAppliedUsageQuery("");
+              setUsageToolFilter("");
+              setUsageStatusFilter("");
+              setUsagePage(1);
+              void loadUsage(usageRange, 1, "", "", "");
+            }}
+          />
         ) : (
           <div className="slim-scroll overflow-x-auto">
             <table className="w-full text-left text-xs">

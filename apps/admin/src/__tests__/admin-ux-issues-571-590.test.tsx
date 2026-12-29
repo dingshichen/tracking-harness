@@ -562,15 +562,15 @@ describe("apps/admin UX polish & empty states (#571-#576, #588, #590)", () => {
     expect(screen.getByTestId("bots-loading-state")).toBeTruthy();
     expect(screen.queryByTestId("bots-empty-state")).toBeNull();
 
-    // 返回空列表后显示统一空态「没有匹配的结果」
+    // 返回空列表（无筛选）后显示初始空态「暂无 Bot」(#729)
     resolveBots({ items: [], total: 0 });
     const botsEmpty = await screen.findByTestId("bots-empty-state");
-    expect(botsEmpty.textContent).toBe("没有匹配的结果");
+    expect(botsEmpty.textContent).toBe("暂无 Bot");
 
-    // 切到「全部任务 / 异常」无结果时也显示统一空态「没有匹配的结果」
+    // 切到「全部任务 / 异常」无筛选无结果时显示初始空态「暂无任务工单」(#729)
     fireEvent.click(screen.getByTestId("bots-view-tab-tickets"));
     const ticketsEmpty = await screen.findByTestId("bot-tickets-empty-state");
-    expect(ticketsEmpty.textContent).toBe("没有匹配的结果");
+    expect(ticketsEmpty.textContent).toBe("暂无任务工单");
     view.unmount();
 
     // #590: 工位卡片所属人旁胶囊可见文字写明「3 只 Bot」，点击仍按所属人筛选
