@@ -375,6 +375,9 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         afterTokens: ev.afterTokens,
         summarizedCount: ev.summarizedCount,
         focus: ev.focus,
+        ...(ev.summaryPreview ? { summaryPreview: ev.summaryPreview } : {}),
+        ...(ev.beforeCheckpointId ? { beforeCheckpointId: ev.beforeCheckpointId } : {}),
+        ...(ev.preCompactionItems ? { preCompactionItems: ev.preCompactionItems } : {}),
         timestamp: env.timestamp
       };
       set((s) => ({

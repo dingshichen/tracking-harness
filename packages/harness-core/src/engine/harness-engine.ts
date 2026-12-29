@@ -792,6 +792,9 @@ export class HarnessEngine {
   compactSession(input: {
     sessionId: string;
     focus?: string;
+    pinnedMessageIds?: string[];
+    excludedToolCallIds?: string[];
+    pinnedAssets?: string[];
     clientId?: string;
     deviceLabel?: string;
   }): Promise<{
@@ -800,6 +803,8 @@ export class HarnessEngine {
     afterTokens: number;
     summarizedMessages: number;
     preservedMessages: number;
+    beforeCheckpointId?: string;
+    summaryPreview?: string;
     snapshot: ContextSnapshot;
   }> {
     return this.historyService.compactSession(input);

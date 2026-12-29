@@ -2,11 +2,16 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Archive,
+  Bookmark,
   Bot,
   Check,
+  CheckSquare,
   Cloud,
   Copy,
+  FileDiff,
   FileText,
+  Filter,
+  ListTodo,
   Loader2,
   MessageSquare,
   Pause,
@@ -27,11 +32,21 @@ import {
   validateCronExpression,
   type RoutineDefinition,
   type SearchMatchRange,
+  type SessionSearchDateRange,
   type SessionSearchHitKind,
+  type SessionSearchOutcome,
   type SessionSearchResultItem,
   type SessionSearchScope,
-  type SessionSearchSubHit
+  type SessionSearchSubHit,
+  type SessionStatus
 } from "@tracking-harness/protocol";
+import {
+  buildSavedSearchDefaultLabel,
+  loadSavedSearches,
+  persistSavedSearches,
+  upsertSavedSearch,
+  type SavedSearchPreset
+} from "../utils/saved-searches.js";
 import {
   isUnifiedDesktopMode,
   resolveSessionOrigin,
@@ -397,7 +412,10 @@ export const ModalBackdrop: React.FC<{
 const SEARCH_SCOPE_OPTIONS: ReadonlyArray<{ id: SessionSearchScope; label: string }> = [
   { id: "all", label: "全部" },
   { id: "messages", label: "消息" },
+  { id: "plans", label: "计划" },
+  { id: "tasks", label: "任务" },
   { id: "artifacts", label: "产物" },
+  { id: "diffs", label: "Diff" },
   { id: "tools", label: "工具" },
   { id: "title", label: "标题" }
 ];
@@ -409,9 +427,53 @@ const HIT_KIND_META: Record<
   title: { label: "标题", Icon: FileText },
   user_message: { label: "用户", Icon: User },
   assistant_message: { label: "助手", Icon: Bot },
-  tool_output: { label: "工具", Icon: Terminal },
-  artifact: { label: "产物", Icon: Sparkles }
+  plan: { label: "计划", Icon: ListTodo },
+  task: { label: "任务", Icon: CheckSquare },
+  artifact: { label: "产物", Icon: Sparkles },
+  diff: { label: "Diff", Icon: FileDiff },
+  tool_output: { label: "工具", Icon: Terminal }
 };
+
+const SEARCH_DATE_OPTIONS: ReadonlyArray<{ id: SessionSearchDateRange; label: string }> = [
+  { id: "all", label: "全部时间" },
+  { id: "today", label: "今天" },
+  { id: "7d", label: "近 7 天" },
+  { id: "30d", label: "近 30 天" }
+];
+
+const SEARCH_STATUS_OPTIONS: ReadonlyArray<{ id: "all" | SessionStatus; label: string }> = [
+  { id: "all", label: "全部状态" },
+  { id: "idle", label: "空闲" },
+  { id: "running", label: "运行中" },
+  { id: "awaiting_approval", label: "待审批" },
+  { id: "awaiting_clarification", label: "待澄清" },
+  { id: "error", label: "异常" }
+];
+
+const SEARCH_OUTCOME_OPTIONS: ReadonlyArray<{ id: SessionSearchOutcome; label: string }> = [
+  { id: "all", label: "全部结果" },
+  { id: "completed", label: "已完成" },
+  { id: "in_progress", label: "进行中" },
+  { id: "blocked", label: "受阻" },
+  { id: "failed", label: "失败" }
+];
+
+function formatSearchOutcomeLabel(
+  outcome?: "completed" | "in_progress" | "blocked" | "failed"
+): { label: string; badgeClass: string } | null {
+  switch (outcome) {
+    case "completed":
+      return { label: "已完成", badgeClass: "bg-status-success-bg text-status-success-fg" };
+    case "in_progress":
+      return { label: "进行中", badgeClass: "bg-status-accent-bg text-status-accent-fg" };
+    case "blocked":
+      return { label: "受阻", badgeClass: "bg-status-warn-bg text-status-warn-fg" };
+    case "failed":
+      return { label: "失败", badgeClass: "bg-status-danger-bg text-status-danger-fg" };
+    default:
+      return null;
+  }
+}
 
 function stripMarkdownForSnippet(raw: string): string {
   if (!raw) return "";
@@ -491,6 +553,8 @@ export const SearchModal: React.FC = () => {
     searchModalOpen,
     setModalOpen,
     sessions,
+    projects,
+    bots,
     localSessions,
     cloudSessions,
     sessionOriginById,
@@ -499,7 +563,9 @@ export const SearchModal: React.FC = () => {
     authStatus,
     executionMode,
     selectSession,
-    searchSessions
+    openTicketDetail,
+    searchSessions,
+    showToast
   } = useHarnessStore();
   const isUnifiedDesktop = isUnifiedDesktopMode({
     platformBridge,
@@ -509,7 +575,16 @@ export const SearchModal: React.FC = () => {
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState<SessionSearchScope>("all");
   const [sourceFilter, setSourceFilter] = useState<SearchSourceFilter>("all");
+  const [projectFilter, setProjectFilter] = useState<string>("all");
+  const [botFilter, setBotFilter] = useState<string>("all");
+  const [dateRange, setDateRange] = useState<SessionSearchDateRange>("all");
+  const [sessionStatusFilter, setSessionStatusFilter] = useState<"all" | SessionStatus>("all");
+  const [outcomeFilter, setOutcomeFilter] = useState<SessionSearchOutcome>("all");
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [includeArchived, setIncludeArchived] = useState(true);
+  const [savedSearches, setSavedSearches] = useState<SavedSearchPreset[]>(() =>
+    loadSavedSearches()
+  );
   const [results, setResults] = useState<SessionSearchResultItem[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
@@ -527,9 +602,35 @@ export const SearchModal: React.FC = () => {
   const trimmedQuery = query.trim();
   const PAGE_SIZE = 20;
 
+  const projectNameById = React.useMemo(
+    () => new Map(projects.map((p) => [p.id, p.name])),
+    [projects]
+  );
+  const botNameById = React.useMemo(
+    () => new Map(bots.map((b) => [b.id, b.name])),
+    [bots]
+  );
+
+  const activeAdvancedFilterCount =
+    (projectFilter !== "all" ? 1 : 0) +
+    (botFilter !== "all" ? 1 : 0) +
+    (dateRange !== "all" ? 1 : 0) +
+    (sessionStatusFilter !== "all" ? 1 : 0) +
+    (outcomeFilter !== "all" ? 1 : 0);
+
   useEffect(() => {
     setActiveIndex(0);
-  }, [scope, includeArchived, sourceFilter, trimmedQuery]);
+  }, [
+    scope,
+    includeArchived,
+    sourceFilter,
+    projectFilter,
+    botFilter,
+    dateRange,
+    sessionStatusFilter,
+    outcomeFilter,
+    trimmedQuery
+  ]);
 
   useEffect(() => {
     const container = resultsContainerRef.current;
@@ -539,6 +640,24 @@ export const SearchModal: React.FC = () => {
   }, [activeIndex]);
 
   const effectiveSourceFilter: SearchSourceFilter = isUnifiedDesktop ? sourceFilter : "all";
+
+  const buildSearchSignature = (
+    targetQuery: string,
+    targetScope: SessionSearchScope,
+    targetArchived: boolean,
+    targetSource: SearchSourceFilter
+  ) =>
+    [
+      targetQuery,
+      targetScope,
+      targetArchived,
+      targetSource,
+      projectFilter,
+      botFilter,
+      dateRange,
+      sessionStatusFilter,
+      outcomeFilter
+    ].join("\0");
 
   const executeSearch = React.useCallback(
     async (
@@ -577,6 +696,11 @@ export const SearchModal: React.FC = () => {
             query: clean,
             scope: targetScope,
             includeArchived: targetArchived,
+            ...(projectFilter !== "all" ? { projectId: projectFilter } : {}),
+            ...(botFilter !== "all" ? { botId: botFilter } : {}),
+            ...(dateRange !== "all" ? { dateRange } : {}),
+            ...(sessionStatusFilter !== "all" ? { sessionStatus: sessionStatusFilter } : {}),
+            ...(outcomeFilter !== "all" ? { outcome: outcomeFilter } : {}),
             limit: PAGE_SIZE,
             offset
           },
@@ -588,7 +712,17 @@ export const SearchModal: React.FC = () => {
         setTotal(typeof res?.total === "number" ? res.total : nextItems.length);
         setHasMore(Boolean(res?.hasMore));
         setSearchedQuery(clean);
-        lastSearchKeyRef.current = `${clean}\0${targetScope}\0${targetArchived}\0${targetSource}`;
+        lastSearchKeyRef.current = [
+          clean,
+          targetScope,
+          targetArchived,
+          targetSource,
+          projectFilter,
+          botFilter,
+          dateRange,
+          sessionStatusFilter,
+          outcomeFilter
+        ].join("\0");
         if (!append) {
           setActiveIndex(0);
         }
@@ -607,10 +741,18 @@ export const SearchModal: React.FC = () => {
         }
       }
     },
-    [isUnifiedDesktop, searchSessions]
+    [
+      botFilter,
+      dateRange,
+      isUnifiedDesktop,
+      outcomeFilter,
+      projectFilter,
+      searchSessions,
+      sessionStatusFilter
+    ]
   );
 
-  // 打开搜索框且已有关键词时执行检索：文本输入防抖 200ms，切换范围/归档/来源过滤立即触发
+  // 打开搜索框且已有关键词时执行检索：文本输入防抖 200ms，切换范围/归档/来源/高级筛选立即触发
   useEffect(() => {
     if (!searchModalOpen) {
       reqSeqRef.current += 1;
@@ -643,7 +785,19 @@ export const SearchModal: React.FC = () => {
       void executeSearch(trimmedQuery, scope, includeArchived, effectiveSourceFilter, 0, false);
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [searchModalOpen, trimmedQuery, scope, includeArchived, effectiveSourceFilter, executeSearch]);
+  }, [
+    searchModalOpen,
+    trimmedQuery,
+    scope,
+    includeArchived,
+    effectiveSourceFilter,
+    projectFilter,
+    botFilter,
+    dateRange,
+    sessionStatusFilter,
+    outcomeFilter,
+    executeSearch
+  ]);
 
   if (!searchModalOpen) return null;
 
@@ -669,6 +823,9 @@ export const SearchModal: React.FC = () => {
     .filter((s) => {
       if (s.isEphemeral) return false;
       if (!includeArchived && s.isArchived) return false;
+      if (projectFilter !== "all" && s.projectId !== projectFilter) return false;
+      if (botFilter !== "all" && s.botId !== botFilter) return false;
+      if (sessionStatusFilter !== "all" && s.status !== sessionStatusFilter) return false;
       if (effectiveSourceFilter === "local") return !isCloudSessionId(s.id);
       if (effectiveSourceFilter === "cloud") return isCloudSessionId(s.id);
       return true;
@@ -677,7 +834,80 @@ export const SearchModal: React.FC = () => {
 
   const navigateToResult = (sessionId: string, target?: SessionLocateTarget) => {
     setModalOpen("search", false);
-    void selectSession(sessionId, true, target);
+    void Promise.resolve(selectSession(sessionId, true, target)).then(() => {
+      if (target?.ticketId && target?.botId) {
+        void openTicketDetail(target.botId, target.ticketId);
+      }
+    });
+  };
+
+  const handleSaveCurrentSearch = () => {
+    if (!trimmedQuery && activeAdvancedFilterCount === 0 && scope === "all") return;
+    const scopeLabel = SEARCH_SCOPE_OPTIONS.find((s) => s.id === scope)?.label;
+    const outcomeLabel = SEARCH_OUTCOME_OPTIONS.find((o) => o.id === outcomeFilter)?.label;
+    const label = buildSavedSearchDefaultLabel({
+      query: trimmedQuery,
+      scopeLabel,
+      projectName: projectFilter !== "all" ? projectNameById.get(projectFilter) : undefined,
+      botName: botFilter !== "all" ? botNameById.get(botFilter) : undefined,
+      outcomeLabel
+    });
+    const next = upsertSavedSearch(savedSearches, {
+      label,
+      query: trimmedQuery,
+      scope,
+      projectId: projectFilter,
+      botId: botFilter,
+      dateRange,
+      sessionStatus: sessionStatusFilter,
+      outcome: outcomeFilter,
+      includeArchived,
+      sourceFilter
+    });
+    setSavedSearches(next);
+    persistSavedSearches(next);
+    showToast(`已保存搜索条件「${label}」`);
+  };
+
+  const handleApplySavedSearch = (preset: SavedSearchPreset) => {
+    setQuery(preset.query);
+    setScope(preset.scope);
+    setProjectFilter(preset.projectId);
+    setBotFilter(preset.botId);
+    setDateRange(preset.dateRange);
+    setSessionStatusFilter(preset.sessionStatus);
+    setOutcomeFilter(preset.outcome);
+    setIncludeArchived(preset.includeArchived);
+    setSourceFilter(preset.sourceFilter);
+    if (
+      preset.projectId !== "all" ||
+      preset.botId !== "all" ||
+      preset.dateRange !== "all" ||
+      preset.sessionStatus !== "all" ||
+      preset.outcome !== "all"
+    ) {
+      setFiltersExpanded(true);
+    }
+    inputRef.current?.focus();
+  };
+
+  const handleDeleteSavedSearch = (presetId: string) => {
+    const next = savedSearches.filter((item) => item.id !== presetId);
+    setSavedSearches(next);
+    persistSavedSearches(next);
+  };
+
+  const handleResetFilters = () => {
+    setQuery("");
+    setScope("all");
+    setIncludeArchived(true);
+    setSourceFilter("all");
+    setProjectFilter("all");
+    setBotFilter("all");
+    setDateRange("all");
+    setSessionStatusFilter("all");
+    setOutcomeFilter("all");
+    setActiveIndex(0);
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -703,7 +933,12 @@ export const SearchModal: React.FC = () => {
         if (recent) navigateToResult(recent.id);
         return;
       }
-      const expectedKey = `${trimmedQuery}\0${scope}\0${includeArchived}\0${effectiveSourceFilter}`;
+      const expectedKey = buildSearchSignature(
+        trimmedQuery,
+        scope,
+        includeArchived,
+        effectiveSourceFilter
+      );
       if (lastSearchKeyRef.current !== expectedKey || loading) {
         void executeSearch(trimmedQuery, scope, includeArchived, effectiveSourceFilter, 0, false);
         return;
@@ -716,6 +951,10 @@ export const SearchModal: React.FC = () => {
           messageId: picked.messageId,
           artifactId: picked.artifactId,
           toolCallId: picked.toolCallId,
+          ticketId: picked.ticketId,
+          botId: picked.botId,
+          planId: picked.planId,
+          diffId: picked.diffId,
           query: searchedQuery || trimmedQuery
         });
       }
@@ -733,11 +972,18 @@ export const SearchModal: React.FC = () => {
     const label =
       sub.hitKind === "artifact" && sub.artifactTitle
         ? sub.artifactTitle
-        : sub.hitKind === "tool_output" && sub.toolName
-          ? sub.toolName
-          : (sub.hitKind === "user_message" || sub.hitKind === "assistant_message") && cleanSubSnippet
-            ? `${meta.label}：${cleanSubSnippet}`
-            : meta.label;
+        : sub.hitKind === "plan" && sub.planTitle
+          ? sub.planTitle
+          : sub.hitKind === "diff" && sub.filePath
+            ? sub.filePath
+            : sub.hitKind === "task" && sub.decisionSummary
+              ? `${meta.label}：${sub.decisionSummary}`
+              : sub.hitKind === "tool_output" && sub.toolName
+                ? sub.toolName
+                : (sub.hitKind === "user_message" || sub.hitKind === "assistant_message") &&
+                    cleanSubSnippet
+                  ? `${meta.label}：${cleanSubSnippet}`
+                  : meta.label;
     return (
       <button
         key={`${item.sessionId}-sub-${idx}`}
@@ -749,6 +995,10 @@ export const SearchModal: React.FC = () => {
             messageId: sub.messageId,
             artifactId: sub.artifactId,
             toolCallId: sub.toolCallId,
+            ticketId: sub.ticketId,
+            botId: sub.botId ?? item.botId,
+            planId: sub.planId,
+            diffId: sub.diffId,
             query: searchedQuery || trimmedQuery
           })
         }
@@ -763,38 +1013,195 @@ export const SearchModal: React.FC = () => {
 
   return (
     <ModalBackdrop title="搜索对话" onClose={() => setModalOpen("search", false)}>
-      <div className="relative mb-2.5">
-        <Search
-          className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
-          aria-hidden="true"
-        />
-        <input
-          ref={inputRef}
-          data-testid="search-modal-input"
-          type="text"
-          autoFocus
-          aria-label="搜索对话"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={handleInputKeyDown}
-          placeholder="搜索"
-          className="w-full rounded-xl py-2 pl-9 pr-8 text-xs outline-none bg-composer border border-subtle text-fg"
-        />
-        {query.length > 0 && (
+      <div className="relative mb-2.5 flex items-center gap-1.5">
+        <div className="relative min-w-0 flex-1">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
+            aria-hidden="true"
+          />
+          <input
+            ref={inputRef}
+            data-testid="search-modal-input"
+            type="text"
+            autoFocus
+            aria-label="搜索对话"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleInputKeyDown}
+            placeholder="搜索"
+            className="w-full rounded-xl py-2 pl-9 pr-8 text-xs outline-none bg-composer border border-subtle text-fg"
+          />
+          {query.length > 0 && (
+            <button
+              type="button"
+              aria-label="清空搜索"
+              title="清空搜索"
+              onClick={() => {
+                setQuery("");
+                inputRef.current?.focus();
+              }}
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 transition hover:bg-hover text-fg-muted"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          data-testid="search-filters-toggle-btn"
+          aria-expanded={filtersExpanded}
+          onClick={() => setFiltersExpanded((v) => !v)}
+          className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-2 text-[11px] font-medium transition ${
+            filtersExpanded || activeAdvancedFilterCount > 0
+              ? "border-accent bg-accent-soft text-accent"
+              : "border-subtle bg-sidebar text-fg-secondary hover:bg-hover hover:text-fg"
+          }`}
+        >
+          <Filter className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>筛选{activeAdvancedFilterCount > 0 ? `（${activeAdvancedFilterCount}）` : ""}</span>
+        </button>
+        {(trimmedQuery || activeAdvancedFilterCount > 0 || scope !== "all") && (
           <button
             type="button"
-            aria-label="清空搜索"
-            title="清空搜索"
-            onClick={() => {
-              setQuery("");
-              inputRef.current?.focus();
-            }}
-            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 transition hover:bg-hover text-fg-muted"
+            data-testid="search-save-preset-btn"
+            title="保存当前搜索条件"
+            aria-label="保存当前搜索条件"
+            onClick={handleSaveCurrentSearch}
+            className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-subtle bg-sidebar px-2.5 py-2 text-[11px] font-medium text-fg-secondary transition hover:bg-hover hover:text-fg"
           >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
+            <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>保存</span>
           </button>
         )}
       </div>
+
+      {savedSearches.length > 0 && (
+        <div
+          data-testid="search-saved-presets"
+          className="mb-2.5 flex flex-wrap items-center gap-1.5"
+        >
+          <span className="text-[10.5px] text-fg-muted">已保存：</span>
+          {savedSearches.map((preset) => (
+            <span
+              key={preset.id}
+              data-testid={`saved-search-chip-${preset.id}`}
+              className="inline-flex max-w-[200px] items-center gap-1 rounded-full border border-subtle bg-sidebar pl-2 pr-1 py-0.5 text-[11px] text-fg-secondary"
+            >
+              <button
+                type="button"
+                onClick={() => handleApplySavedSearch(preset)}
+                className="min-w-0 truncate hover:text-fg"
+              >
+                {preset.label}
+              </button>
+              <button
+                type="button"
+                aria-label={`删除已保存搜索 ${preset.label}`}
+                onClick={() => handleDeleteSavedSearch(preset.id)}
+                className="rounded-full p-0.5 text-fg-muted hover:bg-hover hover:text-fg"
+              >
+                <X className="h-2.5 w-2.5" aria-hidden="true" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
+      {filtersExpanded && (
+        <div
+          data-testid="search-advanced-filters"
+          className="mb-2.5 grid grid-cols-2 gap-1.5 rounded-xl border border-subtle bg-sidebar p-2.5 text-[11px] sm:grid-cols-3"
+        >
+          <select
+            aria-label="按项目筛选"
+            data-testid="search-filter-project"
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg outline-none"
+          >
+            <option value="all">全部项目</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="按 Bot 筛选"
+            data-testid="search-filter-bot"
+            value={botFilter}
+            onChange={(e) => setBotFilter(e.target.value)}
+            className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg outline-none"
+          >
+            <option value="all">全部 Bot</option>
+            {bots.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="按日期筛选"
+            data-testid="search-filter-date"
+            value={dateRange}
+            onChange={(e) => setDateRange(e.target.value as SessionSearchDateRange)}
+            className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg outline-none"
+          >
+            {SEARCH_DATE_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="按状态筛选"
+            data-testid="search-filter-status"
+            value={sessionStatusFilter}
+            onChange={(e) => setSessionStatusFilter(e.target.value as "all" | SessionStatus)}
+            className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg outline-none"
+          >
+            {SEARCH_STATUS_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="按结果筛选"
+            data-testid="search-filter-outcome"
+            value={outcomeFilter}
+            onChange={(e) => setOutcomeFilter(e.target.value as SessionSearchOutcome)}
+            className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg outline-none"
+          >
+            {SEARCH_OUTCOME_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+
+          {activeAdvancedFilterCount > 0 && (
+            <button
+              type="button"
+              data-testid="search-clear-advanced-filters-btn"
+              onClick={() => {
+                setProjectFilter("all");
+                setBotFilter("all");
+                setDateRange("all");
+                setSessionStatusFilter("all");
+                setOutcomeFilter("all");
+              }}
+              className="rounded-lg border border-subtle bg-elevated px-2 py-1 text-[11px] text-fg-secondary transition hover:bg-hover hover:text-fg"
+            >
+              清空筛选
+            </button>
+          )}
+        </div>
+      )}
 
       {isUnifiedDesktop && (
         <div
@@ -917,6 +1324,11 @@ export const SearchModal: React.FC = () => {
                   <span className="truncate font-medium text-fg">
                     {s.title}
                   </span>
+                  {s.projectId && projectNameById.get(s.projectId) && (
+                    <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-muted">
+                      {projectNameById.get(s.projectId)}
+                    </span>
+                  )}
                   {s.isArchived && (
                     <span
                       className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-muted"
@@ -938,16 +1350,14 @@ export const SearchModal: React.FC = () => {
               className="flex flex-col items-center gap-2 rounded-xl px-3 py-6 text-center text-xs bg-sidebar border border-subtle text-fg-muted"
             >
               <span>未找到</span>
-              {(scope !== "all" || !includeArchived || sourceFilter !== "all" || trimmedQuery) && (
+              {(scope !== "all" ||
+                !includeArchived ||
+                sourceFilter !== "all" ||
+                activeAdvancedFilterCount > 0 ||
+                trimmedQuery) && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setQuery("");
-                    setScope("all");
-                    setIncludeArchived(true);
-                    setSourceFilter("all");
-                    setActiveIndex(0);
-                  }}
+                  onClick={handleResetFilters}
                   className="rounded-lg border border-subtle bg-elevated px-2.5 py-1 text-[11px] font-medium text-fg hover:bg-hover"
                 >
                   重置筛选
@@ -965,6 +1375,12 @@ export const SearchModal: React.FC = () => {
             );
             const extraHits = (item.hits ?? []).slice(1);
             const isSelected = idx === activeIndex;
+            const outcomeBadge = formatSearchOutcomeLabel(item.taskOutcome);
+            const matchedProjectName = item.projectId
+              ? projectNameById.get(item.projectId)
+              : undefined;
+            const matchedBotName =
+              item.botName || (item.botId ? botNameById.get(item.botId) : undefined);
 
             return (
               <div
@@ -982,6 +1398,10 @@ export const SearchModal: React.FC = () => {
                       messageId: item.messageId,
                       artifactId: item.artifactId,
                       toolCallId: item.toolCallId,
+                      ticketId: item.ticketId,
+                      botId: item.botId,
+                      planId: item.planId,
+                      diffId: item.diffId,
                       query: searchedQuery || trimmedQuery
                     })
                   }
@@ -1000,11 +1420,19 @@ export const SearchModal: React.FC = () => {
                           aria-label="云端会话"
                         />
                       )}
-                      <span
-                        className="truncate text-xs font-semibold text-fg"
-                      >
+                      <span className="truncate text-xs font-semibold text-fg">
                         {renderHighlightedSegments(item.sessionTitle, titleRanges)}
                       </span>
+                      {matchedProjectName && (
+                        <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-muted border border-subtle">
+                          {matchedProjectName}
+                        </span>
+                      )}
+                      {matchedBotName && (
+                        <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-secondary border border-subtle">
+                          {matchedBotName}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
@@ -1013,6 +1441,13 @@ export const SearchModal: React.FC = () => {
                       >
                         {meta.label}
                       </span>
+                      {outcomeBadge && (item.hitKind === "task" || item.hitKind === "plan") && (
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${outcomeBadge.badgeClass}`}
+                        >
+                          {outcomeBadge.label}
+                        </span>
+                      )}
                       {item.matchCount > 1 && (
                         <span
                           className="rounded-full px-1.5 py-0.5 text-[10px] bg-sidebar text-fg-secondary"
@@ -1033,6 +1468,16 @@ export const SearchModal: React.FC = () => {
                     </div>
                   </div>
 
+                  {item.decisionSummary && (
+                    <div
+                      data-testid={`search-result-decision-${item.sessionId}`}
+                      className="ml-5 rounded-lg border border-subtle bg-sidebar px-2 py-1 text-[11px] text-fg-secondary"
+                    >
+                      <span className="font-medium text-fg">结论：</span>
+                      {item.decisionSummary}
+                    </div>
+                  )}
+
                   {item.snippet && (() => {
                     const cleanSnippet = stripMarkdownForSnippet(item.snippet);
                     const activeQuery = searchedQuery || trimmedQuery;
@@ -1048,6 +1493,20 @@ export const SearchModal: React.FC = () => {
                             className="mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium bg-sidebar border border-subtle text-fg"
                           >
                             {item.artifactTitle}
+                          </span>
+                        )}
+                        {item.hitKind === "plan" && item.planTitle && (
+                          <span
+                            className="mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium bg-sidebar border border-subtle text-fg"
+                          >
+                            {item.planTitle}
+                          </span>
+                        )}
+                        {item.hitKind === "diff" && item.filePath && (
+                          <span
+                            className="font-code mr-1.5 inline-block rounded px-1.5 py-0.5 text-[10px] bg-sidebar border border-subtle text-fg"
+                          >
+                            {item.filePath}
                           </span>
                         )}
                         {item.hitKind === "tool_output" && item.toolName && (

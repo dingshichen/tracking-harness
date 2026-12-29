@@ -453,6 +453,13 @@ export interface UiCompactionRecord {
   afterTokens: number;
   summarizedCount: number;
   focus?: string;
+  summaryPreview?: string;
+  beforeCheckpointId?: string;
+  preCompactionItems?: Array<{
+    role: "user" | "assistant";
+    preview: string;
+    tokens: number;
+  }>;
   timestamp: string;
 }
 
@@ -508,6 +515,10 @@ export interface SessionLocateTarget {
   messageId?: string;
   artifactId?: string;
   toolCallId?: string;
+  ticketId?: string;
+  botId?: string;
+  planId?: string;
+  diffId?: string;
   query?: string;
 }
 
@@ -741,6 +752,10 @@ export interface HarnessUiState {
   contextSnapshot: ContextSnapshot | null;
   compactions: UiCompactionRecord[];
   compactingSessionId: string | null;
+  pinnedContextMessageIdsBySession: Record<string, string[]>;
+  pinnedContextAssetIdsBySession: Record<string, string[]>;
+  pinnedContextToolCallIdsBySession: Record<string, string[]>;
+  excludedContextToolCallIdsBySession: Record<string, string[]>;
   environment: EnvironmentInfo | null;
   localEnvironment: EnvironmentInfo | null;
   settings: HarnessSettings | null;
@@ -1119,6 +1134,11 @@ export interface HarnessUiState {
     restoreFiles?: boolean;
   }) => Promise<boolean>;
   compactSession: (focus?: string) => Promise<boolean>;
+  togglePinContextMessage: (messageId: string) => void;
+  togglePinContextAsset: (assetId: string) => void;
+  togglePinContextToolCall: (toolCallId: string) => void;
+  toggleExcludeContextToolCall: (toolCallId: string) => void;
+  restoreBeforeCompaction: (compactionId?: string) => Promise<boolean>;
   clearSessionError: () => void;
   clearSessionLoadError: () => void;
   clearMcpWarnings: () => void;

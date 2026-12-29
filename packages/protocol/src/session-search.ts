@@ -15,8 +15,11 @@ export const SessionSearchScopeSchema = z.enum([
   "all",
   "title",
   "messages",
-  "tools",
-  "artifacts"
+  "plans",
+  "tasks",
+  "artifacts",
+  "diffs",
+  "tools"
 ]);
 /**
  * 会话全文搜索过滤范围类型。
@@ -32,14 +35,37 @@ export const SessionSearchHitKindSchema = z.enum([
   "title",
   "user_message",
   "assistant_message",
-  "tool_output",
-  "artifact"
+  "plan",
+  "task",
+  "artifact",
+  "diff",
+  "tool_output"
 ]);
 /**
  * 会话全文搜索命中的内容来源类型。
  * @author ding.shichen
  */
 export type SessionSearchHitKind = z.infer<typeof SessionSearchHitKindSchema>;
+
+/**
+ * 会话全文搜索日期快捷筛选范围 Schema。
+ * @author ding.shichen
+ */
+export const SessionSearchDateRangeSchema = z.enum(["all", "today", "7d", "30d"]);
+export type SessionSearchDateRange = z.infer<typeof SessionSearchDateRangeSchema>;
+
+/**
+ * 会话与任务结果筛选枚举 Schema。
+ * @author ding.shichen
+ */
+export const SessionSearchOutcomeSchema = z.enum([
+  "all",
+  "completed",
+  "in_progress",
+  "blocked",
+  "failed"
+]);
+export type SessionSearchOutcome = z.infer<typeof SessionSearchOutcomeSchema>;
 
 /**
  * `session.search` JSON-RPC 请求参数校验 Schema。
@@ -49,6 +75,13 @@ export const SessionSearchParamsSchema = z.object({
   query: z.string().trim().min(1).max(200),
   scope: SessionSearchScopeSchema.optional(),
   groupId: z.string().optional(),
+  projectId: z.string().optional(),
+  botId: z.string().optional(),
+  dateRange: SessionSearchDateRangeSchema.optional(),
+  fromDate: z.string().optional(),
+  toDate: z.string().optional(),
+  sessionStatus: SessionStatusSchema.optional(),
+  outcome: SessionSearchOutcomeSchema.optional(),
   workspaceRoot: z.string().optional(),
   includeArchived: z.boolean().optional(),
   limit: z.number().int().positive().max(50).optional(),
@@ -86,6 +119,16 @@ export const SessionSearchSubHitSchema = z.object({
   artifactTitle: z.string().optional(),
   toolCallId: z.string().optional(),
   toolName: z.string().optional(),
+  ticketId: z.string().optional(),
+  ticketState: z.string().optional(),
+  botId: z.string().optional(),
+  botName: z.string().optional(),
+  planId: z.string().optional(),
+  planTitle: z.string().optional(),
+  diffId: z.string().optional(),
+  filePath: z.string().optional(),
+  decisionSummary: z.string().optional(),
+  taskOutcome: z.enum(["completed", "in_progress", "blocked", "failed"]).optional(),
   snippet: z.string(),
   matchRanges: z.array(SearchMatchRangeSchema),
   matchedAt: z.string()
@@ -107,6 +150,9 @@ export const SessionSearchResultItemSchema = z.object({
   isPinned: z.boolean().optional(),
   isArchived: z.boolean().optional(),
   groupId: z.string().optional(),
+  projectId: z.string().optional(),
+  botId: z.string().optional(),
+  botName: z.string().optional(),
   kind: SessionKindSchema.optional(),
   createdAt: z.string().optional(),
   lastUserMessageAt: z.string().optional(),
@@ -118,6 +164,14 @@ export const SessionSearchResultItemSchema = z.object({
   artifactTitle: z.string().optional(),
   toolCallId: z.string().optional(),
   toolName: z.string().optional(),
+  ticketId: z.string().optional(),
+  ticketState: z.string().optional(),
+  planId: z.string().optional(),
+  planTitle: z.string().optional(),
+  diffId: z.string().optional(),
+  filePath: z.string().optional(),
+  decisionSummary: z.string().optional(),
+  taskOutcome: z.enum(["completed", "in_progress", "blocked", "failed"]).optional(),
   snippet: z.string(),
   matchRanges: z.array(SearchMatchRangeSchema),
   matchedAt: z.string(),
@@ -351,6 +405,16 @@ export interface IndexedSessionDocRecord {
   artifactTitle?: string;
   toolCallId?: string;
   toolName?: string;
+  ticketId?: string;
+  ticketState?: string;
+  botId?: string;
+  botName?: string;
+  planId?: string;
+  planTitle?: string;
+  diffId?: string;
+  filePath?: string;
+  decisionSummary?: string;
+  taskOutcome?: "completed" | "in_progress" | "blocked" | "failed";
   titleText: string;
   bodyText: string;
   matchedAt: string;
@@ -388,10 +452,16 @@ export function hitKindMatchesScope(
       return hitKind === "title";
     case "messages":
       return hitKind === "user_message" || hitKind === "assistant_message";
-    case "tools":
-      return hitKind === "tool_output";
+    case "plans":
+      return hitKind === "plan";
+    case "tasks":
+      return hitKind === "task";
     case "artifacts":
       return hitKind === "artifact";
+    case "diffs":
+      return hitKind === "diff";
+    case "tools":
+      return hitKind === "tool_output";
   }
 }
 
@@ -405,13 +475,82 @@ export function getHitKindsForScope(scope: SessionSearchScope = "all"): SessionS
       return ["title"];
     case "messages":
       return ["user_message", "assistant_message"];
-    case "tools":
-      return ["tool_output"];
+    case "plans":
+      return ["plan"];
+    case "tasks":
+      return ["task"];
     case "artifacts":
       return ["artifact"];
+    case "diffs":
+      return ["diff"];
+    case "tools":
+      return ["tool_output"];
     case "all":
     default:
-      return ["title", "user_message", "assistant_message", "tool_output", "artifact"];
+      return [
+        "title",
+        "user_message",
+        "assistant_message",
+        "plan",
+        "task",
+        "artifact",
+        "diff",
+        "tool_output"
+      ];
+  }
+}
+
+/**
+ * 将工单状态映射为统一检索结果枚举（已完成 / 进行中 / 受阻 / 失败）。
+ * @author ding.shichen
+ */
+export function mapTicketStateToSearchOutcome(
+  state?: string
+): "completed" | "in_progress" | "blocked" | "failed" | undefined {
+  if (!state) return undefined;
+  switch (state) {
+    case "completed":
+    case "merged":
+    case "closed":
+      return "completed";
+    case "person/failed":
+    case "person/delivery":
+    case "dropped":
+    case "stopped":
+      return "failed";
+    case "person/blocked":
+    case "person/answer":
+    case "person/review":
+      return "blocked";
+    case "working":
+    case "working/queued":
+    case "idle":
+      return "in_progress";
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * 将会话状态映射为统一检索结果枚举，供无显式任务结果时兜底过滤。
+ * @author ding.shichen
+ */
+export function mapSessionStatusToSearchOutcome(
+  status?: string
+): "completed" | "in_progress" | "blocked" | "failed" {
+  switch (status) {
+    case "error":
+      return "failed";
+    case "awaiting_clarification":
+    case "awaiting_approval":
+    case "awaiting_takeover":
+      return "blocked";
+    case "running":
+      return "in_progress";
+    case "idle":
+    case "completed":
+    default:
+      return "completed";
   }
 }
 
@@ -583,9 +722,141 @@ export function extractSearchDocsFromSessionEvents(
           seq: env.seq,
           artifactId: ev.artifact.artifactId,
           artifactTitle: ev.artifact.title,
+          ...(ev.ticketId || ev.artifact.ticketId
+            ? { ticketId: ev.ticketId ?? ev.artifact.ticketId }
+            : {}),
+          ...(ev.artifact.botId ? { botId: ev.artifact.botId } : {}),
           titleText,
           bodyText: ev.artifact.content,
           matchedAt: ev.artifact.createdAt || env.timestamp
+        });
+        break;
+      }
+      case "approval.requested": {
+        if (ev.kind === "plan" || ev.planContent || ev.planTitle) {
+          const planTitle = ev.planTitle?.trim() || "实施计划";
+          const planBody = [ev.description, ev.planContent].filter(Boolean).join("\n");
+          docs.set(`plan:${ev.interruptId}`, {
+            sessionId: session.id,
+            docKey: `plan:${ev.interruptId}`,
+            hitKind: "plan",
+            seq: env.seq,
+            planId: ev.interruptId,
+            planTitle,
+            ...(ev.planFilePath ? { filePath: ev.planFilePath } : {}),
+            decisionSummary: normalizeSearchWhitespace(ev.description || planTitle).slice(0, 140),
+            taskOutcome: "in_progress",
+            titleText: planTitle,
+            bodyText: capIndexedBodyText(planBody),
+            matchedAt: env.timestamp
+          });
+        }
+        break;
+      }
+      case "todo.updated": {
+        if (ev.items.length > 0) {
+          const completedCount = ev.items.filter((i) => i.status === "completed").length;
+          const summary = ev.items
+            .map((i) => `[${i.status}] ${i.content}`)
+            .join("\n");
+          const allDone = completedCount === ev.items.length;
+          docs.set("plan:todo", {
+            sessionId: session.id,
+            docKey: "plan:todo",
+            hitKind: "plan",
+            seq: env.seq,
+            planTitle: "任务计划清单",
+            decisionSummary: `已完成 ${completedCount}/${ev.items.length} 项计划步骤`,
+            taskOutcome: allDone ? "completed" : "in_progress",
+            titleText: "任务计划清单",
+            bodyText: capIndexedBodyText(summary),
+            matchedAt: env.timestamp
+          });
+        }
+        break;
+      }
+      case "bot.ticket.updated": {
+        const ticket = ev.ticket;
+        const decisionParts = [
+          ticket.ended?.reason,
+          ticket.blockedReason,
+          ticket.attention?.question,
+          ticket.preview
+        ]
+          .map((item) => (typeof item === "string" ? normalizeSearchWhitespace(item) : ""))
+          .filter(Boolean);
+        const decisionSummary = decisionParts[0]?.slice(0, 160);
+        const bodyText = [
+          ticket.title,
+          ticket.botName,
+          ticket.preview,
+          ticket.blockedReason,
+          ticket.attention?.question,
+          ticket.ended?.reason
+        ]
+          .filter(Boolean)
+          .join("\n");
+        docs.set(`task:${ticket.ticketId}`, {
+          sessionId: session.id,
+          docKey: `task:${ticket.ticketId}`,
+          hitKind: "task",
+          seq: env.seq,
+          ticketId: ticket.ticketId,
+          ticketState: ticket.state,
+          botId: ticket.botId,
+          botName: ticket.botName,
+          ...(decisionSummary ? { decisionSummary } : {}),
+          taskOutcome: mapTicketStateToSearchOutcome(ticket.state),
+          titleText: ticket.title,
+          bodyText: capIndexedBodyText(bodyText),
+          matchedAt: ticket.updatedAt || env.timestamp
+        });
+        break;
+      }
+      case "background_task.started":
+      case "background_task.completed": {
+        const task = ev.task;
+        const outcome: "completed" | "in_progress" | "failed" =
+          task.status === "completed"
+            ? "completed"
+            : task.status === "failed" || task.status === "stopped"
+              ? "failed"
+              : "in_progress";
+        const decisionSummary = normalizeSearchWhitespace(
+          task.error || task.latestLine || task.outputPreview || task.command || task.label
+        ).slice(0, 160);
+        docs.set(`task:bg:${task.taskId}`, {
+          sessionId: session.id,
+          docKey: `task:bg:${task.taskId}`,
+          hitKind: "task",
+          seq: env.seq,
+          ticketId: task.taskId,
+          ticketState: task.status,
+          ...(decisionSummary ? { decisionSummary } : {}),
+          taskOutcome: outcome,
+          titleText: task.label || task.command || task.taskId,
+          bodyText: capIndexedBodyText(
+            [task.label, task.command, task.prompt, task.latestLine, task.outputPreview, task.error]
+              .filter(Boolean)
+              .join("\n")
+          ),
+          matchedAt: task.endedAt || task.startedAt || env.timestamp
+        });
+        break;
+      }
+      case "diff.recorded": {
+        const diff = ev.diff;
+        docs.set(`diff:${diff.diffId}`, {
+          sessionId: session.id,
+          docKey: `diff:${diff.diffId}`,
+          hitKind: "diff",
+          seq: env.seq,
+          diffId: diff.diffId,
+          filePath: diff.filePath,
+          decisionSummary: `${diff.filePath} (+${diff.additions} / -${diff.deletions})`,
+          titleText: diff.filePath,
+          bodyText: capIndexedBodyText(diff.patch || diff.filePath),
+          matchedAt: diff.timestamp || env.timestamp
         });
         break;
       }
@@ -634,12 +905,50 @@ export function extractSearchDocsFromSessionEvents(
 }
 
 const HIT_KIND_PRIORITY_BONUS: Record<SessionSearchHitKind, number> = {
+  task: 7,
+  plan: 6.5,
   artifact: 6,
+  diff: 5.5,
   assistant_message: 5,
   user_message: 4,
   tool_output: 3,
   title: 2
 };
+
+function matchesSearchDateBounds(
+  isoTimestamp: string,
+  params: Pick<SessionSearchParams, "dateRange" | "fromDate" | "toDate">
+): boolean {
+  const range = params.dateRange ?? "all";
+  const hasExplicitBounds = Boolean(params.fromDate || params.toDate);
+  if (range === "all" && !hasExplicitBounds) return true;
+
+  const ts = Date.parse(isoTimestamp);
+  if (!Number.isFinite(ts)) return false;
+
+  if (range !== "all") {
+    const now = new Date();
+    let startMs = 0;
+    if (range === "today") {
+      startMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    } else if (range === "7d") {
+      startMs = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    } else if (range === "30d") {
+      startMs = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    }
+    if (ts < startMs) return false;
+  }
+
+  if (params.fromDate) {
+    const fromMs = Date.parse(params.fromDate);
+    if (Number.isFinite(fromMs) && ts < fromMs) return false;
+  }
+  if (params.toDate) {
+    const toMs = Date.parse(params.toDate);
+    if (Number.isFinite(toMs) && ts > toMs) return false;
+  }
+  return true;
+}
 
 /**
  * 过滤、评分、生成上下文摘要并按会话聚合分页，输出标准 `SessionSearchResponse`。
@@ -674,6 +983,23 @@ export function aggregateSessionSearchHits(
     const s = doc.session;
     if (!includeArchived && s.isArchived) continue;
     if (params.groupId !== undefined && s.groupId !== params.groupId) continue;
+    if (params.projectId !== undefined && s.projectId !== params.projectId) continue;
+    if (params.botId !== undefined) {
+      const matchedBot =
+        doc.botId === params.botId ||
+        s.botId === params.botId ||
+        Boolean(s.participants?.some((p) => p.type === "bot" && p.id === params.botId));
+      if (!matchedBot) continue;
+    }
+    if (params.sessionStatus !== undefined && s.status !== params.sessionStatus) continue;
+    if (params.outcome && params.outcome !== "all") {
+      const effectiveOutcome =
+        doc.taskOutcome ?? mapSessionStatusToSearchOutcome(s.status);
+      if (effectiveOutcome !== params.outcome) continue;
+    }
+    if (!matchesSearchDateBounds(doc.matchedAt || s.updatedAt || s.createdAt, params)) {
+      continue;
+    }
     if (params.workspaceRoot && s.workspaceRoot !== params.workspaceRoot) continue;
     if (!hitKindMatchesScope(doc.hitKind, scope)) continue;
 
@@ -691,6 +1017,16 @@ export function aggregateSessionSearchHits(
       displaySource = matchesSearchText(doc.bodyText, query)
         ? doc.bodyText
         : [doc.toolName ?? doc.titleText, doc.bodyText].filter(Boolean).join(": ");
+    } else if (doc.hitKind === "task" || doc.hitKind === "plan") {
+      displaySource = matchesSearchText(doc.bodyText, query)
+        ? doc.bodyText
+        : [doc.titleText, doc.decisionSummary ?? doc.bodyText].filter(Boolean).join(" — ");
+    } else if (doc.hitKind === "diff") {
+      displaySource = matchesSearchText(doc.bodyText, query)
+        ? doc.bodyText
+        : [doc.filePath ?? doc.titleText, doc.decisionSummary ?? doc.bodyText]
+            .filter(Boolean)
+            .join(" — ");
     }
 
     const { snippet, matchRanges } = buildSearchSnippet(displaySource, query);
@@ -707,6 +1043,8 @@ export function aggregateSessionSearchHits(
       score += 4;
     }
 
+    const resolvedBotId = doc.botId ?? s.botId;
+    const resolvedOutcome = doc.taskOutcome ?? mapSessionStatusToSearchOutcome(s.status);
     const subHit: SessionSearchSubHit = {
       hitKind: doc.hitKind,
       seq: doc.seq,
@@ -715,6 +1053,16 @@ export function aggregateSessionSearchHits(
       ...(doc.artifactTitle ? { artifactTitle: doc.artifactTitle } : {}),
       ...(doc.toolCallId ? { toolCallId: doc.toolCallId } : {}),
       ...(doc.toolName ? { toolName: doc.toolName } : {}),
+      ...(doc.ticketId ? { ticketId: doc.ticketId } : {}),
+      ...(doc.ticketState ? { ticketState: doc.ticketState } : {}),
+      ...(resolvedBotId ? { botId: resolvedBotId } : {}),
+      ...(doc.botName ? { botName: doc.botName } : {}),
+      ...(doc.planId ? { planId: doc.planId } : {}),
+      ...(doc.planTitle ? { planTitle: doc.planTitle } : {}),
+      ...(doc.diffId ? { diffId: doc.diffId } : {}),
+      ...(doc.filePath ? { filePath: doc.filePath } : {}),
+      ...(doc.decisionSummary ? { decisionSummary: doc.decisionSummary } : {}),
+      ...(resolvedOutcome ? { taskOutcome: resolvedOutcome } : {}),
       snippet,
       matchRanges,
       matchedAt: doc.matchedAt
@@ -740,6 +1088,9 @@ export function aggregateSessionSearchHits(
       isPinned: Boolean(session.isPinned),
       isArchived: Boolean(session.isArchived),
       ...(session.groupId ? { groupId: session.groupId } : {}),
+      ...(session.projectId ? { projectId: session.projectId } : {}),
+      ...(primary.botId || session.botId ? { botId: primary.botId ?? session.botId } : {}),
+      ...(primary.botName ? { botName: primary.botName } : {}),
       ...(session.kind ? { kind: session.kind } : {}),
       ...(session.createdAt ? { createdAt: session.createdAt } : {}),
       ...(session.lastUserMessageAt ? { lastUserMessageAt: session.lastUserMessageAt } : {}),
@@ -751,6 +1102,14 @@ export function aggregateSessionSearchHits(
       ...(primary.artifactTitle ? { artifactTitle: primary.artifactTitle } : {}),
       ...(primary.toolCallId ? { toolCallId: primary.toolCallId } : {}),
       ...(primary.toolName ? { toolName: primary.toolName } : {}),
+      ...(primary.ticketId ? { ticketId: primary.ticketId } : {}),
+      ...(primary.ticketState ? { ticketState: primary.ticketState } : {}),
+      ...(primary.planId ? { planId: primary.planId } : {}),
+      ...(primary.planTitle ? { planTitle: primary.planTitle } : {}),
+      ...(primary.diffId ? { diffId: primary.diffId } : {}),
+      ...(primary.filePath ? { filePath: primary.filePath } : {}),
+      ...(primary.decisionSummary ? { decisionSummary: primary.decisionSummary } : {}),
+      ...(primary.taskOutcome ? { taskOutcome: primary.taskOutcome } : {}),
       snippet: primary.snippet,
       matchRanges: primary.matchRanges,
       matchedAt: primary.matchedAt,

@@ -1066,6 +1066,9 @@ export class ChatSessionService {
     if (hitKindMatchesScope("artifact", scope)) {
       eventTypes.push("artifact.emitted");
     }
+    if (hitKindMatchesScope("task", scope)) {
+      eventTypes.push("bot.ticket.updated");
+    }
 
     const terms = tokenizeSearchTerms(query);
     if (eventTypes.length > 0 && terms.length > 0) {
@@ -1171,9 +1174,49 @@ export class ChatSessionService {
             seq: env.seq,
             artifactId: ev.artifact.artifactId,
             artifactTitle: ev.artifact.title,
+            ...(ev.ticketId || ev.artifact.ticketId
+              ? { ticketId: ev.ticketId ?? ev.artifact.ticketId }
+              : {}),
+            ...(ev.artifact.botId ? { botId: ev.artifact.botId } : {}),
             titleText: ev.artifact.title,
             bodyText: ev.artifact.content,
             matchedAt: ev.artifact.createdAt || env.timestamp
+          });
+        } else if (ev.type === "bot.ticket.updated") {
+          const ticket = ev.ticket;
+          const decisionSummary = [
+            ticket.ended?.reason,
+            ticket.blockedReason,
+            ticket.attention?.question,
+            ticket.preview
+          ]
+            .map((v) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : ""))
+            .find(Boolean)
+            ?.slice(0, 160);
+          const bodyText = [
+            ticket.title,
+            ticket.botName,
+            ticket.preview,
+            ticket.blockedReason,
+            ticket.attention?.question,
+            ticket.ended?.reason
+          ]
+            .filter(Boolean)
+            .join("\n");
+          candidates.push({
+            session,
+            sessionId: session.id,
+            docKey: `task:${ticket.ticketId}`,
+            hitKind: "task",
+            seq: env.seq,
+            ticketId: ticket.ticketId,
+            ticketState: ticket.state,
+            botId: ticket.botId,
+            botName: ticket.botName,
+            ...(decisionSummary ? { decisionSummary } : {}),
+            titleText: ticket.title,
+            bodyText,
+            matchedAt: ticket.updatedAt || env.timestamp
           });
         }
       }

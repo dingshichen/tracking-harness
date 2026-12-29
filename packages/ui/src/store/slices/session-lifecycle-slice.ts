@@ -887,6 +887,27 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         detail.diffs.some((d) => d.diffId === s.activeDiffId)
           ? s.activeDiffId
           : null;
+      const locatedPlanId =
+        !isImTargetSession &&
+        locateTarget?.planId &&
+        built.planRecords.some((p) => p.planId === locateTarget.planId)
+          ? locateTarget.planId
+          : null;
+      const locatedDiffId =
+        !isImTargetSession &&
+        locateTarget?.diffId &&
+        detail.diffs.some((d) => d.diffId === locateTarget.diffId)
+          ? locateTarget.diffId
+          : null;
+      const locatedBgTaskId =
+        !isImTargetSession &&
+        locateTarget?.ticketId &&
+        built.backgroundTasks.some((t) => t.taskId === locateTarget.ticketId)
+          ? locateTarget.ticketId
+          : null;
+      const locatedImTicketId =
+        isImTargetSession && locateTarget?.ticketId ? locateTarget.ticketId : null;
+
       const nextActiveSubagentId =
         !isImTargetSession &&
         isSameSession &&
@@ -895,22 +916,25 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
           ? s.activeSubagentId
           : null;
       const nextActiveBackgroundTaskId =
-        !isImTargetSession &&
+        locatedBgTaskId ??
+        (!isImTargetSession &&
         isSameSession &&
         s.activeBackgroundTaskId &&
         built.backgroundTasks.some((t) => t.taskId === s.activeBackgroundTaskId)
           ? s.activeBackgroundTaskId
-          : null;
-      const nextActivePlanId = !isImTargetSession && isSameSession
-        ? s.activePlanId &&
-          built.planRecords.some((p) => p.planId === s.activePlanId)
-          ? s.activePlanId
-          : s.openPanels.includes("plan") &&
-              built.pendingInterrupt?.kind === "approval" &&
-              built.pendingInterrupt.approvalKind === "plan"
-            ? built.pendingInterrupt.interruptId
-            : null
-        : null;
+          : null);
+      const nextActivePlanId =
+        locatedPlanId ??
+        (!isImTargetSession && isSameSession
+          ? s.activePlanId &&
+            built.planRecords.some((p) => p.planId === s.activePlanId)
+            ? s.activePlanId
+            : s.openPanels.includes("plan") &&
+                built.pendingInterrupt?.kind === "approval" &&
+                built.pendingInterrupt.approvalKind === "plan"
+              ? built.pendingInterrupt.interruptId
+              : null
+          : null);
 
       const preserveOptimisticTurn =
         storeRuntime.inFlightOptimisticTurn !== null &&
@@ -967,9 +991,15 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
             : [...stripRightSplitPanels(s.openPanels), "browser" as AuxPanelKind]
           : resolvedNextArtifactId
             ? stripRightSplitPanels(s.openPanels)
-            : s.browserAutoOpenedForTakeover
-              ? s.openPanels.filter((p) => p !== "browser")
-              : s.openPanels;
+            : locatedPlanId
+              ? [...stripRightSplitPanels(s.openPanels), "plan" as AuxPanelKind]
+              : locatedDiffId
+                ? [...stripRightSplitPanels(s.openPanels), "diff" as AuxPanelKind]
+                : locatedBgTaskId
+                  ? [...stripRightSplitPanels(s.openPanels), "background" as AuxPanelKind]
+                  : s.browserAutoOpenedForTakeover
+                    ? s.openPanels.filter((p) => p !== "browser")
+                    : s.openPanels;
       const nextOpenPanels = rawNextOpenPanels.filter((p) => {
         if (p === "subagent" && nextActiveSubagentId === null) return false;
         if (p === "background" && nextActiveBackgroundTaskId === null) return false;
@@ -1116,7 +1146,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         activeArtifactFile: !isImTarget && isSameSession && !resolvedNextArtifactId ? s.activeArtifactFile : null,
         imLibraryPreviewArtifactId: nextImLibraryPreviewArtifactId,
         imLibraryPreviewFile: nextImLibraryPreviewFile,
-        activeDiffId: nextActiveDiffId,
+        activeDiffId: locatedDiffId ?? nextActiveDiffId,
         activeSubagentId: nextActiveSubagentId,
         expandedWorkbenchPane: isSameSession ? s.expandedWorkbenchPane : null,
         activePresetId: isSameSession ? s.activePresetId : null,
@@ -1131,20 +1161,22 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         sessionLibraryFiles: visibleDetailLibraryFiles,
         sessionLibrarySessionId: sessionId,
         imRightPanelTab:
-          isImTarget && locatedArtifactId
-            ? "library"
-            : isSameSession
-              ? detail.session.kind === "group"
-                ? s.imRightPanelTab
-                : detail.session.kind === "user_dm"
-                  ? s.imRightPanelTab === "details" || s.imRightPanelTab === "library"
-                    ? s.imRightPanelTab
-                    : "details"
-                  : s.imRightPanelTab !== "members"
-                    ? s.imRightPanelTab
-                    : "details"
-              : "details",
-        ...(isImTarget && locatedArtifactId ? { rightInspectorOpen: true } : {}),
+          isImTarget && locatedImTicketId
+            ? "tasks"
+            : isImTarget && locatedArtifactId
+              ? "library"
+              : isSameSession
+                ? detail.session.kind === "group"
+                  ? s.imRightPanelTab
+                  : detail.session.kind === "user_dm"
+                    ? s.imRightPanelTab === "details" || s.imRightPanelTab === "library"
+                      ? s.imRightPanelTab
+                      : "details"
+                    : s.imRightPanelTab !== "members"
+                      ? s.imRightPanelTab
+                      : "details"
+                : "details",
+        ...(isImTarget && (locatedArtifactId || locatedImTicketId) ? { rightInspectorOpen: true } : {}),
         openPanels: nextOpenPanels,
         browserAutoOpenedForTakeover: nextAutoOpenedForTakeover,
         ...(isTakeoverSession

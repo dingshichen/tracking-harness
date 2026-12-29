@@ -1525,6 +1525,102 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         });
         break;
       }
+      case "approval.requested": {
+        if (event.kind === "plan" || event.planContent || event.planTitle) {
+          const planTitle = event.planTitle?.trim() || "实施计划";
+          this.upsertSearchDoc({
+            sessionId,
+            docKey: `plan:${event.interruptId}`,
+            hitKind: "plan",
+            seq,
+            artifactId: event.interruptId,
+            artifactTitle: planTitle,
+            titleText: planTitle,
+            bodyText: capIndexedBodyText([event.description, event.planContent].filter(Boolean).join("\n")),
+            matchedAt: timestamp
+          });
+        }
+        break;
+      }
+      case "todo.updated": {
+        if (event.items.length > 0) {
+          const completed = event.items.filter((i) => i.status === "completed").length;
+          const summary = event.items.map((i) => `[${i.status}] ${i.content}`).join("\n");
+          this.upsertSearchDoc({
+            sessionId,
+            docKey: "plan:todo",
+            hitKind: "plan",
+            seq,
+            artifactTitle: `任务计划清单（已完成 ${completed}/${event.items.length}）`,
+            titleText: "任务计划清单",
+            bodyText: capIndexedBodyText(summary),
+            matchedAt: timestamp
+          });
+        }
+        break;
+      }
+      case "bot.ticket.updated": {
+        const ticket = event.ticket;
+        const body = [
+          ticket.title,
+          ticket.botName,
+          ticket.preview,
+          ticket.blockedReason,
+          ticket.attention?.question,
+          ticket.ended?.reason
+        ]
+          .filter(Boolean)
+          .join("\n");
+        this.upsertSearchDoc({
+          sessionId,
+          docKey: `task:${ticket.ticketId}`,
+          hitKind: "task",
+          seq,
+          toolCallId: ticket.ticketId,
+          toolName: ticket.state,
+          artifactId: ticket.botId,
+          artifactTitle: ticket.botName,
+          titleText: ticket.title,
+          bodyText: capIndexedBodyText(body),
+          matchedAt: ticket.updatedAt || timestamp
+        });
+        break;
+      }
+      case "background_task.started":
+      case "background_task.completed": {
+        const task = event.task;
+        this.upsertSearchDoc({
+          sessionId,
+          docKey: `task:bg:${task.taskId}`,
+          hitKind: "task",
+          seq,
+          toolCallId: task.taskId,
+          toolName: task.status,
+          titleText: task.label || task.command || task.taskId,
+          bodyText: capIndexedBodyText(
+            [task.label, task.command, task.prompt, task.latestLine, task.outputPreview, task.error]
+              .filter(Boolean)
+              .join("\n")
+          ),
+          matchedAt: task.endedAt || task.startedAt || timestamp
+        });
+        break;
+      }
+      case "diff.recorded": {
+        const diff = event.diff;
+        this.upsertSearchDoc({
+          sessionId,
+          docKey: `diff:${diff.diffId}`,
+          hitKind: "diff",
+          seq,
+          artifactId: diff.diffId,
+          artifactTitle: `${diff.filePath} (+${diff.additions} / -${diff.deletions})`,
+          titleText: diff.filePath,
+          bodyText: capIndexedBodyText(diff.patch || diff.filePath),
+          matchedAt: diff.timestamp || timestamp
+        });
+        break;
+      }
       case "session.status": {
         if (
           event.status === "paused" ||
@@ -1622,6 +1718,14 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       filterClauses.push("s.group_id = ?");
       filterArgs.push(params.groupId);
     }
+    if (params.projectId !== undefined) {
+      filterClauses.push("s.project_id = ?");
+      filterArgs.push(params.projectId);
+    }
+    if (params.sessionStatus !== undefined) {
+      filterClauses.push("s.status = ?");
+      filterArgs.push(params.sessionStatus);
+    }
     if (params.workspaceRoot) {
       filterClauses.push("s.workspace_root = ?");
       filterArgs.push(params.workspaceRoot);
@@ -1638,22 +1742,59 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     `;
 
     const candidateMap = new Map<number, SearchableSessionDoc>();
-    const mapRowToCandidate = (row: SearchJoinRow, ftsScore?: number): SearchableSessionDoc => ({
-      session: rowToSession(row),
-      sessionId: row.doc_session_id ?? row.id,
-      docKey: row.doc_key,
-      hitKind: row.hit_kind,
-      seq: row.seq,
-      messageId: row.message_id ?? undefined,
-      artifactId: row.artifact_id ?? undefined,
-      artifactTitle: row.artifact_title ?? undefined,
-      toolCallId: row.tool_call_id ?? undefined,
-      toolName: row.tool_name ?? undefined,
-      titleText: row.title_text,
-      bodyText: row.body_text,
-      matchedAt: row.matched_at,
-      ftsScore
-    });
+    const mapRowToCandidate = (row: SearchJoinRow, ftsScore?: number): SearchableSessionDoc => {
+      const isPlan = row.hit_kind === "plan";
+      const isTask = row.hit_kind === "task";
+      const isDiff = row.hit_kind === "diff";
+      const firstLine = (row.body_text || "").split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+      const parsedPlanId = isPlan
+        ? row.artifact_id ??
+          (row.doc_key.startsWith("plan:") && row.doc_key !== "plan:todo"
+            ? row.doc_key.slice("plan:".length)
+            : undefined)
+        : undefined;
+      const parsedTicketId = isTask
+        ? row.tool_call_id ??
+          (row.doc_key.startsWith("task:bg:")
+            ? row.doc_key.slice("task:bg:".length)
+            : row.doc_key.startsWith("task:")
+              ? row.doc_key.slice("task:".length)
+              : undefined)
+        : undefined;
+      const parsedDiffId = isDiff
+        ? row.artifact_id ??
+          (row.doc_key.startsWith("diff:") ? row.doc_key.slice("diff:".length) : undefined)
+        : undefined;
+      return {
+        session: rowToSession(row),
+        sessionId: row.doc_session_id ?? row.id,
+        docKey: row.doc_key,
+        hitKind: row.hit_kind,
+        seq: row.seq,
+        messageId: row.message_id ?? undefined,
+        artifactId: !isPlan && !isTask && !isDiff ? (row.artifact_id ?? undefined) : undefined,
+        artifactTitle: !isPlan && !isTask && !isDiff ? (row.artifact_title ?? undefined) : undefined,
+        toolCallId: !isTask ? (row.tool_call_id ?? undefined) : undefined,
+        toolName: !isTask ? (row.tool_name ?? undefined) : undefined,
+        ...(parsedPlanId ? { planId: parsedPlanId } : {}),
+        ...(isPlan ? { planTitle: row.artifact_title ?? row.title_text } : {}),
+        ...(parsedTicketId ? { ticketId: parsedTicketId } : {}),
+        ...(isTask && row.tool_name ? { ticketState: row.tool_name } : {}),
+        ...(isTask && row.artifact_id ? { botId: row.artifact_id } : {}),
+        ...(isTask && row.artifact_title ? { botName: row.artifact_title } : {}),
+        ...(parsedDiffId ? { diffId: parsedDiffId } : {}),
+        ...(isDiff ? { filePath: row.title_text } : {}),
+        ...(isDiff && row.artifact_title
+          ? { decisionSummary: row.artifact_title }
+          : (isTask || isPlan) && firstLine
+            ? { decisionSummary: firstLine.slice(0, 160) }
+            : {}),
+        titleText: row.title_text,
+        bodyText: row.body_text,
+        matchedAt: row.matched_at,
+        ftsScore
+      };
+    };
 
     const ftsExpr = buildFtsMatchExpression(query);
     if (ftsExpr) {

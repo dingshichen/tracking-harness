@@ -21,6 +21,13 @@ export const SessionLibraryCategorySchema = z.enum(["page", "file", "app"]);
  */
 export type SessionLibraryCategory = z.infer<typeof SessionLibraryCategorySchema>;
 
+export const DeliverableAcceptanceStatusSchema = z.enum([
+  "pending",
+  "accepted",
+  "rejected"
+]);
+export type DeliverableAcceptanceStatus = z.infer<typeof DeliverableAcceptanceStatusSchema>;
+
 /**
  * Bot 与群聊资料库中产出文件的轻量摘要数据结构 Schema（不包含文件内容或长期记忆正文）。
  * @author ding.shichen
@@ -32,6 +39,9 @@ export const SessionLibraryFileRecordSchema = z.object({
   category: SessionLibraryCategorySchema.default("file"),
   botId: z.string().min(1).optional(),
   ticketId: z.string().min(1).optional(),
+  runIndex: z.number().int().positive().optional(),
+  version: z.number().int().positive().optional(),
+  acceptanceStatus: DeliverableAcceptanceStatusSchema.optional(),
   mimeType: z.string().optional(),
   sizeBytes: z.number().int().nonnegative().optional(),
   deliveryRole: ArtifactDeliveryRoleSchema.optional(),
