@@ -274,6 +274,120 @@ export function sortUniqueReasoningEfforts(
   return REASONING_EFFORTS.filter((e) => set.has(e));
 }
 
+const REASONING_EFFORT_RANK: Record<ReasoningEffort, number> = {
+  off: -1,
+  low: 0,
+  medium: 1,
+  high: 2,
+  xhigh: 3,
+  max: 4
+};
+
+/**
+ * 判断模型标识是否为不支持 `MEDIUM` 思考档位的 Gemini 3.0 Pro 系列
+ * （如 `gemini-3-pro-preview`、`gemini-3-pro`、`gemini-3.0-pro-preview`、`gemini-3-pro-image-preview`；
+ * 不含支持 `MEDIUM` 的 `gemini-3.1-pro*` 及 `gemini-3-flash*`）。
+ *
+ * @author ding.shichen
+ */
+export function isGemini3ProWithoutMediumModel(model?: string | null): boolean {
+  if (!model) return false;
+  const cleaned = model
+    .trim()
+    .replace(/^models\//i, "")
+    .replace(/^[^/]+\//, "");
+  return /^gemini-3(?:\.0)?-pro(?:$|[-_.])/i.test(cleaned);
+}
+
+/**
+ * 将目标推理档位确定性地收敛至指定允许列表中：
+ * - 若列表已包含目标档位，原样返回；
+ * - 若目标为 `off` 但模型不支持关闭思考，回退至列表中的最低思考档（例如 `low`）；
+ * - 其余按档位距离最近收敛，距离相同时优先取较高档位（例如 `medium` 在 `["low", "high"]` 中确定回退为 `high`）。
+ *
+ * @author ding.shichen
+ */
+export function fallbackReasoningEffortToSupported(
+  target: ReasoningEffort,
+  supportedEfforts: readonly ReasoningEffort[]
+): ReasoningEffort {
+  const ordered = sortUniqueReasoningEfforts(supportedEfforts);
+  if (ordered.length === 0) return target;
+  if (ordered.includes(target)) return target;
+  if (target === "off") {
+    return ordered[0]!;
+  }
+  const targetRank = REASONING_EFFORT_RANK[target];
+  return [...ordered].sort((a, b) => {
+    const distDiff =
+      Math.abs(REASONING_EFFORT_RANK[a] - targetRank) -
+      Math.abs(REASONING_EFFORT_RANK[b] - targetRank);
+    if (distDiff !== 0) return distDiff;
+    return REASONING_EFFORT_RANK[b] - REASONING_EFFORT_RANK[a];
+  })[0]!;
+}
+
+/**
+ * 解析单个模型实际允许暴露与发送的推理档位列表（统一收敛已知版本限制，避免前端回显、目录与出站参数脱节）。
+ * @author ding.shichen
+ */
+export function resolveModelSupportedReasoningEfforts(model: {
+  provider?: LlmProviderId;
+  model?: string | null;
+  supportsReasoning?: boolean | null;
+  supportedReasoningEfforts?: readonly ReasoningEffort[] | null;
+}): ReasoningEffort[] {
+  if (model.supportsReasoning === false) {
+    return [];
+  }
+  const raw = sortUniqueReasoningEfforts(model.supportedReasoningEfforts);
+  const base: ReasoningEffort[] = raw.length > 0 ? raw : [...REASONING_EFFORTS];
+  if (
+    isGemini3ProWithoutMediumModel(model.model) &&
+    (!model.provider || model.provider === "google-genai")
+  ) {
+    const filtered = base.filter((effort) => effort === "low" || effort === "high");
+    return filtered.length > 0 ? filtered : ["low", "high"];
+  }
+  return base;
+}
+
+/**
+ * 解析模型在会话或设置界面中应回显的有效推理档位；对历史保存的不受支持档位提供确定回退。
+ * @author ding.shichen
+ */
+export function resolveModelDisplayedReasoningEffort(
+  model:
+    | {
+        provider?: LlmProviderId;
+        model?: string | null;
+        supportsReasoning?: boolean | null;
+        supportedReasoningEfforts?: readonly ReasoningEffort[] | null;
+        reasoningEffort?: ReasoningEffort | null;
+      }
+    | null
+    | undefined,
+  sessionOverride?: ReasoningEffort | null
+): ReasoningEffort | undefined {
+  if (!model || model.supportsReasoning === false) return undefined;
+  const candidate = sessionOverride ?? model.reasoningEffort ?? undefined;
+  const allowed = resolveModelSupportedReasoningEfforts(model);
+  if (allowed.length === 0) return candidate;
+  if (!candidate) return pickDefaultReasoningEffort(allowed);
+  return fallbackReasoningEffortToSupported(candidate, allowed);
+}
+
+/**
+ * OpenAI Chat Completions 输出上限字段偏好枚举 Schema。
+ * @author ding.shichen
+ */
+export const OpenAIMaxTokensFieldSchema = z.enum(["auto", "max_tokens", "max_completion_tokens"]);
+/**
+ * OpenAI Chat Completions 输出上限字段偏好类型。
+ * @author ding.shichen
+ */
+export type OpenAIMaxTokensField = z.infer<typeof OpenAIMaxTokensFieldSchema>;
+
 /**
  * 生图能力画质枚举 Schema。
  * @author ding.shichen
@@ -532,6 +646,7 @@ export const ProviderConfigSchema = z.object({
   baseUrl: z.string().optional(),
   apiKey: z.string().optional(),
   apiKeyEnv: z.string().optional(),
+  maxTokensField: OpenAIMaxTokensFieldSchema.optional(),
   enabled: z.boolean().default(true),
   scope: z.enum(["org", "local", "personal"]).optional(),
   managed: z.boolean().optional(),
@@ -599,6 +714,7 @@ export const ModelConfigSchema = z.object({
   supportsReasoning: z.boolean().optional(),
   supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
   reasoningEffort: ReasoningEffortSchema.default("xhigh"),
+  maxTokensField: OpenAIMaxTokensFieldSchema.optional(),
   contextWindowTokens: z.number().int().positive().default(1_000_000),
   maxOutputTokens: z.number().int().positive().default(16_384),
   temperature: z.number().min(0).max(2).default(0.2),
@@ -1498,7 +1614,8 @@ export function resolveEffectiveModelConfig(
     provider: provider?.type ?? selected.provider,
     baseUrl: selected.baseUrl || provider?.baseUrl || undefined,
     apiKey: selected.apiKey || provider?.apiKey || undefined,
-    apiKeyEnv: selected.apiKeyEnv || provider?.apiKeyEnv || undefined
+    apiKeyEnv: selected.apiKeyEnv || provider?.apiKeyEnv || undefined,
+    maxTokensField: selected.maxTokensField ?? provider?.maxTokensField
   };
 }
 

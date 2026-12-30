@@ -29,7 +29,11 @@ import {
 } from "@langchain/core/messages";
 import { ChatGenerationChunk, type ChatGeneration, type ChatResult } from "@langchain/core/outputs";
 import { RunnableLambda, RunnableSequence, type Runnable } from "@langchain/core/runnables";
-import type { ImageGenerationConfig, ReasoningEffort } from "@tracking-harness/protocol";
+import {
+  isGemini3ProWithoutMediumModel,
+  type ImageGenerationConfig,
+  type ReasoningEffort
+} from "@tracking-harness/protocol";
 import { isExpiredLlmGatewayTokenErrorText } from "../utils/gateway-token.js";
 import { createId } from "../utils/id.js";
 import { extractGeminiUsageCounts } from "../utils/tokens.js";
@@ -57,7 +61,7 @@ export const DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.co
 export const GEMINI_PARTS_KWARG_KEY = "__gemini_parts";
 
 /**
- * Gemini REST API 结构化异常（保留 HTTP 状态码、错误状态与 Retry-After 毫秒数）。
+ * Gemini REST API 结构化异常（保留 HTTP 状态码、错误状态、Retry-After 与 promptFeedback 拦截信息）。
  *
  * @author ding.shichen
  */
@@ -65,17 +69,72 @@ export class GeminiApiError extends Error {
   readonly status?: number;
   readonly code?: string;
   readonly retryAfterMs?: number;
+  readonly blockReason?: string;
+  readonly promptFeedback?: GeminiGenerateContentResponse["promptFeedback"];
 
   constructor(
     message: string,
-    options?: { status?: number; code?: string; retryAfterMs?: number }
+    options?: {
+      status?: number;
+      code?: string;
+      retryAfterMs?: number;
+      blockReason?: string;
+      promptFeedback?: GeminiGenerateContentResponse["promptFeedback"];
+    }
   ) {
     super(message);
     this.name = "GeminiApiError";
     this.status = options?.status;
     this.code = options?.code;
     this.retryAfterMs = options?.retryAfterMs;
+    this.blockReason = options?.blockReason;
+    this.promptFeedback = options?.promptFeedback;
   }
+}
+
+/**
+ * 识别 Gemini `GenerateContentResponse.promptFeedback.blockReason` 拦截反馈并转换为明确失败异常。
+ * 未包含有效阻止原因（缺失或 `BLOCK_REASON_UNSPECIFIED`）时返回 null。
+ *
+ * @author ding.shichen
+ */
+function extractGeminiPromptBlockedError(
+  payload: GeminiGenerateContentResponse
+): GeminiApiError | null {
+  const feedback = payload.promptFeedback;
+  const rawReason = typeof feedback?.blockReason === "string" ? feedback.blockReason.trim() : "";
+  if (!rawReason || rawReason.toUpperCase() === "BLOCK_REASON_UNSPECIFIED") {
+    return null;
+  }
+  const detailMessage =
+    typeof feedback?.blockReasonMessage === "string" ? feedback.blockReasonMessage.trim() : "";
+  const triggeredRatings = Array.isArray(feedback?.safetyRatings)
+    ? feedback.safetyRatings
+        .filter((rating) => {
+          if (!rating || typeof rating !== "object") return false;
+          const blocked = rating.blocked === true;
+          const prob = typeof rating.probability === "string" ? rating.probability.toUpperCase() : "";
+          return blocked || (prob !== "" && prob !== "NEGLIGIBLE" && prob !== "LOW" && prob !== "HARM_PROBABILITY_UNSPECIFIED");
+        })
+        .map((rating) => {
+          const category = typeof rating.category === "string" ? rating.category : "";
+          const prob = typeof rating.probability === "string" ? rating.probability : "";
+          return category && prob ? `${category}:${prob}` : category || prob;
+        })
+        .filter(Boolean)
+    : [];
+  const suffixParts: string[] = [];
+  if (detailMessage) suffixParts.push(detailMessage);
+  if (triggeredRatings.length > 0) suffixParts.push(`安全评估：${triggeredRatings.join(", ")}`);
+  const suffix = suffixParts.length > 0 ? `（${suffixParts.join("；")}）` : "";
+  return new GeminiApiError(
+    `Google Gemini 拒绝了本次请求（promptFeedback.blockReason=${rawReason}）${suffix}`,
+    {
+      code: rawReason,
+      blockReason: rawReason,
+      promptFeedback: feedback
+    }
+  );
 }
 
 export interface GeminiChatModelCallOptions extends BaseChatModelCallOptions {
@@ -158,7 +217,13 @@ export function buildGeminiThinkingConfig(input: {
   if (isGemini3OrNewer(input.model)) {
     if (effort !== null) {
       const thinkingLevel =
-        effort === "low" ? "LOW" : effort === "medium" ? "MEDIUM" : "HIGH";
+        effort === "low"
+          ? "LOW"
+          : effort === "medium"
+            ? isGemini3ProWithoutMediumModel(input.model)
+              ? "HIGH"
+              : "MEDIUM"
+            : "HIGH";
       return {
         thinkingLevel,
         includeThoughts: true
@@ -1280,6 +1345,7 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
 
     const toolSeqRef = { value: 0 };
     let latestUsageMeta: GeminiUsageMetadata | undefined;
+    let latestPromptFeedback: GeminiGenerateContentResponse["promptFeedback"] | undefined;
     let lastFinishReason: string | undefined;
     let lastModelVersion: string | undefined;
     let responseId: string | undefined;
@@ -1294,6 +1360,13 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
             code: item.error.status
           }
         );
+      }
+      const blockedError = extractGeminiPromptBlockedError(item);
+      if (blockedError) {
+        throw blockedError;
+      }
+      if (item.promptFeedback) {
+        latestPromptFeedback = item.promptFeedback;
       }
       if (item.responseId) responseId = item.responseId;
       if (item.usageMetadata) {
@@ -1321,7 +1394,8 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
           parsed.rawParts.length > 0 ? { [GEMINI_PARTS_KWARG_KEY]: parsed.rawParts } : {},
         response_metadata: {
           ...(lastModelVersion ? { model_name: lastModelVersion } : {}),
-          ...(parsed.finishReason ? { finish_reason: parsed.finishReason } : {})
+          ...(parsed.finishReason ? { finish_reason: parsed.finishReason } : {}),
+          ...(latestPromptFeedback ? { promptFeedback: latestPromptFeedback } : {})
         }
       });
 
@@ -1344,7 +1418,7 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
 
     // Gemini 流式每帧携带累计 usageMetadata；仅在流尾单次发射标准化 usage_metadata 防止重复累计
     const finalUsage = latestUsageMeta ? toLangChainUsageMetadata(latestUsageMeta) : undefined;
-    if (finalUsage || (!emittedAny && lastFinishReason)) {
+    if (finalUsage || (!emittedAny && (lastFinishReason || latestPromptFeedback))) {
       const usageChunkMessage = new AIMessageChunk({
         ...(responseId ? { id: responseId } : {}),
         content: "",
@@ -1352,7 +1426,8 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
         response_metadata: {
           ...(lastModelVersion ? { model_name: lastModelVersion } : {}),
           ...(lastFinishReason ? { finish_reason: lastFinishReason } : {}),
-          ...(latestUsageMeta ? { usageMetadata: latestUsageMeta } : {})
+          ...(latestUsageMeta ? { usageMetadata: latestUsageMeta } : {}),
+          ...(latestPromptFeedback ? { promptFeedback: latestPromptFeedback } : {})
         }
       });
       const usageChunk = new ChatGenerationChunk({
@@ -1381,6 +1456,7 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
       let aggregatedChunk: AIMessageChunk | undefined;
       const allRawParts: GeminiPart[] = [];
       let latestUsageMeta: GeminiUsageMetadata | undefined;
+      let latestPromptFeedback: GeminiGenerateContentResponse["promptFeedback"] | undefined;
       let finishReason: string | undefined;
       let modelVersion: string | undefined;
 
@@ -1394,6 +1470,9 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
         const rm = (msg.response_metadata ?? {}) as Record<string, unknown>;
         if (rm.usageMetadata && typeof rm.usageMetadata === "object") {
           latestUsageMeta = rm.usageMetadata as GeminiUsageMetadata;
+        }
+        if (rm.promptFeedback && typeof rm.promptFeedback === "object") {
+          latestPromptFeedback = rm.promptFeedback as GeminiGenerateContentResponse["promptFeedback"];
         }
         if (typeof rm.finish_reason === "string") {
           finishReason = rm.finish_reason;
@@ -1416,7 +1495,8 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
         response_metadata: {
           ...(modelVersion ? { model_name: modelVersion } : {}),
           ...(finishReason ? { finish_reason: finishReason } : {}),
-          ...(latestUsageMeta ? { usageMetadata: latestUsageMeta } : {})
+          ...(latestUsageMeta ? { usageMetadata: latestUsageMeta } : {}),
+          ...(latestPromptFeedback ? { promptFeedback: latestPromptFeedback } : {})
         }
       });
 
@@ -1452,6 +1532,10 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
         }
       );
     }
+    const blockedError = extractGeminiPromptBlockedError(payload);
+    if (blockedError) {
+      throw blockedError;
+    }
 
     const toolSeqRef = { value: 0 };
     const parsed = this.parseCandidatePartsToChunk(payload, codec, toolSeqRef);
@@ -1485,7 +1569,8 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
       response_metadata: {
         ...(payload.modelVersion ? { model_name: payload.modelVersion } : {}),
         ...(parsed.finishReason ? { finish_reason: parsed.finishReason } : {}),
-        ...(payload.usageMetadata ? { usageMetadata: payload.usageMetadata } : {})
+        ...(payload.usageMetadata ? { usageMetadata: payload.usageMetadata } : {}),
+        ...(payload.promptFeedback ? { promptFeedback: payload.promptFeedback } : {})
       }
     });
 

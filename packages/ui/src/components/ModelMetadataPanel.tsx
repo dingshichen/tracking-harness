@@ -21,8 +21,10 @@ import {
   REASONING_EFFORTS,
   formatContextWindowTokens,
   pickDefaultReasoningEffort,
+  resolveModelDisplayedReasoningEffort,
   resolveModelInputModalities,
   resolveModelOutputModalities,
+  resolveModelSupportedReasoningEfforts,
   sortUniqueReasoningEfforts,
   type LlmProviderId,
   type ModelCatalogEntry,
@@ -287,14 +289,19 @@ export const CustomModelEditorForm: React.FC<{
   });
   const initialSupportsReasoning = Boolean(initialModel?.supportsReasoning);
   const initialEfforts = initialSupportsReasoning
-    ? sortUniqueReasoningEfforts(
-        initialModel?.supportedReasoningEfforts && initialModel.supportedReasoningEfforts.length > 0
-          ? initialModel.reasoningEffort &&
-            !initialModel.supportedReasoningEfforts.includes(initialModel.reasoningEffort)
-            ? [...initialModel.supportedReasoningEfforts, initialModel.reasoningEffort]
-            : initialModel.supportedReasoningEfforts
-          : ["low", "medium", "high"]
-      )
+    ? resolveModelSupportedReasoningEfforts({
+        provider: initialModel?.provider ?? providerType,
+        model: initialModel?.model,
+        supportsReasoning: true,
+        supportedReasoningEfforts:
+          initialModel?.supportedReasoningEfforts &&
+          initialModel.supportedReasoningEfforts.length > 0
+            ? initialModel.reasoningEffort &&
+              !initialModel.supportedReasoningEfforts.includes(initialModel.reasoningEffort)
+              ? [...initialModel.supportedReasoningEfforts, initialModel.reasoningEffort]
+              : initialModel.supportedReasoningEfforts
+            : ["low", "medium", "high"]
+      })
     : [];
 
   const [modelKey, setModelKey] = useState(initialModel?.model ?? "");
@@ -314,7 +321,15 @@ export const CustomModelEditorForm: React.FC<{
   const [supportedEfforts, setSupportedEfforts] = useState<ReasoningEffort[]>(initialEfforts);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
     initialSupportsReasoning
-      ? (pickDefaultReasoningEffort(initialEfforts, initialModel?.reasoningEffort) ?? "high")
+      ? (resolveModelDisplayedReasoningEffort({
+          provider: initialModel?.provider ?? providerType,
+          model: initialModel?.model,
+          supportsReasoning: true,
+          supportedReasoningEfforts: initialEfforts,
+          reasoningEffort: initialModel?.reasoningEffort
+        }) ??
+          pickDefaultReasoningEffort(initialEfforts, initialModel?.reasoningEffort) ??
+          "high")
       : (initialModel?.reasoningEffort ?? "off")
   );
   const [advancedOpen, setAdvancedOpen] = useState(mode === "edit");
