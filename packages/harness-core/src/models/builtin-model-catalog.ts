@@ -454,6 +454,24 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
 
   // --- Google Gemini ---
   makeBuiltinEntry({
+    id: "google/gemini-3.1-pro-preview",
+    vendor: "google",
+    vendorName: "Google",
+    modelKey: "gemini-3.1-pro-preview",
+    name: "Gemini 3.1 Pro Preview",
+    aliases: ["gemini-3.1-pro"],
+    suggestedProviderTypes: ["google-genai", "openai"],
+    supportsVision: true,
+    inputModalities: ["text", "image", "audio", "video"],
+    contextWindowTokens: 1_048_576,
+    maxOutputTokens: 65_536,
+    supportsReasoning: true,
+    supportedReasoningEfforts: ["low", "medium", "high"],
+    defaultReasoningEffort: "high",
+    inputPricePerMtok: 2,
+    outputPricePerMtok: 12
+  }),
+  makeBuiltinEntry({
     id: "google/gemini-3-pro-preview",
     vendor: "google",
     vendorName: "Google",
@@ -466,7 +484,7 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
     contextWindowTokens: 1_048_576,
     maxOutputTokens: 65_536,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["off", "low", "medium", "high"],
+    supportedReasoningEfforts: ["low", "high"],
     defaultReasoningEffort: "high",
     inputPricePerMtok: 2,
     outputPricePerMtok: 12

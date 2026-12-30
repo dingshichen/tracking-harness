@@ -9,7 +9,9 @@ import {
   buildOpenAIPromptCacheKey,
   isOfficialOpenAIEndpoint,
   normalizeOpenAICompletionsMessages,
-  normalizeOpenAIResponsesInput
+  normalizeOpenAIResponsesInput,
+  rememberResolvedProviderBaseUrl,
+  resolveOpenAICompatibleBaseUrl
 } from "@tracking-harness/harness-core";
 import { extractClientIp } from "../auth/auth-middleware.js";
 import type { AuthService } from "../auth/auth-service.js";
@@ -733,12 +735,14 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
     try {
       const rawQueryIndex = req.url.indexOf("?");
       const rawQueryString = rawQueryIndex >= 0 ? req.url.slice(rawQueryIndex + 1) : "";
-      const targetUrl = buildUpstreamUrl(
-        protocol,
-        resolved.provider.baseUrl,
-        wildcard,
-        rawQueryString
-      );
+      const isOpenAICompatProtocol =
+        protocol === "openai" || protocol === "openai-responses" || protocol === "deepseek";
+      const configuredBaseUrl = resolved.provider.baseUrl?.trim() || null;
+      const effectiveBaseUrl =
+        isOpenAICompatProtocol && configuredBaseUrl
+          ? resolveOpenAICompatibleBaseUrl(protocol, configuredBaseUrl) ?? configuredBaseUrl
+          : configuredBaseUrl;
+      const targetUrl = buildUpstreamUrl(protocol, effectiveBaseUrl, wildcard, rawQueryString);
 
       const outboundHeaders = new Headers();
       for (const [k, v] of Object.entries(req.headers)) {
@@ -800,6 +804,37 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           body,
           signal: upstreamAbort.signal
         });
+        if (
+          upstream.status === 404 &&
+          isOpenAICompatProtocol &&
+          configuredBaseUrl &&
+          effectiveBaseUrl === configuredBaseUrl &&
+          !/\/v\d+(?:beta)?(?:\/openai)?$/i.test(configuredBaseUrl.replace(/\/+$/, "")) &&
+          !/^v\d+(?:beta)?\//i.test(wildcard.replace(/^\/+/, ""))
+        ) {
+          const fallbackBaseUrl = `${configuredBaseUrl.replace(/\/+$/, "")}/v1`;
+          const fallbackUrl = buildUpstreamUrl(protocol, fallbackBaseUrl, wildcard, rawQueryString);
+          const fallbackUpstream = await fetchUpstreamWithSafeRedirects(fetchImpl, fallbackUrl, {
+            method,
+            headers: outboundHeaders,
+            body,
+            signal: upstreamAbort.signal
+          });
+          if (fallbackUpstream.status !== 404) {
+            await upstream.body?.cancel?.().catch(() => {});
+            rememberResolvedProviderBaseUrl(protocol, configuredBaseUrl, fallbackBaseUrl);
+            upstream = fallbackUpstream;
+          } else {
+            await fallbackUpstream.body?.cancel?.().catch(() => {});
+          }
+        } else if (
+          upstream.status !== 404 &&
+          isOpenAICompatProtocol &&
+          configuredBaseUrl &&
+          effectiveBaseUrl === configuredBaseUrl
+        ) {
+          rememberResolvedProviderBaseUrl(protocol, configuredBaseUrl, configuredBaseUrl);
+        }
       } catch (err) {
         reply.raw.off("close", onClientClose);
         const latencyMs = Math.max(1, Date.now() - startedAt);

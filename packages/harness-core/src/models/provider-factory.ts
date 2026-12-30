@@ -11,8 +11,11 @@ import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { ChatGenerationChunk, ChatResult } from "@langchain/core/outputs";
 import {
+  fallbackReasoningEffortToSupported,
+  isGemini3ProWithoutMediumModel,
   resolveModelInputModalities,
   resolveModelOutputModalities,
+  resolveModelSupportedReasoningEfforts,
   type DiscoveredModel,
   type LlmProviderId,
   type ModelConfig,
@@ -102,7 +105,209 @@ export interface FetchProviderModelsInput {
 
 const OPENAI_HIGH_ONLY_MODEL_RE = /^(?:[^/]+\/)?(?:o[134](?:$|[-_.])|gpt-5-nano(?:$|[-_.]))/i;
 const OPENAI_FIRST_PARTY_MODEL_RE = /^(?:[^/]+\/)?(?:gpt-|o[134](?:$|[-_.])|chatgpt-|codex)/i;
+const OPENAI_MAX_COMPLETION_TOKENS_MODEL_RE = /^(?:[^/]+\/)?(?:o\d|gpt-[56](?!-chat))(?:$|[-_.])/i;
+const OPENAI_LEGACY_MAX_TOKENS_FAMILY_RE = /(?:^|\/)(?:deepseek|glm)-/i;
+const OPENAI_VERSIONED_BASE_RE = /\/v\d+(?:beta)?(?:\/openai)?$/i;
 const LEGACY_DEEPSEEK_FIXED_REASONER_RE = /(?:^|\/)deepseek-(?:reasoner|r1)(?:$|[-_.])/i;
+
+const ANTHROPIC_ADAPTIVE_ONLY_MODEL_RE =
+  /(?:^|\/)claude-(?:opus-4[.-][78]|opus-[5-9]|sonnet-[5-9]|fable-5|mythos-(?:5|preview))(?:$|[-_.])/i;
+const ANTHROPIC_ALWAYS_ON_THINKING_MODEL_RE =
+  /(?:^|\/)claude-(?:fable-5|mythos-5[.-]2)(?:$|[-_.])/i;
+const ANTHROPIC_ADAPTIVE_SUPPORTED_MODEL_RE =
+  /(?:^|\/)claude-(?:opus|sonnet)-4[.-]6(?:$|[-_.])/i;
+
+const MAX_RESOLVED_BASE_URL_CACHE = 256;
+const resolvedProviderBaseUrlCache = new Map<string, string>();
+
+function getOpenAIBaseUrlCacheFamily(provider: LlmProviderId): string {
+  if (provider === "openai" || provider === "openai-responses") {
+    return "openai";
+  }
+  return provider;
+}
+
+function buildResolvedBaseUrlCacheKey(provider: LlmProviderId, rawBaseUrl: string): string {
+  return `${getOpenAIBaseUrlCacheFamily(provider)}::${rawBaseUrl}`;
+}
+
+/**
+ * 记录模型发现或首次调用探测到的供应商有效协议根路径（例如 `https://host` → `https://host/v1`）。
+ * @author ding.shichen
+ */
+export function rememberResolvedProviderBaseUrl(
+  provider: LlmProviderId,
+  rawBaseUrl: string | undefined,
+  resolvedBaseUrl: string | undefined
+): void {
+  const normalizedRaw = normalizeBaseUrl(rawBaseUrl);
+  const normalizedResolved = normalizeBaseUrl(resolvedBaseUrl);
+  if (!normalizedRaw || !normalizedResolved) return;
+  const key = buildResolvedBaseUrlCacheKey(provider, normalizedRaw);
+  resolvedProviderBaseUrlCache.delete(key);
+  resolvedProviderBaseUrlCache.set(key, normalizedResolved);
+  if (resolvedProviderBaseUrlCache.size > MAX_RESOLVED_BASE_URL_CACHE) {
+    const oldest = resolvedProviderBaseUrlCache.keys().next().value;
+    if (oldest !== undefined) {
+      resolvedProviderBaseUrlCache.delete(oldest);
+    }
+  }
+}
+
+/**
+ * 查询指定供应商配置对应的已解析协议根路径（未缓存时回退至规范化后的原始 `baseUrl`）。
+ * @author ding.shichen
+ */
+export function resolveOpenAICompatibleBaseUrl(
+  provider: LlmProviderId,
+  baseUrl?: string
+): string | undefined {
+  const normalized = normalizeBaseUrl(baseUrl);
+  if (!normalized) return undefined;
+  return resolvedProviderBaseUrlCache.get(buildResolvedBaseUrlCacheKey(provider, normalized)) ?? normalized;
+}
+
+/**
+ * 清空已解析供应商根路径缓存（供测试隔离使用）。
+ * @author ding.shichen
+ */
+export function clearResolvedProviderBaseUrlCache(): void {
+  resolvedProviderBaseUrlCache.clear();
+}
+
+/**
+ * 为未带版本后缀的自定义 OpenAI 兼容端点构造 404 → `/v1` 一次性回退 `fetch`：
+ * - 若直连根路径返回非 404，记录根路径为有效地址并原样返回；
+ * - 若直连根路径返回 404，自动向 `<baseUrl>/v1/<subpath>` 重试一次，若非 404 则记住 `/v1` 根路径。
+ *
+ * @author ding.shichen
+ */
+function wrapOpenAIBaseUrlFallbackFetch(
+  baseFetch: typeof fetch,
+  provider: LlmProviderId,
+  rawBaseUrl: string
+): typeof fetch {
+  const prefix = `${rawBaseUrl}/`;
+  return async (
+    input: Parameters<typeof fetch>[0],
+    init?: Parameters<typeof fetch>[1]
+  ): Promise<Response> => {
+    const rawUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+
+    const alreadyCached = resolvedProviderBaseUrlCache.get(
+      buildResolvedBaseUrlCacheKey(provider, rawBaseUrl)
+    );
+    if (alreadyCached && alreadyCached !== rawBaseUrl && rawUrl.startsWith(prefix)) {
+      const rewritten = `${alreadyCached}/${rawUrl.slice(prefix.length)}`;
+      return baseFetch(rewritten, init);
+    }
+
+    const res = await baseFetch(input, init);
+    if (!rawUrl.startsWith(prefix)) {
+      return res;
+    }
+
+    if (res.status !== 404) {
+      rememberResolvedProviderBaseUrl(provider, rawBaseUrl, rawBaseUrl);
+      return res;
+    }
+
+    const subpath = rawUrl.slice(prefix.length);
+    if (/^v\d+(?:beta)?\//i.test(subpath)) {
+      return res;
+    }
+    const bodyIsStream =
+      typeof ReadableStream !== "undefined" && init?.body instanceof ReadableStream;
+    if (bodyIsStream || (typeof input !== "string" && !(input instanceof URL) && input.bodyUsed)) {
+      return res;
+    }
+
+    const fallbackBase = `${rawBaseUrl}/v1`;
+    const fallbackUrl = `${fallbackBase}/${subpath}`;
+    const fallbackRes = await baseFetch(fallbackUrl, init);
+    if (fallbackRes.status !== 404) {
+      await res.body?.cancel?.().catch(() => {});
+      rememberResolvedProviderBaseUrl(provider, rawBaseUrl, fallbackBase);
+      return fallbackRes;
+    }
+    await fallbackRes.body?.cancel?.().catch(() => {});
+    return res;
+  };
+}
+
+/**
+ * 判断 Anthropic 模型是否仅支持自适应思考（禁止 `thinking.type="enabled"`、`budget_tokens` 与非默认 `temperature`）。
+ * @author ding.shichen
+ */
+export function isAnthropicAdaptiveOnlyModel(model: string): boolean {
+  return ANTHROPIC_ADAPTIVE_ONLY_MODEL_RE.test(model.trim());
+}
+
+/**
+ * 判断 Anthropic 模型是否应采用自适应思考协议（`thinking: { type: "adaptive" }` + `output_config.effort`）。
+ * @author ding.shichen
+ */
+export function usesAnthropicAdaptiveThinking(model: string): boolean {
+  const trimmed = model.trim();
+  return (
+    ANTHROPIC_ADAPTIVE_ONLY_MODEL_RE.test(trimmed) ||
+    ANTHROPIC_ADAPTIVE_SUPPORTED_MODEL_RE.test(trimmed)
+  );
+}
+
+/**
+ * 将系统推理档位映射为 Anthropic `output_config.effort` 支持的值。
+ * Claude Opus 4.7+ 支持 `xhigh`；Claude 4.6 最高支持 `low`/`medium`/`high`/`max`，将 `xhigh` 收敛为 `high`。
+ *
+ * @author ding.shichen
+ */
+export function mapReasoningEffortAnthropic(
+  effort: Exclude<ReasoningEffort, "off">,
+  model: string
+): "low" | "medium" | "high" | "xhigh" | "max" {
+  if (effort === "xhigh" && !ANTHROPIC_ADAPTIVE_ONLY_MODEL_RE.test(model.trim())) {
+    return "high";
+  }
+  return effort;
+}
+
+/**
+ * 解析 OpenAI Chat Completions 协议出站请求应使用的输出上限字段名：
+ * - 显式配置 `maxTokensField` 为 `max_tokens` 或 `max_completion_tokens` 时严格遵循配置；
+ * - 默认 `auto` 模式下：DeepSeek / GLM 保持旧字段 `max_tokens`，OpenAI 推理系列或显式启用
+ *   `supportsReasoning: true` 的任意自定义别名使用 `max_completion_tokens`，其余非推理模型使用 `max_tokens`。
+ *
+ * @author ding.shichen
+ */
+export function resolveOpenAICompletionsMaxTokensField(
+  config: Pick<ModelConfig, "provider" | "model" | "supportsReasoning" | "maxTokensField">
+): "max_tokens" | "max_completion_tokens" {
+  if (config.maxTokensField === "max_completion_tokens") {
+    return "max_completion_tokens";
+  }
+  if (config.maxTokensField === "max_tokens") {
+    return "max_tokens";
+  }
+  if (config.provider === "deepseek") {
+    return "max_tokens";
+  }
+  const trimmedModel = config.model.trim();
+  if (OPENAI_LEGACY_MAX_TOKENS_FAMILY_RE.test(trimmedModel)) {
+    return "max_tokens";
+  }
+  if (OPENAI_MAX_COMPLETION_TOKENS_MODEL_RE.test(trimmedModel)) {
+    return "max_completion_tokens";
+  }
+  if (config.supportsReasoning === true) {
+    return "max_completion_tokens";
+  }
+  return "max_tokens";
+}
 
 function mapReasoningToOpenAI(
   effort: Exclude<ReasoningEffort, "off">,
@@ -193,15 +398,6 @@ function mapReasoningBudgetAnthropic(effort: Exclude<ReasoningEffort, "off">): n
   }
 }
 
-const EFFORT_RANK: Record<ReasoningEffort, number> = {
-  off: -1,
-  low: 0,
-  medium: 1,
-  high: 2,
-  xhigh: 3,
-  max: 4
-};
-
 /**
  * 根据模型的显式能力字段与当前推理档位（含 `off` 快速模式）解析实际生效的推理强度；
  * 不支持推理或显式关闭思考（`off`）时返回 null。
@@ -213,19 +409,22 @@ export function resolveEffectiveReasoningEffort(
   if (!config.supportsReasoning || config.reasoningEffort === "off") {
     return null;
   }
-  const supported = (config.supportedReasoningEfforts ?? []).filter(
+  const hasExplicitSupported = (config.supportedReasoningEfforts ?? []).length > 0;
+  const effectiveSupported =
+    hasExplicitSupported ||
+    (config.provider === "google-genai" && isGemini3ProWithoutMediumModel(config.model))
+      ? resolveModelSupportedReasoningEfforts(config)
+      : [];
+  const supported = effectiveSupported.filter(
     (e): e is Exclude<ReasoningEffort, "off"> => e !== "off"
   );
   if (supported.length === 0) {
     return config.reasoningEffort;
   }
-  if (supported.includes(config.reasoningEffort)) {
-    return config.reasoningEffort;
-  }
-  const targetRank = EFFORT_RANK[config.reasoningEffort];
-  return [...supported].sort(
-    (a, b) => Math.abs(EFFORT_RANK[a] - targetRank) - Math.abs(EFFORT_RANK[b] - targetRank)
-  )[0]!;
+  return fallbackReasoningEffortToSupported(config.reasoningEffort, supported) as Exclude<
+    ReasoningEffort,
+    "off"
+  >;
 }
 
 /**
@@ -242,6 +441,9 @@ export function resolveReportedReasoningEffort(config: ModelConfig): ReasoningEf
   const effective = resolveEffectiveReasoningEffort(config);
   if (!effective) {
     return "off";
+  }
+  if (config.provider === "anthropic" && usesAnthropicAdaptiveThinking(config.model)) {
+    return mapReasoningEffortAnthropic(effective, config.model);
   }
   if (config.provider === "openai" || config.provider === "openai-responses") {
     return mapReasoningToOpenAI(effective, config);
@@ -320,7 +522,13 @@ const NON_RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
   "invalid_request_error",
   "model_not_found",
   "not_found_error",
-  "request_too_large"
+  "request_too_large",
+  "prompt_blocked",
+  "safety",
+  "prohibited_content",
+  "blocklist",
+  "image_safety",
+  "model_armor"
 ]);
 
 const RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
@@ -457,11 +665,22 @@ export function isRetryableTransientModelError(err: unknown): boolean {
     return false;
   }
   if (typeof err === "object" && err !== null) {
-    const rec = err as { name?: unknown; rateLimitType?: unknown };
+    const rec = err as {
+      name?: unknown;
+      rateLimitType?: unknown;
+      blockReason?: unknown;
+      promptFeedback?: unknown;
+    };
     if (typeof rec.name === "string" && NON_RETRYABLE_ERROR_NAMES.has(rec.name)) {
       return false;
     }
     if (rec.rateLimitType === "stop") {
+      return false;
+    }
+    if (typeof rec.blockReason === "string" && rec.blockReason.trim().length > 0) {
+      return false;
+    }
+    if (rec.promptFeedback && typeof rec.promptFeedback === "object") {
       return false;
     }
   }
@@ -1128,27 +1347,45 @@ export function createChatModel(
               ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
-      const thinkingEnabled = effectiveEffort !== null && config.maxOutputTokens > 1024;
-      const thinkingBudget =
-        thinkingEnabled && effectiveEffort
-          ? Math.max(1024, Math.min(mapReasoningBudgetAnthropic(effectiveEffort), config.maxOutputTokens - 1024))
+      const adaptiveOnly = isAnthropicAdaptiveOnlyModel(config.model);
+      const alwaysOnThinking = ANTHROPIC_ALWAYS_ON_THINKING_MODEL_RE.test(config.model.trim());
+      const useAdaptiveThinking = usesAnthropicAdaptiveThinking(config.model);
+      const thinkingEnabled =
+        effectiveEffort !== null && (useAdaptiveThinking || config.maxOutputTokens > 1024);
+      const adaptiveEffort =
+        thinkingEnabled && useAdaptiveThinking && effectiveEffort
+          ? mapReasoningEffortAnthropic(effectiveEffort, config.model)
           : undefined;
+      const thinkingBudget =
+        thinkingEnabled && !useAdaptiveThinking && effectiveEffort
+          ? Math.max(
+              1024,
+              Math.min(mapReasoningBudgetAnthropic(effectiveEffort), config.maxOutputTokens - 1024)
+            )
+          : undefined;
+      const thinking = thinkingEnabled
+        ? useAdaptiveThinking
+          ? ({ type: "adaptive" } as const)
+          : thinkingBudget !== undefined
+            ? ({
+                type: "enabled",
+                budget_tokens: thinkingBudget
+              } as const)
+            : undefined
+        : explicitThinkingOff && !alwaysOnThinking
+          ? ({ type: "disabled" } as const)
+          : undefined;
+      const outputConfig = adaptiveEffort ? { effort: adaptiveEffort } : undefined;
+      // Anthropic 要求开启 thinking 或使用仅自适应模型（如 Claude Opus 4.7）时不得传入非 1 的 temperature
+      const omitTemperature = thinkingEnabled || adaptiveOnly;
       const anthropicModel = new ChatAnthropic({
         model: config.model,
         apiKey,
         maxTokens: config.maxOutputTokens,
-        // Anthropic 与 @langchain/anthropic 要求开启 extended thinking 时不得传入非 1 的 temperature
-        ...(thinkingEnabled ? {} : { temperature: config.temperature }),
+        ...(omitTemperature ? {} : { temperature: config.temperature }),
         clientOptions,
-        thinking:
-          thinkingEnabled && thinkingBudget !== undefined
-            ? {
-                type: "enabled",
-                budget_tokens: thinkingBudget
-              }
-            : explicitThinkingOff
-              ? { type: "disabled" }
-              : undefined
+        ...(thinking ? { thinking } : {}),
+        ...(outputConfig ? { outputConfig } : {})
       });
       syncExplicitVisionProfile(anthropicModel, config);
       return patchChatModelTransientRetry(
@@ -1168,6 +1405,25 @@ export function createChatModel(
           )
         );
       }
+      const isViaControlPlaneGateway = Boolean(
+        options.gatewayRetry || options.resolveGatewayToken
+      );
+      const resolvedBaseUrl =
+        !isViaControlPlaneGateway && baseUrl
+          ? resolveOpenAICompatibleBaseUrl(config.provider, baseUrl)
+          : baseUrl;
+      const needsBaseUrlFallbackFetch =
+        !isViaControlPlaneGateway &&
+        Boolean(resolvedBaseUrl) &&
+        resolvedBaseUrl === baseUrl &&
+        !OPENAI_VERSIONED_BASE_RE.test(resolvedBaseUrl!);
+      const openAiFetch = needsBaseUrlFallbackFetch
+        ? wrapOpenAIBaseUrlFallbackFetch(
+            effectiveFetch ?? globalThis.fetch,
+            config.provider,
+            resolvedBaseUrl!
+          )
+        : effectiveFetch;
       const reasoningEnabled = effectiveEffort !== null;
       const offReasoning = explicitThinkingOff
         ? /gpt-5\.[1-9]/i.test(config.model)
@@ -1178,11 +1434,11 @@ export function createChatModel(
         : undefined;
       const isGpt5Family = /^gpt-5/i.test(config.model);
       const configuration =
-        baseUrl || extraHeaders || effectiveFetch
+        resolvedBaseUrl || extraHeaders || openAiFetch
           ? {
-              ...(baseUrl ? { baseURL: baseUrl } : {}),
+              ...(resolvedBaseUrl ? { baseURL: resolvedBaseUrl } : {}),
               ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
-              ...(effectiveFetch ? { fetch: effectiveFetch } : {})
+              ...(openAiFetch ? { fetch: openAiFetch } : {})
             }
           : undefined;
       const reasoningConfig =
@@ -1208,7 +1464,7 @@ export function createChatModel(
             : config.temperature,
         maxTokens: config.maxOutputTokens,
         streaming: true,
-        ...(options.promptCacheKey && isOfficialOpenAIEndpoint(baseUrl)
+        ...(options.promptCacheKey && isOfficialOpenAIEndpoint(resolvedBaseUrl)
           ? { promptCacheKey: options.promptCacheKey }
           : {}),
         reasoning: reasoningConfig,
@@ -1224,12 +1480,14 @@ export function createChatModel(
         ) as unknown as BaseChatModel;
       }
       const preserveReasoningContent =
-        !isOfficialOpenAIEndpoint(baseUrl) || /(?:^|\/)(?:deepseek|glm)-/i.test(config.model);
+        !isOfficialOpenAIEndpoint(resolvedBaseUrl) ||
+        /(?:^|\/)(?:deepseek|glm)-/i.test(config.model);
+      const maxTokensField = resolveOpenAICompletionsMaxTokensField(config);
       const completions = patchOpenAICompletionsMultimodalContent(
         /(?:^|\/)glm-/i.test(config.model)
           ? new GlmChatCompletions(fields)
           : new ChatOpenAICompletions(fields),
-        { preserveReasoningContent }
+        { preserveReasoningContent, maxTokensField }
       );
       syncExplicitVisionProfile(completions, config);
       return patchChatModelTransientRetry(
@@ -1270,12 +1528,31 @@ export function createChatModel(
       if (!apiKey) {
         throw new Error(formatMissingApiKeyMessage(`DeepSeek model ${config.model}`, envName));
       }
+      const isViaControlPlaneGateway = Boolean(
+        options.gatewayRetry || options.resolveGatewayToken
+      );
+      const resolvedBaseUrl =
+        !isViaControlPlaneGateway && baseUrl
+          ? resolveOpenAICompatibleBaseUrl(config.provider, baseUrl)
+          : baseUrl;
+      const needsBaseUrlFallbackFetch =
+        !isViaControlPlaneGateway &&
+        Boolean(resolvedBaseUrl) &&
+        resolvedBaseUrl === baseUrl &&
+        !OPENAI_VERSIONED_BASE_RE.test(resolvedBaseUrl!);
+      const deepSeekFetch = needsBaseUrlFallbackFetch
+        ? wrapOpenAIBaseUrlFallbackFetch(
+            effectiveFetch ?? globalThis.fetch,
+            config.provider,
+            resolvedBaseUrl!
+          )
+        : effectiveFetch;
       const configuration =
-        baseUrl || extraHeaders || effectiveFetch
+        resolvedBaseUrl || extraHeaders || deepSeekFetch
           ? {
-              ...(baseUrl ? { baseURL: baseUrl } : {}),
+              ...(resolvedBaseUrl ? { baseURL: resolvedBaseUrl } : {}),
               ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
-              ...(effectiveFetch ? { fetch: effectiveFetch } : {})
+              ...(deepSeekFetch ? { fetch: deepSeekFetch } : {})
             }
           : undefined;
       const sendThinkingControls = supportsDeepSeekThinkingControls(config);
@@ -1295,6 +1572,7 @@ export function createChatModel(
               }
             : undefined
         : undefined;
+      const maxTokensField = resolveOpenAICompletionsMaxTokensField(config);
       const deepSeekModel = patchOpenAICompletionsMultimodalContent(
         new ChatDeepSeek({
           model: config.model,
@@ -1305,7 +1583,7 @@ export function createChatModel(
           ...(deepSeekModelKwargs ? { modelKwargs: deepSeekModelKwargs } : {}),
           configuration
         }),
-        { preserveReasoningContent: true }
+        { preserveReasoningContent: true, maxTokensField }
       );
       syncExplicitVisionProfile(deepSeekModel, config);
       return patchChatModelTransientRetry(
@@ -1320,7 +1598,7 @@ async function fetchJsonWithFallback(
   fetchImpl: typeof fetch,
   urls: string[],
   headerVariants: Array<Record<string, string>>
-): Promise<unknown> {
+): Promise<{ payload: unknown; url: string }> {
   let lastStatus = 0;
   let lastBody = "";
 
@@ -1333,7 +1611,7 @@ async function fetchJsonWithFallback(
       });
 
       if (res.ok) {
-        return res.json();
+        return { payload: await res.json(), url };
       }
 
       lastStatus = res.status;
@@ -1465,13 +1743,17 @@ export async function fetchProviderModels(
       const base =
         customBase ??
         (input.type === "deepseek" ? "https://api.deepseek.com" : "https://api.openai.com/v1");
-      const urls = /\/v\d+(?:beta)?(?:\/openai)?$/i.test(base)
+      const urls = OPENAI_VERSIONED_BASE_RE.test(base)
         ? [`${base}/models`]
         : [`${base}/models`, `${base}/v1/models`];
       const headers: Record<string, string> = { Accept: "application/json" };
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
-      const payload = await fetchJsonWithFallback(fetchImpl, urls, [headers]);
+      const { payload, url: matchedUrl } = await fetchJsonWithFallback(fetchImpl, urls, [headers]);
+      if (customBase) {
+        const resolvedRoot = matchedUrl.replace(/\/models(?:\?.*)?$/i, "");
+        rememberResolvedProviderBaseUrl(input.type, customBase, resolvedRoot);
+      }
       return parseOpenAiCompatibleModels(payload);
     }
 
@@ -1497,7 +1779,7 @@ export async function fetchProviderModels(
         });
       }
 
-      const payload = await fetchJsonWithFallback(fetchImpl, urls, headerVariants);
+      const { payload } = await fetchJsonWithFallback(fetchImpl, urls, headerVariants);
       return parseOpenAiCompatibleModels(payload);
     }
 
@@ -1522,7 +1804,7 @@ export async function fetchProviderModels(
         });
       }
 
-      const payload = await fetchJsonWithFallback(fetchImpl, urls, headerVariants);
+      const { payload } = await fetchJsonWithFallback(fetchImpl, urls, headerVariants);
 
       const rawModels =
         payload &&

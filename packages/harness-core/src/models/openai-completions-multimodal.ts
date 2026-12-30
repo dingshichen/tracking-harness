@@ -425,12 +425,15 @@ async function* runAsyncGeneratorWithReasoning<T>(
 export interface PatchOpenAICompletionsOptions {
   /** 是否在续轮请求中将历史助手消息的 `reasoning_content` 按原顺序回传给上游。 */
   preserveReasoningContent?: boolean;
+  /** 指定 Chat Completions 出站请求使用的输出上限字段名（严格互斥，不同时下发两个字段）。 */
+  maxTokensField?: "max_tokens" | "max_completion_tokens";
 }
 
 /**
  * 为 `ChatOpenAICompletions` 及其子类（`ChatDeepSeek`、`GlmChatCompletions`）注入多模态内容块规范化，
  * 确保工具消息与用户消息中的标准 `image` / `file` / `audio` 块均被转换为 OpenAI 兼容协议格式；
- * 当 `preserveReasoningContent` 启用时，同步在续轮请求中保留历史助手消息的 `reasoning_content`。
+ * 当 `preserveReasoningContent` 启用时，同步在续轮请求中保留历史助手消息的 `reasoning_content`；
+ * 当 `maxTokensField` 指定时，按协议能力精确下发 `max_completion_tokens` 或 `max_tokens`。
  *
  * @author ding.shichen
  */
@@ -439,6 +442,25 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
   options: PatchOpenAICompletionsOptions = {}
 ): T {
   const preserveReasoningContent = Boolean(options.preserveReasoningContent);
+  const maxTokensField = options.maxTokensField;
+
+  if (maxTokensField) {
+    const origInvocationParams = model.invocationParams.bind(model);
+    model.invocationParams = function (callOptions, extra) {
+      const params = origInvocationParams(callOptions, extra) as unknown as Record<string, unknown>;
+      const limit = params.max_completion_tokens ?? params.max_tokens;
+      if (limit !== undefined) {
+        if (maxTokensField === "max_completion_tokens") {
+          delete params.max_tokens;
+          params.max_completion_tokens = limit;
+        } else {
+          delete params.max_completion_tokens;
+          params.max_tokens = limit;
+        }
+      }
+      return params as ReturnType<typeof origInvocationParams>;
+    } as T["invocationParams"];
+  }
 
   if (preserveReasoningContent) {
     const origGenerate = model._generate.bind(model);

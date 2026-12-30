@@ -9,12 +9,14 @@ import {
   Trash2,
   X
 } from "lucide-react";
-import type {
-  DiscoveredModel,
-  LlmProviderId,
-  ModelConfig,
-  ProviderConfig,
-  ReasoningEffort
+import {
+  resolveModelDisplayedReasoningEffort,
+  resolveModelSupportedReasoningEfforts,
+  type DiscoveredModel,
+  type LlmProviderId,
+  type ModelConfig,
+  type ProviderConfig,
+  type ReasoningEffort
 } from "@tracking-harness/protocol";
 import { Button, Select } from "../primitives/index.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
@@ -757,10 +759,10 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                       <div className="slim-scroll max-h-64 space-y-1.5 overflow-y-auto pr-1">
                       {filteredModels.map((m) => {
                         const isEnabled = m.enabled !== false;
-                        const effortOptions: ReasoningEffort[] =
-                          m.supportedReasoningEfforts && m.supportedReasoningEfforts.length > 0
-                            ? m.supportedReasoningEfforts
-                            : ["off", "low", "medium", "high", "xhigh", "max"];
+                        const effortOptions = resolveModelSupportedReasoningEfforts(m);
+                        const displayedEffort =
+                          resolveModelDisplayedReasoningEffort(m) ??
+                          effortOptions[effortOptions.length - 1];
                         return (
                           <div
                             key={m.id}
@@ -805,11 +807,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                                   surface="sidebar"
                                   controlSize="xs"
                                   alignWidth="content"
-                                  value={
-                                    effortOptions.includes(m.reasoningEffort)
-                                      ? m.reasoningEffort
-                                      : effortOptions[effortOptions.length - 1]
-                                  }
+                                  value={displayedEffort}
                                   onValueChange={(val) =>
                                     void updateModelConfig(m.id, {
                                       reasoningEffort: val as ReasoningEffort

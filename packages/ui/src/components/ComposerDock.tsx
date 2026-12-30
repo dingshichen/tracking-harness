@@ -15,6 +15,8 @@ import {
   normalizePermissionMode,
   PERMISSION_MODES,
   ReasoningEffortSchema,
+  resolveModelDisplayedReasoningEffort,
+  resolveModelSupportedReasoningEfforts,
   type PermissionMode
 } from "@tracking-harness/protocol";
 import type { IPlatformBridge } from "../bridge/platform-bridge.js";
@@ -339,10 +341,12 @@ export const ComposerDock: React.FC<ComposerDockProps> = ({
   const sessionEffortOverride = activeSession
     ? activeSession.reasoningEffort
     : pendingSessionReasoningEffort;
-  const sessionEffort = sessionEffortOverride ?? activeModel?.reasoningEffort;
-  const effortOptions = activeModel?.supportedReasoningEfforts?.length
-    ? activeModel.supportedReasoningEfforts
+  const effortOptions = activeModel
+    ? resolveModelSupportedReasoningEfforts(activeModel)
     : ReasoningEffortSchema.options;
+  const sessionEffort = activeModel
+    ? resolveModelDisplayedReasoningEffort(activeModel, sessionEffortOverride)
+    : (sessionEffortOverride ?? undefined);
   const sessionPermissionMode = normalizePermissionMode(
     activeSession?.permissionMode ??
       pendingSessionPermissionMode ??

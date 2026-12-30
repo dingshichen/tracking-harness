@@ -1,4 +1,5 @@
 import {
+  isGemini3ProWithoutMediumModel,
   modelSupportsModalities,
   normalizeModalities,
   pickDefaultReasoningEffort,
@@ -146,8 +147,13 @@ export function normalizeSupportedEfforts(
 ): ReasoningEffort[] {
   if (!supportsReasoning) return [];
 
+  const gemini3ProNoMedium = isGemini3ProWithoutMediumModel(modelKey);
   const explicit = parseExplicitEfforts(rawEfforts);
   if (explicit.length > 0) {
+    if (gemini3ProNoMedium) {
+      const filtered = explicit.filter((e) => e === "low" || e === "high");
+      return filtered.length > 0 ? filtered : ["low", "high"];
+    }
     return explicit;
   }
 
@@ -161,6 +167,13 @@ export function normalizeSupportedEfforts(
     collected.add("medium");
     collected.add("high");
     collected.add("xhigh");
+  } else if (gemini3ProNoMedium) {
+    collected.add("low");
+    collected.add("high");
+  } else if (/gemini-3\.\d+-pro/.test(key)) {
+    collected.add("low");
+    collected.add("medium");
+    collected.add("high");
   } else if (/gemini-2\.5|gemini-3/.test(key)) {
     collected.add("off");
     collected.add("low");
