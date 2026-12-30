@@ -41,10 +41,14 @@ export class SessionRuntimeState {
   readonly sessionLivePermissionModes = new Map<string, PermissionMode>();
   /** 正在尝试领取控制权的会话，避免两个客户端同时抢到写权限。 */
   readonly controlClaimingRuns = new Set<string>();
+  /** 正在执行会话变更（发送、压缩、编辑重发、重新生成、回退）的同步互斥锁，防止异步读写窗口竞态。 */
+  readonly mutatingSessions = new Set<string>();
   /** 已经接受请求、图还没真正跑起来的会话，空闲判断时也算忙碌。 */
   readonly startingRuns = new Set<string>();
   /** 正在执行手动上下文压缩的会话，计入会话互斥锁与运行忙碌状态，避免与新回合或后台唤醒竞态。 */
   readonly compactingRuns = new Set<string>();
+  /** 正在执行中的临时侧边对话请求编号集合，供空闲判定与平滑排空统计使用。 */
+  readonly activeSideChatRuns = new Set<string>();
   /** 等待全部执行结束的回调，关停或测试收尾时用。 */
   readonly idleWaiters = new Set<() => void>();
   /** 每个会话串行写事件的队列，保证序号和最后序号不会被并发打乱。 */
@@ -105,11 +109,33 @@ export class SessionRuntimeState {
 
   isSessionBusy(sessionId: string): boolean {
     return (
+      this.mutatingSessions.has(sessionId) ||
       this.controlClaimingRuns.has(sessionId) ||
       this.startingRuns.has(sessionId) ||
       this.compactingRuns.has(sessionId) ||
       this.activeAbortControllers.has(sessionId)
     );
+  }
+
+  /**
+   * 同步原子获取指定会话的变更互斥权，防止并发请求在异步读历史前同时通过检查。
+   *
+   * @author ding.shichen
+   */
+  tryAcquireSessionMutation(sessionId: string): boolean {
+    if (this.isSessionBusy(sessionId)) {
+      return false;
+    }
+    this.mutatingSessions.add(sessionId);
+    this.touchActivity();
+    return true;
+  }
+
+  /** 释放指定会话的变更互斥权，并在引擎无在途任务时唤醒平滑排空等待者。 */
+  releaseSessionMutation(sessionId: string): void {
+    if (this.mutatingSessions.delete(sessionId)) {
+      this.notifyIdleWaitersIfIdle();
+    }
   }
 
   getSessionReadTracker(sessionId: string): FileReadStateTracker {
@@ -160,6 +186,7 @@ export class SessionRuntimeState {
       }
       this.startingRuns.delete(sessionId);
       this.controlClaimingRuns.delete(sessionId);
+      this.mutatingSessions.delete(sessionId);
     }
     this.activeAgents.delete(sessionId);
     this.sessionReadTrackers.delete(sessionId);
@@ -276,19 +303,26 @@ export class SessionRuntimeState {
   }
 
   getActivitySnapshot(): EngineActivitySnapshot {
-    const activeRuns = this.activeAbortControllers.size;
-    const startingRuns = this.startingRuns.size + this.compactingRuns.size;
+    const activeSideChats = this.activeSideChatRuns.size;
+    const activeRuns = this.activeAbortControllers.size + activeSideChats;
+    const startingRuns = new Set([
+      ...this.startingRuns,
+      ...this.compactingRuns,
+      ...this.mutatingSessions
+    ]).size;
     const activeBotInvocations = this.getActiveBotCount?.() ?? 0;
     const activeBackgroundTasks = this.getActiveBackgroundTaskCount?.() ?? 0;
     const pendingInterrupts = this.getPendingInterruptCount?.() ?? 0;
     const busyReasons: string[] = [];
-    if (activeRuns > 0 || startingRuns > 0) busyReasons.push("agent_run");
+    if (this.activeAbortControllers.size > 0 || startingRuns > 0) busyReasons.push("agent_run");
+    if (activeSideChats > 0) busyReasons.push("side_chat");
     if (activeBotInvocations > 0) busyReasons.push("bot_invoke");
     if (activeBackgroundTasks > 0) busyReasons.push("background_task");
     if (pendingInterrupts > 0) busyReasons.push("pending_interrupt");
     return {
       activeRuns,
       startingRuns,
+      activeSideChats,
       activeBotInvocations,
       activeBackgroundTasks,
       pendingInterrupts,
@@ -300,6 +334,8 @@ export class SessionRuntimeState {
   hasInFlightExecution(): boolean {
     return (
       this.activeAbortControllers.size > 0 ||
+      this.activeSideChatRuns.size > 0 ||
+      this.mutatingSessions.size > 0 ||
       this.startingRuns.size > 0 ||
       this.compactingRuns.size > 0 ||
       (this.getActiveBotCount?.() ?? 0) > 0 ||

@@ -461,8 +461,25 @@ export function reconstructSessionDetail(
   };
 }
 
+async function readCurrentFileSnapshotForRestore(
+  fsDriver: IFileSystemDriver,
+  filePath: string
+): Promise<{ exists: boolean; content: string }> {
+  const exists = await fsDriver.exists(filePath);
+  if (!exists) {
+    return { exists: false, content: "" };
+  }
+  try {
+    const raw = await fsDriver.readRaw(filePath);
+    return { exists: true, content: raw.content.join("\n") };
+  } catch {
+    return { exists: true, content: await fsDriver.read(filePath, 0, 5000) };
+  }
+}
+
 /**
- * 按 cutoffSeq 之后的 diff.recorded 最早快照逆向还原或删除工作区文件。
+ * 按 cutoffSeq 之后的 diff.recorded 快照逆向还原或删除工作区文件；
+ * 还原前核对磁盘当前内容是否仍等于 Agent 最后一次记录的改动，若存在外部后续编辑则保留当前文件并返回冲突。
  *
  * @author ding.shichen
  */
@@ -474,21 +491,57 @@ export async function restoreDiffFilesAfterSeq(
   restoredFiles: string[];
   failedFiles: Array<{ filePath: string; error: string }>;
 }> {
-  const earliestDiffByFile = new Map<string, FileDiffRecord>();
+  const diffRangeByFile = new Map<
+    string,
+    { earliest: FileDiffRecord; latest: FileDiffRecord }
+  >();
   for (const env of events) {
     if (env.seq <= cutoffSeq || env.event.type !== "diff.recorded") continue;
     const diff = env.event.diff;
-    if (!earliestDiffByFile.has(diff.filePath)) {
-      earliestDiffByFile.set(diff.filePath, diff);
+    const existing = diffRangeByFile.get(diff.filePath);
+    if (!existing) {
+      diffRangeByFile.set(diff.filePath, { earliest: diff, latest: diff });
+    } else {
+      existing.latest = diff;
     }
   }
 
   const restoredFiles: string[] = [];
   const failedFiles: Array<{ filePath: string; error: string }> = [];
 
-  for (const [filePath, diff] of earliestDiffByFile.entries()) {
+  for (const [filePath, { earliest, latest }] of diffRangeByFile.entries()) {
     try {
-      if (diff.existedBefore === false) {
+      if (latest.afterContent === undefined) {
+        failedFiles.push({
+          filePath,
+          error: "缺少 Agent 修改后的文件快照，无法校验外部改动冲突，已保留当前文件。"
+        });
+        continue;
+      }
+
+      const current = await readCurrentFileSnapshotForRestore(fsDriver, filePath);
+      if (!current.exists) {
+        if (earliest.existedBefore === false) {
+          // Agent 新建的文件已被移除，磁盘已处于回退前的不存在状态，无需再次写入或删除
+          restoredFiles.push(filePath);
+        } else {
+          failedFiles.push({
+            filePath,
+            error: "文件在 Agent 修改后已被外部删除，存在冲突，已跳过还原。"
+          });
+        }
+        continue;
+      }
+
+      if (current.content !== latest.afterContent) {
+        failedFiles.push({
+          filePath,
+          error: "文件在 Agent 修改后已被外部修改，存在冲突，已保留当前文件内容。"
+        });
+        continue;
+      }
+
+      if (earliest.existedBefore === false) {
         if (fsDriver.delete) {
           const res = await fsDriver.delete(filePath);
           if (res.error) {
@@ -507,13 +560,18 @@ export async function restoreDiffFilesAfterSeq(
         continue;
       }
 
-      if (diff.beforeContent !== undefined) {
-        const res = await fsDriver.write(filePath, diff.beforeContent);
+      if (earliest.beforeContent !== undefined) {
+        const res = await fsDriver.write(filePath, earliest.beforeContent);
         if (res.error) {
           failedFiles.push({ filePath, error: res.error });
         } else {
           restoredFiles.push(filePath);
         }
+      } else {
+        failedFiles.push({
+          filePath,
+          error: "缺少 Agent 修改前的文件快照，无法还原。"
+        });
       }
     } catch (err) {
       failedFiles.push({

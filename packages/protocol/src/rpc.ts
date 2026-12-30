@@ -591,7 +591,15 @@ export const RpcMethodSchemas = {
     params: z.object({
       sessionId: z.string(),
       sideChatId: z.string(),
-      prompt: z.string()
+      prompt: z.string(),
+      history: z
+        .array(
+          z.object({
+            role: z.enum(["user", "assistant"]),
+            content: z.string()
+          })
+        )
+        .optional()
     }),
     result: z.object({
       sideChatId: z.string(),
@@ -648,6 +656,7 @@ export const RpcMethodSchemas = {
       runId: z.string(),
       accepted: z.boolean(),
       restoredFiles: z.array(z.string()).default([]),
+      failedFiles: z.array(z.object({ filePath: z.string(), error: z.string() })).default([]),
       detail: SessionDetailSchema
     })
   },
@@ -662,6 +671,7 @@ export const RpcMethodSchemas = {
       runId: z.string(),
       accepted: z.boolean(),
       restoredFiles: z.array(z.string()).default([]),
+      failedFiles: z.array(z.object({ filePath: z.string(), error: z.string() })).default([]),
       detail: SessionDetailSchema
     })
   },

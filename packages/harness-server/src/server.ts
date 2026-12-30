@@ -201,6 +201,7 @@ export async function createHarnessServer(
     const hasHardExecution =
       activity.activeRuns > 0 ||
       activity.startingRuns > 0 ||
+      activity.activeSideChats > 0 ||
       effectiveBotInvocations > 0 ||
       activity.activeBackgroundTasks > 0;
     const effectiveLastActivityMs = hasHardExecution
@@ -214,6 +215,7 @@ export async function createHarnessServer(
       busyReasons,
       activeRuns: activity.activeRuns,
       startingRuns: activity.startingRuns,
+      activeSideChats: activity.activeSideChats,
       activeBotInvocations: effectiveBotInvocations,
       activeBackgroundTasks: activity.activeBackgroundTasks,
       pendingInterrupts: activity.pendingInterrupts,
@@ -237,6 +239,7 @@ export async function createHarnessServer(
     if (
       status.activeRuns > 0 ||
       status.startingRuns > 0 ||
+      (status.activeSideChats ?? 0) > 0 ||
       status.activeBotInvocations > 0 ||
       (status.activeBackgroundTasks ?? 0) > 0
     ) {
