@@ -1025,6 +1025,7 @@ export function enrichDiscoveredModels(
             matched.outputModalities,
             item.supportsImageGeneration ? ["text", "image"] : ["text"]
           );
+    const supportsReasoning = item.supportsReasoning ?? matched.supportsReasoning;
     return {
       ...item,
       catalogModelId: matched.id,
@@ -1037,10 +1038,13 @@ export function enrichDiscoveredModels(
         item.supportsImageGeneration ?? outputModalities.includes("image"),
       supportsVideoGeneration:
         item.supportsVideoGeneration ?? outputModalities.includes("video"),
-      supportsReasoning: item.supportsReasoning ?? matched.supportsReasoning,
-      supportedReasoningEfforts:
-        item.supportedReasoningEfforts ?? matched.supportedReasoningEfforts,
-      defaultReasoningEffort: item.defaultReasoningEffort ?? matched.defaultReasoningEffort,
+      supportsReasoning,
+      supportedReasoningEfforts: supportsReasoning
+        ? (item.supportedReasoningEfforts ?? matched.supportedReasoningEfforts)
+        : undefined,
+      defaultReasoningEffort: supportsReasoning
+        ? (item.defaultReasoningEffort ?? matched.defaultReasoningEffort)
+        : undefined,
       inputPricePerMtok: item.inputPricePerMtok ?? matched.inputPricePerMtok,
       outputPricePerMtok: item.outputPricePerMtok ?? matched.outputPricePerMtok
     };

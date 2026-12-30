@@ -55,6 +55,7 @@ import {
   appendToolToSegments,
   appendTextToSegmentsInPlace,
   upsertTodoSegmentInMessages,
+  resetSegmentsOnMessageReset,
   finalizeSegmentsOnComplete,
   settleMessagesOnTerminate,
   findToolCallInCurrentTurn,
@@ -444,6 +445,13 @@ export function buildMessagesFromEvents(
           env.timestamp,
           ev.segmentIndex
         );
+        break;
+      }
+      case "message.reset": {
+        const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
+        msg.text = ev.content;
+        msg.reasoning = ev.reasoning;
+        msg.segments = resetSegmentsOnMessageReset(msg.segments, ev.content, ev.reasoning);
         break;
       }
       case "message.completed": {

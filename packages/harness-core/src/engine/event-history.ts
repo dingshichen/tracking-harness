@@ -684,6 +684,17 @@ export function restoreInterruptedTurnState(
         }
         break;
       }
+      case "message.reset": {
+        accumulatedText = ev.content;
+        accumulatedReasoning = ev.reasoning ?? "";
+        if (ev.segmentIndex !== undefined) {
+          currentSegmentIndex = ev.segmentIndex;
+        }
+        if (ev.segmentKind !== undefined) {
+          currentSegmentKind = ev.segmentKind;
+        }
+        break;
+      }
       case "tool.started": {
         advanceSegment("activity", ev.segmentIndex);
         const existing = startedTools.get(ev.toolCallId);

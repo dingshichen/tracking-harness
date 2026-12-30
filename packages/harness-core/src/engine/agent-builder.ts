@@ -319,6 +319,8 @@ export class SessionAgentBuilder {
       runId?: string;
       activeSkillId?: string;
       onToolArgsEdited?: ToolPermissionMiddlewareOptions["onToolArgsEdited"];
+      /** 主模型失败后切换到备用模型重新生成前触发的回调，用于重置已流式输出的半截内容。 */
+      onModelFallbackRetry?: (info: { nextModelId: string; error: unknown }) => void;
       /** 是否将本次构建的代理实例注册为会话活跃缓存；手动压缩等一次性检查点读写应传 false。 */
       registerActiveAgent?: boolean;
     }
@@ -1168,7 +1170,11 @@ ${extraLines}`;
       createHarnessTodoListMiddleware(),
       ...this.buildOptionalToolCallLimitMiddleware(),
       ...(fallbackModelEntries.length > 0
-        ? [createLazyModelFallbackMiddleware(fallbackModelEntries)]
+        ? [
+            createLazyModelFallbackMiddleware(fallbackModelEntries, {
+              onFallbackRetry: options?.onModelFallbackRetry
+            })
+          ]
         : []),
       createAnthropicCacheBreakpointMiddleware(),
       createAutoCompactionMiddleware({
@@ -1811,16 +1817,24 @@ interface LazyFallbackModelEntry {
   create: () => BaseChatModel;
 }
 
+interface LazyFallbackMiddlewareOptions {
+  onFallbackRetry?: (info: { nextModelId: string; error: unknown }) => void;
+}
+
 /**
  * 懒加载备用模型回退中间件：
  * - 仅在主模型调用失败后才按顺序实例化备用模型并缓存实例，避免不可用备用模型（例如缺少 API Key）
  *   在组装阶段阻断主模型执行；
  * - 单个备用模型初始化失败时记录并自动跳过，继续尝试下一个有效备用模型；
+ * - 每次切换到备用模型发起完整重新生成前回调 `onFallbackRetry`，通知执行层重置上一失败尝试的半截流式状态；
  * - 若所有备用模型均无法初始化，则重抛主模型原始异常，避免暴露无关的配置错误掩盖主因。
  *
  * @author ding.shichen
  */
-function createLazyModelFallbackMiddleware(entries: readonly LazyFallbackModelEntry[]) {
+function createLazyModelFallbackMiddleware(
+  entries: readonly LazyFallbackModelEntry[],
+  options?: LazyFallbackMiddlewareOptions
+) {
   const cachedModels = new Map<string, BaseChatModel>();
   const unavailableIds = new Set<string>();
 
@@ -1848,6 +1862,10 @@ function createLazyModelFallbackMiddleware(entries: readonly LazyFallbackModelEn
             }
           }
           attemptedAnyFallback = true;
+          options?.onFallbackRetry?.({
+            nextModelId: entry.id,
+            error: lastInvocationError
+          });
           try {
             return await handler({
               ...request,

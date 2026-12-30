@@ -44,6 +44,7 @@ import {
   joinReasoningDelta,
   appendToolToSegments,
   appendTextToSegments,
+  resetSegmentsOnMessageReset,
   finalizeSegmentsOnComplete,
   settleMessagesOnTerminate,
   findToolCallInCurrentTurn,
@@ -370,6 +371,17 @@ export function reduceLiveMessageAndStatusEvent(
             ...cur,
             text: cur.text + ev.delta,
             segments: appendTextToSegments(cur.segments, ev.delta, env.timestamp, ev.segmentIndex)
+          };
+          break;
+        }
+        case "message.reset": {
+          const i = ensureAst(ev.messageId);
+          const cur = nextMsgs[i]!;
+          nextMsgs[i] = {
+            ...cur,
+            text: ev.content,
+            reasoning: ev.reasoning,
+            segments: resetSegmentsOnMessageReset(cur.segments, ev.content, ev.reasoning)
           };
           break;
         }

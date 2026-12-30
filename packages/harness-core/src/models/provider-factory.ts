@@ -13,10 +13,13 @@ import type { ChatGenerationChunk, ChatResult } from "@langchain/core/outputs";
 import {
   fallbackReasoningEffortToSupported,
   isGemini3ProWithoutMediumModel,
+  normalizeModalities,
   pickDefaultReasoningEffort,
+  REASONING_EFFORTS,
   resolveModelInputModalities,
   resolveModelOutputModalities,
   resolveModelSupportedReasoningEfforts,
+  sortUniqueReasoningEfforts,
   type DiscoveredModel,
   type LlmProviderId,
   type ModelConfig,
@@ -1762,9 +1765,53 @@ async function fetchJsonWithFallback(
 }
 
 function toPositiveInt(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
-    : undefined;
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    return Math.floor(value);
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed);
+    }
+  }
+  return undefined;
+}
+
+function toNonNegativeNumber(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  return undefined;
+}
+
+function parseDiscoveredReasoningEffort(raw: unknown): ReasoningEffort | undefined {
+  if (typeof raw !== "string") return undefined;
+  const lower = raw.trim().toLowerCase();
+  if (lower === "off" || lower === "none" || lower === "disabled" || lower === "false") {
+    return "off";
+  }
+  if (lower === "minimal" || lower === "low") return "low";
+  if (lower === "medium" || lower === "mid") return "medium";
+  if (lower === "high") return "high";
+  if (lower === "xhigh" || lower === "extra_high" || lower === "extra-high") return "xhigh";
+  if (lower === "max" || lower === "maximum") return "max";
+  return undefined;
+}
+
+function parseDiscoveredReasoningEfforts(rawEfforts: unknown): ReasoningEffort[] {
+  if (!Array.isArray(rawEfforts)) return [];
+  const collected = new Set<ReasoningEffort>();
+  for (const item of rawEfforts) {
+    const mapped = parseDiscoveredReasoningEffort(item);
+    if (mapped) collected.add(mapped);
+  }
+  return REASONING_EFFORTS.filter((effort) => collected.has(effort));
 }
 
 function deduplicateAndSort(models: DiscoveredModel[]): DiscoveredModel[] {
@@ -1818,14 +1865,114 @@ function parseOpenAiCompatibleModels(payload: unknown): DiscoveredModel[] {
             ? obj.name.trim()
             : id;
 
+    const topProvider =
+      obj.top_provider && typeof obj.top_provider === "object" && !Array.isArray(obj.top_provider)
+        ? (obj.top_provider as Record<string, unknown>)
+        : undefined;
+    const architecture =
+      obj.architecture && typeof obj.architecture === "object" && !Array.isArray(obj.architecture)
+        ? (obj.architecture as Record<string, unknown>)
+        : undefined;
+    const modalitiesObj =
+      obj.modalities && typeof obj.modalities === "object" && !Array.isArray(obj.modalities)
+        ? (obj.modalities as Record<string, unknown>)
+        : undefined;
+
+    const explicitInputModalities = normalizeModalities(
+      architecture?.input_modalities ?? modalitiesObj?.input,
+      []
+    );
+    const explicitOutputModalities = normalizeModalities(
+      architecture?.output_modalities ?? modalitiesObj?.output,
+      []
+    );
+
+    const supportedParams = Array.isArray(obj.supported_parameters)
+      ? obj.supported_parameters
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => item.trim().toLowerCase())
+      : [];
+    const reasoningObj =
+      obj.reasoning && typeof obj.reasoning === "object" && !Array.isArray(obj.reasoning)
+        ? (obj.reasoning as Record<string, unknown>)
+        : undefined;
+
+    let supportsReasoning: boolean | undefined;
+    if (typeof obj.reasoning === "boolean") {
+      supportsReasoning =
+        obj.reasoning ||
+        supportedParams.includes("reasoning") ||
+        supportedParams.includes("include_reasoning");
+    } else if (reasoningObj) {
+      supportsReasoning = true;
+    } else if (supportedParams.length > 0) {
+      supportsReasoning =
+        supportedParams.includes("reasoning") || supportedParams.includes("include_reasoning");
+    }
+
+    const rawExplicitEfforts = parseDiscoveredReasoningEfforts(
+      reasoningObj?.supported_efforts ??
+        obj.supported_reasoning_efforts ??
+        obj.reasoning_efforts
+    );
+    const explicitDefaultEffort = parseDiscoveredReasoningEffort(
+      reasoningObj?.default_effort ?? obj.default_reasoning_effort
+    );
+    const supportedReasoningEfforts =
+      supportsReasoning && rawExplicitEfforts.length > 0
+        ? explicitDefaultEffort && !rawExplicitEfforts.includes(explicitDefaultEffort)
+          ? sortUniqueReasoningEfforts([...rawExplicitEfforts, explicitDefaultEffort])
+          : rawExplicitEfforts
+        : undefined;
+    const defaultReasoningEffort =
+      supportsReasoning && explicitDefaultEffort ? explicitDefaultEffort : undefined;
+
+    const pricingObj =
+      obj.pricing && typeof obj.pricing === "object" && !Array.isArray(obj.pricing)
+        ? (obj.pricing as Record<string, unknown>)
+        : undefined;
+    const promptPerTok = toNonNegativeNumber(pricingObj?.prompt);
+    const completionPerTok = toNonNegativeNumber(pricingObj?.completion);
+    const inputPricePerMtok =
+      promptPerTok !== undefined ? Number((promptPerTok * 1_000_000).toFixed(4)) : undefined;
+    const outputPricePerMtok =
+      completionPerTok !== undefined ? Number((completionPerTok * 1_000_000).toFixed(4)) : undefined;
+
     out.push({
       model: id,
       label: rawLabel,
       contextWindowTokens: toPositiveInt(
-        obj.context_length ?? obj.context_window ?? obj.input_token_limit
+        obj.context_length ??
+          topProvider?.context_length ??
+          obj.context_window ??
+          obj.input_token_limit
       ),
-      maxOutputTokens: toPositiveInt(obj.max_output_tokens ?? obj.output_token_limit),
-      ownedBy: typeof obj.owned_by === "string" ? obj.owned_by : undefined
+      maxOutputTokens: toPositiveInt(
+        obj.max_output_tokens ??
+          topProvider?.max_completion_tokens ??
+          topProvider?.max_output_tokens ??
+          obj.max_completion_tokens ??
+          obj.output_token_limit
+      ),
+      ownedBy: typeof obj.owned_by === "string" ? obj.owned_by : undefined,
+      ...(explicitInputModalities.length > 0
+        ? {
+            inputModalities: explicitInputModalities,
+            supportsVision: explicitInputModalities.includes("image")
+          }
+        : {}),
+      ...(explicitOutputModalities.length > 0
+        ? {
+            outputModalities: explicitOutputModalities,
+            supportsImageGeneration: explicitOutputModalities.includes("image"),
+            supportsVideoGeneration: explicitOutputModalities.includes("video")
+          }
+        : {}),
+      ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
+      ...(supportedReasoningEfforts ? { supportedReasoningEfforts } : {}),
+      ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+      ...(inputPricePerMtok !== undefined ? { inputPricePerMtok } : {}),
+      ...(outputPricePerMtok !== undefined ? { outputPricePerMtok } : {})
     });
   }
   return deduplicateAndSort(out);

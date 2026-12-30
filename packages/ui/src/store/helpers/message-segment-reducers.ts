@@ -699,6 +699,103 @@ export function attachFallbackTodosToMessages(
   return next;
 }
 
+/**
+ * 当主模型流式输出中途失败并触发备用模型回退（`message.reset`）时，将已渲染的时间线分段
+ * 同步回滚到重置后的基线文本与思考内容，保留先前已完成的工具调用与待办清单分段。
+ *
+ * @author ding.shichen
+ */
+export function resetSegmentsOnMessageReset(
+  segments: UiTimelineSegment[] | undefined,
+  content: string,
+  reasoning: string | undefined
+): UiTimelineSegment[] {
+  const list = segments ?? [];
+  if (list.length === 0) return [];
+
+  const targetText = content ?? "";
+  const targetReasoning = reasoning ?? "";
+
+  const hasStructuralSegments = list.some(
+    (seg) => seg.kind === "todo" || (seg.kind === "activity" && seg.toolCallIds.length > 0)
+  );
+  if (!hasStructuralSegments && !targetText && !targetReasoning) {
+    return [];
+  }
+
+  let next: UiTimelineSegment[] = list.map((seg) =>
+    seg.kind === "activity"
+      ? { ...seg, toolCallIds: [...seg.toolCallIds] }
+      : seg.kind === "todo"
+        ? { ...seg, items: seg.items.map((item) => ({ ...item })) }
+        : { ...seg }
+  );
+
+  // 1. 从末尾裁剪超出基线长度的正文分段
+  let totalTextLen = 0;
+  for (const seg of next) {
+    if (seg.kind === "text") totalTextLen += seg.text.length;
+  }
+  let excessText = Math.max(0, totalTextLen - targetText.length);
+  for (let i = next.length - 1; i >= 0 && excessText > 0; i -= 1) {
+    const seg = next[i]!;
+    if (seg.kind !== "text") continue;
+    if (seg.text.length <= excessText) {
+      excessText -= seg.text.length;
+      next.splice(i, 1);
+    } else {
+      seg.text = seg.text.slice(0, seg.text.length - excessText);
+      excessText = 0;
+    }
+  }
+  if (!targetText) {
+    next = next.filter((seg) => seg.kind !== "text");
+  } else {
+    const remainingTextIndices: number[] = [];
+    next.forEach((seg, idx) => {
+      if (seg.kind === "text") remainingTextIndices.push(idx);
+    });
+    if (remainingTextIndices.length === 1) {
+      const idx = remainingTextIndices[0]!;
+      const seg = next[idx] as Extract<UiTimelineSegment, { kind: "text" }>;
+      seg.text = targetText;
+    }
+  }
+
+  // 2. 从末尾裁剪超出基线长度的思考分段（无工具调用的空 activity 分段直接移除）
+  let totalReasoningLen = 0;
+  for (const seg of next) {
+    if (seg.kind === "activity") totalReasoningLen += seg.reasoning.length;
+  }
+  let excessReasoning = Math.max(0, totalReasoningLen - targetReasoning.length);
+  for (let i = next.length - 1; i >= 0 && excessReasoning > 0; i -= 1) {
+    const seg = next[i]!;
+    if (seg.kind !== "activity") continue;
+    if (seg.reasoning.length <= excessReasoning) {
+      excessReasoning -= seg.reasoning.length;
+      seg.reasoning = "";
+    } else {
+      seg.reasoning = seg.reasoning.slice(0, seg.reasoning.length - excessReasoning);
+      excessReasoning = 0;
+    }
+    if (!seg.reasoning && seg.toolCallIds.length === 0) {
+      next.splice(i, 1);
+    }
+  }
+  if (!targetReasoning) {
+    next = next.filter(
+      (seg) => seg.kind !== "activity" || seg.toolCallIds.length > 0
+    );
+    for (const seg of next) {
+      if (seg.kind === "activity") {
+        seg.reasoning = "";
+      }
+    }
+  }
+
+  return next;
+}
+
 export function finalizeSegmentsOnComplete(
   segments: UiTimelineSegment[] | undefined,
   content: string,

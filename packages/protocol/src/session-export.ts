@@ -295,6 +295,13 @@ export function reconstructExportMessages(
         msg.content += ev.delta;
         break;
       }
+      case "message.reset": {
+        const msg = ensureAssistant(ev.messageId, env.seq, env.timestamp);
+        msg.content = ev.content;
+        msg.reasoning = ev.reasoning;
+        msg.timestamp = env.timestamp;
+        break;
+      }
       case "message.completed": {
         const msg = ensureAssistant(ev.messageId, env.seq, env.timestamp);
         msg.content = ev.content;
