@@ -186,6 +186,28 @@ export function isGemini25Pro(model: string): boolean {
   return /^gemini-2\.5-pro(?:$|[-_.])/i.test(clean);
 }
 
+/**
+ * 判断 Gemini 模型是否支持 Function Calling（函数工具调用）。
+ * 原生专用图像生成模型（如 `gemini-2.5-flash-image` / `gemini-2.5-flash-image-preview` /
+ * `gemini-3-pro-image-preview` / `gemini-2.0-flash-*-image*` / `imagen-*`）不支持声明函数工具，
+ * 发送 `tools.functionDeclarations` 会触发上游 HTTP 400。
+ *
+ * @author ding.shichen
+ */
+export function supportsGeminiFunctionCalling(model: string): boolean {
+  const clean = model
+    .trim()
+    .replace(/^models\//i, "")
+    .replace(/^[^/]+\//, "");
+  if (/^imagen-/i.test(clean)) {
+    return false;
+  }
+  if (/-image(?:-|$)/i.test(clean)) {
+    return false;
+  }
+  return true;
+}
+
 /** Gemini 2.5 系列各子模型的思考预算上下限与是否支持 `0` 关闭思考。 */
 export interface GeminiThinkingBudgetLimits {
   min: number;
@@ -519,11 +541,13 @@ function extractRawTextFromContent(content: MessageContent): string {
  */
 export function convertMessagesToGeminiPayload(
   messages: BaseMessage[],
-  codec: GeminiToolNameCodec
+  codec: GeminiToolNameCodec,
+  options?: { allowFunctionCalling?: boolean }
 ): {
   contents: GeminiContent[];
   systemInstruction?: { parts: GeminiPart[] };
 } {
+  const allowFunctionCalling = options?.allowFunctionCalling !== false;
   const systemParts: GeminiPart[] = [];
   const contents: GeminiContent[] = [];
   const toolCallNamesById = new Map<string, string>();
@@ -586,10 +610,14 @@ export function convertMessagesToGeminiPayload(
           if (!rawPart || typeof rawPart !== "object") continue;
           const part = { ...(rawPart as GeminiPart) };
           if (part.functionCall && typeof part.functionCall.name === "string") {
+            if (!allowFunctionCalling) continue;
             part.functionCall = {
               ...part.functionCall,
               name: codec.encode(part.functionCall.name)
             };
+          }
+          if (part.functionResponse && !allowFunctionCalling) {
+            continue;
           }
           clonedParts.push(part);
         }
@@ -640,7 +668,7 @@ export function convertMessagesToGeminiPayload(
       }
 
       const calls = (msg as AIMessage).tool_calls;
-      if (Array.isArray(calls)) {
+      if (allowFunctionCalling && Array.isArray(calls)) {
         for (const tc of calls) {
           if (!tc?.name) continue;
           parts.push({
@@ -691,6 +719,22 @@ export function convertMessagesToGeminiPayload(
       }
 
       const combinedText = textParts.join("\n");
+      if (!allowFunctionCalling) {
+        const fallbackParts: GeminiPart[] = [];
+        if (combinedText) {
+          fallbackParts.push({ text: combinedText });
+        }
+        for (const media of mediaParts) {
+          if (media.inlineData) {
+            fallbackParts.push({ inlineData: media.inlineData });
+          } else if (media.fileData) {
+            fallbackParts.push({ fileData: media.fileData });
+          }
+        }
+        appendGeminiContent(contents, { role: "user", parts: fallbackParts });
+        continue;
+      }
+
       let responseObj: Record<string, unknown>;
       if (combinedText) {
         responseObj = { output: combinedText };
@@ -1243,10 +1287,15 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
     body: GeminiGenerateContentRequest;
     codec: GeminiToolNameCodec;
   } {
-    const rawTools = options?.tools ?? this.defaultBoundTools;
+    const allowFunctionCalling = supportsGeminiFunctionCalling(this.model);
+    const rawTools = allowFunctionCalling ? (options?.tools ?? this.defaultBoundTools) : undefined;
     const { tools, codec } = buildGeminiToolsAndCodec(rawTools, messages);
-    const { contents, systemInstruction } = convertMessagesToGeminiPayload(messages, codec);
-    const toolConfig = buildGeminiToolConfig(options?.tool_choice ?? this.defaultToolChoice, codec);
+    const { contents, systemInstruction } = convertMessagesToGeminiPayload(messages, codec, {
+      allowFunctionCalling
+    });
+    const toolConfig = allowFunctionCalling
+      ? buildGeminiToolConfig(options?.tool_choice ?? this.defaultToolChoice, codec)
+      : undefined;
 
     const generationConfig: GeminiGenerationConfig = {};
     if (this.temperature !== undefined) {

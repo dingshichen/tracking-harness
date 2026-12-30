@@ -1,6 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import type {
   IShellDriver,
   PtyHandle,
@@ -9,6 +12,84 @@ import type {
 } from "@tracking-harness/protocol";
 
 const MAX_OUTPUT_CHARS = 64_000;
+const MAX_POWERSHELL_ENCODED_COMMAND_CHARS = 24_000;
+
+function isExistingFile(filePath: string): boolean {
+  try {
+    return fsSync.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 查找 Windows 上可用于执行多行命令的 PowerShell 可执行文件（优先 `pwsh.exe`，回退系统内置 `powershell.exe`）。
+ * `cmd.exe /c` 会在首个换行符处静默截断命令并返回 0，因此多行命令必须交由 PowerShell 完整执行；
+ * 若未找到可用可执行文件则返回 `null`，由调用方在启动前显式报错。
+ *
+ * @author ding.shichen
+ */
+export function resolveWindowsMultilineShell(env: NodeJS.ProcessEnv = process.env): string | null {
+  const override = env.HARNESS_WINDOWS_MULTILINE_SHELL;
+  if (override !== undefined) {
+    const trimmed = override.trim();
+    if (!trimmed || trimmed.toLowerCase() === "none") {
+      return null;
+    }
+    return isExistingFile(trimmed) ? trimmed : null;
+  }
+
+  const pathVar = env.PATH ?? env.Path ?? "";
+  const pathDirs = pathVar
+    .split(path.delimiter)
+    .map((dir) => dir.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean);
+
+  for (const exe of ["pwsh.exe", "powershell.exe"]) {
+    for (const dir of pathDirs) {
+      const candidate = path.join(dir, exe);
+      if (isExistingFile(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  const programFiles = env.ProgramFiles ?? env.PROGRAMFILES;
+  if (programFiles) {
+    const pwshDefault = path.join(programFiles, "PowerShell", "7", "pwsh.exe");
+    if (isExistingFile(pwshDefault)) {
+      return pwshDefault;
+    }
+  }
+
+  const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir;
+  if (systemRoot) {
+    const winPsDefault = path.join(
+      systemRoot,
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe"
+    );
+    if (isExistingFile(winPsDefault)) {
+      return winPsDefault;
+    }
+  }
+
+  return null;
+}
+
+function buildWindowsPowerShellMultilineScript(command: string): string {
+  const normalizedCommand = command.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  return [
+    "try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}",
+    "$global:LASTEXITCODE = 0",
+    normalizedCommand,
+    "$__th_last_ok = $?",
+    "if ($LASTEXITCODE -is [int] -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    "if (-not $__th_last_ok) { exit 1 }"
+  ].join("\n");
+}
 
 /**
  * 终止命令子进程及其衍生子进程树，避免取消、超时或关终端后孤儿进程继续写入文件或占用端口。
@@ -70,15 +151,71 @@ export class LocalShellDriver implements IShellDriver {
     }
     const cwd = options.cwd ?? this.defaultCwd;
     const timeoutMs = options.timeoutMs ?? 60_000;
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...options.env };
+    const isWindowsMultiline = process.platform === "win32" && /[\r\n]/.test(command);
+
+    let spawnTarget: { file: string; args?: string[]; shell: boolean } = {
+      file: command,
+      shell: true
+    };
+    let tempScriptPath: string | undefined;
+
+    if (isWindowsMultiline) {
+      const psBin = resolveWindowsMultilineShell(mergedEnv);
+      if (!psBin) {
+        return {
+          output:
+            "Error: Windows default shell (cmd.exe) cannot safely execute multi-line commands (it truncates at the first newline), and no PowerShell executable (pwsh.exe / powershell.exe) was found. Pass a single-line command or ensure PowerShell is available.",
+          exitCode: 1,
+          truncated: false
+        };
+      }
+      const script = buildWindowsPowerShellMultilineScript(command);
+      const encoded = Buffer.from(script, "utf16le").toString("base64");
+      if (encoded.length <= MAX_POWERSHELL_ENCODED_COMMAND_CHARS) {
+        spawnTarget = {
+          file: psBin,
+          args: ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+          shell: false
+        };
+      } else {
+        tempScriptPath = path.join(
+          os.tmpdir(),
+          `th-ps-${Date.now()}-${crypto.randomUUID().slice(0, 8)}.ps1`
+        );
+        // UTF-8 BOM 确保 Windows PowerShell 5.1 与 pwsh 7 均按 UTF-8 解析临时脚本
+        await fs.writeFile(tempScriptPath, `\uFEFF${script}`, "utf8");
+        spawnTarget = {
+          file: psBin,
+          args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", tempScriptPath],
+          shell: false
+        };
+      }
+    }
+
+    const cleanupTempScript = () => {
+      if (!tempScriptPath) return;
+      const toRemove = tempScriptPath;
+      tempScriptPath = undefined;
+      void fs.unlink(toRemove).catch(() => {});
+    };
 
     return new Promise((resolve) => {
-      const child = spawn(command, {
-        cwd,
-        shell: true,
-        detached: process.platform !== "win32",
-        env: { ...process.env, ...options.env },
-        windowsHide: true
-      });
+      const child = spawnTarget.args
+        ? spawn(spawnTarget.file, spawnTarget.args, {
+            cwd,
+            shell: spawnTarget.shell,
+            detached: process.platform !== "win32",
+            env: mergedEnv,
+            windowsHide: true
+          })
+        : spawn(spawnTarget.file, {
+            cwd,
+            shell: spawnTarget.shell,
+            detached: process.platform !== "win32",
+            env: mergedEnv,
+            windowsHide: true
+          });
 
       let output = "";
       let truncated = false;
@@ -110,6 +247,7 @@ export class LocalShellDriver implements IShellDriver {
             // 忽略已退出进程
           }
         });
+        cleanupTempScript();
         resolve({
           output: `${output}\n[Timed out after ${timeoutMs}ms]`,
           exitCode: 124,
@@ -128,6 +266,7 @@ export class LocalShellDriver implements IShellDriver {
             // 忽略已退出进程
           }
         });
+        cleanupTempScript();
         resolve({
           output: `${output}\n[Aborted]`,
           exitCode: 130,
@@ -141,6 +280,7 @@ export class LocalShellDriver implements IShellDriver {
         settled = true;
         clearTimeout(timer);
         options.signal?.removeEventListener("abort", onAbort);
+        cleanupTempScript();
         resolve({ output, exitCode: code, truncated });
       });
 
@@ -149,6 +289,7 @@ export class LocalShellDriver implements IShellDriver {
         settled = true;
         clearTimeout(timer);
         options.signal?.removeEventListener("abort", onAbort);
+        cleanupTempScript();
         resolve({ output: `${output}\n${err.message}`, exitCode: 1, truncated });
       });
     });

@@ -83,7 +83,11 @@ import {
   type ToolPermissionMiddlewareOptions
 } from "../middleware/tool-permissions.js";
 import { createWebToolsMiddleware } from "../middleware/web-tools.js";
-import { createChatModel, resolveReportedReasoningEffort } from "../models/provider-factory.js";
+import {
+  createChatModel,
+  isAlwaysOnThinkingModel,
+  resolveReportedReasoningEffort
+} from "../models/provider-factory.js";
 import type { BuildWorkerAgentInput, BuiltWorkerAgent } from "../superagent/agent-host.js";
 import { buildWorkerGitHubConnectionSection } from "../superagent/prompts.js";
 import { createId, nowIso } from "../utils/id.js";
@@ -1278,7 +1282,7 @@ ${extraLines}`;
         description:
           "General-purpose subagent for complex, multi-step tasks requiring full workspace access.",
         systemPrompt:
-          "You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes.",
+          "You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes. Note: `/scratch/` is a session-only virtual filesystem accessible to file tools (`write_file`/`read_file`/`edit_file`) but NOT visible to shell commands in `execute`; write any script or data file that needs to be run or read via `execute` to a regular workspace path (e.g. `/script.py`) and reference it using a workspace-relative path in `execute`.",
         tools: mcpToolset.tools as SubAgent["tools"],
         permissions: [],
         middleware: [
@@ -1451,6 +1455,44 @@ ${extraLines}`;
         resolveReportedReasoningEffort(modelConfig)
       )
     );
+    const enabledModels = getEnabledModels(settings);
+    const workerFallbackModelEntries: LazyFallbackModelEntry[] = modelConfig.fallbackModels
+      .filter(
+        (id, idx, arr) =>
+          id !== modelConfig.id &&
+          arr.indexOf(id) === idx &&
+          enabledModels.some((m) => m.id === id)
+      )
+      .map((id) => ({
+        id,
+        create: () => {
+          const fallbackTarget = this.modelService.resolveModelExecutionTarget(
+            settings,
+            id,
+            true,
+            effectiveCtx
+          );
+          const fallbackBaseConfig = fallbackTarget.config;
+          const fallbackModelConfig =
+            input.reasoningEffort !== undefined &&
+            fallbackBaseConfig.supportsReasoning &&
+            !(input.reasoningEffort === "off" && isAlwaysOnThinkingModel(fallbackBaseConfig))
+              ? { ...fallbackBaseConfig, reasoningEffort: input.reasoningEffort }
+              : fallbackBaseConfig;
+          return createChatModel(
+            fallbackModelConfig,
+            this.modelService.createModelFactoryOptionsForTarget(
+              fallbackTarget,
+              input.sessionId,
+              input.callSource,
+              false,
+              input.runId,
+              effectiveTokenResolver,
+              resolveReportedReasoningEffort(fallbackModelConfig)
+            )
+          );
+        }
+      }));
 
     const allowedMcpServers = this.resolveAllowedWorkerMcpServers(
       input.connections,
@@ -1684,6 +1726,9 @@ ${extraLines}`;
         : []),
       createHarnessTodoListMiddleware(),
       ...this.buildOptionalToolCallLimitMiddleware(),
+      ...(workerFallbackModelEntries.length > 0
+        ? [createLazyModelFallbackMiddleware(workerFallbackModelEntries)]
+        : []),
       createAnthropicCacheBreakpointMiddleware(),
       createAutoCompactionMiddleware({
         model,
@@ -1712,7 +1757,12 @@ ${extraLines}`;
       })
     ];
 
-    const workerSubagentCacheMiddleware = [createAnthropicCacheBreakpointMiddleware() as never];
+    const workerSubagentCacheMiddleware = [
+      ...(workerFallbackModelEntries.length > 0
+        ? [createLazyModelFallbackMiddleware(workerFallbackModelEntries) as never]
+        : []),
+      createAnthropicCacheBreakpointMiddleware() as never
+    ];
     const createWorkerSubagentPermissionMiddleware = () =>
       createToolPermissionMiddleware({
         permissionMode: "bypass_permissions",
@@ -1732,7 +1782,7 @@ ${extraLines}`;
         description:
           "General-purpose subagent for complex, multi-step tasks requiring full workspace access.",
         systemPrompt:
-          "You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes.",
+          "You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes. Note: `/scratch/` is a session-only virtual filesystem accessible to file tools (`write_file`/`read_file`/`edit_file`) but NOT visible to shell commands in `execute`; write any script or data file that needs to be run or read via `execute` to a regular workspace path (e.g. `/script.py`) and reference it using a workspace-relative path in `execute`.",
         tools: [...mcpToolset.tools, ...input.extraTools] as SubAgent["tools"],
         permissions: [],
         middleware: [
