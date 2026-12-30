@@ -34,8 +34,7 @@ import {
   type FilesystemPermission,
   type SubAgent
 } from "deepagents/browser";
-import { modelFallbackMiddleware, type InterruptOnConfig } from "langchain";
-import { createMiddleware } from "langchain";
+import { createMiddleware, type InterruptOnConfig } from "langchain";
 import { z } from "zod";
 import {
   createHarnessCompositeBackend,
@@ -529,34 +528,30 @@ ${extraLines}`;
 
     const enabledModels = getEnabledModels(settings);
     const mediaCandidateModels = this.collectMediaCandidateModels(enabledModels, managedCtx);
-    const fallbackModels = modelConfig.fallbackModels
+    const fallbackModelEntries: LazyFallbackModelEntry[] = modelConfig.fallbackModels
       .filter((id) => enabledModels.some((m) => m.id === id))
-      .map((id) => {
-        try {
-          return this.modelService.resolveModelExecutionTarget(settings, id, true);
-        } catch {
-          return null;
+      .map((id) => ({
+        id,
+        create: () => {
+          const target = this.modelService.resolveModelExecutionTarget(settings, id, true);
+          const fallbackModelConfig = this.modelService.resolveSessionModelConfig(
+            target.config,
+            session
+          );
+          return createChatModel(
+            fallbackModelConfig,
+            this.modelService.createModelFactoryOptionsForTarget(
+              target,
+              session.id,
+              callSource,
+              isEphemeral,
+              undefined,
+              undefined,
+              resolveReportedReasoningEffort(fallbackModelConfig)
+            )
+          );
         }
-      })
-      .filter((m): m is ResolvedModelExecutionTarget => Boolean(m))
-      .map((target) => {
-        const fallbackModelConfig = this.modelService.resolveSessionModelConfig(
-          target.config,
-          session
-        );
-        return createChatModel(
-          fallbackModelConfig,
-          this.modelService.createModelFactoryOptionsForTarget(
-            target,
-            session.id,
-            callSource,
-            isEphemeral,
-            undefined,
-            undefined,
-            resolveReportedReasoningEffort(fallbackModelConfig)
-          )
-        );
-      });
+      }));
 
     const emitForRun = (event: HarnessEvent) => {
       void this.runtimeState.emitEvent(session.id, "telemetry", event);
@@ -904,8 +899,8 @@ ${extraLines}`;
                           skillAllowedTools,
                           activeSkillName: selectedSkill?.id
                         }),
-                        ...(fallbackModels.length > 0
-                          ? [modelFallbackMiddleware(...fallbackModels)]
+                        ...(fallbackModelEntries.length > 0
+                          ? [createLazyModelFallbackMiddleware(fallbackModelEntries)]
                           : []),
                         createAnthropicCacheBreakpointMiddleware()
                       ]
@@ -928,8 +923,8 @@ ${extraLines}`;
                             tools: [...EXPLORE_ALLOWED_TOOL_NAMES],
                             readTracker: new FileReadStateTracker()
                           }),
-                          ...(fallbackModels.length > 0
-                            ? [modelFallbackMiddleware(...fallbackModels)]
+                          ...(fallbackModelEntries.length > 0
+                            ? [createLazyModelFallbackMiddleware(fallbackModelEntries)]
                             : []),
                           createAnthropicCacheBreakpointMiddleware()
                         ]
@@ -970,8 +965,8 @@ ${extraLines}`;
                               this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch
                             )
                           }),
-                          ...(fallbackModels.length > 0
-                            ? [modelFallbackMiddleware(...fallbackModels)]
+                          ...(fallbackModelEntries.length > 0
+                            ? [createLazyModelFallbackMiddleware(fallbackModelEntries)]
                             : []),
                           createAnthropicCacheBreakpointMiddleware()
                         ];
@@ -1172,7 +1167,9 @@ ${extraLines}`;
         : []),
       createHarnessTodoListMiddleware(),
       ...this.buildOptionalToolCallLimitMiddleware(),
-      ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels)] : []),
+      ...(fallbackModelEntries.length > 0
+        ? [createLazyModelFallbackMiddleware(fallbackModelEntries)]
+        : []),
       createAnthropicCacheBreakpointMiddleware(),
       createAutoCompactionMiddleware({
         model,
@@ -1215,7 +1212,9 @@ ${extraLines}`;
     ];
 
     const subagentExtraMiddleware = [
-      ...(fallbackModels.length > 0 ? [modelFallbackMiddleware(...fallbackModels) as never] : []),
+      ...(fallbackModelEntries.length > 0
+        ? [createLazyModelFallbackMiddleware(fallbackModelEntries) as never]
+        : []),
       createAnthropicCacheBreakpointMiddleware() as never
     ];
 
@@ -1805,4 +1804,62 @@ ${extraLines}`;
 import { getPermissionModeLabel } from "@tracking-harness/protocol";
 function getPermissionModeLabelCompat(mode: PermissionMode): string {
   return getPermissionModeLabel(mode);
+}
+
+interface LazyFallbackModelEntry {
+  id: string;
+  create: () => BaseChatModel;
+}
+
+/**
+ * 懒加载备用模型回退中间件：
+ * - 仅在主模型调用失败后才按顺序实例化备用模型并缓存实例，避免不可用备用模型（例如缺少 API Key）
+ *   在组装阶段阻断主模型执行；
+ * - 单个备用模型初始化失败时记录并自动跳过，继续尝试下一个有效备用模型；
+ * - 若所有备用模型均无法初始化，则重抛主模型原始异常，避免暴露无关的配置错误掩盖主因。
+ *
+ * @author ding.shichen
+ */
+function createLazyModelFallbackMiddleware(entries: readonly LazyFallbackModelEntry[]) {
+  const cachedModels = new Map<string, BaseChatModel>();
+  const unavailableIds = new Set<string>();
+
+  return createMiddleware({
+    name: "modelFallbackMiddleware",
+    wrapModelCall: async (request, handler) => {
+      try {
+        return await handler(request);
+      } catch (primaryError) {
+        let lastInvocationError: unknown = primaryError;
+        let attemptedAnyFallback = false;
+
+        for (const entry of entries) {
+          if (unavailableIds.has(entry.id)) {
+            continue;
+          }
+          let fallbackModel = cachedModels.get(entry.id);
+          if (!fallbackModel) {
+            try {
+              fallbackModel = entry.create();
+              cachedModels.set(entry.id, fallbackModel);
+            } catch {
+              unavailableIds.add(entry.id);
+              continue;
+            }
+          }
+          attemptedAnyFallback = true;
+          try {
+            return await handler({
+              ...request,
+              model: fallbackModel
+            });
+          } catch (fallbackError) {
+            lastInvocationError = fallbackError;
+          }
+        }
+
+        throw attemptedAnyFallback ? lastInvocationError : primaryError;
+      }
+    }
+  });
 }

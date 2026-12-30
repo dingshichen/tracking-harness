@@ -70,6 +70,47 @@ export interface ModelFactoryOptions {
 }
 
 /**
+ * 判断 OpenAI 协议目标地址是否为 Google Gemini 官方 OpenAI 兼容端点（`generativelanguage.googleapis.com`）。
+ * @author ding.shichen
+ */
+export function isGoogleOpenAICompatibleEndpoint(baseUrl?: string | null): boolean {
+  const trimmed = baseUrl?.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.hostname.toLowerCase() === "generativelanguage.googleapis.com";
+  } catch {
+    return false;
+  }
+}
+
+function isGeminiModelIdentifier(model: string): boolean {
+  const cleaned = model
+    .trim()
+    .replace(/^models\//i, "")
+    .replace(/^[^/]+\//, "");
+  return /^gemini-/i.test(cleaned);
+}
+
+/**
+ * 判断 Gemini 模型在 Google OpenAI 兼容端点下是否支持 `reasoning_effort: "none"` 显式关闭思考：
+ * Gemini 2.5 非 Pro 系列（如 `gemini-2.5-flash` / `gemini-2.5-flash-lite`）支持 `"none"`；
+ * Gemini 2.5 Pro 与 Gemini 3+ 均不支持完全关闭思考（传 `"none"` 会返回 400）。
+ *
+ * @author ding.shichen
+ */
+function supportsGeminiOpenAINoneReasoningEffort(model: string): boolean {
+  const cleaned = model
+    .trim()
+    .replace(/^models\//i, "")
+    .replace(/^[^/]+\//, "");
+  if (!/^gemini-2\.5-/i.test(cleaned)) {
+    return false;
+  }
+  return !/^gemini-2\.5-pro(?:$|[-_.])/i.test(cleaned);
+}
+
+/**
  * 判断 OpenAI 协议目标地址是否为官方 OpenAI 端点（未自定义 baseUrl 或指向 api.openai.com）。
  * 仅对官方端点下发 `prompt_cache_key`，防止第三方兼容网关（GLM/vLLM/Ollama 等）因未知字段返回 400。
  * @author ding.shichen
@@ -315,6 +356,10 @@ function mapReasoningToOpenAI(
 ): Exclude<ReasoningEffort, "off"> {
   if (effort === "low" || effort === "medium" || effort === "high") {
     return effort;
+  }
+  // Google OpenAI 兼容端点最高仅接受 high（不支持 xhigh/max）
+  if (isGoogleOpenAICompatibleEndpoint(config.baseUrl) || isGeminiModelIdentifier(config.model)) {
+    return "high";
   }
   const supportedNonOff = (config.supportedReasoningEfforts ?? []).filter(
     (e): e is Exclude<ReasoningEffort, "off"> => e !== "off"
@@ -1271,15 +1316,49 @@ export function patchChatModelTransientRetry<T extends BaseChatModel>(
 }
 
 /**
- * 当模型配置显式启用了读图（`supportsVision: true`）而 LangChain 内置静态 profile 误标为
- * `imageInputs: false` 时，放行 `imageInputs: true`，避免 `UnsupportedContentMiddleware`
- * 在模型实际支持视觉时误将图片块抹除为纯文本占位符。
+ * 用模型配置明确声明的输入模态同步覆盖 LangChain 实例的静态 `profile`：
+ * - 当配置显式提供 `inputModalities` 时，同步 `imageInputs`（及 `imageToolMessage`）、`audioInputs`、
+ *   `videoInputs`，使 Deep Agents `UnsupportedContentMiddleware` 严格遵循自定义供应商与模型配置，
+ *   既放行已声明的图像/音频/视频能力，也拦截未启用的模态；
+ * - 当存量配置未提供 `inputModalities`、仅启用 `supportsVision: true` 时，继续放行被静态 profile 误标为
+ *   `false` 的 `imageInputs` / `imageToolMessage`。
  *
  * @author ding.shichen
  */
-function syncExplicitVisionProfile(model: BaseChatModel, config: ModelConfig): void {
-  if (!resolveModelInputModalities(config).includes("image")) return;
-  const current = (model as unknown as { profile?: Record<string, unknown> }).profile;
+function syncExplicitInputModalitiesProfile(model: BaseChatModel, config: ModelConfig): void {
+  const hasExplicitInputModalities =
+    Array.isArray(config.inputModalities) && config.inputModalities.length > 0;
+  const resolvedModalities = resolveModelInputModalities(config);
+  const supportsImage = resolvedModalities.includes("image");
+  const supportsAudio = resolvedModalities.includes("audio");
+  const supportsVideo = resolvedModalities.includes("video");
+
+  const rawCurrent = (model as unknown as { profile?: Record<string, unknown> }).profile;
+  const current = rawCurrent && typeof rawCurrent === "object" ? rawCurrent : undefined;
+
+  if (hasExplicitInputModalities) {
+    const baseProfile = current ?? {};
+    const nextImageToolMessage = supportsImage
+      ? baseProfile.imageToolMessage === false
+        ? true
+        : baseProfile.imageToolMessage
+      : false;
+    const nextProfile: Record<string, unknown> = {
+      ...baseProfile,
+      imageInputs: supportsImage,
+      audioInputs: supportsAudio,
+      videoInputs: supportsVideo,
+      ...(nextImageToolMessage !== undefined ? { imageToolMessage: nextImageToolMessage } : {})
+    };
+    Object.defineProperty(model, "profile", {
+      configurable: true,
+      enumerable: true,
+      get: () => nextProfile
+    });
+    return;
+  }
+
+  if (!supportsImage) return;
   if (!current || (current.imageInputs !== false && current.imageToolMessage !== false)) return;
   Object.defineProperty(model, "profile", {
     configurable: true,
@@ -1387,7 +1466,7 @@ export function createChatModel(
         ...(thinking ? { thinking } : {}),
         ...(outputConfig ? { outputConfig } : {})
       });
-      syncExplicitVisionProfile(anthropicModel, config);
+      syncExplicitInputModalitiesProfile(anthropicModel, config);
       return patchChatModelTransientRetry(
         anthropicModel,
         transientRetryOptions
@@ -1425,12 +1504,22 @@ export function createChatModel(
           )
         : effectiveFetch;
       const reasoningEnabled = effectiveEffort !== null;
+      const isGoogleOpenAICompat =
+        isGoogleOpenAICompatibleEndpoint(resolvedBaseUrl) || isGeminiModelIdentifier(config.model);
+      const supportsGoogleOffNone =
+        isGoogleOpenAICompat &&
+        (supportsGeminiOpenAINoneReasoningEffort(config.model) ||
+          (!isGeminiModelIdentifier(config.model) &&
+            isGoogleOpenAICompatibleEndpoint(resolvedBaseUrl) &&
+            (config.supportedReasoningEfforts ?? []).includes("off")));
       const offReasoning = explicitThinkingOff
         ? /gpt-5\.[1-9]/i.test(config.model)
           ? ({ effort: "none" } as const)
           : /^gpt-5(?:$|[-_])/i.test(config.model)
             ? ({ effort: "minimal" } as const)
-            : undefined
+            : supportsGoogleOffNone
+              ? ({ effort: "none" } as const)
+              : undefined
         : undefined;
       const isGpt5Family = /^gpt-5/i.test(config.model);
       const configuration =
@@ -1473,7 +1562,7 @@ export function createChatModel(
       };
       if (isResponsesProtocol) {
         const responses = patchOpenAIResponsesMultimodalContent(new ChatOpenAIResponses(fields));
-        syncExplicitVisionProfile(responses, config);
+        syncExplicitInputModalitiesProfile(responses, config);
         return patchChatModelTransientRetry(
           responses,
           transientRetryOptions
@@ -1489,7 +1578,7 @@ export function createChatModel(
           : new ChatOpenAICompletions(fields),
         { preserveReasoningContent, maxTokensField }
       );
-      syncExplicitVisionProfile(completions, config);
+      syncExplicitInputModalitiesProfile(completions, config);
       return patchChatModelTransientRetry(
         completions,
         transientRetryOptions
@@ -1517,7 +1606,7 @@ export function createChatModel(
         fetchImpl: effectiveFetch,
         viaControlPlaneGateway: Boolean(options.gatewayRetry || options.resolveGatewayToken)
       });
-      syncExplicitVisionProfile(geminiModel, config);
+      syncExplicitInputModalitiesProfile(geminiModel, config);
       return patchChatModelTransientRetry(
         geminiModel,
         transientRetryOptions
@@ -1585,7 +1674,7 @@ export function createChatModel(
         }),
         { preserveReasoningContent: true, maxTokensField }
       );
-      syncExplicitVisionProfile(deepSeekModel, config);
+      syncExplicitInputModalitiesProfile(deepSeekModel, config);
       return patchChatModelTransientRetry(
         deepSeekModel,
         transientRetryOptions
