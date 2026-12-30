@@ -25,6 +25,7 @@ import {
 import {
   buildOpenAIPromptCacheKey,
   fetchProviderModels,
+  isAlwaysOnThinkingModel,
   resolveReportedReasoningEffort,
   type ModelFactoryOptions
 } from "../models/provider-factory.js";
@@ -216,6 +217,12 @@ export class ModelAndCatalogService {
 
   resolveSessionModelConfig(baseConfig: ModelConfig, session: SessionSummary): ModelConfig {
     if (session.reasoningEffort !== undefined) {
+      if (!baseConfig.supportsReasoning) {
+        return baseConfig;
+      }
+      if (session.reasoningEffort === "off" && isAlwaysOnThinkingModel(baseConfig)) {
+        return baseConfig;
+      }
       return {
         ...baseConfig,
         reasoningEffort: session.reasoningEffort

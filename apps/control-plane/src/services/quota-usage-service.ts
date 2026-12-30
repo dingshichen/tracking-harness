@@ -280,6 +280,8 @@ export interface QuotaReservationInput {
   estimatedInputTokens?: number;
   /** 请求期望的最大输出 Token 数（显式 max_tokens 或模型上限） */
   desiredOutputTokens?: number;
+  /** 当前协议允许的最小输出 Token 下限（OpenAI Responses 默认为 16，其余协议为 1） */
+  minOutputTokens?: number;
   inputPricePerMtok?: number;
   outputPricePerMtok?: number;
   /** 预留超时秒数（防进程异常退出导致配额永久占用） */
@@ -601,7 +603,16 @@ export class QuotaUsageService {
     }
 
     const estimatedInputTokens = Math.max(1, Math.floor(input.estimatedInputTokens ?? 1));
-    const desiredOutputTokens = Math.max(1, Math.floor(input.desiredOutputTokens ?? 1));
+    const minOutputTokens = Math.max(
+      1,
+      Math.floor(
+        input.minOutputTokens ?? (input.providerType === "openai-responses" ? 16 : 1)
+      )
+    );
+    const desiredOutputTokens = Math.max(
+      minOutputTokens,
+      Math.floor(input.desiredOutputTokens ?? minOutputTokens)
+    );
     const inPrice = Math.max(0, input.inputPricePerMtok ?? 0);
     const outPrice = Math.max(0, input.outputPricePerMtok ?? 0);
     const ttlSec = Math.max(30, Math.floor(input.reservationTtlSec ?? DEFAULT_QUOTA_RESERVATION_TTL_SEC));
@@ -653,8 +664,9 @@ export class QuotaUsageService {
 
       let allowedMaxOutputTokens = Number.POSITIVE_INFINITY;
       const estimatedInputCostUsd = (estimatedInputTokens * inPrice) / 1_000_000;
-      const minRequiredTokens = estimatedInputTokens + 1;
-      const minRequiredCostUsd = (estimatedInputTokens * inPrice + outPrice) / 1_000_000;
+      const minRequiredTokens = estimatedInputTokens + minOutputTokens;
+      const minRequiredCostUsd =
+        (estimatedInputTokens * inPrice + minOutputTokens * outPrice) / 1_000_000;
 
       for (const row of rulesRes.rows) {
         const rule = mapQuotaRow(row);
@@ -697,7 +709,7 @@ export class QuotaUsageService {
             const maxOutputByCost = Math.floor(
               ((remainingCostUsd - estimatedInputCostUsd) * 1_000_000) / outPrice + 1e-9
             );
-            if (maxOutputByCost < 1) {
+            if (maxOutputByCost < minOutputTokens) {
               return {
                 allowed: false,
                 rule,
@@ -715,7 +727,7 @@ export class QuotaUsageService {
 
       const cappedOutput =
         Number.isFinite(allowedMaxOutputTokens) && allowedMaxOutputTokens < desiredOutputTokens
-          ? Math.max(1, Math.floor(allowedMaxOutputTokens))
+          ? Math.max(minOutputTokens, Math.floor(allowedMaxOutputTokens))
           : null;
       const reservedOutputTokens = cappedOutput ?? desiredOutputTokens;
       const reservedTokens = estimatedInputTokens + reservedOutputTokens;

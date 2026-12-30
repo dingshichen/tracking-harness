@@ -12,6 +12,30 @@ export interface LlmRequestBudgetEstimate {
 const DEFAULT_FALLBACK_OUTPUT_TOKENS = 4096;
 const MEDIA_ATTACHMENT_ESTIMATED_TOKENS = 256;
 const MAX_ESTIMATE_DEPTH = 12;
+/** OpenAI Responses API 协议要求的 `max_output_tokens` 最小值。 */
+export const OPENAI_RESPONSES_MIN_MAX_OUTPUT_TOKENS = 16;
+
+/**
+ * 返回各模型协议出站最大输出 Token 的最小合法值：
+ * - OpenAI Responses 非媒体接口（`/responses`）要求 `max_output_tokens >= 16`；
+ * - 其他协议保持最低 1 Token。
+ *
+ * @author ding.shichen
+ */
+export function getProtocolMinOutputTokens(
+  protocol: Exclude<LlmProviderId, "mock">,
+  wildcardPath?: string
+): number {
+  if (protocol === "openai-responses") {
+    const cleanPath = (wildcardPath ?? "").replace(/^\/+/, "");
+    const isMediaPath =
+      /(^|\/)images\//i.test(cleanPath) || /(^|\/)videos(\/|$)/i.test(cleanPath);
+    if (!isMediaPath) {
+      return OPENAI_RESPONSES_MIN_MAX_OUTPUT_TOKENS;
+    }
+  }
+  return 1;
+}
 
 function toPositiveInt(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
@@ -250,8 +274,10 @@ export function applyOutputTokenCap(
     return;
   }
   if (protocol === "openai-responses") {
+    const responsesSafeCap = Math.max(OPENAI_RESPONSES_MIN_MAX_OUTPUT_TOKENS, safeCap);
     const existing = toPositiveInt(obj.max_output_tokens);
-    obj.max_output_tokens = existing !== null ? Math.min(existing, safeCap) : safeCap;
+    obj.max_output_tokens =
+      existing !== null ? Math.min(existing, responsesSafeCap) : responsesSafeCap;
     return;
   }
   if (protocol === "anthropic") {
