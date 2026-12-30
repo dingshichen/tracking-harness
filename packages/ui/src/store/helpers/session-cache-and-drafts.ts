@@ -1,6 +1,7 @@
 import {
   filterFinalArtifacts,
   getEnabledModels,
+  reconcileSessionReasoningEffortForModel,
   type ArtifactRecord,
   type AttachmentRef,
   type BotTicketAttention,
@@ -870,6 +871,11 @@ export async function materializeDraftSession(
       settings?.activeModelId && enabled.some((m) => m.id === settings.activeModelId)
         ? settings.activeModelId
         : enabled[0]?.id;
+    const preferredModel = enabled.find((m) => m.id === preferred);
+    const effectivePendingReasoningEffort =
+      pendingSessionReasoningEffort !== null
+        ? reconcileSessionReasoningEffortForModel(preferredModel, pendingSessionReasoningEffort)
+        : null;
     const normalizedTitle = options?.title?.trim().slice(0, 48) || undefined;
     const isEphemeral = Boolean(pendingSessionIsEphemeral);
     const isCloudSandbox =
@@ -884,7 +890,7 @@ export async function materializeDraftSession(
     const created = await client.call("session.create", {
       ...(normalizedTitle ? { title: normalizedTitle } : {}),
       modelId: preferred || undefined,
-      reasoningEffort: pendingSessionReasoningEffort ?? undefined,
+      reasoningEffort: effectivePendingReasoningEffort ?? undefined,
       ...(!isEphemeral && pendingSessionGroupId ? { groupId: pendingSessionGroupId } : {}),
       ...(!isCloudSandbox && !isEphemeral && pendingSessionProjectId !== undefined
         ? { projectId: pendingSessionProjectId }

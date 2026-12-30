@@ -353,7 +353,40 @@ export function resolveModelSupportedReasoningEfforts(model: {
 }
 
 /**
- * 解析模型在会话或设置界面中应回显的有效推理档位；对历史保存的不受支持档位提供确定回退。
+ * 按目标模型的支持推理档位列表重新校验会话级 `reasoningEffort` 覆盖值：
+ * - 目标模型不支持推理或未提供有效支持列表时返回 `null`（清除覆盖）；
+ * - 原覆盖值未设置时返回 `null`（沿用新模型默认档）；
+ * - 原覆盖值在目标模型支持列表内时原样保留，不受支持时返回 `null` 以恢复新模型默认档。
+ *
+ * @author ding.shichen
+ */
+export function reconcileSessionReasoningEffortForModel(
+  model:
+    | {
+        provider?: LlmProviderId;
+        model?: string | null;
+        supportsReasoning?: boolean | null;
+        supportedReasoningEfforts?: readonly ReasoningEffort[] | null;
+      }
+    | null
+    | undefined,
+  currentOverride?: ReasoningEffort | null
+): ReasoningEffort | null {
+  if (currentOverride === undefined || currentOverride === null) {
+    return null;
+  }
+  if (!model || model.supportsReasoning === false) {
+    return null;
+  }
+  const allowed = resolveModelSupportedReasoningEfforts(model);
+  if (allowed.length === 0) {
+    return null;
+  }
+  return allowed.includes(currentOverride) ? currentOverride : null;
+}
+
+/**
+ * 解析模型在会话或设置界面中应回显的有效推理档位；对历史保存或切换模型后遗留的不受支持档位提供确定回退。
  * @author ding.shichen
  */
 export function resolveModelDisplayedReasoningEffort(
@@ -370,9 +403,22 @@ export function resolveModelDisplayedReasoningEffort(
   sessionOverride?: ReasoningEffort | null
 ): ReasoningEffort | undefined {
   if (!model || model.supportsReasoning === false) return undefined;
-  const candidate = sessionOverride ?? model.reasoningEffort ?? undefined;
   const allowed = resolveModelSupportedReasoningEfforts(model);
-  if (allowed.length === 0) return candidate;
+  if (allowed.length === 0) {
+    return sessionOverride ?? model.reasoningEffort ?? undefined;
+  }
+  if (sessionOverride !== undefined && sessionOverride !== null) {
+    if (allowed.includes(sessionOverride)) {
+      return sessionOverride;
+    }
+    // 历史残留或切换前的不受支持会话覆盖（如不支持关闭思考的模型收到 off），优先恢复新模型默认档
+    const modelDefault = model.reasoningEffort ?? undefined;
+    if (modelDefault && allowed.includes(modelDefault)) {
+      return modelDefault;
+    }
+    return fallbackReasoningEffortToSupported(modelDefault ?? sessionOverride, allowed);
+  }
+  const candidate = model.reasoningEffort ?? undefined;
   if (!candidate) return pickDefaultReasoningEffort(allowed);
   return fallbackReasoningEffortToSupported(candidate, allowed);
 }

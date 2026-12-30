@@ -6,6 +6,7 @@ import {
   getPermissionModeLabel,
   getProjectPrimaryDirectory,
   normalizePermissionMode,
+  reconcileSessionReasoningEffortForModel,
   shouldAutoArchiveSession,
   type EnvironmentInfo,
   type GitBranchList,
@@ -968,12 +969,35 @@ export class SessionAndWorkspaceService {
     }
     const previousMode = normalizePermissionMode(session.permissionMode);
     const nextMode = normalizedMode ?? previousMode;
+    const nextModelId = input.modelId ?? session.modelId;
+    let nextReasoningEffort: ReasoningEffort | null | undefined = input.reasoningEffort;
+    if (
+      nextReasoningEffort === undefined &&
+      input.modelId !== undefined &&
+      input.modelId !== session.modelId &&
+      session.reasoningEffort !== undefined
+    ) {
+      const effectiveSettings = await this.settingsService.getRawSettings(session.workspaceRoot);
+      const managedSystemModels = this.settingsService.getManagedSystemModels();
+      const targetModel =
+        effectiveSettings.models.find((m) => m.id === nextModelId) ??
+        managedSystemModels.find((m) => m.id === nextModelId);
+      if (targetModel) {
+        const reconciled = reconcileSessionReasoningEffortForModel(
+          targetModel,
+          session.reasoningEffort
+        );
+        if (reconciled !== session.reasoningEffort) {
+          nextReasoningEffort = reconciled;
+        }
+      }
+    }
     this.runtimeState.activeAgents.delete(input.sessionId);
     this.runtimeState.sessionLivePermissionModes.set(input.sessionId, nextMode);
     const updated = await this.driver.persistence.sessions.update(input.sessionId, {
       permissionMode: nextMode,
-      modelId: input.modelId ?? session.modelId,
-      ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort } : {}),
+      modelId: nextModelId,
+      ...(nextReasoningEffort !== undefined ? { reasoningEffort: nextReasoningEffort } : {}),
       updatedAt: nowIso()
     });
     if (nextMode !== previousMode) {

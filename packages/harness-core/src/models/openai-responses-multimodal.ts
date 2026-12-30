@@ -301,11 +301,121 @@ export function normalizeOpenAIResponsesInput<T>(input: readonly T[]): T[] {
   return inputChanged ? nextInput : (input as T[]);
 }
 
+export interface OpenAIResponsesFailedError extends Error {
+  code?: string;
+  type?: string;
+  param?: string | null;
+  responseId?: string;
+  error?: Record<string, unknown>;
+}
+
+function createOpenAIResponsesFailureError(
+  rawError: unknown,
+  responseId?: string
+): OpenAIResponsesFailedError {
+  const errRec =
+    rawError && typeof rawError === "object" && !Array.isArray(rawError)
+      ? (rawError as Record<string, unknown>)
+      : undefined;
+  const code = readNonEmptyString(errRec?.code);
+  const type = readNonEmptyString(errRec?.type);
+  const messageText = readNonEmptyString(errRec?.message);
+  const param = typeof errRec?.param === "string" ? errRec.param : null;
+
+  const detail = messageText ?? (code ? `Upstream error (${code})` : "Upstream response failed.");
+  const formattedMessage =
+    code && !detail.includes(code)
+      ? `OpenAI Responses failed (${code}): ${detail}`
+      : `OpenAI Responses failed: ${detail}`;
+
+  const err = new Error(formattedMessage) as OpenAIResponsesFailedError;
+  err.name = "OpenAIResponsesFailedError";
+  if (code) err.code = code;
+  if (type) err.type = type;
+  if (param !== null) err.param = param;
+  if (responseId) err.responseId = responseId;
+  if (errRec) err.error = errRec;
+  return err;
+}
+
 /**
- * 为 `ChatOpenAIResponses` 注入多模态图片规范化：
+ * 检查 OpenAI Responses 流式事件或非流式响应对象是否处于失败终态（`response.failed`、`error` 或 `status: "failed"`），
+ * 若失败则构造带上游错误码与原因的结构化异常供上层传播，避免将半截输出误记为已完成。
+ *
+ * @author ding.shichen
+ */
+export function extractOpenAIResponsesFailureError(payload: unknown): OpenAIResponsesFailedError | null {
+  if (!payload || typeof payload !== "object") {
+    return null;
+  }
+  const rec = payload as Record<string, unknown>;
+  const eventType = typeof rec.type === "string" ? rec.type : "";
+  const resp =
+    rec.response && typeof rec.response === "object" && !Array.isArray(rec.response)
+      ? (rec.response as Record<string, unknown>)
+      : undefined;
+  const respId = readNonEmptyString(resp?.id) ?? readNonEmptyString(rec.id);
+
+  if (eventType === "response.failed") {
+    return createOpenAIResponsesFailureError(resp?.error ?? rec.error, respId);
+  }
+  if (eventType === "error") {
+    return createOpenAIResponsesFailureError(rec.error ?? rec, respId);
+  }
+  if (eventType === "response.completed" && resp?.status === "failed") {
+    return createOpenAIResponsesFailureError(resp.error ?? rec.error, respId);
+  }
+  if (!eventType && rec.status === "failed") {
+    return createOpenAIResponsesFailureError(rec.error, respId);
+  }
+  return null;
+}
+
+function wrapOpenAIResponsesStreamWithTerminalCheck<T extends AsyncIterable<unknown>>(stream: T): T {
+  return new Proxy(stream, {
+    get(target, prop, receiver) {
+      if (prop === Symbol.asyncIterator) {
+        return function wrappedAsyncIterator() {
+          const innerIterator = target[Symbol.asyncIterator]();
+          const gen = (async function* () {
+            try {
+              while (true) {
+                const next = await innerIterator.next();
+                if (next.done) {
+                  return;
+                }
+                const failure = extractOpenAIResponsesFailureError(next.value);
+                if (failure) {
+                  throw failure;
+                }
+                yield next.value;
+              }
+            } finally {
+              if (typeof innerIterator.return === "function") {
+                await innerIterator.return().catch(() => {});
+              }
+            }
+          })();
+          return gen;
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      if (typeof value === "function") {
+        return value.bind(target);
+      }
+      void receiver;
+      return value;
+    }
+  });
+}
+
+/**
+ * 为 `ChatOpenAIResponses` 注入多模态图片规范化与终态失败传播保护：
  * 1) 在 `_generate` / `_streamResponseChunks` / `_streamChatModelEvents` 入口规范化 `HumanMessage` 图片块，
  *    避免 `@langchain/openai` 的 Responses 转换器静默丢弃标准 `image` 块；
- * 2) 在 `completionWithRetry` 兜底补齐 `input_image.detail` 并规范化残留图片块。
+ * 2) 在 `completionWithRetry` 兜底补齐 `input_image.detail` 并规范化残留图片块；
+ * 3) 在 `completionWithRetry` 返回流与非流式响应中消费 `response.failed` / `error` / `status: "failed"`，
+ *    向上层传播上游失败原因，杜绝将半截流式输出误记为 `message.completed`。
  *
  * @author ding.shichen
  */
@@ -348,20 +458,31 @@ export function patchOpenAIResponsesMultimodalContent<T extends ChatOpenAIRespon
     request: Record<string, unknown>,
     requestOptions?: unknown
   ) => Promise<unknown>;
-  model.completionWithRetry = ((request: Record<string, unknown>, requestOptions?: unknown) => {
+  model.completionWithRetry = (async (
+    request: Record<string, unknown>,
+    requestOptions?: unknown
+  ) => {
+    let nextRequest = request;
     if (request && Array.isArray(request.input)) {
       const normalizedInput = normalizeOpenAIResponsesInput(request.input);
       if (normalizedInput !== request.input) {
-        return origCompletionWithRetry(
-          {
-            ...request,
-            input: normalizedInput
-          },
-          requestOptions
-        );
+        nextRequest = {
+          ...request,
+          input: normalizedInput
+        };
       }
     }
-    return origCompletionWithRetry(request, requestOptions);
+    const result = await origCompletionWithRetry(nextRequest, requestOptions);
+    if (result && typeof result === "object") {
+      if (Symbol.asyncIterator in result && typeof (result as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function") {
+        return wrapOpenAIResponsesStreamWithTerminalCheck(result as AsyncIterable<unknown>);
+      }
+      const nonStreamFailure = extractOpenAIResponsesFailureError(result);
+      if (nonStreamFailure) {
+        throw nonStreamFailure;
+      }
+    }
+    return result;
   }) as T["completionWithRetry"];
 
   return model;

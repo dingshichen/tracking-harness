@@ -1,7 +1,9 @@
-import type {
-  PermissionMode,
-  ReasoningEffort,
-  ViewDensity
+import {
+  getEnabledModels,
+  reconcileSessionReasoningEffortForModel,
+  type PermissionMode,
+  type ReasoningEffort,
+  type ViewDensity
 } from "@tracking-harness/protocol";
 import {
   resolveEffectiveTheme,
@@ -692,14 +694,30 @@ export const createUiLayoutAndPanelsSlice: HarnessStoreSlice<UiLayoutAndPanelsSl
   setActiveModel: async (modelId: string) => {
     const { activeSessionId, client } = get();
     await get().updateSettings({ activeModelId: modelId });
+    const targetModel = getEnabledModels(get().settings).find((m) => m.id === modelId);
     const activeSess = resolveActiveSession(get());
-    if (
-      activeSessionId &&
-      !(get().executionMode === "cloud" && isBotOrGroupSession(activeSess))
-    ) {
+    if (!activeSessionId) {
+      const pendingEffort = get().pendingSessionReasoningEffort;
+      if (pendingEffort !== null) {
+        const reconciled = reconcileSessionReasoningEffortForModel(targetModel, pendingEffort);
+        if (reconciled !== pendingEffort) {
+          set({ pendingSessionReasoningEffort: reconciled });
+        }
+      }
+      return;
+    }
+    if (!(get().executionMode === "cloud" && isBotOrGroupSession(activeSess))) {
+      const currentEffort = activeSess?.reasoningEffort;
+      const reconciled =
+        currentEffort !== undefined
+          ? reconcileSessionReasoningEffortForModel(targetModel, currentEffort)
+          : undefined;
+      const shouldResetEffort =
+        currentEffort !== undefined && reconciled !== currentEffort;
       const updated = await client.call("session.updateMode", {
         sessionId: activeSessionId,
-        modelId
+        modelId,
+        ...(shouldResetEffort ? { reasoningEffort: reconciled } : {})
       });
       set((s) => ({
         sessions: s.sessions.map((item) => (item.id === updated.id ? updated : item))

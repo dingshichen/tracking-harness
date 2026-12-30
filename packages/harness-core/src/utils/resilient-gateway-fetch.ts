@@ -29,6 +29,8 @@ export interface ResilientGatewayFetchOptions {
   sleepImpl?: (ms: number, signal?: AbortSignal | null) => Promise<void>;
   /** 自定义随机数函数（测试注入）。 */
   randomImpl?: () => number;
+  /** 自定义时钟函数（测试注入，默认 `Date.now`）。 */
+  nowImpl?: () => number;
   /** 每次发起请求前动态获取最新中控短期执行令牌，并在 401 INVALID_LLM_TOKEN 时强制续期重试一次。 */
   resolveAuthToken?: GatewayTokenResolver;
   /** 认证头注入模式，默认 auto（自动匹配既有 Authorization / x-api-key / x-goog-api-key）。 */
@@ -125,23 +127,44 @@ export function isRetryableGatewayError(err: unknown): boolean {
   );
 }
 
-function parseRetryAfterMs(headerVal: string | null, maxDelayMs: number): number | null {
+/**
+ * 按 RFC 9110 §10.2.3 完整解析 HTTP `Retry-After` 响应头（支持非负秒数与 HTTP-date），
+ * 不做本地退避上限截断，供调用方基于原始值与剩余等待预算决定等待或立即放弃重试。
+ *
+ * @author ding.shichen
+ */
+export function parseRetryAfterMs(
+  headerVal: string | null | undefined,
+  nowMs: number = Date.now()
+): number | null {
   if (!headerVal) return null;
   const trimmed = headerVal.trim();
   if (!trimmed) return null;
   const asSeconds = Number(trimmed);
   if (Number.isFinite(asSeconds) && asSeconds >= 0) {
-    return Math.min(maxDelayMs, Math.round(asSeconds * 1000));
+    return Math.round(asSeconds * 1000);
   }
   const parsedDate = Date.parse(trimmed);
   if (Number.isFinite(parsedDate)) {
-    const delta = parsedDate - Date.now();
-    if (delta > 0) {
-      return Math.min(maxDelayMs, delta);
-    }
-    return 0;
+    const delta = parsedDate - nowMs;
+    return delta > 0 ? Math.round(delta) : 0;
   }
   return null;
+}
+
+function extractRetryAfterHeaderFromError(err: unknown): string | null {
+  if (!err || typeof err !== "object") return null;
+  const rec = err as {
+    headers?: { get?: (k: string) => string | null } & Record<string, unknown>;
+    response?: { headers?: { get?: (k: string) => string | null } & Record<string, unknown> };
+  };
+  const headerObj = rec.headers ?? rec.response?.headers;
+  if (!headerObj) return null;
+  if (typeof headerObj.get === "function") {
+    return headerObj.get("retry-after");
+  }
+  const direct = headerObj["retry-after"] ?? headerObj["Retry-After"];
+  return typeof direct === "string" ? direct : null;
 }
 
 function createAbortError(): Error {
@@ -179,7 +202,7 @@ function computeDelayMs(
   retryAfterMs: number | null
 ): number {
   if (retryAfterMs !== null) {
-    return Math.max(0, Math.min(maxDelayMs, retryAfterMs));
+    return Math.max(0, Math.round(retryAfterMs));
   }
   const exp = Math.min(maxDelayMs, initialDelayMs * Math.pow(2, attempt));
   const jitterRange = exp * Math.max(0, Math.min(1, jitterRatio));
@@ -283,6 +306,7 @@ export function createResilientGatewayFetch(
   const jitterRatio = options.jitterRatio ?? 0.2;
   const sleepImpl = options.sleepImpl ?? sleepWithAbort;
   const randomImpl = options.randomImpl ?? Math.random;
+  const nowImpl = options.nowImpl ?? Date.now;
   const resolveAuthToken = options.resolveAuthToken;
   const authHeaderMode: GatewayAuthHeaderMode = options.authHeaderMode ?? "auto";
 
@@ -355,7 +379,7 @@ export function createResilientGatewayFetch(
         ) {
           return res;
         }
-        const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"), maxDelayMs);
+        const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"), nowImpl());
         const delayMs = computeDelayMs(
           attempt,
           initialDelayMs,
@@ -416,6 +440,7 @@ export async function runWithGatewayRetry<T>(
   const jitterRatio = options.jitterRatio ?? 0.2;
   const sleepImpl = options.sleepImpl ?? sleepWithAbort;
   const randomImpl = options.randomImpl ?? Math.random;
+  const nowImpl = options.nowImpl ?? Date.now;
 
   let totalWaitedMs = 0;
   for (let attempt = 0; ; attempt += 1) {
@@ -432,13 +457,21 @@ export async function runWithGatewayRetry<T>(
       ) {
         throw err;
       }
+      const explicitRetryAfterMs =
+        err &&
+        typeof err === "object" &&
+        typeof (err as { retryAfterMs?: unknown }).retryAfterMs === "number" &&
+        Number.isFinite((err as { retryAfterMs: number }).retryAfterMs) &&
+        (err as { retryAfterMs: number }).retryAfterMs >= 0
+          ? Math.round((err as { retryAfterMs: number }).retryAfterMs)
+          : parseRetryAfterMs(extractRetryAfterHeaderFromError(err), nowImpl());
       const delayMs = computeDelayMs(
         attempt,
         initialDelayMs,
         maxDelayMs,
         jitterRatio,
         randomImpl,
-        null
+        explicitRetryAfterMs
       );
       if (totalWaitedMs + delayMs > maxTotalWaitMs) {
         throw err;

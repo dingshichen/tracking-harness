@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { ContextOverflowError } from "@langchain/core/errors";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import {
   AIMessage,
@@ -8,6 +9,7 @@ import {
   ToolMessage,
   type BaseMessage
 } from "@langchain/core/messages";
+import { Command, REMOVE_ALL_MESSAGES } from "@langchain/langgraph";
 import { summarizationMiddleware } from "langchain";
 import type { HarnessEvent } from "@tracking-harness/protocol";
 import { createId } from "../utils/id.js";
@@ -17,6 +19,10 @@ const DEFAULT_SUMMARY_PREFIX = "Here is a summary of the conversation to date:";
 const SEARCH_RANGE_FOR_TOOL_PAIRS = 5;
 const MAX_SUMMARY_TOOL_ARG_VALUE_CHARS = 240;
 const MAX_SUMMARY_TOOL_ARGS_CHARS = 600;
+const CONTEXT_OVERFLOW_MESSAGE_RE =
+  /context[_\s-]?length[_\s-]?exceeded|maximum context length|prompt is too long|input (?:is too long|tokens? exceed)|exceeds? (?:the )?(?:maximum )?(?:context|token) (?:window|limit|length)|too many tokens|context window exceeded/i;
+const CONTEXT_OVERFLOW_NON_MATCH_RE =
+  /quota[_\s-]?exceeded|insufficient[_\s-]?quota|unauthorized|invalid[_\s-]?api[_\s-]?key|rate[_\s-]?limit|too many requests/i;
 
 interface SummaryInvokeTrackState {
   failed: boolean;
@@ -164,6 +170,141 @@ function extractSummaryBody(msg: BaseMessage): string {
     return full.slice(DEFAULT_SUMMARY_PREFIX.length).trim();
   }
   return full;
+}
+
+/**
+ * 判断模型异常（含多层 `MiddlewareError` / `cause` 包装链）是否属于可触发紧急上下文压缩恢复的上下文溢出错误。
+ *
+ * @author ding.shichen
+ */
+export function isContextOverflowError(err: unknown): boolean {
+  const visited = new Set<unknown>();
+  let current: unknown = err;
+  for (let depth = 0; depth < 8 && current; depth += 1) {
+    if (visited.has(current)) break;
+    visited.add(current);
+    if (ContextOverflowError.isInstance(current)) {
+      return true;
+    }
+    if (typeof current === "object") {
+      const rec = current as {
+        name?: unknown;
+        code?: unknown;
+        type?: unknown;
+        lc_error_code?: unknown;
+        message?: unknown;
+        error?: { code?: unknown; type?: unknown; message?: unknown };
+        cause?: unknown;
+      };
+      if (
+        rec.name === "ContextOverflowError" ||
+        rec.lc_error_code === "CONTEXT_OVERFLOW" ||
+        rec.code === "context_length_exceeded" ||
+        rec.type === "context_length_exceeded" ||
+        rec.error?.code === "context_length_exceeded" ||
+        rec.error?.type === "context_length_exceeded"
+      ) {
+        return true;
+      }
+      const msg = [rec.message, rec.error?.message]
+        .filter((v): v is string => typeof v === "string" && v.length > 0)
+        .join(" ");
+      if (msg && !CONTEXT_OVERFLOW_NON_MATCH_RE.test(msg) && CONTEXT_OVERFLOW_MESSAGE_RE.test(msg)) {
+        return true;
+      }
+      current = rec.cause;
+      continue;
+    }
+    if (typeof current === "string") {
+      if (!CONTEXT_OVERFLOW_NON_MATCH_RE.test(current) && CONTEXT_OVERFLOW_MESSAGE_RE.test(current)) {
+        return true;
+      }
+    }
+    break;
+  }
+  return false;
+}
+
+function findOverflowCompactionCutoffIndex(
+  messages: readonly BaseMessage[],
+  keepTokens: number
+): number {
+  const byTokens = findAutoCompactionCutoffIndex(messages, keepTokens);
+  if (byTokens > 0 && messages.slice(0, byTokens).some((msg) => !isSummaryMessage(msg))) {
+    return byTokens;
+  }
+  for (let i = messages.length - 1; i >= 1; i -= 1) {
+    if (isSafeCutoffPoint(messages, i) && messages.slice(0, i).some((msg) => !isSummaryMessage(msg))) {
+      return i;
+    }
+  }
+  return 0;
+}
+
+async function generateOverflowSummaryMessage(options: {
+  model: BaseChatModel;
+  messages: readonly BaseMessage[];
+  trimTokensToSummarize: number;
+}): Promise<{ summaryMessage: HumanMessage; summaryBody: string } | null> {
+  const maxInputTokens = Math.max(512, options.trimTokensToSummarize);
+  let messagesToSummarize = [...options.messages];
+  if (estimateMessagesTokens(messagesToSummarize) > maxInputTokens) {
+    const trimmed: BaseMessage[] = [];
+    let runningTokens = 0;
+    for (let i = messagesToSummarize.length - 1; i >= 0; i -= 1) {
+      const msg = messagesToSummarize[i]!;
+      const msgTokens = estimateMessagesTokens([msg]);
+      if (trimmed.length > 0 && runningTokens + msgTokens > maxInputTokens) {
+        break;
+      }
+      trimmed.unshift(msg);
+      runningTokens += msgTokens;
+    }
+    messagesToSummarize = trimmed;
+  }
+
+  const formattedHistory = formatMessagesForCompactionSummary(messagesToSummarize);
+  if (!formattedHistory.trim()) {
+    return null;
+  }
+
+  const prompt = [
+    "[Tracking Harness Context Overflow Recovery Compaction]",
+    "The conversation exceeded the model's context window. Summarize the conversation history below into a concise continuation brief preserving core goals, established facts, modified files/symbols, key tool findings, and pending next steps. Respond ONLY with the summary.",
+    `<messages>\n${formattedHistory}\n</messages>`
+  ].join("\n\n");
+
+  const invokeTrack: SummaryInvokeTrackState = { failed: false };
+  let response: BaseMessage;
+  try {
+    response = await summaryInvokeStorage.run(invokeTrack, () =>
+      options.model.invoke([new HumanMessage(prompt)], {
+        metadata: { lc_source: "summarization" },
+        tags: ["nostream"]
+      })
+    );
+  } catch {
+    return null;
+  }
+
+  if (invokeTrack.failed) {
+    return null;
+  }
+
+  const summaryBody = extractTextContent(response.content).trim();
+  if (isCompactionSummaryFailureText(summaryBody)) {
+    return null;
+  }
+
+  const summaryMessage = new HumanMessage({
+    content: `${DEFAULT_SUMMARY_PREFIX}\n\n${summaryBody}`,
+    id: options.messages[0]?.id ?? createId("msg_sum"),
+    additional_kwargs: {
+      lc_source: "summarization"
+    }
+  });
+
+  return { summaryMessage, summaryBody };
 }
 
 /**
@@ -503,6 +644,130 @@ export function createAutoCompactionMiddleware(options: AutoCompactionMiddleware
       return result;
     }) as typeof innerHook;
   }
+
+  // 补充 wrapModelCall 紧急上下文溢出恢复：当自定义供应商实际窗口或分词低于本地估算阈值、
+  // 导致模型直接抛出 ContextOverflowError 时，自动走带失败保护的摘要压缩并有界重试（最多 2 轮）。
+  baseMiddleware.wrapModelCall = async (request, handler) => {
+    try {
+      return await handler(request);
+    } catch (overflowErr) {
+      if (!isContextOverflowError(overflowErr)) {
+        throw overflowErr;
+      }
+
+      const rawMessages = Array.isArray(request?.messages) ? request.messages : [];
+      if (rawMessages.length === 0) {
+        throw overflowErr;
+      }
+
+      const systemPrefix = SystemMessage.isInstance(rawMessages[0]) ? rawMessages[0] : undefined;
+      const conversationMessages = systemPrefix ? rawMessages.slice(1) : rawMessages;
+
+      // 不可压缩历史（仅剩单条消息或全部已是旧摘要）：保持旧检查点不动，直接透传溢出错误
+      if (
+        conversationMessages.length <= 1 ||
+        conversationMessages.every((msg) => isSummaryMessage(msg))
+      ) {
+        throw overflowErr;
+      }
+
+      const prevMessageTokens = estimateMessagesTokens(rawMessages);
+      const emergencyKeepTokens = Math.min(
+        thresholds.keepTokens,
+        Math.max(1, Math.floor(prevMessageTokens * 0.25))
+      );
+      const firstCutoff = findOverflowCompactionCutoffIndex(
+        conversationMessages,
+        emergencyKeepTokens
+      );
+
+      const plans: Array<{ candidate: BaseMessage[]; preserved: BaseMessage[] }> = [];
+      if (firstCutoff > 0) {
+        const firstCandidate = conversationMessages.slice(0, firstCutoff);
+        if (firstCandidate.some((msg) => !isSummaryMessage(msg))) {
+          plans.push({
+            candidate: firstCandidate,
+            preserved: conversationMessages.slice(firstCutoff)
+          });
+        }
+      }
+      if (plans.length > 0 && plans[0]!.preserved.length > 0) {
+        plans.push({
+          candidate: conversationMessages,
+          preserved: []
+        });
+      }
+
+      if (plans.length === 0) {
+        throw overflowErr;
+      }
+
+      let lastOverflowError: unknown = overflowErr;
+      for (const plan of plans) {
+        const summaryResult = await generateOverflowSummaryMessage({
+          model: guardedModel,
+          messages: plan.candidate,
+          trimTokensToSummarize: Math.max(
+            2000,
+            Math.min(
+              Math.floor(thresholds.totalWindowTokens * 0.5),
+              Math.max(2000, Math.floor(prevMessageTokens * 0.8))
+            )
+          )
+        });
+        if (!summaryResult) {
+          // 摘要生成失败或返回失败占位文本：保护旧检查点且不发 context.compacted
+          throw lastOverflowError;
+        }
+
+        const nextMessages = systemPrefix
+          ? [systemPrefix, summaryResult.summaryMessage, ...plan.preserved]
+          : [summaryResult.summaryMessage, ...plan.preserved];
+
+        try {
+          const retryResponse = await handler({
+            ...request,
+            messages: nextMessages
+          });
+
+          const beforeTokens = prevMessageTokens + options.staticOverheadTokens;
+          const afterTokens = estimateMessagesTokens(nextMessages) + options.staticOverheadTokens;
+          const preservedCount = plan.preserved.length;
+          const summarizedCount = Math.max(1, plan.candidate.length);
+          const preCompactionItems = buildPreCompactionPreviewItems(plan.candidate);
+
+          skippedNoGainSignatures.clear();
+          options.emit({
+            type: "context.compacted",
+            trigger: "auto",
+            beforeTokens,
+            afterTokens,
+            summarizedCount,
+            preservedCount,
+            summaryPreview: summaryResult.summaryBody.slice(0, 200) || undefined,
+            ...(preCompactionItems.length > 0 ? { preCompactionItems } : {})
+          });
+
+          const updateMessages = AIMessage.isInstance(retryResponse)
+            ? [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...nextMessages, retryResponse]
+            : [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...nextMessages];
+
+          return new Command({
+            update: {
+              messages: updateMessages
+            }
+          });
+        } catch (retryErr) {
+          if (!isContextOverflowError(retryErr)) {
+            throw retryErr;
+          }
+          lastOverflowError = retryErr;
+        }
+      }
+
+      throw lastOverflowError;
+    }
+  };
 
   return baseMiddleware;
 }

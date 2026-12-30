@@ -20,7 +20,11 @@ import type { ControlPlaneLifecycleController } from "../lifecycle-controller.js
 import type { AuditService } from "../services/audit-service.js";
 import type { ProviderModelService } from "../services/provider-model-service.js";
 import type { QuotaUsageService } from "../services/quota-usage-service.js";
-import { applyOutputTokenCap, estimateLlmRequestBudget } from "./quota-estimator.js";
+import {
+  applyOutputTokenCap,
+  estimateLlmRequestBudget,
+  getProtocolMinOutputTokens
+} from "./quota-estimator.js";
 import {
   extractUsageFromJsonObject,
   GeminiJsonStreamUsageAccumulator,
@@ -679,6 +683,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
     const budgetEstimate = hasBody
       ? estimateLlmRequestBudget(protocol, req.body, resolved.model.maxOutputTokens, wildcard)
       : { estimatedInputTokens: 1, requestedMaxOutputTokens: null, desiredOutputTokens: 1 };
+    const minOutputTokens = hasBody ? getProtocolMinOutputTokens(protocol, wildcard) : 1;
 
     // 中控网关仅代理组织托管模型，放行前于事务内原子校验并预留硬配额，防止并发与单次大请求突破硬上限
     let reservation: Awaited<ReturnType<QuotaUsageService["reserveQuota"]>>;
@@ -698,6 +703,7 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         callSource,
         estimatedInputTokens: budgetEstimate.estimatedInputTokens,
         desiredOutputTokens: budgetEstimate.desiredOutputTokens,
+        minOutputTokens,
         inputPricePerMtok: resolved.model.inputPricePerMtok,
         outputPricePerMtok: resolved.model.outputPricePerMtok
       });

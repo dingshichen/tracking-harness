@@ -13,6 +13,7 @@ import type { ChatGenerationChunk, ChatResult } from "@langchain/core/outputs";
 import {
   fallbackReasoningEffortToSupported,
   isGemini3ProWithoutMediumModel,
+  pickDefaultReasoningEffort,
   resolveModelInputModalities,
   resolveModelOutputModalities,
   resolveModelSupportedReasoningEfforts,
@@ -22,7 +23,7 @@ import {
   type ReasoningEffort
 } from "@tracking-harness/protocol";
 import { DeterministicMockChatModel } from "./mock-model.js";
-import { GeminiChatModel } from "./gemini-chat-model.js";
+import { GeminiChatModel, isGemini25Pro } from "./gemini-chat-model.js";
 import { isImagenModel } from "./gemini-image-generator.js";
 import { GlmChatCompletions } from "./glm-tool-names.js";
 import { patchOpenAICompletionsMultimodalContent } from "./openai-completions-multimodal.js";
@@ -444,14 +445,40 @@ function mapReasoningBudgetAnthropic(effort: Exclude<ReasoningEffort, "off">): n
 }
 
 /**
+ * 判断模型是否属于协议层面不支持关闭思考（Always-On Thinking）的推理模型
+ * （如 Gemini 3 Pro 系列、Gemini 2.5 Pro 与 Anthropic 强制自适应思考模型）。
+ *
+ * @author ding.shichen
+ */
+export function isAlwaysOnThinkingModel(
+  config: Pick<ModelConfig, "provider" | "model" | "supportsReasoning">
+): boolean {
+  if (!config.supportsReasoning) return false;
+  const trimmed = config.model.trim();
+  const clean = trimmed.replace(/^models\//i, "").replace(/^[^/]+\//, "");
+  if (config.provider === "google-genai") {
+    return (
+      isGemini3ProWithoutMediumModel(clean) ||
+      /^gemini-3(?:\.\d+)?-pro(?:$|[-_.])/i.test(clean) ||
+      isGemini25Pro(clean)
+    );
+  }
+  if (config.provider === "anthropic") {
+    return ANTHROPIC_ALWAYS_ON_THINKING_MODEL_RE.test(trimmed);
+  }
+  return false;
+}
+
+/**
  * 根据模型的显式能力字段与当前推理档位（含 `off` 快速模式）解析实际生效的推理强度；
- * 不支持推理或显式关闭思考（`off`）时返回 null。
+ * 不支持推理时返回 null；对于支持关闭思考的模型传入 `off` 返回 null，
+ * 而对于协议不支持关闭思考的模型传入 `off` 时按支持列表回退至合法默认档，防止绕过支持列表降为最低档。
  * @author ding.shichen
  */
 export function resolveEffectiveReasoningEffort(
   config: ModelConfig
 ): Exclude<ReasoningEffort, "off"> | null {
-  if (!config.supportsReasoning || config.reasoningEffort === "off") {
+  if (!config.supportsReasoning) {
     return null;
   }
   const hasExplicitSupported = (config.supportedReasoningEfforts ?? []).length > 0;
@@ -463,6 +490,16 @@ export function resolveEffectiveReasoningEffort(
   const supported = effectiveSupported.filter(
     (e): e is Exclude<ReasoningEffort, "off"> => e !== "off"
   );
+  if (config.reasoningEffort === "off") {
+    if (isAlwaysOnThinkingModel(config)) {
+      const picked =
+        supported.length > 0
+          ? (pickDefaultReasoningEffort(supported) as Exclude<ReasoningEffort, "off"> | undefined)
+          : undefined;
+      return picked ?? "high";
+    }
+    return null;
+  }
   if (supported.length === 0) {
     return config.reasoningEffort;
   }
@@ -1381,7 +1418,8 @@ export function createChatModel(
   const baseUrl = normalizeBaseUrl(config.baseUrl);
   const extraHeaders = options.extraHeaders;
   const effectiveEffort = resolveEffectiveReasoningEffort(config);
-  const explicitThinkingOff = Boolean(config.supportsReasoning && config.reasoningEffort === "off");
+  const explicitThinkingOff =
+    effectiveEffort === null && Boolean(config.supportsReasoning && config.reasoningEffort === "off");
   const effectiveFetch =
     options.gatewayRetry || options.resolveGatewayToken
       ? createResilientGatewayFetch(options.fetchImpl ?? globalThis.fetch, {
