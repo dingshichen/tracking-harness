@@ -16,6 +16,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { ChatOpenAICompletions, OpenAIClient } from "@langchain/openai";
+import {
+  decodeOpenAICompletionsResponse,
+  decodeOpenAICompletionsStream,
+  encodeOpenAICompletionsToolNames
+} from "./openai-tool-names.js";
 
 type OpenAIImageDetail = "auto" | "low" | "high";
 
@@ -899,12 +904,13 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
     | AsyncIterable<OpenAIClient.Chat.Completions.ChatCompletionChunk>
     | OpenAIClient.Chat.Completions.ChatCompletion
   >;
-  model.completionWithRetry = ((
+  model.completionWithRetry = (async (
     request:
       | OpenAIClient.Chat.ChatCompletionCreateParamsStreaming
       | OpenAIClient.Chat.ChatCompletionCreateParamsNonStreaming,
     requestOptions?: OpenAIClient.RequestOptions
   ) => {
+    let nextRequest = request;
     if (request && Array.isArray(request.messages)) {
       const carried = completionsOutboundCarrySlot.getStore();
       // 先在原始下标严格对齐状态下回填 reasoning_content 与 tool_calls[].extra_content，
@@ -929,16 +935,25 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
         }>
       );
       if (finalMessages !== request.messages) {
-        return origCompletionWithRetry(
-          {
-            ...request,
-            messages: finalMessages
-          } as typeof request,
-          requestOptions
-        );
+        nextRequest = {
+          ...request,
+          messages: finalMessages
+        } as typeof request;
       }
     }
-    return origCompletionWithRetry(request, requestOptions);
+
+    const { request: encodedRequest, codec } = encodeOpenAICompletionsToolNames(nextRequest);
+    const result = await origCompletionWithRetry(encodedRequest, requestOptions);
+    if (encodedRequest.stream) {
+      return decodeOpenAICompletionsStream(
+        result as AsyncIterable<OpenAIClient.Chat.Completions.ChatCompletionChunk>,
+        codec
+      );
+    }
+    return decodeOpenAICompletionsResponse(
+      result as OpenAIClient.Chat.Completions.ChatCompletion,
+      codec
+    );
   }) as T["completionWithRetry"];
   return model;
 }

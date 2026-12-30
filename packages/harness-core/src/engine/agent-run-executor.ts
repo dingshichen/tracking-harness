@@ -1295,7 +1295,12 @@ export class AgentRunExecutor {
         if (!parentToolCallId) {
           await flushRootDeltaBuffers();
         }
-        const callId = toolMsg.tool_call_id ?? createId("tc");
+        const rawCallId =
+          typeof toolMsg.tool_call_id === "string" ? toolMsg.tool_call_id.trim() : "";
+        const callId =
+          rawCallId ||
+          toolAssembler.resolveUnmatchedToolCallId(toolMsg.name ?? "", completedToolCallIds) ||
+          createId("tc");
         if (completedToolCallIds.has(callId)) return;
         completedToolCallIds.add(callId);
         const taskIdx = activeTaskToolCallIds.lastIndexOf(callId);
@@ -1555,6 +1560,9 @@ export class AgentRunExecutor {
                       if (!isSubHitlEcho) {
                         usageTracker.recordUpdateMessage(subMsg);
                       }
+                      const prevSubStepKey = activeParentToolCallId
+                        ? subActiveStepKeyByParent.get(activeParentToolCallId)
+                        : undefined;
                       if (activeParentToolCallId && !isSubHitlEcho) {
                         await flushSubThinkParser(activeParentToolCallId);
                         subThinkParsersByParent.get(activeParentToolCallId)?.reset();
@@ -1598,7 +1606,7 @@ export class AgentRunExecutor {
                       }
                       const subActions = toolAssembler.ingestStreamChunk(
                         subMsg,
-                        `${ns.join("|")}:update:${subMsg.id ?? "ai"}`
+                        prevSubStepKey || `${ns.join("|")}:update:${subMsg.id ?? "ai"}`
                       );
                       await emitToolStreamActions(subActions, activeParentToolCallId);
                     } else if (subType === "tool") {
@@ -1638,6 +1646,7 @@ export class AgentRunExecutor {
                     }
                     await flushRootThinkParser();
                     thinkParser.reset();
+                    const prevRootStepKey = activeAiStepKey;
                     activeAiStepKey = "";
                     activeRootAttempt = null;
                     fallbackRetryTriggered = false;
@@ -1680,7 +1689,7 @@ export class AgentRunExecutor {
 
                     const reconcileActions = toolAssembler.ingestStreamChunk(
                       lastMsg,
-                      `update:${lastMsg.id ?? "ai"}`
+                      prevRootStepKey || `update:${lastMsg.id ?? "ai"}`
                     );
                     await emitToolStreamActions(reconcileActions);
 

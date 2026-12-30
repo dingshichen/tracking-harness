@@ -17,6 +17,11 @@
 import { HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
 import type { ChatOpenAIResponses } from "@langchain/openai";
+import {
+  decodeOpenAIResponsesObject,
+  decodeOpenAIResponsesStream,
+  encodeOpenAIResponsesToolNames
+} from "./openai-tool-names.js";
 
 type OpenAIImageDetail = "auto" | "low" | "high";
 
@@ -838,15 +843,20 @@ export function patchOpenAIResponsesMultimodalContent<T extends ChatOpenAIRespon
         };
       }
     }
-    const result = await origCompletionWithRetry(nextRequest, requestOptions);
+    const { request: encodedRequest, codec } = encodeOpenAIResponsesToolNames(nextRequest);
+    const result = await origCompletionWithRetry(encodedRequest, requestOptions);
     if (result && typeof result === "object") {
       if (Symbol.asyncIterator in result && typeof (result as AsyncIterable<unknown>)[Symbol.asyncIterator] === "function") {
-        return wrapOpenAIResponsesStreamWithTerminalCheck(result as AsyncIterable<unknown>);
+        return decodeOpenAIResponsesStream(
+          wrapOpenAIResponsesStreamWithTerminalCheck(result as AsyncIterable<unknown>),
+          codec
+        );
       }
       const nonStreamFailure = extractOpenAIResponsesFailureError(result);
       if (nonStreamFailure) {
         throw nonStreamFailure;
       }
+      return decodeOpenAIResponsesObject(result, codec);
     }
     return result;
   }) as T["completionWithRetry"];

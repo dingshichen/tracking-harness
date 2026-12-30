@@ -1,4 +1,4 @@
-import type { BaseMessage } from "@langchain/core/messages";
+import type { AIMessage, BaseMessage } from "@langchain/core/messages";
 import type {
   HarnessEventEnvelope,
   LlmProviderId,
@@ -479,9 +479,58 @@ export function estimateTextTokens(text: string): number {
 const MEDIA_BLOCK_ESTIMATED_TOKENS = 1200;
 const MAX_CONTENT_ESTIMATE_DEPTH = 8;
 
+const IGNORED_CONTENT_ESTIMATE_KEYS = new Set([
+  "type",
+  "cache_control",
+  "signature",
+  "thoughtSignature",
+  "thought_signature"
+]);
+
+const IGNORED_ADDITIONAL_KWARG_KEYS = new Set([
+  "__gemini_parts",
+  "__openai_tool_call_extra_content",
+  "cache_control",
+  "signature",
+  "thoughtSignature",
+  "thought_signature"
+]);
+
+function contentHasReasoningBlock(content: unknown): boolean {
+  if (!Array.isArray(content)) return false;
+  for (const block of content) {
+    if (!block || typeof block !== "object") continue;
+    const rec = block as Record<string, unknown>;
+    if (rec.type === "thinking") {
+      if (
+        (typeof rec.thinking === "string" && rec.thinking.trim().length > 0) ||
+        (typeof rec.text === "string" && rec.text.trim().length > 0)
+      ) {
+        return true;
+      }
+    } else if (rec.type === "reasoning") {
+      if (
+        (typeof rec.reasoning === "string" && rec.reasoning.trim().length > 0) ||
+        (typeof rec.text === "string" && rec.text.trim().length > 0) ||
+        (Array.isArray(rec.summary) && rec.summary.length > 0)
+      ) {
+        return true;
+      }
+    } else if (
+      rec.type === "reasoning_content" &&
+      typeof rec.reasoning_content === "string" &&
+      rec.reasoning_content.trim().length > 0
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * 递归估算结构化消息内容块的 Token 占用，将图片/PDF/音视频等 base64 媒体负载按固定近似值折算，
- * 并忽略加密签名与缓存控制元数据，避免单张截图把估算值拉爆从而误触发自动压缩并摧毁前缀缓存。
+ * 并忽略加密签名（`signature` / `thoughtSignature` / `thought_signature`）与缓存控制元数据，
+ * 避免单张截图或思考签名把估算值拉爆从而误触发自动压缩并摧毁前缀缓存。
  * @author ding.shichen
  */
 function estimateContentValueTokens(value: unknown, depth = 0): number {
@@ -515,6 +564,12 @@ function estimateContentValueTokens(value: unknown, depth = 0): number {
       return MEDIA_BLOCK_ESTIMATED_TOKENS;
     }
     if (
+      (obj.inlineData && typeof obj.inlineData === "object") ||
+      (obj.inline_data && typeof obj.inline_data === "object")
+    ) {
+      return MEDIA_BLOCK_ESTIMATED_TOKENS;
+    }
+    if (
       typeof obj.data === "string" &&
       (obj.type === "file" ||
         obj.type === "document" ||
@@ -537,12 +592,15 @@ function estimateContentValueTokens(value: unknown, depth = 0): number {
     ) {
       return MEDIA_BLOCK_ESTIMATED_TOKENS;
     }
+    if (obj.type === "thinking" && typeof obj.thinking === "string") {
+      return estimateTextTokens(obj.thinking);
+    }
     if (typeof obj.text === "string" && (obj.type === "text" || obj.type === "thinking")) {
       return estimateTextTokens(obj.text);
     }
     let sum = 0;
     for (const [k, v] of Object.entries(obj)) {
-      if (k === "type" || k === "cache_control" || k === "signature") continue;
+      if (IGNORED_CONTENT_ESTIMATE_KEYS.has(k)) continue;
       sum += estimateContentValueTokens(v, depth + 1);
     }
     return sum;
@@ -550,14 +608,55 @@ function estimateContentValueTokens(value: unknown, depth = 0): number {
   return 0;
 }
 
-/** 粗估一条消息及其附加信息占用的 Token（对多模态 base64 媒体块按近似视觉 Token 折算）。 */
+/**
+ * 粗估一条消息及其工具调用/附加信息占用的 Token：
+ * - 显式计入 `AIMessage.tool_calls` 与 `invalid_tool_calls`；
+ * - 对多模态 base64 媒体块按近似视觉 Token 折算；
+ * - 对 `additional_kwargs.tool_calls`、`__gemini_parts`、`__openai_tool_call_extra_content`、
+ *   `reasoning_content`/`reasoning` 及不透明签名字段做好豁免与去重，避免漏算或虚高。
+ *
+ * @author ding.shichen
+ */
 export function estimateMessageTokens(message: BaseMessage): number {
   const contentTokens = estimateContentValueTokens(message.content);
-  const extraTokens =
-    message.additional_kwargs && Object.keys(message.additional_kwargs).length > 0
-      ? estimateContentValueTokens(message.additional_kwargs)
-      : 0;
-  return contentTokens + extraTokens + 6;
+
+  const aiMsg = message as Partial<AIMessage>;
+  const toolCalls = Array.isArray(aiMsg.tool_calls) ? aiMsg.tool_calls : [];
+  const invalidToolCalls = Array.isArray(aiMsg.invalid_tool_calls) ? aiMsg.invalid_tool_calls : [];
+
+  let toolCallTokens = 0;
+  for (const tc of toolCalls) {
+    if (!tc || typeof tc !== "object") continue;
+    const nameTokens = typeof tc.name === "string" ? estimateTextTokens(tc.name) : 0;
+    const argsTokens = estimateContentValueTokens(tc.args);
+    toolCallTokens += nameTokens + argsTokens + 4;
+  }
+  for (const inv of invalidToolCalls) {
+    if (!inv || typeof inv !== "object") continue;
+    const nameTokens = typeof inv.name === "string" ? estimateTextTokens(inv.name) : 0;
+    const argsTokens = typeof inv.args === "string" ? estimateTextTokens(inv.args) : 0;
+    toolCallTokens += nameTokens + argsTokens + 4;
+  }
+
+  let extraTokens = 0;
+  const additional = message.additional_kwargs as Record<string, unknown> | undefined;
+  if (additional && Object.keys(additional).length > 0) {
+    const hasStructuredToolCalls = toolCalls.length > 0 || invalidToolCalls.length > 0;
+    const hasReasoningInContent = contentHasReasoningBlock(message.content);
+    const hasNonEmptyReasoningContent =
+      typeof additional.reasoning_content === "string" &&
+      additional.reasoning_content.trim().length > 0;
+
+    for (const [k, v] of Object.entries(additional)) {
+      if (IGNORED_ADDITIONAL_KWARG_KEYS.has(k)) continue;
+      if (k === "tool_calls" && hasStructuredToolCalls) continue;
+      if (k === "reasoning_content" && hasReasoningInContent) continue;
+      if (k === "reasoning" && (hasReasoningInContent || hasNonEmptyReasoningContent)) continue;
+      extraTokens += estimateContentValueTokens(v);
+    }
+  }
+
+  return contentTokens + toolCallTokens + extraTokens + 6;
 }
 
 /** 粗估一组消息的总 Token，供压缩阈值和上下文快照使用。 */
