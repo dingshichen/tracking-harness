@@ -52,12 +52,32 @@ export function registerWsRoutes(app: FastifyInstance, ctx: HarnessApiContext): 
             }
           });
           const cleanupSub = () => {
+            if (subDisposed) return;
             subDisposed = true;
+            buffered.length = 0;
+            if (subscriptions.get(sessionId) === cleanupSub) {
+              subscriptions.delete(sessionId);
+            }
             rawUnsub();
           };
           subscriptions.set(sessionId, cleanupSub);
 
-          const missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
+          let missed: HarnessEventEnvelope[];
+          try {
+            missed = await driver.persistence.events.readAfter(sessionId, afterSeq);
+          } catch (err) {
+            cleanupSub();
+            if (!socketClosed && socket.readyState === 1) {
+              socket.send(
+                JSON.stringify({
+                  type: "error",
+                  sessionId,
+                  message: err instanceof Error ? err.message : String(err)
+                })
+              );
+            }
+            return;
+          }
           if (subDisposed || socketClosed) {
             cleanupSub();
             return;
@@ -121,12 +141,14 @@ export function registerWsRoutes(app: FastifyInstance, ctx: HarnessApiContext): 
         });
         socket.send(JSON.stringify(rpcRes));
       } catch (err) {
-        socket.send(
-          JSON.stringify({
-            type: "error",
-            message: err instanceof Error ? err.message : String(err)
-          })
-        );
+        if (!socketClosed && socket.readyState === 1) {
+          socket.send(
+            JSON.stringify({
+              type: "error",
+              message: err instanceof Error ? err.message : String(err)
+            })
+          );
+        }
       }
     });
 

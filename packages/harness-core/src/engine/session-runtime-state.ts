@@ -57,6 +57,10 @@ export class SessionRuntimeState {
   readonly deletedSessionIds = new Set<string>();
   /** 由例行任务创建的会话，用来区分普通对话和自动触发。 */
   readonly routineRunIds = new Set<string>();
+  /** 正在运行中的例行任务会话绑定（会话 -> 例行任务 ID 与单次触发令牌），用于终态回写 lastStatus。 */
+  readonly activeRoutineRuns = new Map<string, { routineId: string; token: string }>();
+  /** 每个例行任务最近一次触发的运行令牌，防止旧运行的延迟终态覆盖更新一次运行的状态。 */
+  readonly latestRoutineRunTokens = new Map<string, string>();
   /** 正在记录的执行追踪器，回合中断后续跑时继续写同一条追踪。 */
   readonly activeRunTracers = new Map<string, RunExecutionTracer>();
   /** 驱动没有提供检查点存储器时使用的内存实现。 */
@@ -204,6 +208,7 @@ export class SessionRuntimeState {
     }
     if (options?.clearRoutineRunId) {
       this.routineRunIds.delete(sessionId);
+      this.activeRoutineRuns.delete(sessionId);
     }
     if (options?.clearActiveTracer) {
       this.activeRunTracers.delete(sessionId);

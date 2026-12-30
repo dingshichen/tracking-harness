@@ -47,6 +47,30 @@ export class SteeringMailbox {
     return items;
   }
 
+  /**
+   * 仅取出 step 队列中满足条件的条目，其余合法插话原序保留在队列中。
+   * @author ding.shichen
+   */
+  drainMatching(
+    sessionId: string,
+    predicate: (item: SteerQueueItem) => boolean
+  ): SteerQueueItem[] {
+    const items = this.stepQueues.get(sessionId);
+    if (!items || items.length === 0) return [];
+    const matched: SteerQueueItem[] = [];
+    const remaining: SteerQueueItem[] = [];
+    for (const item of items) {
+      if (predicate(item)) matched.push(item);
+      else remaining.push(item);
+    }
+    if (remaining.length > 0) {
+      this.stepQueues.set(sessionId, remaining);
+    } else {
+      this.stepQueues.delete(sessionId);
+    }
+    return matched;
+  }
+
   drainNextTurn(sessionId: string): SteerQueueItem[] {
     const items = this.turnQueues.get(sessionId) ?? [];
     if (items.length > 0) {
@@ -57,6 +81,13 @@ export class SteeringMailbox {
 
   hasPendingStep(sessionId: string): boolean {
     return (this.stepQueues.get(sessionId)?.length ?? 0) > 0;
+  }
+
+  hasPendingStepMatching(
+    sessionId: string,
+    predicate: (item: SteerQueueItem) => boolean
+  ): boolean {
+    return this.stepQueues.get(sessionId)?.some(predicate) ?? false;
   }
 
   hasPendingTurn(sessionId: string): boolean {

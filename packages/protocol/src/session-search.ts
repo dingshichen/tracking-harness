@@ -501,6 +501,25 @@ export function getHitKindsForScope(scope: SessionSearchScope = "all"): SessionS
 }
 
 /**
+ * 将后台任务生命周期状态映射为统一检索结果枚举（已完成 / 进行中 / 失败）。
+ * @author ding.shichen
+ */
+export function mapBackgroundTaskStatusToSearchOutcome(
+  status?: string
+): "completed" | "in_progress" | "failed" {
+  switch (status) {
+    case "completed":
+      return "completed";
+    case "failed":
+    case "stopped":
+      return "failed";
+    case "running":
+    default:
+      return "in_progress";
+  }
+}
+
+/**
  * 将工单状态映射为统一检索结果枚举（已完成 / 进行中 / 受阻 / 失败）。
  * @author ding.shichen
  */
@@ -517,6 +536,7 @@ export function mapTicketStateToSearchOutcome(
     case "person/delivery":
     case "dropped":
     case "stopped":
+    case "failed":
       return "failed";
     case "person/blocked":
     case "person/answer":
@@ -525,6 +545,7 @@ export function mapTicketStateToSearchOutcome(
     case "working":
     case "working/queued":
     case "idle":
+    case "running":
       return "in_progress";
     default:
       return undefined;
@@ -825,12 +846,7 @@ export function extractSearchDocsFromSessionEvents(
       case "background_task.started":
       case "background_task.completed": {
         const task = ev.task;
-        const outcome: "completed" | "in_progress" | "failed" =
-          task.status === "completed"
-            ? "completed"
-            : task.status === "failed" || task.status === "stopped"
-              ? "failed"
-              : "in_progress";
+        const outcome = mapBackgroundTaskStatusToSearchOutcome(task.status);
         const decisionSummary = normalizeSearchWhitespace(
           task.error || task.latestLine || task.outputPreview || task.command || task.label
         ).slice(0, 160);
@@ -988,6 +1004,20 @@ export function aggregateSessionSearchHits(
 
   const grouped = new Map<string, { session: SessionSummary; hits: RankedHit[] }>();
 
+  const resolveDocOutcome = (
+    doc: SearchableSessionDoc,
+    sessionStatus: SessionSummary["status"]
+  ): "completed" | "in_progress" | "blocked" | "failed" => {
+    if (doc.taskOutcome) return doc.taskOutcome;
+    if (doc.hitKind === "task" && doc.ticketState) {
+      const inferred = doc.docKey.startsWith("task:bg:")
+        ? mapBackgroundTaskStatusToSearchOutcome(doc.ticketState)
+        : mapTicketStateToSearchOutcome(doc.ticketState);
+      if (inferred) return inferred;
+    }
+    return mapSessionStatusToSearchOutcome(sessionStatus);
+  };
+
   for (const doc of candidates) {
     const s = doc.session;
     if (!includeArchived && s.isArchived) continue;
@@ -1001,10 +1031,9 @@ export function aggregateSessionSearchHits(
       if (!matchedBot) continue;
     }
     if (params.sessionStatus !== undefined && s.status !== params.sessionStatus) continue;
+    const resolvedOutcome = resolveDocOutcome(doc, s.status);
     if (params.outcome && params.outcome !== "all") {
-      const effectiveOutcome =
-        doc.taskOutcome ?? mapSessionStatusToSearchOutcome(s.status);
-      if (effectiveOutcome !== params.outcome) continue;
+      if (resolvedOutcome !== params.outcome) continue;
     }
     if (!matchesSearchDateBounds(doc.matchedAt || s.updatedAt || s.createdAt, params)) {
       continue;
@@ -1053,7 +1082,6 @@ export function aggregateSessionSearchHits(
     }
 
     const resolvedBotId = doc.botId ?? s.botId;
-    const resolvedOutcome = doc.taskOutcome ?? mapSessionStatusToSearchOutcome(s.status);
     const subHit: SessionSearchSubHit = {
       hitKind: doc.hitKind,
       seq: doc.seq,
