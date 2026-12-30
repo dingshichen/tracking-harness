@@ -325,12 +325,19 @@ function extractMessageReasoningContent(message: BaseMessage): string | undefine
   if (additional) {
     if (
       Object.prototype.hasOwnProperty.call(additional, "reasoning_content") &&
-      typeof additional.reasoning_content === "string"
+      typeof additional.reasoning_content === "string" &&
+      additional.reasoning_content.length > 0
     ) {
       return additional.reasoning_content;
     }
     if (typeof additional.reasoning === "string" && additional.reasoning.length > 0) {
       return additional.reasoning;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(additional, "reasoning_content") &&
+      typeof additional.reasoning_content === "string"
+    ) {
+      return additional.reasoning_content;
     }
   }
   if (Array.isArray(message.content)) {
@@ -422,6 +429,31 @@ async function* runAsyncGeneratorWithReasoning<T>(
   }
 }
 
+function preserveProviderReasoningField(
+  converted: BaseMessage,
+  rawSource: unknown
+): BaseMessage {
+  if (!rawSource || typeof rawSource !== "object") {
+    return converted;
+  }
+  const src = rawSource as Record<string, unknown>;
+  const rawReasoning = src.reasoning;
+  if (rawReasoning === undefined || rawReasoning === null) {
+    return converted;
+  }
+  if (typeof rawReasoning === "string" && rawReasoning.length === 0) {
+    return converted;
+  }
+  const kw = (converted.additional_kwargs ?? {}) as Record<string, unknown>;
+  if (kw.reasoning === undefined) {
+    converted.additional_kwargs = {
+      ...kw,
+      reasoning: rawReasoning
+    };
+  }
+  return converted;
+}
+
 export interface PatchOpenAICompletionsOptions {
   /** 是否在续轮请求中将历史助手消息的 `reasoning_content` 按原顺序回传给上游。 */
   preserveReasoningContent?: boolean;
@@ -507,6 +539,41 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
         );
       };
     }
+  }
+
+  const modelWithConverters = model as unknown as {
+    _convertCompletionsDeltaToBaseMessageChunk?: (
+      delta: Record<string, unknown>,
+      rawResponse: unknown,
+      defaultRole?: unknown
+    ) => BaseMessage;
+    _convertCompletionsMessageToBaseMessage?: (
+      message: Record<string, unknown>,
+      rawResponse: unknown
+    ) => BaseMessage;
+  };
+  if (typeof modelWithConverters._convertCompletionsDeltaToBaseMessageChunk === "function") {
+    const origConvertDelta =
+      modelWithConverters._convertCompletionsDeltaToBaseMessageChunk.bind(model);
+    modelWithConverters._convertCompletionsDeltaToBaseMessageChunk = function (
+      delta,
+      rawResponse,
+      defaultRole
+    ) {
+      const converted = origConvertDelta(delta, rawResponse, defaultRole);
+      return preserveProviderReasoningField(converted, delta);
+    };
+  }
+  if (typeof modelWithConverters._convertCompletionsMessageToBaseMessage === "function") {
+    const origConvertMessage =
+      modelWithConverters._convertCompletionsMessageToBaseMessage.bind(model);
+    modelWithConverters._convertCompletionsMessageToBaseMessage = function (
+      message,
+      rawResponse
+    ) {
+      const converted = origConvertMessage(message, rawResponse);
+      return preserveProviderReasoningField(converted, message);
+    };
   }
 
   const origCompletionWithRetry = model.completionWithRetry.bind(model) as (

@@ -91,9 +91,33 @@ export function extractGeminiUsageCounts(meta: Record<string, unknown>): RawToke
   };
 }
 
+function extractProviderCachedInputTokens(respMeta: unknown): number {
+  if (!respMeta || typeof respMeta !== "object") return 0;
+  const rm = respMeta as Record<string, unknown>;
+  const usage = rm.usage as Record<string, unknown> | undefined;
+  if (usage && typeof usage === "object") {
+    const inDetails = (usage.prompt_tokens_details ??
+      usage.input_tokens_details ??
+      {}) as Record<string, unknown>;
+    const cached =
+      asNonNegInt(inDetails.cached_tokens) ||
+      asNonNegInt(usage.cache_read_input_tokens) ||
+      asNonNegInt(usage.prompt_cache_hit_tokens);
+    if (cached > 0) {
+      return cached;
+    }
+  }
+  const gemMeta = rm.usageMetadata as Record<string, unknown> | undefined;
+  if (gemMeta && typeof gemMeta === "object") {
+    return asNonNegInt(gemMeta.cachedContentTokenCount);
+  }
+  return 0;
+}
+
 /**
  * 从 LangChain AIMessage / AIMessageChunk 响应 metadata 中提取结构化 Token 消耗。
- * 优先解析标准的 `usage_metadata`，其次兜底 `response_metadata` 中的各家供应商字段。
+ * 优先解析标准的 `usage_metadata`，缺失缓存读取明细时从同一响应的 `response_metadata` 供应商字段补齐，
+ * 其次兜底 `response_metadata` 中的各家供应商字段。
  * @author ding.shichen
  */
 export function extractTokenUsageFromMessage(message: unknown): RawTokenCounts | null {
@@ -107,7 +131,11 @@ export function extractTokenUsageFromMessage(message: unknown): RawTokenCounts |
     const outDetails = (u.output_token_details ?? {}) as Record<string, unknown>;
     const inputTokens = asNonNegInt(u.input_tokens);
     const outputTokens = asNonNegInt(u.output_tokens);
-    const cachedInputTokens = asNonNegInt(inDetails.cache_read);
+    const hasExplicitCacheRead =
+      typeof inDetails.cache_read === "number" && Number.isFinite(inDetails.cache_read);
+    const cachedInputTokens = hasExplicitCacheRead
+      ? asNonNegInt(inDetails.cache_read)
+      : extractProviderCachedInputTokens(rec.response_metadata);
     const reasoningTokens = asNonNegInt(outDetails.reasoning);
     const rawTotal = asNonNegInt(u.total_tokens);
     const totalTokens = rawTotal > 0 ? rawTotal : inputTokens + outputTokens;

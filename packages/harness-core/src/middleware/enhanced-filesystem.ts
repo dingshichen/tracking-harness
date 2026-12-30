@@ -244,6 +244,8 @@ const READ_FILE_DESC = [
 const WRITE_FILE_DESC = [
   "Writes content to a file. Creates the file if it does not exist; overwrites it if it does.",
   "- New files need no read. Overwriting an existing file requires reading its entire current version; use `edit_file` for partial changes.",
+  "- Regular workspace paths (e.g. `/probe.txt`, `/scripts/run.py`) write directly to the workspace filesystem and are immediately accessible from `execute` via workspace-relative paths (e.g. `probe.txt`, `scripts/run.py`).",
+  "- `/scratch/` (and `/memories/`) are session-only virtual routes accessible ONLY to filesystem tools (`read_file`/`edit_file`/`write_file`) and are NOT visible to shell commands in `execute`. Write any script or data file that needs to be executed or read by shell commands to a regular workspace path instead of `/scratch/`.",
   "- Defaults to `delivery_role=\"intermediate\"` (working scratch/code files stay quiet without surfacing deliverable cards). Set `delivery_role=\"final\"` only when the file itself is a deliverable to present to the user, and reuse `deliverable_id` across revisions.",
   "- Rejects malformed encoding or NUL bytes."
 ].join("\n");
@@ -272,10 +274,43 @@ const GLOB_DESC = [
 
 const EXECUTE_DESC = [
   "Executes a shell command in the workspace/sandbox and returns combined stdout/stderr with exit code.",
+  "- Runs with the workspace root as the current working directory. Shell commands can only access regular workspace files on disk (using workspace-relative paths) and CANNOT access session-only virtual routes such as `/scratch/` or `/memories/`. Write scripts or data files needed by `execute` to a regular workspace path with `write_file`.",
   "- MUST NOT be used as a substitute for `grep` (`rg`/`grep`) or `glob` (`find`). Use the `grep` and `glob` tools directly for code and file search.",
   "- Use `read_file` rather than `cat`/`head`/`tail`.",
   "- For long-running commands (builds, full test suites, dev servers, scripts > 10s), pass `run_in_background=true` or set `wait_ms` (e.g. 5000-10000) so short commands return synchronously while slow commands seamlessly continue in the background and push `<background-task-notification>` upon completion (do NOT poll in a loop)."
 ].join("\n");
+
+function isSessionVirtualScratchPath(
+  normalizedPath: string,
+  routedBackend: BackendProtocolV2
+): boolean {
+  return (
+    !resolveDriverSandboxBackend(routedBackend) &&
+    (normalizedPath === "/scratch" || normalizedPath.startsWith("/scratch/"))
+  );
+}
+
+function formatSyncExecuteResult(
+  toolCallId: string | undefined,
+  result: ShellExecuteResult
+): string | ToolMessage {
+  const { output, exitCode, truncated } = result;
+  const parts: string[] = [];
+  if (output) {
+    parts.push(output);
+  }
+  if (truncated) {
+    parts.push("[Output truncated]");
+  }
+  if (exitCode !== null && exitCode !== 0) {
+    parts.push(`[Command exited with code ${exitCode}]`);
+    return makeToolError(toolCallId, "execute", parts.join("\n"));
+  }
+  if (parts.length === 0) {
+    parts.push("[Command succeeded with no output]");
+  }
+  return parts.join("\n");
+}
 
 /**
  * 构建带搜索、分层读取护栏与严格编辑语义的增强型 `FilesystemMiddleware`。
@@ -526,8 +561,14 @@ export function createEnhancedFilesystemMiddleware(
               : {}),
             ...(runtime.toolCall?.id ? { toolCallId: runtime.toolCall.id } : {})
           });
+          const isScratchVirtualWrite = isSessionVirtualScratchPath(
+            normalizedPath,
+            writeRoutedBackend
+          );
           const message = new ToolMessage({
-            content: `Successfully wrote to '${input.file_path}'`,
+            content: isScratchVirtualWrite
+              ? `Successfully wrote to '${input.file_path}' (Note: '/scratch/' is a session-only virtual file accessible to file tools like read_file/edit_file, NOT visible to shell commands in execute. To run or read a file from execute, write it to a regular workspace path such as '/script.py' and reference it using a relative path.)`
+              : `Successfully wrote to '${input.file_path}'`,
             tool_call_id: runtime.toolCall?.id ?? "",
             name: "write_file"
           });
@@ -769,7 +810,8 @@ export function createEnhancedFilesystemMiddleware(
     }
   );
 
-  const enhancedExecuteTool = baseExecuteTool
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const enhancedExecuteTool: any = baseExecuteTool
     ? options.onExecute
       ? tool(
           async (input, runtime) => {
@@ -795,20 +837,7 @@ export function createEnhancedFilesystemMiddleware(
                     : "命令已在后台启动。任务完成后系统会自动推送结果通知，无需轮询；如需查看实时或完整日志可调用 bg_output，如需中止可调用 bg_stop。"
                 });
               }
-              const { output, exitCode, truncated } = outcome.result;
-              const parts: string[] = [];
-              if (output) {
-                parts.push(output);
-              }
-              if (truncated) {
-                parts.push("[Output truncated]");
-              }
-              if (exitCode !== null && exitCode !== 0) {
-                parts.push(`[Command exited with code ${exitCode}]`);
-              } else if (parts.length === 0) {
-                parts.push("[Command succeeded with no output]");
-              }
-              return parts.join("\n");
+              return formatSyncExecuteResult(runtime?.toolCall?.id, outcome.result);
             } catch (err) {
               return makeToolError(
                 runtime?.toolCall?.id,
@@ -855,9 +884,48 @@ export function createEnhancedFilesystemMiddleware(
             })
           }
         )
-      : Object.assign(Object.create(Object.getPrototypeOf(baseExecuteTool)), baseExecuteTool, {
-          description: EXECUTE_DESC
-        })
+      : tool(
+          async (input, runtime) => {
+            try {
+              const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
+              const { routedBackend } = resolveRouteTarget(resolvedBackend, "/");
+              const candidateResolved = resolvedBackend as unknown as {
+                execute?: (command: string) => Promise<ShellExecuteResult>;
+              };
+              const candidateRouted = routedBackend as unknown as {
+                execute?: (command: string) => Promise<ShellExecuteResult>;
+              };
+              const sandboxBackend =
+                typeof candidateResolved.execute === "function"
+                  ? candidateResolved
+                  : typeof candidateRouted.execute === "function"
+                    ? candidateRouted
+                    : null;
+              if (!sandboxBackend?.execute) {
+                return makeToolError(
+                  runtime?.toolCall?.id,
+                  "execute",
+                  "Error: Shell execution is not available in this backend."
+                );
+              }
+              const result = await sandboxBackend.execute(input.command);
+              return formatSyncExecuteResult(runtime?.toolCall?.id, result);
+            } catch (err) {
+              return makeToolError(
+                runtime?.toolCall?.id,
+                "execute",
+                err instanceof Error ? err.message : String(err)
+              );
+            }
+          },
+          {
+            name: "execute",
+            description: EXECUTE_DESC,
+            schema: z.object({
+              command: z.string().min(1).describe("The shell command to execute.")
+            })
+          }
+        )
     : undefined;
 
   const replacedTools = baseTools.map((t) => {

@@ -266,6 +266,7 @@ function attachCacheBreakpointToMessage(msg: BaseMessage): BaseMessage | null {
     if (typeof toolMsg.tool_call_id !== "string" || !toolMsg.tool_call_id) {
       return null;
     }
+    const isError = toolMsg.status === "error";
     if (typeof toolMsg.content === "string") {
       if (toolMsg.content.trim().length === 0) return null;
       return new HumanMessage({
@@ -274,6 +275,7 @@ function attachCacheBreakpointToMessage(msg: BaseMessage): BaseMessage | null {
             type: "tool_result",
             content: toolMsg.content,
             tool_use_id: toolMsg.tool_call_id,
+            ...(isError ? { is_error: true } : {}),
             cache_control: EPHEMERAL_CACHE_CONTROL
           }
         ]
@@ -286,6 +288,7 @@ function attachCacheBreakpointToMessage(msg: BaseMessage): BaseMessage | null {
             type: "tool_result",
             content: toolMsg.content.map((b) => ({ type: "text", text: b.text })),
             tool_use_id: toolMsg.tool_call_id,
+            ...(isError ? { is_error: true } : {}),
             cache_control: EPHEMERAL_CACHE_CONTROL
           }
         ]

@@ -161,6 +161,177 @@ const ANTHROPIC_ALWAYS_ON_THINKING_MODEL_RE =
   /(?:^|\/)claude-(?:fable-5|mythos-5[.-]2)(?:$|[-_.])/i;
 const ANTHROPIC_ADAPTIVE_SUPPORTED_MODEL_RE =
   /(?:^|\/)claude-(?:opus|sonnet)-4[.-]6(?:$|[-_.])/i;
+const MAX_GEMINI_MODEL_DISCOVERY_PAGES = 50;
+
+const anthropicErrorToolUseIdsSlot = new AsyncLocalStorage<ReadonlySet<string>>();
+
+function collectErrorToolCallIds(messages: readonly BaseMessage[]): Set<string> {
+  const errorIds = new Set<string>();
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") continue;
+    const type =
+      typeof (msg as { getType?: () => string }).getType === "function"
+        ? (msg as { getType: () => string }).getType()
+        : typeof (msg as { _getType?: () => string })._getType === "function"
+          ? (msg as { _getType: () => string })._getType()
+          : (msg as { type?: string }).type;
+    if (type !== "tool") continue;
+    const rec = msg as unknown as { status?: unknown; tool_call_id?: unknown };
+    if (rec.status === "error" && typeof rec.tool_call_id === "string" && rec.tool_call_id) {
+      errorIds.add(rec.tool_call_id);
+    }
+  }
+  return errorIds;
+}
+
+function attachAnthropicToolResultErrors<T extends { messages?: unknown }>(
+  request: T,
+  errorToolUseIds: ReadonlySet<string> | undefined
+): T {
+  if (!errorToolUseIds || errorToolUseIds.size === 0 || !request || !Array.isArray(request.messages)) {
+    return request;
+  }
+  let messagesChanged = false;
+  const nextMessages = request.messages.map((msg) => {
+    if (!msg || typeof msg !== "object") return msg;
+    const rec = msg as { role?: unknown; content?: unknown };
+    if (rec.role !== "user" || !Array.isArray(rec.content)) return msg;
+    let contentChanged = false;
+    const nextContent = rec.content.map((block) => {
+      if (!block || typeof block !== "object") return block;
+      const b = block as Record<string, unknown>;
+      if (
+        b.type === "tool_result" &&
+        typeof b.tool_use_id === "string" &&
+        errorToolUseIds.has(b.tool_use_id) &&
+        b.is_error === undefined
+      ) {
+        contentChanged = true;
+        return {
+          ...b,
+          is_error: true
+        };
+      }
+      return block;
+    });
+    if (!contentChanged) return msg;
+    messagesChanged = true;
+    return {
+      ...rec,
+      content: nextContent
+    };
+  });
+  return messagesChanged ? { ...request, messages: nextMessages } : request;
+}
+
+async function* runAsyncGeneratorWithAnthropicErrorIds<T>(
+  errorIds: ReadonlySet<string>,
+  factory: () => AsyncGenerator<T>
+): AsyncGenerator<T> {
+  const iterator = anthropicErrorToolUseIdsSlot.run(errorIds, factory);
+  try {
+    while (true) {
+      const step = await anthropicErrorToolUseIdsSlot.run(errorIds, () => iterator.next());
+      if (step.done) return;
+      yield step.value;
+    }
+  } finally {
+    await anthropicErrorToolUseIdsSlot.run(errorIds, () => iterator.return?.(undefined as never));
+  }
+}
+
+/**
+ * 为 `ChatAnthropic` 注入失败工具结果 `is_error: true` 透传补丁：
+ * `@langchain/anthropic` 转换 `ToolMessage` 时会忽略 `status === "error"`，
+ * 本补丁通过 `AsyncLocalStorage` 按调用期精确将对应 `tool_use_id` 的出站 `tool_result` 标记为 `is_error: true`，
+ * 同时完整保留原始工具 ID、文本/多模态内容块与 `cache_control`。
+ *
+ * @author ding.shichen
+ */
+function patchAnthropicToolErrorResults<T extends ChatAnthropic>(model: T): T {
+  const origStreamChunks = model._streamResponseChunks.bind(model);
+  model._streamResponseChunks = function (
+    messages: BaseMessage[],
+    callOptions: T["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ) {
+    const errorIds = collectErrorToolCallIds(messages);
+    return runAsyncGeneratorWithAnthropicErrorIds(errorIds, () =>
+      origStreamChunks(messages, callOptions, runManager)
+    );
+  };
+
+  const origGenerate = model._generate.bind(model);
+  model._generate = function (
+    messages: BaseMessage[],
+    callOptions: T["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ) {
+    const errorIds = collectErrorToolCallIds(messages);
+    return anthropicErrorToolUseIdsSlot.run(errorIds, () =>
+      origGenerate(messages, callOptions, runManager)
+    );
+  };
+
+  const modelInternal = model as unknown as {
+    _streamChatModelEvents?: (
+      messages: BaseMessage[],
+      callOptions: T["ParsedCallOptions"],
+      runManager?: CallbackManagerForLLMRun
+    ) => AsyncGenerator<unknown>;
+    createStreamWithRetry?: (request: { messages?: unknown }, options?: unknown) => Promise<unknown>;
+    completionWithRetry?: (request: { messages?: unknown }, options?: unknown) => Promise<unknown>;
+  };
+
+  if (typeof modelInternal._streamChatModelEvents === "function") {
+    const origStreamEvents = modelInternal._streamChatModelEvents.bind(model);
+    modelInternal._streamChatModelEvents = function (messages, callOptions, runManager) {
+      const errorIds = collectErrorToolCallIds(messages);
+      return runAsyncGeneratorWithAnthropicErrorIds(errorIds, () =>
+        origStreamEvents(messages, callOptions, runManager)
+      );
+    };
+  }
+
+  if (typeof modelInternal.createStreamWithRetry === "function") {
+    const origCreateStream = modelInternal.createStreamWithRetry.bind(model);
+    modelInternal.createStreamWithRetry = function (request, options) {
+      const patched = attachAnthropicToolResultErrors(
+        request,
+        anthropicErrorToolUseIdsSlot.getStore()
+      );
+      return origCreateStream(patched, options);
+    };
+  }
+
+  if (typeof modelInternal.completionWithRetry === "function") {
+    const origCompletion = modelInternal.completionWithRetry.bind(model);
+    modelInternal.completionWithRetry = function (request, options) {
+      const patched = attachAnthropicToolResultErrors(
+        request,
+        anthropicErrorToolUseIdsSlot.getStore()
+      );
+      return origCompletion(patched, options);
+    };
+  }
+
+  return model;
+}
+
+/**
+ * 判断 OpenAI GPT-5 系列模型在 `reasoning.effort = "none"` 时是否支持携带 `temperature` 采样参数：
+ * 按 OpenAI GPT-5.4 参数兼容规则，`gpt-5.4`（含 `-mini` / `-nano` / 日期快照，排除不支持 `none` 的 `pro` / `codex`）
+ * 在关闭推理（`effort: "none"`）时允许使用自定义 `temperature`；其余 GPT-5 变体与开启推理档位继续省略。
+ *
+ * @author ding.shichen
+ */
+function supportsOpenAITemperatureWithNoneReasoning(model: string): boolean {
+  const cleaned = model.trim().replace(/^[^/]+\//, "");
+  return (
+    /^gpt-5\.[4-9](?:$|[-_.])/i.test(cleaned) &&
+    !/(?:^|[-_.])(?:pro|codex)(?:$|[-_.])/i.test(cleaned)
+  );
+}
 
 const MAX_RESOLVED_BASE_URL_CACHE = 256;
 const resolvedProviderBaseUrlCache = new Map<string, string>();
@@ -1498,15 +1669,17 @@ export function createChatModel(
       const outputConfig = adaptiveEffort ? { effort: adaptiveEffort } : undefined;
       // Anthropic 要求开启 thinking 或使用仅自适应模型（如 Claude Opus 4.7）时不得传入非 1 的 temperature
       const omitTemperature = thinkingEnabled || adaptiveOnly;
-      const anthropicModel = new ChatAnthropic({
-        model: config.model,
-        apiKey,
-        maxTokens: config.maxOutputTokens,
-        ...(omitTemperature ? {} : { temperature: config.temperature }),
-        clientOptions,
-        ...(thinking ? { thinking } : {}),
-        ...(outputConfig ? { outputConfig } : {})
-      });
+      const anthropicModel = patchAnthropicToolErrorResults(
+        new ChatAnthropic({
+          model: config.model,
+          apiKey,
+          maxTokens: config.maxOutputTokens,
+          ...(omitTemperature ? {} : { temperature: config.temperature }),
+          clientOptions,
+          ...(thinking ? { thinking } : {}),
+          ...(outputConfig ? { outputConfig } : {})
+        })
+      );
       syncExplicitInputModalitiesProfile(anthropicModel, config);
       return patchChatModelTransientRetry(
         anthropicModel,
@@ -1553,16 +1726,28 @@ export function createChatModel(
           (!isGeminiModelIdentifier(config.model) &&
             isGoogleOpenAICompatibleEndpoint(resolvedBaseUrl) &&
             (config.supportedReasoningEfforts ?? []).includes("off")));
+      const cleanedOpenAiModel = config.model.trim().replace(/^[^/]+\//, "");
+      const isGpt5Family = /^gpt-5(?:$|[-_.])/i.test(cleanedOpenAiModel);
+      const supportsGpt5OffNone =
+        /^gpt-5\.[1-9](?:$|[-_.])/i.test(cleanedOpenAiModel) &&
+        !/(?:^|[-_.])(?:pro|codex)(?:$|[-_.])/i.test(cleanedOpenAiModel);
       const offReasoning = explicitThinkingOff
-        ? /gpt-5\.[1-9]/i.test(config.model)
+        ? supportsGpt5OffNone
           ? ({ effort: "none" } as const)
-          : /^gpt-5(?:$|[-_])/i.test(config.model)
+          : /^gpt-5(?:$|[-_])/i.test(cleanedOpenAiModel)
             ? ({ effort: "minimal" } as const)
             : supportsGoogleOffNone
               ? ({ effort: "none" } as const)
               : undefined
         : undefined;
-      const isGpt5Family = /^gpt-5/i.test(config.model);
+      const omitTemperatureForOpenAi =
+        reasoningEnabled ||
+        (explicitThinkingOff &&
+          isGpt5Family &&
+          !(
+            offReasoning?.effort === "none" &&
+            supportsOpenAITemperatureWithNoneReasoning(config.model)
+          ));
       const configuration =
         resolvedBaseUrl || extraHeaders || openAiFetch
           ? {
@@ -1588,10 +1773,7 @@ export function createChatModel(
       const fields: ChatOpenAIFields = {
         model: config.model,
         apiKey: apiKey || "EMPTY",
-        temperature:
-          reasoningEnabled || (explicitThinkingOff && isGpt5Family)
-            ? undefined
-            : config.temperature,
+        temperature: omitTemperatureForOpenAi ? undefined : config.temperature,
         maxTokens: config.maxOutputTokens,
         streaming: true,
         ...(options.promptCacheKey && isOfficialOpenAIEndpoint(resolvedBaseUrl)
@@ -1728,7 +1910,7 @@ async function fetchJsonWithFallback(
   fetchImpl: typeof fetch,
   urls: string[],
   headerVariants: Array<Record<string, string>>
-): Promise<{ payload: unknown; url: string }> {
+): Promise<{ payload: unknown; url: string; headers: Record<string, string> }> {
   let lastStatus = 0;
   let lastBody = "";
 
@@ -1741,7 +1923,7 @@ async function fetchJsonWithFallback(
       });
 
       if (res.ok) {
-        return { payload: await res.json(), url };
+        return { payload: await res.json(), url, headers };
       }
 
       lastStatus = res.status;
@@ -2078,14 +2260,52 @@ export async function fetchProviderModels(
         });
       }
 
-      const { payload } = await fetchJsonWithFallback(fetchImpl, urls, headerVariants);
+      const {
+        payload: firstPayload,
+        url: matchedUrl,
+        headers: matchedHeaders
+      } = await fetchJsonWithFallback(fetchImpl, urls, headerVariants);
 
-      const rawModels =
-        payload &&
-        typeof payload === "object" &&
-        Array.isArray((payload as { models?: unknown[] }).models)
-          ? (payload as { models: unknown[] }).models
-          : [];
+      const rawModels: unknown[] = [];
+      const seenPageTokens = new Set<string>();
+      const readPageModels = (pagePayload: unknown): { items: unknown[]; nextPageToken: string } => {
+        if (!pagePayload || typeof pagePayload !== "object") {
+          return { items: [], nextPageToken: "" };
+        }
+        const rec = pagePayload as { models?: unknown; nextPageToken?: unknown };
+        const items = Array.isArray(rec.models) ? rec.models : [];
+        const nextPageToken =
+          typeof rec.nextPageToken === "string" ? rec.nextPageToken.trim() : "";
+        return { items, nextPageToken };
+      };
+
+      let page = readPageModels(firstPayload);
+      rawModels.push(...page.items);
+      let pageCount = 1;
+
+      while (
+        page.nextPageToken &&
+        !seenPageTokens.has(page.nextPageToken) &&
+        pageCount < MAX_GEMINI_MODEL_DISCOVERY_PAGES
+      ) {
+        seenPageTokens.add(page.nextPageToken);
+        const nextUrl = new URL(matchedUrl);
+        nextUrl.searchParams.set("pageToken", page.nextPageToken);
+        const res = await fetchImpl(nextUrl.toString(), {
+          method: "GET",
+          headers: matchedHeaders,
+          signal: AbortSignal.timeout(15_000)
+        });
+        if (!res.ok) {
+          const errBody = (await res.text().catch(() => "")).slice(0, 240);
+          throw new Error(
+            `Failed to fetch provider models (HTTP ${res.status})${errBody ? `: ${errBody}` : ""}`
+          );
+        }
+        page = readPageModels(await res.json());
+        rawModels.push(...page.items);
+        pageCount += 1;
+      }
 
       const out: DiscoveredModel[] = [];
       for (const entry of rawModels) {
