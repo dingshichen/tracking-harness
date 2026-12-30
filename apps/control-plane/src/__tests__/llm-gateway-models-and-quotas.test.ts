@@ -1549,19 +1549,26 @@ describe("apps/control-plane LLM gateway, model catalog, policies & quotas", () 
     );
     expect(res.status).toBe(200);
     expect(upstreamPayloads).toHaveLength(1);
-    expect(upstreamPayloads[0]!.messages[1]!.content).toEqual([
-      {
-        type: "image_url",
-        image_url: { url: "data:image/png;base64,iVBORw0KGgo=" }
-      },
-      {
-        type: "file",
-        file: {
-          filename: "notes.pdf",
-          file_data: "data:application/pdf;base64,JVBERi0="
+    expect(upstreamPayloads[0]!.messages).toHaveLength(3);
+    expect(upstreamPayloads[0]!.messages[1]!.role).toBe("tool");
+    expect(typeof upstreamPayloads[0]!.messages[1]!.content).toBe("string");
+    expect(upstreamPayloads[0]!.messages[2]).toEqual({
+      role: "user",
+      content: [
+        { type: "text", text: "Multimodal content returned by the preceding tool call(s):" },
+        {
+          type: "image_url",
+          image_url: { url: "data:image/png;base64,iVBORw0KGgo=" }
+        },
+        {
+          type: "file",
+          file: {
+            filename: "notes.pdf",
+            file_data: "data:application/pdf;base64,JVBERi0="
+          }
         }
-      }
-    ]);
+      ]
+    });
   }, 15_000);
 
   it("normalizes openai-responses input image blocks and fills detail=auto before forwarding upstream (#734)", async () => {

@@ -107,6 +107,9 @@ function sanitizeSchemaNode(
       if (typeof node.description === "string" && !resolved.description) {
         resolved.description = node.description;
       }
+      if (typeof node.title === "string" && !resolved.title) {
+        resolved.title = node.title;
+      }
       if (node.nullable === true) {
         resolved.nullable = true;
       }
@@ -223,9 +226,11 @@ function sanitizeSchemaNode(
   }
 
   const out: Record<string, unknown> = {};
+  let ownProps: Record<string, unknown> | undefined;
+  let ownRequired: string[] = [];
 
   for (const [key, value] of Object.entries(node)) {
-    if (STRIPPED_SCHEMA_KEYS.has(key) || key === "$ref") continue;
+    if (STRIPPED_SCHEMA_KEYS.has(key) || key === "$ref" || key === "allOf") continue;
 
     if (key === "type") {
       if (Array.isArray(value)) {
@@ -249,8 +254,6 @@ function sanitizeSchemaNode(
         out.type = inferSchemaTypeFromValue(value);
       }
       out.enum = [typeof value === "string" ? value : JSON.stringify(value)];
-      // Gemini enum 仅支持 string 类型
-      out.type = "string";
       continue;
     }
 
@@ -260,7 +263,6 @@ function sanitizeSchemaNode(
       );
       if (normalized.length > 0) {
         out.enum = normalized;
-        out.type = "string";
       }
       continue;
     }
@@ -277,49 +279,22 @@ function sanitizeSchemaNode(
       for (const [propKey, propVal] of Object.entries(value)) {
         cleanProps[propKey] = sanitizeSchemaNode(propVal, localDefs, visitedRefs);
       }
-      out.properties = cleanProps;
+      ownProps = cleanProps;
       continue;
     }
 
     if (key === "items") {
       if (Array.isArray(value)) {
-        out.items = value.length > 0 ? sanitizeSchemaNode(value[0], localDefs, visitedRefs) : { type: "string" };
+        out.items =
+          value.length > 0 ? sanitizeSchemaNode(value[0], localDefs, visitedRefs) : { type: "string" };
       } else if (isRecord(value)) {
         out.items = sanitizeSchemaNode(value, localDefs, visitedRefs);
       }
       continue;
     }
 
-    if (key === "allOf" && Array.isArray(value)) {
-      // 尽量合并 allOf 的 object properties / required，简化为 Gemini 可接受的单一结构
-      const mergedProps: Record<string, unknown> = {};
-      const mergedReq = new Set<string>();
-      for (const entry of value) {
-        const cleaned = sanitizeSchemaNode(entry, localDefs, visitedRefs);
-        if (isRecord(cleaned.properties)) {
-          Object.assign(mergedProps, cleaned.properties);
-        }
-        if (Array.isArray(cleaned.required)) {
-          for (const r of cleaned.required) {
-            if (typeof r === "string") mergedReq.add(r);
-          }
-        }
-      }
-      if (Object.keys(mergedProps).length > 0) {
-        out.type = "object";
-        out.properties = mergedProps;
-        if (mergedReq.size > 0) {
-          out.required = Array.from(mergedReq);
-        }
-      }
-      continue;
-    }
-
     if (key === "required" && Array.isArray(value)) {
-      const req = value.filter((item): item is string => typeof item === "string" && item.length > 0);
-      if (req.length > 0) {
-        out.required = req;
-      }
+      ownRequired = value.filter((item): item is string => typeof item === "string" && item.length > 0);
       continue;
     }
 
@@ -339,8 +314,111 @@ function sanitizeSchemaNode(
     }
   }
 
-  // 若声明为 object，清理不在 properties 中的 required 项；避免空 required: []
-  if (out.type === "object" || isRecord(out.properties)) {
+  // 与键遍历顺序无关地合并 allOf：
+  // 1) 与同级 properties / required 做并集合并（同级显式属性覆盖同名键，不互相吞并）；
+  // 2) 支持非 object 子项（如 $ref 指向 enum / array / number / anyOf 等），保留外层 description / title / nullable。
+  const mergedProps: Record<string, unknown> = {};
+  const mergedReq = new Set<string>();
+  let hasMergedProps = false;
+
+  if (Array.isArray(node.allOf)) {
+    for (const entry of node.allOf) {
+      const cleaned = sanitizeSchemaNode(entry, localDefs, visitedRefs);
+      if (isRecord(cleaned.properties)) {
+        Object.assign(mergedProps, cleaned.properties);
+        hasMergedProps = true;
+      }
+      if (Array.isArray(cleaned.required)) {
+        for (const r of cleaned.required) {
+          if (typeof r === "string" && r.length > 0) mergedReq.add(r);
+        }
+      }
+      if (Array.isArray(cleaned.anyOf) && out.anyOf === undefined) {
+        out.anyOf = cleaned.anyOf;
+      }
+      if (Array.isArray(cleaned.enum) && cleaned.enum.length > 0) {
+        if (!Array.isArray(out.enum) || out.enum.length === 0) {
+          out.enum = cleaned.enum;
+        } else {
+          const allowed = new Set(cleaned.enum);
+          const intersection = out.enum.filter((item) => allowed.has(item));
+          if (intersection.length > 0) {
+            out.enum = intersection;
+          }
+        }
+      }
+      if (typeof cleaned.type === "string" && out.type === undefined && out.anyOf === undefined) {
+        out.type = cleaned.type;
+      }
+      if (isRecord(cleaned.items) && !isRecord(out.items)) {
+        out.items = cleaned.items;
+      }
+      if (typeof cleaned.format === "string" && out.format === undefined) {
+        out.format = cleaned.format;
+      }
+      if (cleaned.nullable === true) {
+        out.nullable = true;
+      }
+      if (typeof cleaned.description === "string" && out.description === undefined) {
+        out.description = cleaned.description;
+      }
+      if (typeof cleaned.title === "string" && out.title === undefined) {
+        out.title = cleaned.title;
+      }
+      for (const minKey of ["minimum", "minLength", "minItems"] as const) {
+        if (typeof cleaned[minKey] === "number") {
+          out[minKey] =
+            typeof out[minKey] === "number"
+              ? Math.max(out[minKey] as number, cleaned[minKey] as number)
+              : cleaned[minKey];
+        }
+      }
+      for (const maxKey of ["maximum", "maxLength", "maxItems"] as const) {
+        if (typeof cleaned[maxKey] === "number") {
+          out[maxKey] =
+            typeof out[maxKey] === "number"
+              ? Math.min(out[maxKey] as number, cleaned[maxKey] as number)
+              : cleaned[maxKey];
+        }
+      }
+      if (typeof cleaned.pattern === "string" && out.pattern === undefined) {
+        out.pattern = cleaned.pattern;
+      }
+    }
+  }
+
+  if (ownProps) {
+    Object.assign(mergedProps, ownProps);
+    hasMergedProps = true;
+  }
+  for (const r of ownRequired) {
+    mergedReq.add(r);
+  }
+  if (hasMergedProps) {
+    out.properties = mergedProps;
+  }
+  if (mergedReq.size > 0) {
+    out.required = Array.from(mergedReq);
+  }
+
+  // 统一后置规范化（彻底摆脱源对象键序依赖）：
+  // 1) Gemini enum 仅允许搭配 STRING 类型，且不得携带数值专用约束；
+  if (Array.isArray(out.enum) && out.enum.length > 0) {
+    out.type = "string";
+    delete out.minimum;
+    delete out.maximum;
+    if (
+      out.format === "float" ||
+      out.format === "double" ||
+      out.format === "int32" ||
+      out.format === "int64"
+    ) {
+      delete out.format;
+    }
+  }
+
+  // 2) 若声明为 object，清理不在 properties 中的 required 项；避免空 required: []
+  if (out.anyOf === undefined && (out.type === "object" || isRecord(out.properties))) {
     out.type = "object";
     const props = isRecord(out.properties) ? out.properties : {};
     if (Array.isArray(out.required)) {
@@ -355,7 +433,12 @@ function sanitizeSchemaNode(
     }
   }
 
-  // 若没有任何 type / anyOf，安全兜底为 object 或 string
+  // 3) Gemini 强制要求 ARRAY 类型必须声明合法的 items 字段
+  if (out.type === "array" && !isRecord(out.items)) {
+    out.items = { type: "string" };
+  }
+
+  // 4) 若没有任何 type / anyOf，安全兜底为 object 或 string
   if (out.type === undefined && out.anyOf === undefined) {
     out.type = isRecord(out.properties) ? "object" : "string";
   }

@@ -48,6 +48,116 @@ const DEFAULT_UPSTREAM_BASE: Record<Exclude<LlmProviderId, "mock">, string> = {
   "google-genai": "https://generativelanguage.googleapis.com"
 };
 
+type CustomProviderAuthMode = "native" | "bearer";
+
+const MAX_RESOLVED_AUTH_MODE_CACHE = 128;
+const resolvedProviderAuthModeCache = new Map<string, CustomProviderAuthMode>();
+
+function normalizeProviderBaseUrlKey(rawBaseUrl: string): string {
+  return rawBaseUrl.trim().replace(/\/+$/, "");
+}
+
+function buildProviderAuthModeCacheKey(
+  protocol: "anthropic" | "google-genai",
+  configuredBaseUrl: string
+): string {
+  return `${protocol}::${normalizeProviderBaseUrlKey(configuredBaseUrl)}`;
+}
+
+/**
+ * 判断 `anthropic` / `google-genai` 供应商是否配置了非官方自定义 `baseUrl`。
+ * 仅对自定义代理端点启用 401/403 `Authorization: Bearer` 鉴权回退，官方端点不误重试。
+ *
+ * @author ding.shichen
+ */
+function isCustomBearerFallbackEndpoint(
+  protocol: Exclude<LlmProviderId, "mock">,
+  configuredBaseUrl: string | null | undefined
+): protocol is "anthropic" | "google-genai" {
+  if (protocol !== "anthropic" && protocol !== "google-genai") {
+    return false;
+  }
+  const trimmed = configuredBaseUrl?.trim();
+  if (!trimmed) return false;
+  try {
+    const hostname = new URL(trimmed).hostname.toLowerCase();
+    if (protocol === "anthropic") {
+      return hostname !== "api.anthropic.com";
+    }
+    return hostname !== "generativelanguage.googleapis.com";
+  } catch {
+    return false;
+  }
+}
+
+function getRememberedProviderAuthMode(
+  protocol: "anthropic" | "google-genai",
+  configuredBaseUrl: string
+): CustomProviderAuthMode | undefined {
+  return resolvedProviderAuthModeCache.get(
+    buildProviderAuthModeCacheKey(protocol, configuredBaseUrl)
+  );
+}
+
+function rememberResolvedProviderAuthMode(
+  protocol: "anthropic" | "google-genai",
+  configuredBaseUrl: string,
+  mode: CustomProviderAuthMode
+): void {
+  const key = buildProviderAuthModeCacheKey(protocol, configuredBaseUrl);
+  resolvedProviderAuthModeCache.delete(key);
+  resolvedProviderAuthModeCache.set(key, mode);
+  if (resolvedProviderAuthModeCache.size > MAX_RESOLVED_AUTH_MODE_CACHE) {
+    const oldest = resolvedProviderAuthModeCache.keys().next().value;
+    if (oldest !== undefined) {
+      resolvedProviderAuthModeCache.delete(oldest);
+    }
+  }
+}
+
+/**
+ * 清空中控网关已缓存的自定义 Anthropic / Gemini 供应商鉴权模式（供测试隔离使用）。
+ *
+ * @author ding.shichen
+ */
+export function clearResolvedProviderAuthModeCache(): void {
+  resolvedProviderAuthModeCache.clear();
+}
+
+function applyUpstreamAuthHeaders(
+  headers: Headers,
+  protocol: Exclude<LlmProviderId, "mock">,
+  apiKey: string | null | undefined,
+  authMode: CustomProviderAuthMode = "native"
+): void {
+  headers.delete("authorization");
+  headers.delete("x-api-key");
+  headers.delete("x-goog-api-key");
+
+  if (protocol === "anthropic") {
+    if (apiKey) {
+      if (authMode === "bearer") {
+        headers.set("authorization", `Bearer ${apiKey}`);
+      } else {
+        headers.set("x-api-key", apiKey);
+      }
+    }
+    if (!headers.has("anthropic-version")) {
+      headers.set("anthropic-version", "2023-06-01");
+    }
+  } else if (protocol === "google-genai") {
+    if (apiKey) {
+      if (authMode === "bearer") {
+        headers.set("authorization", `Bearer ${apiKey}`);
+      } else {
+        headers.set("x-goog-api-key", apiKey);
+      }
+    }
+  } else if (apiKey) {
+    headers.set("authorization", `Bearer ${apiKey}`);
+  }
+}
+
 const HOP_BY_HOP_HEADERS = new Set([
   "host",
   "connection",
@@ -770,16 +880,13 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
         );
       }
 
-      if (protocol === "anthropic") {
-        if (apiKey) outboundHeaders.set("x-api-key", apiKey);
-        if (!outboundHeaders.has("anthropic-version")) {
-          outboundHeaders.set("anthropic-version", "2023-06-01");
-        }
-      } else if (protocol === "google-genai") {
-        if (apiKey) outboundHeaders.set("x-goog-api-key", apiKey);
-      } else if (apiKey) {
-        outboundHeaders.set("authorization", `Bearer ${apiKey}`);
-      }
+      const supportsBearerAuthFallback =
+        Boolean(apiKey) && isCustomBearerFallbackEndpoint(protocol, configuredBaseUrl);
+      const initialAuthMode: CustomProviderAuthMode =
+        supportsBearerAuthFallback && configuredBaseUrl
+          ? (getRememberedProviderAuthMode(protocol, configuredBaseUrl) ?? "native")
+          : "native";
+      applyUpstreamAuthHeaders(outboundHeaders, protocol, apiKey, initialAuthMode);
 
       const { body } = hasBody
         ? prepareOutboundBody(protocol, wildcard, req.body, reservation.effectiveMaxOutputTokens, {
@@ -811,6 +918,35 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           signal: upstreamAbort.signal
         });
         if (
+          supportsBearerAuthFallback &&
+          configuredBaseUrl &&
+          (upstream.status === 401 || upstream.status === 403)
+        ) {
+          const alternateAuthMode: CustomProviderAuthMode =
+            initialAuthMode === "native" ? "bearer" : "native";
+          const fallbackHeaders = new Headers(outboundHeaders);
+          applyUpstreamAuthHeaders(fallbackHeaders, protocol, apiKey, alternateAuthMode);
+          const fallbackUpstream = await fetchUpstreamWithSafeRedirects(fetchImpl, targetUrl, {
+            method,
+            headers: fallbackHeaders,
+            body,
+            signal: upstreamAbort.signal
+          });
+          if (fallbackUpstream.status !== 401 && fallbackUpstream.status !== 403) {
+            await upstream.body?.cancel?.().catch(() => {});
+            rememberResolvedProviderAuthMode(protocol, configuredBaseUrl, alternateAuthMode);
+            upstream = fallbackUpstream;
+          } else {
+            await fallbackUpstream.body?.cancel?.().catch(() => {});
+          }
+        } else if (
+          supportsBearerAuthFallback &&
+          configuredBaseUrl &&
+          upstream.status !== 401 &&
+          upstream.status !== 403
+        ) {
+          rememberResolvedProviderAuthMode(protocol, configuredBaseUrl, initialAuthMode);
+        } else if (
           upstream.status === 404 &&
           isOpenAICompatProtocol &&
           configuredBaseUrl &&

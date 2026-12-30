@@ -38,6 +38,7 @@ export * from "./middleware/auto-permission-classifier.js";
 export * from "./middleware/plan-mode.js";
 export * from "./middleware/prompt-caching.js";
 export * from "./middleware/todo-sync.js";
+export * from "./middleware/invalid-tool-calls.js";
 export * from "./middleware/web-tools.js";
 export * from "./middleware/execution-tracer.js";
 export * from "./trace/redaction.js";

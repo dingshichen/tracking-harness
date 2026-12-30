@@ -607,16 +607,19 @@ describe("#773 思考模式工具调用续轮与多轮历史保留 reasoning_con
       "assistant",
       "user",
       "assistant",
-      "tool"
+      "tool",
+      "user"
     ]);
     expect(turn3Messages[1]!.reasoning_content).toBe("先调用天气工具查询北京。");
     expect(turn3Messages[1]!.tool_calls?.[0]?.id).toBe("call_weather_1");
     expect(turn3Messages[3]!.reasoning_content).toBe("已拿到天气结果，整理回复。");
     expect(turn3Messages[5]!.reasoning_content).toBe("继续查询上海天气。");
     expect(turn3Messages[5]!.tool_calls?.[0]?.id).toBe("call_weather_2");
-    // 同时确认多模态图片块规范化与 reasoning_content 协同生效
-    expect(turn3Messages[6]!.content).toEqual([
-      { type: "text", text: "Shanghai: 多云 20°C" },
+    // 同时确认多模态图片块规范化与 reasoning_content 协同生效（#814：role="tool" 仅保留文本，图片提升至后续合成 user 消息）
+    expect(typeof turn3Messages[6]!.content).toBe("string");
+    expect(String(turn3Messages[6]!.content)).toContain("Shanghai: 多云 20°C");
+    expect(turn3Messages[7]!.content).toEqual([
+      { type: "text", text: "Multimodal content returned by the preceding tool call(s):" },
       { type: "image_url", image_url: { url: `data:image/png;base64,${TINY_PNG_B64}` } }
     ]);
   });
