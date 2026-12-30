@@ -131,6 +131,8 @@ export class AgentRunExecutor {
     );
 
     this.runtimeState.controlClaimingRuns.add(input.sessionId);
+    const controller = new AbortController();
+    let handedOffToGraph = false;
     try {
       // 先完成控制权声明，再向 session.list 暴露 running 状态，避免竞态期间返回无 controllerClientId 的 running 会话
       await this.controlManager.assertAndMaybeClaimControl(
@@ -140,6 +142,7 @@ export class AgentRunExecutor {
         { allowAutoClaimWhenIdle: true }
       );
       this.runtimeState.startingRuns.add(input.sessionId);
+      this.runtimeState.activeAbortControllers.set(input.sessionId, controller);
       const settings = await this.settingsService.getRawSettings(session.workspaceRoot);
       const explicitSkill = await resolveExplicitSkillForTurn(
         this.driver,
@@ -169,6 +172,11 @@ export class AgentRunExecutor {
         attachments,
         session.workspaceRoot
       );
+
+      if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+        await this.finalizeRoutineRun(input.sessionId, "error");
+        return { runId, accepted: true };
+      }
 
       if (input.modelId || input.permissionMode || input.reasoningEffort !== undefined) {
         await this.sessionService.updateSessionMode({
@@ -204,10 +212,30 @@ export class AgentRunExecutor {
         ...(explicitSkill ? { skillId: explicitSkill.id } : {})
       });
 
+      if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+        await this.finalizeRoutineRun(input.sessionId, "error");
+        return { runId, accepted: true };
+      }
+
       // 返回前先切换到 running，避免调用方或监听方观察到过时的 idle 状态
       await this.runtimeState.transitionStatus(input.sessionId, runId, "running");
 
+      if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+        await this.finalizeRoutineRun(input.sessionId, "error");
+        if (!this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+          await this.runtimeState.transitionStatus(
+            input.sessionId,
+            "abort",
+            "paused",
+            "Aborted by user"
+          );
+          await this.runtimeState.flushEmits(input.sessionId);
+        }
+        return { runId, accepted: true };
+      }
+
       // 异步执行本轮处理，使 RPC 立即返回，同时通过 WS/SSE 推送事件
+      handedOffToGraph = true;
       void this.executeAgentGraph(
         input.sessionId,
         runId,
@@ -215,12 +243,19 @@ export class AgentRunExecutor {
         {
           userMessageId: messageId,
           userPromptPreview: input.content,
-          activeSkillId: explicitSkill?.id
+          activeSkillId: explicitSkill?.id,
+          abortController: controller
         }
       );
 
       return { runId, accepted: true };
     } finally {
+      if (
+        !handedOffToGraph &&
+        this.runtimeState.activeAbortControllers.get(input.sessionId) === controller
+      ) {
+        this.runtimeState.activeAbortControllers.delete(input.sessionId);
+      }
       this.runtimeState.controlClaimingRuns.delete(input.sessionId);
       this.runtimeState.startingRuns.delete(input.sessionId);
       release();
@@ -336,7 +371,11 @@ export class AgentRunExecutor {
       await activeTracer.finish("aborted", { errorMessage: "Aborted by user" }).catch(() => {});
     }
     await this.finalizeRoutineRun(sessionId, "error");
-    await this.runtimeState.transitionStatus(sessionId, "abort", "paused", "Aborted by user");
+    // 若回合仍在启动窗口（例如 session.status: running 事件尚未写完），不在此处阻塞等待 emitQueues，
+    // 由启动路径感知 controller.signal.aborted 后立即完成状态收敛，避免与挂起的事件写入互相死锁。
+    if (!this.runtimeState.startingRuns.has(sessionId)) {
+      await this.runtimeState.transitionStatus(sessionId, "abort", "paused", "Aborted by user");
+    }
     return { aborted: true };
   }
 
@@ -412,19 +451,49 @@ export class AgentRunExecutor {
       command = new Command({ resume: { decisions } });
     }
 
-    await this.runtimeState.transitionStatus(
-      input.sessionId,
-      runId,
-      "running",
-      "Approval resolved"
-    );
-    void this.executeAgentGraph(input.sessionId, runId, command, {
-      reuseTracer: true,
-      activeSkillId: pending.activeSkillId,
-      resumeAssistantMessageId: pending.assistantMessageId,
-      priorEmittedAiMessageIds: pending.emittedAiMessageIds
-    });
-    return { resumed: true };
+    const controller = new AbortController();
+    let handedOffToGraph = false;
+    this.runtimeState.startingRuns.add(input.sessionId);
+    this.runtimeState.activeAbortControllers.set(input.sessionId, controller);
+    try {
+      await this.runtimeState.transitionStatus(
+        input.sessionId,
+        runId,
+        "running",
+        "Approval resolved"
+      );
+      if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+        await this.finalizeRoutineRun(input.sessionId, "error");
+        if (!this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+          await this.runtimeState.transitionStatus(
+            input.sessionId,
+            "abort",
+            "paused",
+            "Aborted by user"
+          );
+          await this.runtimeState.flushEmits(input.sessionId);
+        }
+        return { resumed: true };
+      }
+      handedOffToGraph = true;
+      void this.executeAgentGraph(input.sessionId, runId, command, {
+        reuseTracer: true,
+        activeSkillId: pending.activeSkillId,
+        resumeAssistantMessageId: pending.assistantMessageId,
+        priorEmittedAiMessageIds: pending.emittedAiMessageIds,
+        abortController: controller
+      });
+      return { resumed: true };
+    } finally {
+      if (
+        !handedOffToGraph &&
+        this.runtimeState.activeAbortControllers.get(input.sessionId) === controller
+      ) {
+        this.runtimeState.activeAbortControllers.delete(input.sessionId);
+      }
+      this.runtimeState.startingRuns.delete(input.sessionId);
+      this.runtimeState.notifyIdleWaitersIfIdle();
+    }
   }
 
   /** 把澄清卡片的答案交回代理，让被暂停的回合从同一位置继续。 */
@@ -453,24 +522,54 @@ export class AgentRunExecutor {
     const existingTracer = this.runtimeState.activeRunTracers.get(input.sessionId);
     existingTracer?.markInterruptResolved();
     const runId = pending.traceRunId ?? existingTracer?.runId ?? createId("run");
-    await this.runtimeState.transitionStatus(
-      input.sessionId,
-      runId,
-      "running",
-      "Clarification answered"
-    );
-    void this.executeAgentGraph(
-      input.sessionId,
-      runId,
-      new Command({ resume: input.answers }),
-      {
-        reuseTracer: true,
-        activeSkillId: pending.activeSkillId,
-        resumeAssistantMessageId: pending.assistantMessageId,
-        priorEmittedAiMessageIds: pending.emittedAiMessageIds
+    const controller = new AbortController();
+    let handedOffToGraph = false;
+    this.runtimeState.startingRuns.add(input.sessionId);
+    this.runtimeState.activeAbortControllers.set(input.sessionId, controller);
+    try {
+      await this.runtimeState.transitionStatus(
+        input.sessionId,
+        runId,
+        "running",
+        "Clarification answered"
+      );
+      if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+        await this.finalizeRoutineRun(input.sessionId, "error");
+        if (!this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+          await this.runtimeState.transitionStatus(
+            input.sessionId,
+            "abort",
+            "paused",
+            "Aborted by user"
+          );
+          await this.runtimeState.flushEmits(input.sessionId);
+        }
+        return { resumed: true };
       }
-    );
-    return { resumed: true };
+      handedOffToGraph = true;
+      void this.executeAgentGraph(
+        input.sessionId,
+        runId,
+        new Command({ resume: input.answers }),
+        {
+          reuseTracer: true,
+          activeSkillId: pending.activeSkillId,
+          resumeAssistantMessageId: pending.assistantMessageId,
+          priorEmittedAiMessageIds: pending.emittedAiMessageIds,
+          abortController: controller
+        }
+      );
+      return { resumed: true };
+    } finally {
+      if (
+        !handedOffToGraph &&
+        this.runtimeState.activeAbortControllers.get(input.sessionId) === controller
+      ) {
+        this.runtimeState.activeAbortControllers.delete(input.sessionId);
+      }
+      this.runtimeState.startingRuns.delete(input.sessionId);
+      this.runtimeState.notifyIdleWaitersIfIdle();
+    }
   }
 
   /** 用户结束浏览器接管后恢复或放弃当前回合。 */
@@ -511,37 +610,67 @@ export class AgentRunExecutor {
       note: input.note
     });
 
-    await this.runtimeState.transitionStatus(
-      input.sessionId,
-      runId,
-      "running",
-      "Takeover resolved"
-    );
-    await this.runtimeState.flushEmits(input.sessionId);
-    void this.executeAgentGraph(
-      input.sessionId,
-      runId,
-      new Command({
-        resume: {
-          resolution: input.resolution,
-          note: input.note
+    const controller = new AbortController();
+    let handedOffToGraph = false;
+    this.runtimeState.startingRuns.add(input.sessionId);
+    this.runtimeState.activeAbortControllers.set(input.sessionId, controller);
+    try {
+      await this.runtimeState.transitionStatus(
+        input.sessionId,
+        runId,
+        "running",
+        "Takeover resolved"
+      );
+      await this.runtimeState.flushEmits(input.sessionId);
+      if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+        await this.finalizeRoutineRun(input.sessionId, "error");
+        if (!this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+          await this.runtimeState.transitionStatus(
+            input.sessionId,
+            "abort",
+            "paused",
+            "Aborted by user"
+          );
+          await this.runtimeState.flushEmits(input.sessionId);
         }
-      }),
-      {
-        reuseTracer: true,
-        activeSkillId: pending.activeSkillId,
-        resumeAssistantMessageId: pending.assistantMessageId,
-        priorEmittedAiMessageIds: pending.emittedAiMessageIds
+        return { resumed: true };
       }
-    ).finally(() => {
-      // 兜底：若恢复重跑的浏览器操作不再命中 blocker 而未再次经过 performTakeover，确保关闭残余接管 VNC 并落盘登录态；
-      // 若恢复后再次触发了新一轮人工接管中断（如扫码后触发 MFA），严禁误关新接管 VNC！
-      const nextPending = this.controlManager.getPendingInterrupt(input.sessionId);
-      if (nextPending?.kind !== "takeover" && this.driver.browser?.isTakeoverActive?.()) {
-        void this.driver.browser.endTakeover?.(input.resolution).catch(() => {});
+      handedOffToGraph = true;
+      void this.executeAgentGraph(
+        input.sessionId,
+        runId,
+        new Command({
+          resume: {
+            resolution: input.resolution,
+            note: input.note
+          }
+        }),
+        {
+          reuseTracer: true,
+          activeSkillId: pending.activeSkillId,
+          resumeAssistantMessageId: pending.assistantMessageId,
+          priorEmittedAiMessageIds: pending.emittedAiMessageIds,
+          abortController: controller
+        }
+      ).finally(() => {
+        // 兜底：若恢复重跑的浏览器操作不再命中 blocker 而未再次经过 performTakeover，确保关闭残余接管 VNC 并落盘登录态；
+        // 若恢复后再次触发了新一轮人工接管中断（如扫码后触发 MFA），严禁误关新接管 VNC！
+        const nextPending = this.controlManager.getPendingInterrupt(input.sessionId);
+        if (nextPending?.kind !== "takeover" && this.driver.browser?.isTakeoverActive?.()) {
+          void this.driver.browser.endTakeover?.(input.resolution).catch(() => {});
+        }
+      });
+      return { resumed: true };
+    } finally {
+      if (
+        !handedOffToGraph &&
+        this.runtimeState.activeAbortControllers.get(input.sessionId) === controller
+      ) {
+        this.runtimeState.activeAbortControllers.delete(input.sessionId);
       }
-    });
-    return { resumed: true };
+      this.runtimeState.startingRuns.delete(input.sessionId);
+      this.runtimeState.notifyIdleWaitersIfIdle();
+    }
   }
 
   /**
@@ -890,7 +1019,10 @@ export class AgentRunExecutor {
       const pending = [...lingeringStep, ...queuedTurn];
       if (pending.length === 0) return;
 
+      const controller = new AbortController();
+      let handedOffToGraph = false;
       this.runtimeState.startingRuns.add(sessionId);
+      this.runtimeState.activeAbortControllers.set(sessionId, controller);
       try {
         const runId = createId("run_bg");
         const combinedContent = pending.map((item) => item.content).join("\n\n");
@@ -906,20 +1038,42 @@ export class AgentRunExecutor {
           "Background task completed"
         );
 
+        if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(sessionId)) {
+          if (!this.runtimeState.deletedSessionIds.has(sessionId)) {
+            await this.runtimeState.transitionStatus(
+              sessionId,
+              "abort",
+              "paused",
+              "Aborted by user"
+            );
+            await this.runtimeState.flushEmits(sessionId);
+          }
+          return;
+        }
+
+        handedOffToGraph = true;
         void this.executeAgentGraph(
           sessionId,
           runId,
           { messages: [wakeupMessage] },
           {
             userPromptPreview: "[后台任务完成通知]",
-            isBackgroundWakeup: true
+            isBackgroundWakeup: true,
+            abortController: controller
           }
         );
       } catch {
         // 唤醒失败时回退到 idle，避免卡在异常态
         await this.runtimeState.transitionStatus(sessionId, "bg_wakeup_err", "idle").catch(() => {});
       } finally {
+        if (
+          !handedOffToGraph &&
+          this.runtimeState.activeAbortControllers.get(sessionId) === controller
+        ) {
+          this.runtimeState.activeAbortControllers.delete(sessionId);
+        }
         this.runtimeState.startingRuns.delete(sessionId);
+        this.runtimeState.notifyIdleWaitersIfIdle();
       }
     } finally {
       this.runtimeState.releaseSessionMutation(sessionId);
@@ -939,9 +1093,18 @@ export class AgentRunExecutor {
       resumeAssistantMessageId?: string;
       priorEmittedAiMessageIds?: string[];
       isBackgroundWakeup?: boolean;
+      abortController?: AbortController;
     }
   ): Promise<void> {
-    const controller = new AbortController();
+    const controller = meta?.abortController ?? new AbortController();
+    if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(sessionId)) {
+      if (this.runtimeState.activeAbortControllers.get(sessionId) === controller) {
+        this.runtimeState.activeAbortControllers.delete(sessionId);
+      }
+      await this.finalizeRoutineRun(sessionId, "error");
+      this.runtimeState.notifyIdleWaitersIfIdle();
+      return;
+    }
     this.runtimeState.activeAbortControllers.set(sessionId, controller);
     const session = await this.driver.persistence.sessions.get(sessionId);
     if (!session) {

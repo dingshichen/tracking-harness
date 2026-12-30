@@ -669,22 +669,113 @@ export async function writeSkillToScopedDirectories(
 
     const targetBaseDir = existingBaseDir ?? scopedDirs[0]!.dir;
     const skillRoot = path.join(targetBaseDir, skillId);
+
+    // 1. 批内路径冲突预检：禁止同一批次中某路径既作为文件又作为另一文件的父目录
+    for (const item of deduped.values()) {
+      for (let i = 1; i < item.segments.length; i += 1) {
+        const parentKey = item.segments.slice(0, i).join("/");
+        if (deduped.has(parentKey)) {
+          throw new Error("目标路径为目录而非文件，无法写入。");
+        }
+      }
+    }
+
+    // 2. 磁盘无副作用预检：在修改任何现有文件或创建目录前，校验所有目标路径与已有目录/文件及符号链接的合法性
+    const relSkillRoot = path.relative(targetBaseDir, skillRoot);
+    if (relSkillRoot.startsWith("..") || path.isAbsolute(relSkillRoot)) {
+      throw new Error("目标技能目录超出允许边界，已拒绝。");
+    }
+    const existingBaseStat = await fs.lstat(targetBaseDir).catch(() => null);
+    const existingSkillRootStat = existingBaseStat
+      ? await fs.lstat(skillRoot).catch(() => null)
+      : null;
+    if (existingBaseStat && existingSkillRootStat) {
+      const realBaseRoot = await fs.realpath(targetBaseDir);
+      const realExistingSkillRoot = await fs.realpath(skillRoot).catch(() => null);
+      if (!realExistingSkillRoot || !isPathSameOrInside(realBaseRoot, realExistingSkillRoot)) {
+        throw new Error("目标技能目录存在符号链接越权逃逸，已拒绝。");
+      }
+      const resolvedSkillRootStat = await fs.stat(skillRoot).catch(() => null);
+      if (!resolvedSkillRootStat?.isDirectory()) {
+        throw new Error("目标技能路径为文件而非目录，无法写入。");
+      }
+
+      for (const item of deduped.values()) {
+        const parentSegments = item.segments.slice(0, -1);
+        let cursor = skillRoot;
+        for (const seg of parentSegments) {
+          cursor = path.join(cursor, seg);
+          const cursorLstat = await fs.lstat(cursor).catch(() => null);
+          if (!cursorLstat) {
+            break;
+          }
+          const realCursor = await fs.realpath(cursor).catch(() => null);
+          if (!realCursor || !isPathSameOrInside(realExistingSkillRoot, realCursor)) {
+            throw new Error("目标技能目录存在符号链接越权逃逸，已拒绝。");
+          }
+          const cursorStat = await fs.stat(cursor).catch(() => null);
+          if (!cursorStat?.isDirectory()) {
+            throw new Error("父级路径已存在同名文件，无法创建目录。");
+          }
+        }
+        const targetFile = path.join(skillRoot, ...item.segments);
+        await assertSafeWritableTargetFile(realExistingSkillRoot, targetFile);
+      }
+    }
+
+    // 3. 带备份与失败回滚的提交写入，确保任一步失败后原技能目录保持完整一致
+    const skillRootExisted = Boolean(existingSkillRootStat);
+    const fileBackups = new Map<string, Buffer>();
+    const createdFiles: string[] = [];
+    const createdDirs: string[] = [];
     const { realTargetDir: realSkillRoot } = await assertSafeWritableDir(targetBaseDir, skillRoot);
 
-    for (const [relKey, item] of deduped.entries()) {
-      const parentSegments = item.segments.slice(0, -1);
-      if (parentSegments.length > 0) {
-        const parentDir = path.join(skillRoot, ...parentSegments);
-        await assertSafeWritableDir(skillRoot, parentDir);
+    try {
+      for (const [relKey, item] of deduped.entries()) {
+        const parentSegments = item.segments.slice(0, -1);
+        if (parentSegments.length > 0) {
+          let cursor = skillRoot;
+          for (const seg of parentSegments) {
+            cursor = path.join(cursor, seg);
+            const exists = await fs.lstat(cursor).catch(() => null);
+            if (!exists) {
+              createdDirs.push(cursor);
+            }
+          }
+          const parentDir = path.join(skillRoot, ...parentSegments);
+          await assertSafeWritableDir(skillRoot, parentDir);
+        }
+        const targetFile = path.join(skillRoot, ...item.segments);
+        await assertSafeWritableTargetFile(realSkillRoot, targetFile);
+        const existingTarget = await fs.lstat(targetFile).catch(() => null);
+        if (existingTarget) {
+          if (!fileBackups.has(targetFile)) {
+            fileBackups.set(targetFile, await fs.readFile(targetFile));
+          }
+        } else {
+          createdFiles.push(targetFile);
+        }
+        const contentToWrite = relKey === "SKILL.md" ? normalizedManifest : item.content;
+        await fs.writeFile(targetFile, contentToWrite, "utf8");
+        if (relKey === "SKILL.md") {
+          targetSkillMdPath = targetFile;
+          savedSkillMdContent = contentToWrite;
+        }
       }
-      const targetFile = path.join(skillRoot, ...item.segments);
-      await assertSafeWritableTargetFile(realSkillRoot, targetFile);
-      const contentToWrite = relKey === "SKILL.md" ? normalizedManifest : item.content;
-      await fs.writeFile(targetFile, contentToWrite, "utf8");
-      if (relKey === "SKILL.md") {
-        targetSkillMdPath = targetFile;
-        savedSkillMdContent = contentToWrite;
+    } catch (err) {
+      for (const [backupPath, originalBytes] of fileBackups.entries()) {
+        await fs.writeFile(backupPath, originalBytes).catch(() => {});
       }
+      for (const newFile of createdFiles) {
+        await fs.unlink(newFile).catch(() => {});
+      }
+      for (let i = createdDirs.length - 1; i >= 0; i -= 1) {
+        await fs.rmdir(createdDirs[i]!).catch(() => {});
+      }
+      if (!skillRootExisted) {
+        await fs.rm(skillRoot, { recursive: true, force: true }).catch(() => {});
+      }
+      throw err;
     }
   } else {
     if (typeof input.content !== "string") {

@@ -924,6 +924,17 @@ export class SessionAndWorkspaceService {
     return { deleted };
   }
 
+  /** 返回单会话轻量状态摘要（含实时运行态、待处理中断、后台任务数与控制权），不扫描事件历史。 */
+  async getSessionSummary(sessionId: string): Promise<SessionSummary> {
+    const rawSession = await this.driver.persistence.sessions.get(sessionId);
+    if (!rawSession) {
+      throw new Error(`Session not found: ${sessionId}`);
+    }
+    return this.controlManager.enrichSessionSummary(rawSession, undefined, {
+      skipControlHistoryScanIfIdle: true
+    });
+  }
+
   /** 组装会话详情；`afterSeq` 大于 0 时只返回增量事件，不重算整段上下文。 */
   async getSessionDetail(sessionId: string, afterSeq = 0): Promise<SessionDetail> {
     const rawSession = await this.driver.persistence.sessions.get(sessionId);

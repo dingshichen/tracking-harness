@@ -101,6 +101,43 @@ function extensionFromMime(mimeType: string): string {
   return "png";
 }
 
+function createAbortError(reason?: unknown): Error {
+  if (reason instanceof Error) return reason;
+  const err = new Error(
+    typeof reason === "string" && reason ? reason : "The operation was aborted."
+  );
+  err.name = "AbortError";
+  return err;
+}
+
+function raceWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return Promise.reject(createAbortError(signal.reason));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      cleanup();
+      reject(createAbortError(signal.reason));
+    };
+    const cleanup = () => {
+      signal.removeEventListener("abort", onAbort);
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        cleanup();
+        resolve(value);
+      },
+      (err) => {
+        cleanup();
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
  * 调用 OpenAI `/videos` 异步接口生成视频并下载二进制内容。
  *
@@ -196,6 +233,8 @@ export async function generateOpenAIVideos(
   }
 
   const deadline = Date.now() + timeoutMs;
+  const createTimeoutError = () =>
+    new Error(`视频生成超时（超过 ${Math.round(timeoutMs / 1000)} 秒）。`);
   const isTerminalDone = (status?: string) => {
     const s = status?.trim().toLowerCase();
     return s === "completed" || s === "succeeded";
@@ -205,24 +244,87 @@ export async function generateOpenAIVideos(
     return s === "failed" || s === "cancelled" || s === "canceled" || s === "expired";
   };
 
-  while (!isTerminalDone(job.status)) {
-    if (isTerminalFailed(job.status)) {
-      throw new Error(job.error?.message || `OpenAI 视频生成失败（状态：${job.status}）`);
+  if (!isTerminalDone(job.status)) {
+    const pollController = new AbortController();
+    let timedOut = false;
+    const onUserAbort = () => {
+      if (!pollController.signal.aborted) {
+        pollController.abort(createAbortError(input.signal?.reason));
+      }
+    };
+    if (input.signal) {
+      if (input.signal.aborted) {
+        throw createAbortError(input.signal.reason);
+      }
+      input.signal.addEventListener("abort", onUserAbort, { once: true });
     }
-    if (Date.now() >= deadline) {
-      throw new Error(`视频生成超时（超过 ${Math.round(timeoutMs / 1000)} 秒）。`);
+    const deadlineTimer = setTimeout(() => {
+      timedOut = true;
+      if (!pollController.signal.aborted) {
+        pollController.abort(createTimeoutError());
+      }
+    }, timeoutMs);
+    deadlineTimer.unref?.();
+
+    try {
+      while (!isTerminalDone(job.status)) {
+        if (isTerminalFailed(job.status)) {
+          throw new Error(job.error?.message || `OpenAI 视频生成失败（状态：${job.status}）`);
+        }
+        if (input.signal?.aborted) {
+          throw createAbortError(input.signal.reason);
+        }
+        const remainingMs = deadline - Date.now();
+        if (timedOut || remainingMs <= 0) {
+          throw createTimeoutError();
+        }
+        const waitMs = Math.min(pollIntervalMs, remainingMs);
+        await raceWithAbortSignal(sleepImpl(waitMs, pollController.signal), pollController.signal);
+        if (input.signal?.aborted) {
+          throw createAbortError(input.signal.reason);
+        }
+        if (timedOut || Date.now() >= deadline) {
+          throw createTimeoutError();
+        }
+        const pollRes = await raceWithAbortSignal(
+          fetchImpl(`${baseUrl}/videos/${encodeURIComponent(jobId)}`, {
+            method: "GET",
+            headers: baseHeaders,
+            signal: pollController.signal
+          }),
+          pollController.signal
+        );
+        if (!pollRes.ok) {
+          const rawText = await raceWithAbortSignal(
+            pollRes.text().catch(() => ""),
+            pollController.signal
+          );
+          throw parseOpenAIVideoError(rawText, pollRes.status);
+        }
+        job = (await raceWithAbortSignal(
+          pollRes.json() as Promise<OpenAIVideoJobResponse>,
+          pollController.signal
+        )) as OpenAIVideoJobResponse;
+      }
+    } catch (err) {
+      if (input.signal?.aborted) {
+        throw createAbortError(input.signal.reason);
+      }
+      if (timedOut) {
+        throw createTimeoutError();
+      }
+      throw err;
+    } finally {
+      clearTimeout(deadlineTimer);
+      input.signal?.removeEventListener("abort", onUserAbort);
     }
-    await sleepImpl(pollIntervalMs, input.signal);
-    const pollRes = await fetchImpl(`${baseUrl}/videos/${encodeURIComponent(jobId)}`, {
-      method: "GET",
-      headers: baseHeaders,
-      ...(input.signal ? { signal: input.signal } : {})
-    });
-    if (!pollRes.ok) {
-      const rawText = await pollRes.text().catch(() => "");
-      throw parseOpenAIVideoError(rawText, pollRes.status);
+
+    if (input.signal?.aborted) {
+      throw createAbortError(input.signal.reason);
     }
-    job = (await pollRes.json()) as OpenAIVideoJobResponse;
+    if (timedOut) {
+      throw createTimeoutError();
+    }
   }
 
   const contentRes = await fetchImpl(`${baseUrl}/videos/${encodeURIComponent(jobId)}/content`, {

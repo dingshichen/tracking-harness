@@ -39,6 +39,7 @@ export const DRAIN_BLOCKED_RPC_METHODS = new Set([
 /** 仅由中控后台列表或探测发出的轻量只读 RPC，不刷新沙箱业务活跃时间戳。 */
 export const NON_ACTIVITY_RPC_METHODS = new Set([
   "session.list",
+  "session.getSummary",
   "session.search",
   "routine.list"
 ]);

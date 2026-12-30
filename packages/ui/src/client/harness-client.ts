@@ -70,6 +70,7 @@ export interface SubscribeSessionOptions {
 const READONLY_RETRYABLE_RPC_PREFIXES = [
   "session.list",
   "session.get",
+  "session.getSummary",
   "session.search",
   "sessionGroup.list",
   "bot.list",

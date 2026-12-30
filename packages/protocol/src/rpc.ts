@@ -482,6 +482,12 @@ export const RpcMethodSchemas = {
     }),
     result: SessionDetailSchema
   },
+  "session.getSummary": {
+    params: z.object({
+      sessionId: z.string()
+    }),
+    result: SessionSummarySchema
+  },
   "session.send": {
     params: z.object({
       sessionId: z.string(),

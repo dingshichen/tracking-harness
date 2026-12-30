@@ -97,6 +97,7 @@ export class CheckpointerAndHistoryService {
       userMessageId?: string;
       userPromptPreview?: string;
       activeSkillId?: string;
+      abortController?: AbortController;
     }
   ) => Promise<void>;
 
@@ -127,6 +128,7 @@ export class CheckpointerAndHistoryService {
         userMessageId?: string;
         userPromptPreview?: string;
         activeSkillId?: string;
+        abortController?: AbortController;
       }
     ) => Promise<void>
   ): void {
@@ -680,106 +682,134 @@ export class CheckpointerAndHistoryService {
         throw new Error("Edited message content cannot be empty.");
       }
 
+      const controller = new AbortController();
+      let handedOffToGraph = false;
       this.runtimeState.startingRuns.add(input.sessionId);
-      const settings = await this.settingsService.getSettings();
-      const explicitSkill = await resolveExplicitSkillForTurn(
-        this.driver,
-        session.workspaceRoot,
-        settings,
-        input.content
-      );
-      const modelConfig = this.modelService.resolveModelConfig(settings, session.modelId, false);
-      await syncPreSessionUploadsToSessionWorkspace(
-        this.driver,
-        session.workspaceRoot,
-        attachments
-      );
-      const newMessageId = createId("msg_user");
-      const runId = createId("run");
-      const humanMessage = await prepareHumanMessageForTurn(
-        this.driver,
-        modelConfig,
-        newMessageId,
-        input.content,
-        attachments,
-        session.workspaceRoot
-      );
-
-      const cutoffSeq = targetIdx > 0 ? events[targetIdx - 1]!.seq : 0;
-      const keptEvents = events.slice(0, targetIdx);
-      const targetCheckpointId = findLatestCheckpointId(keptEvents);
-      const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptEvents, {
-        driver: this.driver,
-        workspaceRoot: session.workspaceRoot,
-        supportsVision: resolveModelInputModalities(modelConfig).includes("image")
-      });
-
-      let restoredFiles: string[] = [];
-      let failedFiles: Array<{ filePath: string; error: string }> = [];
-      if (input.restoreFiles) {
-        const restoreRes = await restoreDiffFilesAfterSeq(
-          resolveFsForRoot(this.driver, session.workspaceRoot),
-          events,
-          cutoffSeq
+      this.runtimeState.activeAbortControllers.set(input.sessionId, controller);
+      try {
+        const settings = await this.settingsService.getSettings();
+        const explicitSkill = await resolveExplicitSkillForTurn(
+          this.driver,
+          session.workspaceRoot,
+          settings,
+          input.content
         );
-        restoredFiles = restoreRes.restoredFiles;
-        failedFiles = restoreRes.failedFiles;
-      }
+        const modelConfig = this.modelService.resolveModelConfig(settings, session.modelId, false);
+        await syncPreSessionUploadsToSessionWorkspace(
+          this.driver,
+          session.workspaceRoot,
+          attachments
+        );
+        const newMessageId = createId("msg_user");
+        const runId = createId("run");
+        const humanMessage = await prepareHumanMessageForTurn(
+          this.driver,
+          modelConfig,
+          newMessageId,
+          input.content,
+          attachments,
+          session.workspaceRoot
+        );
 
-      await this.restoreCheckpointerState(
-        input.sessionId,
-        targetCheckpointId,
-        fallbackMessages,
-        settings
-      );
-      await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+        const cutoffSeq = targetIdx > 0 ? events[targetIdx - 1]!.seq : 0;
+        const keptEvents = events.slice(0, targetIdx);
+        const targetCheckpointId = findLatestCheckpointId(keptEvents);
+        const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptEvents, {
+          driver: this.driver,
+          workspaceRoot: session.workspaceRoot,
+          supportsVision: resolveModelInputModalities(modelConfig).includes("image")
+        });
 
-      const oldDefaultTitle = (
-        targetEnv.event.content.trim() ||
-        (targetEnv.event.attachments ?? []).map((a) => a.name).join(", ")
-      ).slice(0, 48);
-      if (cutoffSeq === 0 && oldDefaultTitle && session.title === oldDefaultTitle) {
-        const nextTitle = (
-          input.content.trim() ||
-          attachments.map((a) => a.name).join(", ")
+        let restoredFiles: string[] = [];
+        let failedFiles: Array<{ filePath: string; error: string }> = [];
+        if (input.restoreFiles) {
+          const restoreRes = await restoreDiffFilesAfterSeq(
+            resolveFsForRoot(this.driver, session.workspaceRoot),
+            events,
+            cutoffSeq
+          );
+          restoredFiles = restoreRes.restoredFiles;
+          failedFiles = restoreRes.failedFiles;
+        }
+
+        await this.restoreCheckpointerState(
+          input.sessionId,
+          targetCheckpointId,
+          fallbackMessages,
+          settings
+        );
+        await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+
+        const oldDefaultTitle = (
+          targetEnv.event.content.trim() ||
+          (targetEnv.event.attachments ?? []).map((a) => a.name).join(", ")
         ).slice(0, 48);
-        if (nextTitle) {
-          await this.driver.persistence.sessions.update(input.sessionId, {
-            title: nextTitle,
-            updatedAt: nowIso()
-          });
+        if (cutoffSeq === 0 && oldDefaultTitle && session.title === oldDefaultTitle) {
+          const nextTitle = (
+            input.content.trim() ||
+            attachments.map((a) => a.name).join(", ")
+          ).slice(0, 48);
+          if (nextTitle) {
+            await this.driver.persistence.sessions.update(input.sessionId, {
+              title: nextTitle,
+              updatedAt: nowIso()
+            });
+          }
+        }
+
+        await this.runtimeState.emitEvent(input.sessionId, runId, {
+          type: "session.rewound",
+          toSeq: cutoffSeq,
+          checkpointId: targetCheckpointId,
+          restoredFiles
+        });
+        await this.runtimeState.emitEvent(input.sessionId, runId, {
+          type: "message.user",
+          messageId: newMessageId,
+          content: input.content,
+          attachments,
+          ...(explicitSkill ? { skillId: explicitSkill.id } : {})
+        });
+        await this.runtimeState.transitionStatus(input.sessionId, runId, "running");
+        await this.runtimeState.flushEmits(input.sessionId);
+
+        if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+          if (!this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+            await this.runtimeState.transitionStatus(
+              input.sessionId,
+              "abort",
+              "paused",
+              "Aborted by user"
+            );
+            await this.runtimeState.flushEmits(input.sessionId);
+          }
+          const detail = await this.sessionService.getSessionDetail(input.sessionId);
+          return { runId, accepted: true, restoredFiles, failedFiles, detail };
+        }
+
+        const detail = await this.sessionService.getSessionDetail(input.sessionId);
+        handedOffToGraph = true;
+        void this.onRunAgentGraph?.(
+          input.sessionId,
+          runId,
+          { messages: [humanMessage] },
+          {
+            userMessageId: newMessageId,
+            userPromptPreview: input.content,
+            activeSkillId: explicitSkill?.id,
+            abortController: controller
+          }
+        );
+
+        return { runId, accepted: true, restoredFiles, failedFiles, detail };
+      } finally {
+        if (
+          !handedOffToGraph &&
+          this.runtimeState.activeAbortControllers.get(input.sessionId) === controller
+        ) {
+          this.runtimeState.activeAbortControllers.delete(input.sessionId);
         }
       }
-
-      await this.runtimeState.emitEvent(input.sessionId, runId, {
-        type: "session.rewound",
-        toSeq: cutoffSeq,
-        checkpointId: targetCheckpointId,
-        restoredFiles
-      });
-      await this.runtimeState.emitEvent(input.sessionId, runId, {
-        type: "message.user",
-        messageId: newMessageId,
-        content: input.content,
-        attachments,
-        ...(explicitSkill ? { skillId: explicitSkill.id } : {})
-      });
-      await this.runtimeState.transitionStatus(input.sessionId, runId, "running");
-      await this.runtimeState.flushEmits(input.sessionId);
-
-      const detail = await this.sessionService.getSessionDetail(input.sessionId);
-      void this.onRunAgentGraph?.(
-        input.sessionId,
-        runId,
-        { messages: [humanMessage] },
-        {
-          userMessageId: newMessageId,
-          userPromptPreview: input.content,
-          activeSkillId: explicitSkill?.id
-        }
-      );
-
-      return { runId, accepted: true, restoredFiles, failedFiles, detail };
     } finally {
       this.runtimeState.startingRuns.delete(input.sessionId);
       release();
@@ -822,81 +852,109 @@ export class CheckpointerAndHistoryService {
         throw new Error(`Target turn is missing a user message: ${input.messageId}`);
       }
 
+      const controller = new AbortController();
+      let handedOffToGraph = false;
       this.runtimeState.startingRuns.add(input.sessionId);
-      const settings = await this.settingsService.getSettings();
-      const activeSkillId =
-        userEnv.event.skillId ??
-        (
-          await resolveExplicitSkillForTurn(
-            this.driver,
-            session.workspaceRoot,
-            settings,
-            userEnv.event.content
-          )
-        )?.id;
-      const modelConfig = this.modelService.resolveModelConfig(settings, session.modelId, false);
-      const attachments = userEnv.event.attachments ?? [];
-      const runId = createId("run");
-      const humanMessage = await prepareHumanMessageForTurn(
-        this.driver,
-        modelConfig,
-        userEnv.event.messageId,
-        userEnv.event.content,
-        attachments,
-        session.workspaceRoot
-      );
-
-      const keptBeforeUser = events.slice(0, userIdx);
-      const prevCheckpointId = findLatestCheckpointId(keptBeforeUser);
-      const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptBeforeUser, {
-        driver: this.driver,
-        workspaceRoot: session.workspaceRoot,
-        supportsVision: resolveModelInputModalities(modelConfig).includes("image")
-      });
-      const cutoffSeq = userEnv.seq;
-
-      let restoredFiles: string[] = [];
-      let failedFiles: Array<{ filePath: string; error: string }> = [];
-      if (input.restoreFiles) {
-        const restoreRes = await restoreDiffFilesAfterSeq(
-          resolveFsForRoot(this.driver, session.workspaceRoot),
-          events,
-          cutoffSeq
+      this.runtimeState.activeAbortControllers.set(input.sessionId, controller);
+      try {
+        const settings = await this.settingsService.getSettings();
+        const activeSkillId =
+          userEnv.event.skillId ??
+          (
+            await resolveExplicitSkillForTurn(
+              this.driver,
+              session.workspaceRoot,
+              settings,
+              userEnv.event.content
+            )
+          )?.id;
+        const modelConfig = this.modelService.resolveModelConfig(settings, session.modelId, false);
+        const attachments = userEnv.event.attachments ?? [];
+        const runId = createId("run");
+        const humanMessage = await prepareHumanMessageForTurn(
+          this.driver,
+          modelConfig,
+          userEnv.event.messageId,
+          userEnv.event.content,
+          attachments,
+          session.workspaceRoot
         );
-        restoredFiles = restoreRes.restoredFiles;
-        failedFiles = restoreRes.failedFiles;
-      }
 
-      await this.restoreCheckpointerState(
-        input.sessionId,
-        prevCheckpointId,
-        fallbackMessages,
-        settings
-      );
-      await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+        const keptBeforeUser = events.slice(0, userIdx);
+        const prevCheckpointId = findLatestCheckpointId(keptBeforeUser);
+        const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptBeforeUser, {
+          driver: this.driver,
+          workspaceRoot: session.workspaceRoot,
+          supportsVision: resolveModelInputModalities(modelConfig).includes("image")
+        });
+        const cutoffSeq = userEnv.seq;
 
-      await this.runtimeState.emitEvent(input.sessionId, runId, {
-        type: "session.rewound",
-        toSeq: cutoffSeq,
-        checkpointId: prevCheckpointId,
-        restoredFiles
-      });
-      await this.runtimeState.transitionStatus(input.sessionId, runId, "running");
-      await this.runtimeState.flushEmits(input.sessionId);
-
-      const detail = await this.sessionService.getSessionDetail(input.sessionId);
-      void this.onRunAgentGraph?.(
-        input.sessionId,
-        runId,
-        { messages: [humanMessage] },
-        {
-          userMessageId: userEnv.event.messageId,
-          userPromptPreview: userEnv.event.content,
-          activeSkillId
+        let restoredFiles: string[] = [];
+        let failedFiles: Array<{ filePath: string; error: string }> = [];
+        if (input.restoreFiles) {
+          const restoreRes = await restoreDiffFilesAfterSeq(
+            resolveFsForRoot(this.driver, session.workspaceRoot),
+            events,
+            cutoffSeq
+          );
+          restoredFiles = restoreRes.restoredFiles;
+          failedFiles = restoreRes.failedFiles;
         }
-      );
 
-      return { runId, accepted: true, restoredFiles, failedFiles, detail };
+        await this.restoreCheckpointerState(
+          input.sessionId,
+          prevCheckpointId,
+          fallbackMessages,
+          settings
+        );
+        await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+
+        await this.runtimeState.emitEvent(input.sessionId, runId, {
+          type: "session.rewound",
+          toSeq: cutoffSeq,
+          checkpointId: prevCheckpointId,
+          restoredFiles
+        });
+        await this.runtimeState.transitionStatus(input.sessionId, runId, "running");
+        await this.runtimeState.flushEmits(input.sessionId);
+
+        if (controller.signal.aborted || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+          if (!this.runtimeState.deletedSessionIds.has(input.sessionId)) {
+            await this.runtimeState.transitionStatus(
+              input.sessionId,
+              "abort",
+              "paused",
+              "Aborted by user"
+            );
+            await this.runtimeState.flushEmits(input.sessionId);
+          }
+          const detail = await this.sessionService.getSessionDetail(input.sessionId);
+          return { runId, accepted: true, restoredFiles, failedFiles, detail };
+        }
+
+        const detail = await this.sessionService.getSessionDetail(input.sessionId);
+        handedOffToGraph = true;
+        void this.onRunAgentGraph?.(
+          input.sessionId,
+          runId,
+          { messages: [humanMessage] },
+          {
+            userMessageId: userEnv.event.messageId,
+            userPromptPreview: userEnv.event.content,
+            activeSkillId,
+            abortController: controller
+          }
+        );
+
+        return { runId, accepted: true, restoredFiles, failedFiles, detail };
+      } finally {
+        if (
+          !handedOffToGraph &&
+          this.runtimeState.activeAbortControllers.get(input.sessionId) === controller
+        ) {
+          this.runtimeState.activeAbortControllers.delete(input.sessionId);
+        }
+      }
     } finally {
       this.runtimeState.startingRuns.delete(input.sessionId);
       release();

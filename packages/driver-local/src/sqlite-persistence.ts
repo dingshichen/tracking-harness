@@ -585,6 +585,33 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           event: JSON.parse(r.event_json) as HarnessEvent
         }));
       },
+      readLatestByType: async (sessionId, eventType) => {
+        const row = this.db
+          .prepare(
+            `SELECT session_id, seq, run_id, timestamp, event_json
+             FROM event_log
+             WHERE session_id = ? AND json_extract(event_json, '$.type') = ?
+             ORDER BY seq DESC
+             LIMIT 1`
+          )
+          .get(sessionId, eventType) as
+          | {
+              session_id: string;
+              seq: number;
+              run_id: string;
+              timestamp: string;
+              event_json: string;
+            }
+          | undefined;
+        if (!row) return null;
+        return {
+          seq: row.seq,
+          sessionId: row.session_id,
+          runId: row.run_id,
+          timestamp: row.timestamp,
+          event: JSON.parse(row.event_json) as HarnessEvent
+        };
+      },
       truncateAfter: async (sessionId, maxSeqInclusive) => truncateTx(sessionId, maxSeqInclusive),
       subscribe: (sessionId, listener) => {
         const channel = `session:${sessionId}`;
