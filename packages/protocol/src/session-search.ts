@@ -628,6 +628,15 @@ export function extractSearchDocsFromSessionEvents(
         deltaAstMap.set(ev.messageId, cur);
         break;
       }
+      case "message.reset": {
+        deltaAstMap.set(ev.messageId, {
+          text: ev.content,
+          reasoning: ev.reasoning ?? "",
+          seq: env.seq,
+          matchedAt: env.timestamp
+        });
+        break;
+      }
       case "message.completed": {
         completedAstIds.add(ev.messageId);
         const bodyText = [ev.content, ev.reasoning].filter(Boolean).join("\n");

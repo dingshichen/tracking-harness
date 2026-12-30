@@ -244,15 +244,15 @@ export class TurnUsageTracker {
     );
   }
 
-  recordStreamChunk(message: unknown, metadata?: unknown): void {
-    if (!message || typeof message !== "object") return;
+  recordStreamChunk(message: unknown, metadata?: unknown): string | undefined {
+    if (!message || typeof message !== "object") return undefined;
     const rec = message as Record<string, unknown>;
     const meta = (metadata && typeof metadata === "object" ? metadata : {}) as Record<string, unknown>;
     const stepKey = this.resolveStepKey(rec, meta);
 
     const hasUsageMeta = Boolean(rec.usage_metadata && typeof rec.usage_metadata === "object");
     const extracted = extractTokenUsageFromMessage(message);
-    if (!extracted) return;
+    if (!extracted) return undefined;
 
     if (hasUsageMeta) {
       // LangChain StreamMessagesHandler.handleChainEnd 在部分场景会重发完整非 chunk AIMessage，
@@ -262,7 +262,7 @@ export class TurnUsageTracker {
         (rec as { getType: () => string }).getType() === "ai" &&
         typeof rec.concat !== "function";
       if (meta.langgraph_step !== undefined && isFullAiMessage && this.usageMetaByStep.has(stepKey)) {
-        return;
+        return stepKey;
       }
       const prev = this.usageMetaByStep.get(stepKey) ?? {
         inputTokens: 0,
@@ -302,6 +302,13 @@ export class TurnUsageTracker {
         totalTokens: nextTotal > 0 ? nextTotal : nextIn + nextOut
       });
     }
+    return stepKey;
+  }
+
+  /** 清除某次失败模型尝试（如回退重试前）已累计的流式用量快照。 */
+  clearStep(stepKey: string): void {
+    this.usageMetaByStep.delete(stepKey);
+    this.fallbackByStep.delete(stepKey);
   }
 
   recordUpdateMessage(message: unknown): void {

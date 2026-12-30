@@ -374,6 +374,41 @@ interface AssembledToolEntry {
 export class ToolCallStreamAssembler {
   private readonly byId = new Map<string, AssembledToolEntry>();
   private readonly idByStepSlot = new Map<string, string>();
+  private readonly createdIdsByStep = new Map<string, Set<string>>();
+
+  /**
+   * 丢弃某次失败模型尝试（如主模型流式中断回退到备用模型）在该 `stepKey` 中产生的半截工具调用状态，
+   * 避免失败尝试的残缺槽位或参数污染后续重试。
+   *
+   * @author ding.shichen
+   */
+  discardStep(stepKey: string): string[] {
+    const discardedIds: string[] = [];
+    const prefix = `${stepKey}:`;
+    for (const slotKey of Array.from(this.idByStepSlot.keys())) {
+      if (slotKey.startsWith(prefix)) {
+        this.idByStepSlot.delete(slotKey);
+      }
+    }
+    const created = this.createdIdsByStep.get(stepKey);
+    if (created) {
+      for (const id of created) {
+        this.byId.delete(id);
+        discardedIds.push(id);
+      }
+      this.createdIdsByStep.delete(stepKey);
+    }
+    return discardedIds;
+  }
+
+  private trackCreatedId(stepKey: string, callId: string): void {
+    let set = this.createdIdsByStep.get(stepKey);
+    if (!set) {
+      set = new Set<string>();
+      this.createdIdsByStep.set(stepKey, set);
+    }
+    set.add(callId);
+  }
 
   /**
    * 中断恢复续跑时，将本回合已发射过 `tool.started` 的工具预注入汇编器，
@@ -430,6 +465,7 @@ export class ToolCallStreamAssembler {
           lastEmittedArgsJson: "{}"
         };
         this.byId.set(callId, entry);
+        this.trackCreatedId(stepKey, callId);
       } else if (!entry.toolName && typeof chunk.name === "string" && chunk.name.trim()) {
         entry.toolName = chunk.name.trim();
       }

@@ -452,6 +452,15 @@ export const HarnessEventSchema = z.discriminatedUnion("type", [
     segmentIndex: z.number().int().nonnegative().optional()
   }),
   z.object({
+    type: z.literal("message.reset"),
+    messageId: z.string(),
+    content: z.string().default(""),
+    reasoning: z.string().optional(),
+    segmentIndex: z.number().int().nonnegative().optional(),
+    segmentKind: z.enum(["none", "activity", "text"]).optional(),
+    reason: z.enum(["model_fallback"]).optional()
+  }),
+  z.object({
     type: z.literal("message.completed"),
     messageId: z.string(),
     content: z.string(),

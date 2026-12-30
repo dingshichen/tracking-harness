@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import {
   AIMessage,
   HumanMessage,
@@ -898,6 +899,15 @@ export class AgentRunExecutor {
       }
 
       const editedToolArgs = new Map<string, Record<string, unknown>>();
+      const failedLlmRunIds = new Set<string>();
+      let fallbackRetryTriggered = false;
+      const fallbackTrackingCallback = BaseCallbackHandler.fromMethods({
+        handleLLMError(_err: unknown, llmRunId: string) {
+          if (typeof llmRunId === "string" && llmRunId) {
+            failedLlmRunIds.add(llmRunId);
+          }
+        }
+      });
       const { agent, existingEvents, cleanupMcp } = await this.agentBuilder.buildAgentForSession(
         session,
         settings,
@@ -905,7 +915,10 @@ export class AgentRunExecutor {
         {
           runId: tracer.runId,
           activeSkillId: meta?.activeSkillId,
-          onToolArgsEdited: (toolCallId, args) => editedToolArgs.set(toolCallId, args)
+          onToolArgsEdited: (toolCallId, args) => editedToolArgs.set(toolCallId, args),
+          onModelFallbackRetry: () => {
+            fallbackRetryTriggered = true;
+          }
         }
       );
       const turnUserMessageId =
@@ -915,7 +928,7 @@ export class AgentRunExecutor {
         configurable: { thread_id: sessionId },
         streamMode: ["messages", "updates"],
         subgraphs: true,
-        callbacks: [tracer.callbackHandler],
+        callbacks: [tracer.callbackHandler, fallbackTrackingCallback],
         signal: controller.signal
       });
 
@@ -1012,6 +1025,19 @@ export class AgentRunExecutor {
       const usageTracker = new TurnUsageTracker();
       let emittedAssistantMessage = false;
 
+      interface RootAttemptBaseline {
+        runId: string;
+        textLen: number;
+        reasoningLen: number;
+        segmentIndex: number;
+        segmentKind: "none" | "activity" | "text";
+        emittedDelta: boolean;
+        streamedMsgIds: Set<string>;
+        stepKeys: Set<string>;
+        usageStepKeys: Set<string>;
+      }
+      let activeRootAttempt: RootAttemptBaseline | null = null;
+
       const resolveSegmentFor = (kind: "activity" | "text"): number => {
         if (currentSegmentKind === "none") {
           currentSegmentKind = kind;
@@ -1048,6 +1074,9 @@ export class AgentRunExecutor {
           return;
         }
         pendingRootDelta = null;
+        if (activeRootAttempt) {
+          activeRootAttempt.emittedDelta = true;
+        }
         if (current.kind === "reasoning") {
           await this.runtimeState.emitEvent(sessionId, runId, {
             type: "reasoning.delta",
@@ -1061,6 +1090,52 @@ export class AgentRunExecutor {
             messageId: assistantMessageId,
             delta: current.buffer,
             segmentIndex: current.segmentIndex
+          });
+        }
+      };
+
+      const rollbackFailedRootAttempt = async (): Promise<void> => {
+        clearPendingRootDeltaTimer();
+        pendingRootDelta = null;
+        thinkParser.reset();
+        const attempt = activeRootAttempt;
+        activeRootAttempt = null;
+        fallbackRetryTriggered = false;
+        activeAiStepKey = "";
+        currentStepHadStream = false;
+        if (!attempt) return;
+
+        accumulatedText = accumulatedText.slice(0, attempt.textLen);
+        accumulatedReasoning = accumulatedReasoning.slice(0, attempt.reasoningLen);
+        currentSegmentIndex = attempt.segmentIndex;
+        currentSegmentKind = attempt.segmentKind;
+
+        for (const msgId of attempt.streamedMsgIds) {
+          streamedMessageIds.delete(msgId);
+        }
+        for (const stepKey of attempt.stepKeys) {
+          const discardedToolIds = toolAssembler.discardStep(stepKey);
+          for (const toolId of discardedToolIds) {
+            toolStartTimes.delete(toolId);
+            const taskIdx = activeTaskToolCallIds.lastIndexOf(toolId);
+            if (taskIdx >= 0) {
+              activeTaskToolCallIds.splice(taskIdx, 1);
+            }
+          }
+        }
+        for (const usageKey of attempt.usageStepKeys) {
+          usageTracker.clearStep(usageKey);
+        }
+
+        if (attempt.emittedDelta) {
+          await this.runtimeState.emitEvent(sessionId, runId, {
+            type: "message.reset",
+            messageId: assistantMessageId,
+            content: accumulatedText,
+            ...(accumulatedReasoning ? { reasoning: accumulatedReasoning } : {}),
+            segmentIndex: currentSegmentIndex,
+            segmentKind: currentSegmentKind,
+            reason: "model_fallback"
           });
         }
       };
@@ -1348,9 +1423,10 @@ export class AgentRunExecutor {
                 }
                 continue;
               }
-              usageTracker.recordStreamChunk(msgChunk, msgMeta);
+              const chunkRunId = typeof metaRec.run_id === "string" ? metaRec.run_id : "";
 
               if (isSubgraph) {
+                usageTracker.recordStreamChunk(msgChunk, msgMeta);
                 const subStepKey = `${ns.join("|")}:${String(
                   metaRec.run_id ?? metaRec.langgraph_step ?? msgChunk.id ?? "sub"
                 )}`;
@@ -1387,9 +1463,51 @@ export class AgentRunExecutor {
                 continue;
               }
 
+              // 若当前 chunk 属于已失败的模型尝试（主模型中途失败后残留队列分片），回滚其状态并直接丢弃
+              if (chunkRunId && failedLlmRunIds.has(chunkRunId)) {
+                if (activeRootAttempt?.runId === chunkRunId) {
+                  await rollbackFailedRootAttempt();
+                }
+                continue;
+              }
+
+              // 同一步骤内若上一次模型尝试失败并触发备用模型回退（或切换至新 LLM run_id），先撤销旧尝试的半截内容
+              if (
+                activeRootAttempt &&
+                (fallbackRetryTriggered ||
+                  (activeRootAttempt.runId && failedLlmRunIds.has(activeRootAttempt.runId)) ||
+                  (chunkRunId && activeRootAttempt.runId && activeRootAttempt.runId !== chunkRunId))
+              ) {
+                await rollbackFailedRootAttempt();
+              } else if (!activeRootAttempt && fallbackRetryTriggered) {
+                fallbackRetryTriggered = false;
+              }
+
               const stepKey = String(
                 metaRec.run_id ?? metaRec.langgraph_step ?? msgChunk.id ?? "root"
               );
+              if (!activeRootAttempt) {
+                activeRootAttempt = {
+                  runId: chunkRunId,
+                  textLen: accumulatedText.length,
+                  reasoningLen: accumulatedReasoning.length,
+                  segmentIndex: currentSegmentIndex,
+                  segmentKind: currentSegmentKind,
+                  emittedDelta: false,
+                  streamedMsgIds: new Set<string>(),
+                  stepKeys: new Set<string>(),
+                  usageStepKeys: new Set<string>()
+                };
+              } else if (!activeRootAttempt.runId && chunkRunId) {
+                activeRootAttempt.runId = chunkRunId;
+              }
+
+              const usageStepKey = usageTracker.recordStreamChunk(msgChunk, msgMeta);
+              if (usageStepKey) {
+                activeRootAttempt.usageStepKeys.add(usageStepKey);
+              }
+              activeRootAttempt.stepKeys.add(stepKey);
+
               if (activeAiStepKey && activeAiStepKey !== stepKey) {
                 await flushRootThinkParser();
                 thinkParser.reset();
@@ -1398,6 +1516,7 @@ export class AgentRunExecutor {
               currentStepHadStream = true;
               if (msgChunk.id) {
                 streamedMessageIds.add(msgChunk.id);
+                activeRootAttempt.streamedMsgIds.add(msgChunk.id);
               }
 
               const { reasoningDelta, textDelta } = extractReasoningAndTextFromMessage(
@@ -1509,9 +1628,19 @@ export class AgentRunExecutor {
                     lastMsg &&
                     (lastMsg.getType?.() === "ai" || lastMsg.getType?.() === "AIMessage")
                   ) {
+                    // 若备用模型以非流式方式返回完整结果，先撤销主模型失败尝试留下的半截流式内容
+                    if (
+                      activeRootAttempt &&
+                      (fallbackRetryTriggered ||
+                        (activeRootAttempt.runId && failedLlmRunIds.has(activeRootAttempt.runId)))
+                    ) {
+                      await rollbackFailedRootAttempt();
+                    }
                     await flushRootThinkParser();
                     thinkParser.reset();
                     activeAiStepKey = "";
+                    activeRootAttempt = null;
+                    fallbackRetryTriggered = false;
 
                     const isHitlEcho =
                       isHitlAfterModelNode(nodeName) ||

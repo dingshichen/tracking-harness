@@ -119,7 +119,7 @@ function sanitizeSchemaNode(
     const branches = node[unionKey];
     if (Array.isArray(branches) && branches.length > 0) {
       const nonNullBranches: unknown[] = [];
-      let hasNull = false;
+      let hasNull = node.nullable === true;
       for (const branch of branches) {
         if (isRecord(branch) && branch.type === "null") {
           hasNull = true;
@@ -133,6 +133,9 @@ function sanitizeSchemaNode(
         if (typeof node.description === "string" && !single.description) {
           single.description = node.description;
         }
+        if (typeof node.title === "string" && !single.title) {
+          single.title = node.title;
+        }
         return single;
       }
       if (nonNullBranches.length > 1) {
@@ -145,6 +148,9 @@ function sanitizeSchemaNode(
         if (typeof node.description === "string") {
           out.description = node.description;
         }
+        if (typeof node.title === "string") {
+          out.title = node.title;
+        }
         return out;
       }
       if (nonNullBranches.length === 1) {
@@ -152,8 +158,67 @@ function sanitizeSchemaNode(
         if (typeof node.description === "string" && !single.description) {
           single.description = node.description;
         }
+        if (typeof node.title === "string" && !single.title) {
+          single.title = node.title;
+        }
         return single;
       }
+    }
+  }
+
+  // 处理多非空类型联合（如 type: ["string", "integer"] 或 ["string", "integer", "null"]），
+  // 转换为 Gemini Schema 原生支持的 anyOf 联合，保留所有非空类型及其对应约束，避免静默截断为首项。
+  if (Array.isArray(node.type)) {
+    const types = node.type.filter((item): item is string => typeof item === "string");
+    const hasNull = types.includes("null") || node.nullable === true;
+    const nonNullTypes = Array.from(new Set(types.filter((t) => t !== "null")));
+    if (nonNullTypes.length > 1) {
+      const branches = nonNullTypes.map((branchType) => {
+        const branchNode: Record<string, unknown> = { type: branchType };
+        if (branchType === "object") {
+          if (isRecord(node.properties)) branchNode.properties = node.properties;
+          if (Array.isArray(node.required)) branchNode.required = node.required;
+          if (Array.isArray(node.allOf)) branchNode.allOf = node.allOf;
+        } else if (branchType === "array") {
+          if (node.items !== undefined) branchNode.items = node.items;
+          if (node.minItems !== undefined) branchNode.minItems = node.minItems;
+          if (node.maxItems !== undefined) branchNode.maxItems = node.maxItems;
+        } else if (branchType === "string") {
+          if (node.minLength !== undefined) branchNode.minLength = node.minLength;
+          if (node.maxLength !== undefined) branchNode.maxLength = node.maxLength;
+          if (node.pattern !== undefined) branchNode.pattern = node.pattern;
+          if (node.format === "enum" || node.format === "date-time") {
+            branchNode.format = node.format;
+          }
+          if (Array.isArray(node.enum)) {
+            const stringEnums = node.enum.filter((item) => typeof item === "string");
+            if (stringEnums.length > 0) branchNode.enum = stringEnums;
+          }
+        } else if (branchType === "number" || branchType === "integer") {
+          if (node.minimum !== undefined) branchNode.minimum = node.minimum;
+          if (node.maximum !== undefined) branchNode.maximum = node.maximum;
+          if (
+            node.format === "float" ||
+            node.format === "double" ||
+            node.format === "int32" ||
+            node.format === "int64"
+          ) {
+            branchNode.format = node.format;
+          }
+        }
+        return sanitizeSchemaNode(branchNode, localDefs, visitedRefs);
+      });
+      const unionOut: Record<string, unknown> = { anyOf: branches };
+      if (hasNull) {
+        unionOut.nullable = true;
+      }
+      if (typeof node.description === "string") {
+        unionOut.description = node.description;
+      }
+      if (typeof node.title === "string") {
+        unionOut.title = node.title;
+      }
+      return unionOut;
     }
   }
 
@@ -166,13 +231,11 @@ function sanitizeSchemaNode(
       if (Array.isArray(value)) {
         const types = value.filter((item): item is string => typeof item === "string");
         const hasNull = types.includes("null");
-        const nonNullTypes = types.filter((t) => t !== "null");
+        const nonNullTypes = Array.from(new Set(types.filter((t) => t !== "null")));
         if (hasNull) {
           out.nullable = true;
         }
         if (nonNullTypes.length === 1) {
-          out.type = nonNullTypes[0];
-        } else if (nonNullTypes.length > 1) {
           out.type = nonNullTypes[0];
         }
       } else if (typeof value === "string" && value !== "null") {

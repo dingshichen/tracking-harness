@@ -1,17 +1,20 @@
 /**
- * OpenAI Responses API 多模态内容块规范化工具。
+ * OpenAI Responses API 多模态内容块规范化、工具选择透传与终态失败传播保护。
  *
- * `@langchain/openai` 的 `convertMessagesToResponsesInput` 存在两处多模态兼容缺陷：
- * 1) 对 `HumanMessage` 中不带 `source_type` 的 LangChain v1 标准 `{ type: "image", mimeType, data }` 块
- *    直接返回空数组 `[]`，导致用户消息中的图片被静默丢弃；
- * 2) 对 `{ type: "image_url", image_url: { url } }`（未显式传 `detail`）输出缺少 `detail` 字段的
- *    `{ type: "input_image", image_url }`，而严格遵循 OpenAI Responses Schema 的上游/代理期望 `detail: "auto"`。
+ * `@langchain/openai` 的 `ChatOpenAIResponses` 存在以下兼容缺陷：
+ * 1) 对 `HumanMessage` 中不带 `source_type` 的 LangChain v1 标准 `{ type: "image" | "file", mimeType, data }` 块
+ *    静默丢弃；
+ * 2) 对 `ToolMessage` 中的 PDF/二进制 `{ type: "file" }` 内容块（如 `read_file` 返回的整份 PDF）未转换为
+ *    Responses 原生 `input_file` 数组，而是退化为 `JSON.stringify` Base64 字符串；
+ * 3) 对 `{ type: "image_url", image_url: { url } }`（未显式传 `detail`）输出缺少 `detail` 字段的 `input_image`；
+ * 4) `invocationParams` 丢失字符串形式的 `tool_choice`（`"auto"` / `"none"` / `"required"` / `"any"`）且未兼容
+ *    Responses 原生 `{ type: "function", name }` 格式。
  *
- * 本模块在 `ChatOpenAIResponses` 调用前与中控 LLM 透传网关层统一规范化，防止图片在序列化或代理转发阶段静默丢失。
+ * 本模块在 `ChatOpenAIResponses` 调用前与中控 LLM 透传网关层统一规范化并保护终态失败传播。
  *
  * @author ding.shichen
  */
-import { HumanMessage, type BaseMessage } from "@langchain/core/messages";
+import { HumanMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
 import type { ChatOpenAIResponses } from "@langchain/openai";
 
@@ -91,6 +94,174 @@ function extractImageUrlFromBlock(rec: Record<string, unknown>): string | undefi
   return undefined;
 }
 
+function extractCacheControl(rec: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (rec.cache_control && typeof rec.cache_control === "object") {
+    return rec.cache_control as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+function defaultFilenameForMime(mimeType: string): string {
+  const clean = mimeType.split(";")[0]?.trim().toLowerCase() ?? "";
+  switch (clean) {
+    case "application/pdf":
+      return "document.pdf";
+    case "image/png":
+      return "image.png";
+    case "image/jpeg":
+      return "image.jpg";
+    case "image/webp":
+      return "image.webp";
+    case "image/gif":
+      return "image.gif";
+    case "text/plain":
+      return "file.txt";
+    case "text/csv":
+      return "file.csv";
+    case "application/json":
+      return "file.json";
+    default:
+      return "attachment.bin";
+  }
+}
+
+function extractExplicitFilename(rec: Record<string, unknown>): string | undefined {
+  const metadata =
+    rec.metadata && typeof rec.metadata === "object"
+      ? (rec.metadata as Record<string, unknown>)
+      : undefined;
+  return (
+    readNonEmptyString(rec.filename) ??
+    readNonEmptyString(rec.name) ??
+    readNonEmptyString(rec.title) ??
+    readNonEmptyString(metadata?.filename) ??
+    readNonEmptyString(metadata?.name) ??
+    readNonEmptyString(metadata?.title)
+  );
+}
+
+function extractMimeFromDataUrl(dataUrl: string): string | undefined {
+  const match = /^data:([^;,]+)[;,]/i.exec(dataUrl.trim());
+  return match?.[1]?.trim() || undefined;
+}
+
+function convertFileOrDocumentBlockToResponsesPart(
+  rec: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  const type = typeof rec.type === "string" ? rec.type : "";
+  const cacheControl = extractCacheControl(rec);
+
+  if (type === "file") {
+    const nestedFile =
+      rec.file && typeof rec.file === "object" && !Array.isArray(rec.file)
+        ? (rec.file as Record<string, unknown>)
+        : undefined;
+    const fileId =
+      readNonEmptyString(rec.file_id) ??
+      readNonEmptyString(rec.fileId) ??
+      readNonEmptyString(nestedFile?.file_id) ??
+      (rec.source_type === "id" ? readNonEmptyString(rec.id) : undefined);
+    const explicitName =
+      extractExplicitFilename(rec) ??
+      (nestedFile ? extractExplicitFilename(nestedFile) : undefined);
+
+    if (fileId) {
+      return {
+        type: "input_file",
+        file_id: fileId,
+        ...(explicitName ? { filename: explicitName } : {}),
+        ...(cacheControl ? { cache_control: cacheControl } : {})
+      };
+    }
+
+    const rawMime =
+      readNonEmptyString(rec.mimeType) ??
+      readNonEmptyString(rec.mime_type) ??
+      readNonEmptyString(rec.media_type) ??
+      readNonEmptyString(nestedFile?.mime_type) ??
+      readNonEmptyString(nestedFile?.mimeType);
+    const rawData = rec.file_data ?? rec.data ?? nestedFile?.file_data ?? nestedFile?.data;
+    if (rawData !== undefined) {
+      const inferredMime =
+        rawMime ??
+        (typeof rawData === "string" ? extractMimeFromDataUrl(rawData) : undefined) ??
+        "application/octet-stream";
+      const fileData = toDataUrl(rawData, inferredMime);
+      if (fileData) {
+        return {
+          type: "input_file",
+          filename: explicitName ?? defaultFilenameForMime(inferredMime),
+          file_data: fileData,
+          ...(cacheControl ? { cache_control: cacheControl } : {})
+        };
+      }
+    }
+
+    const rawUrl =
+      readNonEmptyString(rec.file_url) ??
+      readNonEmptyString(rec.url) ??
+      readNonEmptyString(nestedFile?.file_url) ??
+      readNonEmptyString(nestedFile?.url);
+    if (rawUrl) {
+      if (/^data:/i.test(rawUrl)) {
+        const inferredMime = rawMime ?? extractMimeFromDataUrl(rawUrl) ?? "application/octet-stream";
+        return {
+          type: "input_file",
+          filename: explicitName ?? defaultFilenameForMime(inferredMime),
+          file_data: rawUrl,
+          ...(cacheControl ? { cache_control: cacheControl } : {})
+        };
+      }
+      return {
+        type: "input_file",
+        file_url: rawUrl,
+        ...(explicitName ? { filename: explicitName } : {}),
+        ...(cacheControl ? { cache_control: cacheControl } : {})
+      };
+    }
+
+    return undefined;
+  }
+
+  if (type === "document" && rec.source && typeof rec.source === "object") {
+    const src = rec.source as Record<string, unknown>;
+    if (src.type === "text" && typeof src.data === "string") {
+      return {
+        type: "input_text",
+        text: src.data,
+        ...(cacheControl ? { cache_control: cacheControl } : {})
+      };
+    }
+    const explicitName = extractExplicitFilename(rec);
+    const srcUrl = readNonEmptyString(src.url);
+    if (srcUrl && !/^data:/i.test(srcUrl)) {
+      return {
+        type: "input_file",
+        file_url: srcUrl,
+        ...(explicitName ? { filename: explicitName } : {}),
+        ...(cacheControl ? { cache_control: cacheControl } : {})
+      };
+    }
+    const mimeType =
+      readNonEmptyString(src.media_type) ??
+      readNonEmptyString(src.mime_type) ??
+      readNonEmptyString(src.mimeType) ??
+      (srcUrl ? extractMimeFromDataUrl(srcUrl) : undefined) ??
+      "application/pdf";
+    const fileData = srcUrl ? srcUrl : toDataUrl(src.data, mimeType);
+    if (fileData) {
+      return {
+        type: "input_file",
+        filename: explicitName ?? defaultFilenameForMime(mimeType),
+        file_data: fileData,
+        ...(cacheControl ? { cache_control: cacheControl } : {})
+      };
+    }
+  }
+
+  return undefined;
+}
+
 function normalizeHumanMessagePartForResponses(part: unknown): unknown {
   if (!part || typeof part !== "object") return part;
   const rec = part as Record<string, unknown>;
@@ -127,10 +298,7 @@ function normalizeHumanMessagePartForResponses(part: unknown): unknown {
     const url = extractImageUrlFromBlock(rec);
     if (!url) return part;
     const detail = extractImageDetail(rec);
-    const cacheControl =
-      rec.cache_control && typeof rec.cache_control === "object"
-        ? (rec.cache_control as Record<string, unknown>)
-        : undefined;
+    const cacheControl = extractCacheControl(rec);
     return {
       type: "image_url",
       image_url: { url, detail },
@@ -138,12 +306,104 @@ function normalizeHumanMessagePartForResponses(part: unknown): unknown {
     };
   }
 
+  if (type === "file" || type === "document") {
+    const converted = convertFileOrDocumentBlockToResponsesPart(rec);
+    if (converted) return converted;
+  }
+
   return part;
 }
 
+function hasMultimodalBlockInToolContent(content: readonly unknown[]): boolean {
+  return content.some((part) => {
+    if (!part || typeof part !== "object") return false;
+    const type = (part as Record<string, unknown>).type;
+    return (
+      type === "file" ||
+      type === "document" ||
+      type === "image" ||
+      type === "image_url" ||
+      type === "input_file" ||
+      type === "input_image"
+    );
+  });
+}
+
+function normalizeToolPartForResponses(part: unknown): Record<string, unknown> {
+  if (typeof part === "string") {
+    return { type: "input_text", text: part };
+  }
+  if (!part || typeof part !== "object") {
+    return { type: "input_text", text: String(part ?? "") };
+  }
+  const rec = part as Record<string, unknown>;
+  const type = typeof rec.type === "string" ? rec.type : "";
+
+  if (type === "input_text") {
+    return typeof rec.text === "string" ? rec : { type: "input_text", text: String(rec.text ?? "") };
+  }
+  if (type === "text") {
+    const cacheControl = extractCacheControl(rec);
+    return {
+      type: "input_text",
+      text: typeof rec.text === "string" ? rec.text : String(rec.text ?? ""),
+      ...(cacheControl ? { cache_control: cacheControl } : {})
+    };
+  }
+  if (type === "input_file") {
+    return rec;
+  }
+  if (type === "file" || type === "document") {
+    const converted = convertFileOrDocumentBlockToResponsesPart(rec);
+    if (converted) return converted;
+  }
+  if (type === "input_image" || type === "image" || type === "image_url") {
+    const normalized = normalizeOpenAIResponsesContentPart(rec);
+    if (normalized && typeof normalized === "object") {
+      return normalized as Record<string, unknown>;
+    }
+  }
+  return { type: "input_text", text: JSON.stringify(part) };
+}
+
+function normalizeToolMessageForResponses(msg: BaseMessage): BaseMessage {
+  if (!Array.isArray(msg.content)) {
+    return msg;
+  }
+  const additionalKwargs = (msg.additional_kwargs ?? {}) as Record<string, unknown>;
+  if (additionalKwargs.type === "computer_call_output" || additionalKwargs.customTool) {
+    return msg;
+  }
+  if (!hasMultimodalBlockInToolContent(msg.content)) {
+    return msg;
+  }
+  let changed = false;
+  const nextContent = msg.content.map((part) => {
+    const normalized = normalizeToolPartForResponses(part);
+    if (normalized !== part) {
+      changed = true;
+    }
+    return normalized;
+  });
+  if (!changed) {
+    return msg;
+  }
+  const toolMsg = msg as ToolMessage;
+  return new ToolMessage({
+    content: nextContent as ToolMessage["content"],
+    tool_call_id: toolMsg.tool_call_id,
+    ...(toolMsg.name !== undefined ? { name: toolMsg.name } : {}),
+    ...(toolMsg.status !== undefined ? { status: toolMsg.status } : {}),
+    ...(toolMsg.id !== undefined ? { id: toolMsg.id } : {}),
+    ...(toolMsg.artifact !== undefined ? { artifact: toolMsg.artifact } : {}),
+    additional_kwargs: toolMsg.additional_kwargs,
+    response_metadata: toolMsg.response_metadata
+  });
+}
+
 /**
- * 在进入 `@langchain/openai` `convertMessagesToResponsesInput` 前规范化 `HumanMessage` 中的图片块，
- * 防止 LangChain v1 `image` 块被静默丢弃以及 `image_url` 缺失 `detail` 字段；无变更时零拷贝返回原数组。
+ * 在进入 `@langchain/openai` `convertMessagesToResponsesInput` 前规范化 `HumanMessage` 与 `ToolMessage` 中的
+ * 图片/PDF 文件内容块，防止标准 `image` / `file` 块被静默丢弃或退化为 Base64 JSON 字符串；无变更时零拷贝返回原数组。
  *
  * @author ding.shichen
  */
@@ -151,6 +411,13 @@ export function normalizeMessagesForOpenAIResponses(messages: BaseMessage[]): Ba
   let messagesChanged = false;
   const nextMessages = messages.map((msg) => {
     const msgType = typeof msg.getType === "function" ? msg.getType() : "";
+    if (ToolMessage.isInstance(msg) || msgType === "tool") {
+      const normalizedTool = normalizeToolMessageForResponses(msg);
+      if (normalizedTool !== msg) {
+        messagesChanged = true;
+      }
+      return normalizedTool;
+    }
     if (!HumanMessage.isInstance(msg) && msgType !== "human") {
       return msg;
     }
@@ -181,7 +448,7 @@ export function normalizeMessagesForOpenAIResponses(messages: BaseMessage[]): Ba
 }
 
 /**
- * 将 OpenAI Responses API `input` 条目内的单条内容块规范化为标准 `input_image` 格式；无变更时返回原引用。
+ * 将 OpenAI Responses API `input` 条目内的单条内容块规范化为标准 `input_image` / `input_file` 格式；无变更时返回原引用。
  *
  * @author ding.shichen
  */
@@ -202,6 +469,10 @@ export function normalizeOpenAIResponsesContentPart(part: unknown): unknown {
       ...rec,
       detail: "auto"
     };
+  }
+
+  if (type === "input_file") {
+    return part;
   }
 
   if (type === "image_url") {
@@ -241,6 +512,12 @@ export function normalizeOpenAIResponsesContentPart(part: unknown): unknown {
       };
     }
     return { type: "input_text", text: "[image]" };
+  }
+
+  if (type === "file" || type === "document") {
+    const converted = convertFileOrDocumentBlockToResponsesPart(rec);
+    if (converted) return converted;
+    return { type: "input_text", text: "[file]" };
   }
 
   return part;
@@ -410,16 +687,105 @@ function wrapOpenAIResponsesStreamWithTerminalCheck<T extends AsyncIterable<unkn
 }
 
 /**
- * 为 `ChatOpenAIResponses` 注入多模态图片规范化与终态失败传播保护：
- * 1) 在 `_generate` / `_streamResponseChunks` / `_streamChatModelEvents` 入口规范化 `HumanMessage` 图片块，
- *    避免 `@langchain/openai` 的 Responses 转换器静默丢弃标准 `image` 块；
- * 2) 在 `completionWithRetry` 兜底补齐 `input_image.detail` 并规范化残留图片块；
- * 3) 在 `completionWithRetry` 返回流与非流式响应中消费 `response.failed` / `error` / `status: "failed"`，
+ * 将 LangChain / Completions / Responses 风格的 `tool_choice` 规范化为 OpenAI Responses API 标准格式，
+ * 修复 `@langchain/openai` `ChatOpenAIResponses.invocationParams` 丢弃 `"auto"` / `"none"` / `"required"` / `"any"`
+ * 字符串值以及直接传入 `{ type: "function", name }` 时崩溃的问题。
+ *
+ * @author ding.shichen
+ */
+export function normalizeOpenAIResponsesToolChoice(toolChoice: unknown): unknown {
+  if (toolChoice === undefined || toolChoice === null) {
+    return undefined;
+  }
+  if (typeof toolChoice === "string") {
+    const trimmed = toolChoice.trim();
+    if (!trimmed) return undefined;
+    if (trimmed === "auto") return "auto";
+    if (trimmed === "none") return "none";
+    if (trimmed === "required" || trimmed === "any") return "required";
+    return { type: "function", name: trimmed };
+  }
+  if (typeof toolChoice === "object" && !Array.isArray(toolChoice)) {
+    const rec = toolChoice as Record<string, unknown>;
+    if (rec.type === "function") {
+      const nestedFn =
+        rec.function && typeof rec.function === "object" && !Array.isArray(rec.function)
+          ? (rec.function as Record<string, unknown>)
+          : undefined;
+      const fnName = readNonEmptyString(rec.name) ?? readNonEmptyString(nestedFn?.name);
+      if (fnName) {
+        return { type: "function", name: fnName };
+      }
+    }
+    if (rec.type === "allowed_tools") {
+      const nestedAllowed =
+        rec.allowed_tools && typeof rec.allowed_tools === "object" && !Array.isArray(rec.allowed_tools)
+          ? (rec.allowed_tools as Record<string, unknown>)
+          : undefined;
+      if (nestedAllowed) {
+        return {
+          type: "allowed_tools",
+          mode: nestedAllowed.mode,
+          tools: nestedAllowed.tools
+        };
+      }
+    }
+    if (rec.type === "custom") {
+      const nestedCustom =
+        rec.custom && typeof rec.custom === "object" && !Array.isArray(rec.custom)
+          ? (rec.custom as Record<string, unknown>)
+          : undefined;
+      const customName = readNonEmptyString(rec.name) ?? readNonEmptyString(nestedCustom?.name);
+      if (customName) {
+        return { type: "custom", name: customName };
+      }
+    }
+    return toolChoice;
+  }
+  return undefined;
+}
+
+/**
+ * 为 `ChatOpenAIResponses` 注入多模态内容规范化、`tool_choice` 透传修复与终态失败传播保护：
+ * 1) 在 `_generate` / `_streamResponseChunks` / `_streamChatModelEvents` 入口规范化 `HumanMessage` 与 `ToolMessage`
+ *    中的图片/PDF 文件块，避免标准 `image` / `file` 块被静默丢弃或退化为 Base64 JSON 字符串；
+ * 2) 包装 `invocationParams` 保留显式 `tool_choice`（`"auto"` / `"none"` / `"required"` / `"any"` 及单工具指定）；
+ * 3) 在 `completionWithRetry` 兜底补齐 `input_image.detail` 并规范化残留图片/文件块；
+ * 4) 在 `completionWithRetry` 返回流与非流式响应中消费 `response.failed` / `error` / `status: "failed"`，
  *    向上层传播上游失败原因，杜绝将半截流式输出误记为 `message.completed`。
  *
  * @author ding.shichen
  */
 export function patchOpenAIResponsesMultimodalContent<T extends ChatOpenAIResponses>(model: T): T {
+  const origInvocationParams = model.invocationParams.bind(model);
+  model.invocationParams = ((options?: T["ParsedCallOptions"]) => {
+    const rawToolChoice = (options as { tool_choice?: unknown } | undefined)?.tool_choice;
+    const isNativeResponsesFunctionChoice =
+      Boolean(rawToolChoice) &&
+      typeof rawToolChoice === "object" &&
+      !Array.isArray(rawToolChoice) &&
+      (rawToolChoice as Record<string, unknown>).type === "function" &&
+      !(rawToolChoice as Record<string, unknown>).function &&
+      typeof (rawToolChoice as Record<string, unknown>).name === "string";
+    const safeOptions = isNativeResponsesFunctionChoice
+      ? ({
+          ...(options as Record<string, unknown>),
+          tool_choice: {
+            type: "function",
+            function: { name: (rawToolChoice as { name: string }).name }
+          }
+        } as T["ParsedCallOptions"])
+      : options;
+    const params = origInvocationParams(safeOptions);
+    if (params.tool_choice === undefined && rawToolChoice !== undefined) {
+      const normalizedChoice = normalizeOpenAIResponsesToolChoice(rawToolChoice);
+      if (normalizedChoice !== undefined) {
+        (params as Record<string, unknown>).tool_choice = normalizedChoice;
+      }
+    }
+    return params;
+  }) as T["invocationParams"];
+
   const origGenerate = model._generate.bind(model);
   model._generate = (
     messages: BaseMessage[],
