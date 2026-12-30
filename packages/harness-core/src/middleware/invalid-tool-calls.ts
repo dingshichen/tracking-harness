@@ -16,6 +16,7 @@ import type { InvalidToolCall, ToolCall } from "@langchain/core/messages/tool";
 import { REMOVE_ALL_MESSAGES } from "@langchain/langgraph";
 import { createMiddleware } from "langchain";
 import { createId } from "../utils/id.js";
+import { deriveDeterministicToolCallId } from "../utils/stream-extractors.js";
 
 const DEFAULT_MAX_CONSECUTIVE_INVALID_RETRIES = 3;
 
@@ -296,10 +297,43 @@ export function createInvalidToolCallsRecoveryMiddleware(
         if (lastAiIdx < 0) return;
 
         const lastAiMsg = messages[lastAiIdx] as AIMessage;
+        const rawValidCalls = Array.isArray(lastAiMsg.tool_calls) ? lastAiMsg.tool_calls : [];
+        let missingIdFixed = false;
+        const msgIdForSlot =
+          typeof lastAiMsg.id === "string" && lastAiMsg.id.trim() ? lastAiMsg.id.trim() : undefined;
+        const validCalls: ToolCall[] = rawValidCalls.map((tc, idx) => {
+          if (typeof tc?.id === "string" && tc.id.trim().length > 0) {
+            return tc;
+          }
+          missingIdFixed = true;
+          return {
+            ...tc,
+            id: msgIdForSlot ? deriveDeterministicToolCallId(msgIdForSlot, idx) : createId("tc")
+          };
+        });
+
         const invalidEntries = collectInvalidEntriesFromAiMessage(lastAiMsg);
         if (invalidEntries.length === 0) {
           consecutiveInvalidStreak = 0;
-          return;
+          if (!missingIdFixed) {
+            return;
+          }
+          const repairedAi = cloneRepairedAiMessage(
+            lastAiMsg,
+            validCalls,
+            lastAiMsg.additional_kwargs ? { ...lastAiMsg.additional_kwargs } : {}
+          );
+          if (typeof lastAiMsg.id === "string" && lastAiMsg.id.length > 0) {
+            return { messages: [repairedAi] };
+          }
+          const replaced = [
+            ...messages.slice(0, lastAiIdx),
+            repairedAi,
+            ...messages.slice(lastAiIdx + 1)
+          ];
+          return {
+            messages: [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...replaced]
+          };
         }
 
         const answeredIdsAfterLastAi = new Set<string>();
@@ -310,7 +344,6 @@ export function createInvalidToolCallsRecoveryMiddleware(
           }
         }
 
-        const validCalls = Array.isArray(lastAiMsg.tool_calls) ? lastAiMsg.tool_calls : [];
         const hasPendingValidCalls = validCalls.some(
           (tc) => !(typeof tc.id === "string" && tc.id.trim() && answeredIdsAfterLastAi.has(tc.id.trim()))
         );

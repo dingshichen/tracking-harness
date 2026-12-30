@@ -1,5 +1,18 @@
+import { createHash } from "node:crypto";
 import type { AIMessage, AIMessageChunk, BaseMessage } from "@langchain/core/messages";
 import { createId } from "./id.js";
+
+/**
+ * 为缺失 `tool_calls[].id` 的模型输出按 `(messageId, slotIndex)` 推导确定性 `toolCallId`，
+ * 使流式汇编器、`afterModel` 补齐逻辑与 `ToolNode` 产出的 `ToolMessage.tool_call_id` 严格一致。
+ *
+ * @author ding.shichen
+ */
+export function deriveDeterministicToolCallId(messageId: string, slotIndex: number): string {
+  const normalized = messageId.trim();
+  const digest = createHash("sha256").update(normalized).digest("hex").slice(0, 12);
+  return `tc_slot_${digest}_${slotIndex}`;
+}
 
 /**
  * 有状态流式 `<think>...</think>` 标签解析器：
@@ -361,6 +374,7 @@ interface AssembledToolEntry {
   rawArgsBuffer: string;
   emittedStarted: boolean;
   lastEmittedArgsJson: string;
+  isSyntheticId?: boolean;
 }
 
 /**
@@ -437,41 +451,62 @@ export class ToolCallStreamAssembler {
   ingestStreamChunk(message: BaseMessage, stepKey = "default"): ToolStreamAction[] {
     const actions: ToolStreamAction[] = [];
     const aiChunk = message as AIMessageChunk;
+    const msgId = typeof message.id === "string" && message.id.trim() ? message.id.trim() : undefined;
     const rawChunks = Array.isArray(aiChunk.tool_call_chunks) ? aiChunk.tool_call_chunks : [];
 
     for (const chunk of rawChunks) {
       if (!chunk || typeof chunk !== "object") continue;
-      const slotKey = `${stepKey}:${typeof chunk.index === "number" ? chunk.index : 0}`;
+      const slotIndex = typeof chunk.index === "number" ? chunk.index : 0;
+      const slotKey = `${stepKey}:${slotIndex}`;
+      const rawChunkName = typeof chunk.name === "string" ? chunk.name.trim() : "";
+      const rawChunkArgs = typeof chunk.args === "string" ? chunk.args : "";
       let callId = typeof chunk.id === "string" && chunk.id.trim() ? chunk.id.trim() : undefined;
+      let isSyntheticId = false;
+
       if (callId) {
         this.idByStepSlot.set(slotKey, callId);
       } else {
         callId = this.idByStepSlot.get(slotKey);
+        if (callId) {
+          isSyntheticId = Boolean(this.byId.get(callId)?.isSyntheticId);
+        }
       }
 
-      if (!callId && typeof chunk.name === "string" && chunk.name.trim()) {
-        callId = createId("tc");
+      if (!callId && (rawChunkName || rawChunkArgs)) {
+        callId = msgId ? deriveDeterministicToolCallId(msgId, slotIndex) : createId("tc");
+        isSyntheticId = true;
         this.idByStepSlot.set(slotKey, callId);
       }
       if (!callId) continue;
 
       let entry = this.byId.get(callId);
+      let nameChanged = false;
       if (!entry) {
         entry = {
           toolCallId: callId,
-          toolName: typeof chunk.name === "string" ? chunk.name.trim() : "",
+          toolName: rawChunkName,
           rawArgsBuffer: "",
           emittedStarted: false,
-          lastEmittedArgsJson: "{}"
+          lastEmittedArgsJson: "{}",
+          isSyntheticId
         };
         this.byId.set(callId, entry);
         this.trackCreatedId(stepKey, callId);
-      } else if (!entry.toolName && typeof chunk.name === "string" && chunk.name.trim()) {
-        entry.toolName = chunk.name.trim();
+      } else if (rawChunkName) {
+        const prevToolName = entry.toolName;
+        if (!entry.toolName) {
+          entry.toolName = rawChunkName;
+        } else if (entry.rawArgsBuffer === "") {
+          // 仅在参数流尚未开始前拼接流式分片工具名，同时避免重复完整工具名被翻倍拼接
+          if (rawChunkName !== entry.toolName || entry.toolName.length === 1) {
+            entry.toolName += rawChunkName;
+          }
+        }
+        nameChanged = entry.toolName !== prevToolName;
       }
 
-      if (typeof chunk.args === "string" && chunk.args) {
-        entry.rawArgsBuffer += chunk.args;
+      if (rawChunkArgs) {
+        entry.rawArgsBuffer += rawChunkArgs;
       }
 
       if (!entry.toolName) continue;
@@ -488,17 +523,20 @@ export class ToolCallStreamAssembler {
           toolName: entry.toolName,
           args: previewArgs
         });
-      } else if (
-        Object.keys(previewArgs).length > 0 &&
-        previewJson !== entry.lastEmittedArgsJson
-      ) {
-        entry.lastEmittedArgsJson = previewJson;
-        actions.push({
-          kind: "updated",
-          toolCallId: entry.toolCallId,
-          toolName: entry.toolName,
-          args: previewArgs
-        });
+      } else {
+        const argsChanged =
+          Object.keys(previewArgs).length > 0 && previewJson !== entry.lastEmittedArgsJson;
+        if (nameChanged || argsChanged) {
+          if (argsChanged) {
+            entry.lastEmittedArgsJson = previewJson;
+          }
+          actions.push({
+            kind: "updated",
+            toolCallId: entry.toolCallId,
+            toolName: entry.toolName,
+            args: argsChanged ? previewArgs : (this.getResolvedArgs(entry.toolCallId) ?? previewArgs)
+          });
+        }
       }
     }
 
@@ -506,10 +544,40 @@ export class ToolCallStreamAssembler {
     const directCalls = Array.isArray((message as AIMessage).tool_calls)
       ? (message as AIMessage).tool_calls!
       : [];
-    for (const tc of directCalls) {
-      if (!tc || !tc.name) continue;
-      // 若本帧已通过 tool_call_chunks 处理了相同 id，避免空对象覆盖已提取的预览参数
-      const callId = tc.id?.trim() || createId("tc");
+    for (let directIdx = 0; directIdx < directCalls.length; directIdx += 1) {
+      const tc = directCalls[directIdx];
+      if (!tc || typeof tc.name !== "string") continue;
+      const canonicalName = tc.name.trim();
+      if (!canonicalName) continue;
+
+      const slotKey = `${stepKey}:${directIdx}`;
+      const explicitId = typeof tc.id === "string" && tc.id.trim() ? tc.id.trim() : undefined;
+      let callId = explicitId;
+      let isSyntheticId = false;
+
+      if (callId) {
+        // 若流式阶段省略了 id 已为同槽位发射合成 started，优先复用槽位或绑定真实 id 避免重复 started
+        const existingSlotId = this.idByStepSlot.get(slotKey);
+        if (!this.byId.has(callId) && existingSlotId) {
+          const slotEntry = this.byId.get(existingSlotId);
+          if (slotEntry?.isSyntheticId) {
+            callId = existingSlotId;
+            isSyntheticId = true;
+          }
+        }
+        this.idByStepSlot.set(slotKey, callId);
+      } else {
+        const existingSlotId = this.idByStepSlot.get(slotKey);
+        if (existingSlotId) {
+          callId = existingSlotId;
+          isSyntheticId = Boolean(this.byId.get(existingSlotId)?.isSyntheticId);
+        } else {
+          callId = msgId ? deriveDeterministicToolCallId(msgId, directIdx) : createId("tc");
+          isSyntheticId = true;
+          this.idByStepSlot.set(slotKey, callId);
+        }
+      }
+
       const argsObj =
         tc.args && typeof tc.args === "object" && !Array.isArray(tc.args)
           ? (tc.args as Record<string, unknown>)
@@ -520,20 +588,22 @@ export class ToolCallStreamAssembler {
       if (!entry) {
         entry = {
           toolCallId: callId,
-          toolName: tc.name,
+          toolName: canonicalName,
           rawArgsBuffer: "",
           emittedStarted: true,
-          lastEmittedArgsJson: argsJson
+          lastEmittedArgsJson: argsJson,
+          isSyntheticId
         };
         this.byId.set(callId, entry);
+        this.trackCreatedId(stepKey, callId);
         actions.push({
           kind: "started",
           toolCallId: callId,
-          toolName: tc.name,
+          toolName: canonicalName,
           args: argsObj
         });
       } else if (!entry.emittedStarted) {
-        entry.toolName = entry.toolName || tc.name;
+        entry.toolName = canonicalName;
         entry.emittedStarted = true;
         entry.lastEmittedArgsJson = argsJson;
         actions.push({
@@ -542,15 +612,24 @@ export class ToolCallStreamAssembler {
           toolName: entry.toolName,
           args: argsObj
         });
-      } else if (Object.keys(argsObj).length > 0 && argsJson !== entry.lastEmittedArgsJson) {
-        entry.toolName = entry.toolName || tc.name;
-        entry.lastEmittedArgsJson = argsJson;
-        actions.push({
-          kind: "updated",
-          toolCallId: callId,
-          toolName: entry.toolName,
-          args: argsObj
-        });
+      } else {
+        const nameChanged = canonicalName !== entry.toolName;
+        const argsChanged =
+          Object.keys(argsObj).length > 0 && argsJson !== entry.lastEmittedArgsJson;
+        if (nameChanged || argsChanged) {
+          if (nameChanged) {
+            entry.toolName = canonicalName;
+          }
+          if (argsChanged) {
+            entry.lastEmittedArgsJson = argsJson;
+          }
+          actions.push({
+            kind: "updated",
+            toolCallId: callId,
+            toolName: entry.toolName,
+            args: argsChanged ? argsObj : (this.getResolvedArgs(callId) ?? argsObj)
+          });
+        }
       }
     }
 
@@ -582,6 +661,37 @@ export class ToolCallStreamAssembler {
     }
 
     return actions;
+  }
+
+  /**
+   * 当下游 `ToolMessage` 缺失 `tool_call_id` 时，按工具名匹配尚未完成的已启动条目，
+   * 避免生成第三套随机 ID 导致前端工具卡片永久停留在“执行中”。
+   *
+   * @author ding.shichen
+   */
+  resolveUnmatchedToolCallId(
+    toolName: string,
+    completedIds: ReadonlySet<string>
+  ): string | undefined {
+    const normalizedName = toolName.trim();
+    let fallbackByName: string | undefined;
+    let fallbackSynthetic: string | undefined;
+
+    for (const entry of this.byId.values()) {
+      if (!entry.emittedStarted || completedIds.has(entry.toolCallId)) continue;
+      if (normalizedName && entry.toolName === normalizedName) {
+        if (entry.isSyntheticId) {
+          return entry.toolCallId;
+        }
+        if (!fallbackByName) {
+          fallbackByName = entry.toolCallId;
+        }
+      } else if (entry.isSyntheticId && !fallbackSynthetic) {
+        fallbackSynthetic = entry.toolCallId;
+      }
+    }
+
+    return fallbackByName ?? fallbackSynthetic;
   }
 
   getResolvedArgs(toolCallId: string): Record<string, unknown> | undefined {

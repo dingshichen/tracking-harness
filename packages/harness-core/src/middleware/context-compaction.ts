@@ -10,13 +10,12 @@ import {
   type BaseMessage
 } from "@langchain/core/messages";
 import { Command, REMOVE_ALL_MESSAGES } from "@langchain/langgraph";
-import { summarizationMiddleware } from "langchain";
+import { summarizationMiddleware, createMiddleware } from "langchain";
 import type { HarnessEvent } from "@tracking-harness/protocol";
 import { createId } from "../utils/id.js";
 import { estimateMessagesTokens, extractTextContent } from "../utils/tokens.js";
 
 const DEFAULT_SUMMARY_PREFIX = "Here is a summary of the conversation to date:";
-const SEARCH_RANGE_FOR_TOOL_PAIRS = 5;
 const MAX_SUMMARY_TOOL_ARG_VALUE_CHARS = 240;
 const MAX_SUMMARY_TOOL_ARGS_CHARS = 600;
 const CONTEXT_OVERFLOW_MESSAGE_RE =
@@ -52,33 +51,25 @@ function extractMessageToolCallIds(msg: AIMessage): Set<string> {
   return ids;
 }
 
-function cutoffSeparatesToolPair(
-  messages: readonly BaseMessage[],
-  aiMessageIndex: number,
-  cutoffIndex: number,
-  toolCallIds: Set<string>
-): boolean {
-  for (let j = aiMessageIndex + 1; j < messages.length; j += 1) {
-    const message = messages[j]!;
-    if (ToolMessage.isInstance(message) && toolCallIds.has(message.tool_call_id)) {
-      if (aiMessageIndex < cutoffIndex !== j < cutoffIndex) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 function isSafeCutoffPoint(messages: readonly BaseMessage[], cutoffIndex: number): boolean {
-  if (cutoffIndex >= messages.length) return true;
-  if (hasMessageToolCalls(messages[cutoffIndex]!)) return false;
-  const searchStart = Math.max(0, cutoffIndex - SEARCH_RANGE_FOR_TOOL_PAIRS);
-  const searchEnd = Math.min(messages.length, cutoffIndex + SEARCH_RANGE_FOR_TOOL_PAIRS);
-  for (let i = searchStart; i < searchEnd; i += 1) {
+  if (cutoffIndex <= 0 || cutoffIndex >= messages.length) return true;
+  // 绝不把切点落在 ToolMessage 上（否则保留段以孤立 ToolMessage 开头触发上游 HTTP 400）
+  if (ToolMessage.isInstance(messages[cutoffIndex]!)) return false;
+
+  // 基于完整消息序列检查所有早于 cutoffIndex 的 AIMessage.tool_calls 是否存在位于 cutoffIndex 及之后的配对 ToolMessage
+  const priorToolCallIds = new Set<string>();
+  for (let i = 0; i < cutoffIndex; i += 1) {
     const msg = messages[i]!;
     if (!hasMessageToolCalls(msg)) continue;
-    const toolCallIds = extractMessageToolCallIds(msg);
-    if (cutoffSeparatesToolPair(messages, i, cutoffIndex, toolCallIds)) {
+    for (const id of extractMessageToolCallIds(msg)) {
+      priorToolCallIds.add(id);
+    }
+  }
+  if (priorToolCallIds.size === 0) return true;
+
+  for (let j = cutoffIndex; j < messages.length; j += 1) {
+    const msg = messages[j]!;
+    if (ToolMessage.isInstance(msg) && priorToolCallIds.has(msg.tool_call_id)) {
       return false;
     }
   }
@@ -86,30 +77,176 @@ function isSafeCutoffPoint(messages: readonly BaseMessage[], cutoffIndex: number
 }
 
 function findSafeCutoffPoint(messages: readonly BaseMessage[], cutoffIndex: number): number {
-  if (cutoffIndex >= messages.length || !ToolMessage.isInstance(messages[cutoffIndex]!)) {
-    return cutoffIndex;
-  }
-  const toolCallIds = new Set<string>();
-  let idx = cutoffIndex;
-  while (idx < messages.length && ToolMessage.isInstance(messages[idx]!)) {
-    const toolMsg = messages[idx] as ToolMessage;
-    if (toolMsg.tool_call_id) {
-      toolCallIds.add(toolMsg.tool_call_id);
+  if (cutoffIndex >= messages.length) return messages.length;
+  if (cutoffIndex <= 0) return 0;
+  if (isSafeCutoffPoint(messages, cutoffIndex)) return cutoffIndex;
+
+  // 收集切点及之后出现的所有 ToolMessage 的 tool_call_id，向前定位最早跨切点的 AIMessage
+  const trailingToolCallIds = new Set<string>();
+  for (let j = cutoffIndex; j < messages.length; j += 1) {
+    const msg = messages[j]!;
+    if (ToolMessage.isInstance(msg) && msg.tool_call_id) {
+      trailingToolCallIds.add(msg.tool_call_id);
     }
+  }
+
+  let earliestSplittingAi = -1;
+  if (trailingToolCallIds.size > 0) {
+    for (let i = 0; i < cutoffIndex; i += 1) {
+      const msg = messages[i]!;
+      if (!hasMessageToolCalls(msg)) continue;
+      for (const id of extractMessageToolCallIds(msg)) {
+        if (trailingToolCallIds.has(id)) {
+          earliestSplittingAi = i;
+          break;
+        }
+      }
+      if (earliestSplittingAi >= 0) break;
+    }
+  }
+
+  if (earliestSplittingAi >= 0) {
+    for (let candidate = earliestSplittingAi; candidate >= 0; candidate -= 1) {
+      if (isSafeCutoffPoint(messages, candidate)) {
+        return candidate;
+      }
+    }
+    return 0;
+  }
+
+  // 若切点落在历史中本身无对应 AIMessage 的孤立 ToolMessage 上，跳过连续 ToolMessage 到首个安全边界
+  let idx = cutoffIndex;
+  while (idx < messages.length && !isSafeCutoffPoint(messages, idx)) {
     idx += 1;
   }
-  for (let i = cutoffIndex - 1; i >= 0; i -= 1) {
+  return idx;
+}
+
+/**
+ * 校验消息序列是否严格满足 OpenAI / Anthropic / Gemini 的 `AIMessage(tool_calls)` / `ToolMessage` 配对约束：
+ * 1) 对话首条消息不得为 `ToolMessage`；
+ * 2) 每条 `ToolMessage` 必须紧随其对应 `AIMessage(tool_calls)` 的连续工具响应区块；
+ * 3) 每条 `AIMessage.tool_calls` 中的每个 `id` 都必须有对应的 `ToolMessage` 应答，不存在悬空调用。
+ *
+ * @author ding.shichen
+ */
+export function hasValidToolMessagePairing(messages: readonly BaseMessage[]): boolean {
+  const startIdx = messages.length > 0 && SystemMessage.isInstance(messages[0]) ? 1 : 0;
+  let pendingCallIds: Set<string> | null = null;
+
+  for (let i = startIdx; i < messages.length; i += 1) {
     const msg = messages[i]!;
+    if (ToolMessage.isInstance(msg)) {
+      if (!pendingCallIds || !msg.tool_call_id || !pendingCallIds.has(msg.tool_call_id)) {
+        return false;
+      }
+      pendingCallIds.delete(msg.tool_call_id);
+      if (pendingCallIds.size === 0) {
+        pendingCallIds = null;
+      }
+      continue;
+    }
+
+    if (pendingCallIds && pendingCallIds.size > 0) {
+      return false;
+    }
+    pendingCallIds = null;
+
     if (hasMessageToolCalls(msg)) {
-      const aiToolCallIds = extractMessageToolCallIds(msg);
-      for (const id of toolCallIds) {
-        if (aiToolCallIds.has(id)) {
-          return i;
-        }
+      const ids = extractMessageToolCallIds(msg);
+      if (ids.size > 0) {
+        pendingCallIds = ids;
       }
     }
   }
-  return idx;
+
+  return !(pendingCallIds && pendingCallIds.size > 0);
+}
+
+function cloneAiMessageWithFilteredToolCalls(
+  aiMsg: AIMessage,
+  allowedToolCallIds: ReadonlySet<string>
+): AIMessage {
+  const originalCalls = Array.isArray(aiMsg.tool_calls) ? aiMsg.tool_calls : [];
+  const keptCalls = originalCalls.filter(
+    (tc) => typeof tc?.id === "string" && tc.id.length > 0 && allowedToolCallIds.has(tc.id)
+  );
+  if (keptCalls.length === originalCalls.length) {
+    return aiMsg;
+  }
+
+  const droppedNames = originalCalls
+    .filter((tc) => !(typeof tc?.id === "string" && tc.id.length > 0 && allowedToolCallIds.has(tc.id)))
+    .map((tc) => (typeof tc?.name === "string" && tc.name.trim() ? tc.name.trim() : "tool"));
+
+  const additional = aiMsg.additional_kwargs
+    ? ({ ...aiMsg.additional_kwargs } as Record<string, unknown>)
+    : {};
+  delete additional.tool_calls;
+  delete additional.__gemini_parts;
+  delete additional.__openai_tool_call_extra_content;
+
+  let nextContent = aiMsg.content;
+  if (keptCalls.length === 0 && extractTextContent(aiMsg.content).trim().length === 0) {
+    nextContent = `[已省略工具调用：${droppedNames.join("、")}]`;
+  }
+
+  return new AIMessage({
+    content: nextContent,
+    tool_calls: keptCalls,
+    invalid_tool_calls: [],
+    additional_kwargs: additional,
+    response_metadata: aiMsg.response_metadata,
+    ...(aiMsg.usage_metadata ? { usage_metadata: aiMsg.usage_metadata } : {}),
+    ...(aiMsg.name !== undefined ? { name: aiMsg.name } : {}),
+    ...(aiMsg.id !== undefined ? { id: aiMsg.id } : {})
+  });
+}
+
+function sanitizeCompactedToolPairing(messages: readonly BaseMessage[]): BaseMessage[] {
+  if (hasValidToolMessagePairing(messages)) {
+    return [...messages];
+  }
+
+  const out: BaseMessage[] = [];
+  const startIdx = messages.length > 0 && SystemMessage.isInstance(messages[0]) ? 1 : 0;
+  if (startIdx === 1) {
+    out.push(messages[0]!);
+  }
+
+  let i = startIdx;
+  while (i < messages.length) {
+    const msg = messages[i]!;
+    if (ToolMessage.isInstance(msg)) {
+      // 丢弃无前置 AIMessage 匹配的孤立 ToolMessage
+      i += 1;
+      continue;
+    }
+
+    if (hasMessageToolCalls(msg)) {
+      const callIds = extractMessageToolCallIds(msg);
+      const matchedTools: ToolMessage[] = [];
+      const matchedIds = new Set<string>();
+      let j = i + 1;
+      while (j < messages.length && ToolMessage.isInstance(messages[j]!)) {
+        const toolMsg = messages[j] as ToolMessage;
+        if (toolMsg.tool_call_id && callIds.has(toolMsg.tool_call_id) && !matchedIds.has(toolMsg.tool_call_id)) {
+          matchedTools.push(toolMsg);
+          matchedIds.add(toolMsg.tool_call_id);
+        }
+        j += 1;
+      }
+      out.push(cloneAiMessageWithFilteredToolCalls(msg, matchedIds));
+      out.push(...matchedTools);
+      i = j;
+      continue;
+    }
+
+    out.push(msg);
+    i += 1;
+  }
+
+  return out;
 }
 
 /**
@@ -146,8 +283,8 @@ function findAutoCompactionCutoffIndex(
   }
 
   const safeCutoff = findSafeCutoffPoint(messages, cutoffCandidate);
-  if (safeCutoff <= cutoffCandidate) return safeCutoff;
-  for (let i = cutoffCandidate; i >= 0; i -= 1) {
+  if (safeCutoff <= cutoffCandidate && isSafeCutoffPoint(messages, safeCutoff)) return safeCutoff;
+  for (let i = cutoffCandidate - 1; i >= 0; i -= 1) {
     if (isSafeCutoffPoint(messages, i)) return i;
   }
   return 0;
@@ -486,6 +623,13 @@ export interface AutoCompactionMiddlewareOptions {
   autocompactThresholdRatio: number;
   staticOverheadTokens: number;
   emit: (event: HarnessEvent) => void;
+  /**
+   * 是否在同名的 `SummarizationMiddleware` 上挂载 `wrapModelCall` 紧急溢出恢复，默认 `true`。
+   * 与 `createDeepAgent` + `modelFallbackMiddleware` 配合使用时，应设为 `false` 并将独立的
+   * `createContextOverflowRecoveryMiddleware` 放在 `modelFallbackMiddleware` 之后，避免 DeepAgents
+   * 槽位原地合并反转外内执行序。
+   */
+  enableOverflowRecovery?: boolean;
 }
 
 export interface PreCompactionPreviewItem {
@@ -516,6 +660,177 @@ export function buildPreCompactionPreviewItems(
     if (items.length >= maxItems) break;
   }
   return items;
+}
+
+function createOverflowRecoveryWrapModelCall(
+  options: AutoCompactionMiddlewareOptions,
+  thresholds: CompactionThresholds,
+  fallbackModel: BaseChatModel,
+  onCompacted?: () => void
+) {
+  return async (
+    request: { model?: unknown; messages?: BaseMessage[]; [key: string]: unknown },
+    handler: (req: never) => Promise<unknown>
+  ) => {
+    try {
+      return await handler(request as never);
+    } catch (overflowErr) {
+      if (!isContextOverflowError(overflowErr)) {
+        throw overflowErr;
+      }
+
+      const rawMessages = Array.isArray(request?.messages) ? request.messages : [];
+      if (rawMessages.length === 0) {
+        throw overflowErr;
+      }
+
+      const systemPrefix = SystemMessage.isInstance(rawMessages[0]) ? rawMessages[0] : undefined;
+      const conversationMessages = systemPrefix ? rawMessages.slice(1) : rawMessages;
+
+      // 不可压缩历史（仅剩单条消息或全部已是旧摘要）：保持旧检查点不动，直接透传溢出错误
+      if (
+        conversationMessages.length <= 1 ||
+        conversationMessages.every((msg) => isSummaryMessage(msg))
+      ) {
+        throw overflowErr;
+      }
+
+      const prevMessageTokens = estimateMessagesTokens(rawMessages);
+      const emergencyKeepTokens = Math.min(
+        thresholds.keepTokens,
+        Math.max(1, Math.floor(prevMessageTokens * 0.25))
+      );
+      const firstCutoff = findOverflowCompactionCutoffIndex(
+        conversationMessages,
+        emergencyKeepTokens
+      );
+
+      const plans: Array<{ candidate: BaseMessage[]; preserved: BaseMessage[] }> = [];
+      if (firstCutoff > 0) {
+        const firstCandidate = conversationMessages.slice(0, firstCutoff);
+        if (firstCandidate.some((msg) => !isSummaryMessage(msg))) {
+          plans.push({
+            candidate: firstCandidate,
+            preserved: conversationMessages.slice(firstCutoff)
+          });
+        }
+      }
+      const hasPriorSummary = conversationMessages.some((msg) => isSummaryMessage(msg));
+      const hasNonSummary = conversationMessages.some((msg) => !isSummaryMessage(msg));
+      if (
+        hasNonSummary &&
+        ((plans.length > 0 && plans[plans.length - 1]!.preserved.length > 0) ||
+          (plans.length === 0 && hasPriorSummary))
+      ) {
+        plans.push({
+          candidate: conversationMessages,
+          preserved: []
+        });
+      }
+
+      if (plans.length === 0) {
+        throw overflowErr;
+      }
+
+      // 优先使用当前请求实际生效的模型（request.model）生成摘要，
+      // 避免主模型 503/429 后切到备用模型再溢出时误调已故障的主模型。
+      const activeSummaryModel =
+        request?.model && typeof (request.model as BaseChatModel).invoke === "function"
+          ? wrapModelForSummaryFailureDetection(request.model as BaseChatModel)
+          : fallbackModel;
+
+      let lastOverflowError: unknown = overflowErr;
+      for (const plan of plans) {
+        const summaryResult = await generateOverflowSummaryMessage({
+          model: activeSummaryModel,
+          messages: plan.candidate,
+          trimTokensToSummarize: Math.max(
+            2000,
+            Math.min(
+              Math.floor(thresholds.totalWindowTokens * 0.5),
+              Math.max(2000, Math.floor(prevMessageTokens * 0.8))
+            )
+          )
+        });
+        if (!summaryResult) {
+          // 摘要生成失败或返回失败占位文本：保护旧检查点且不发 context.compacted
+          throw lastOverflowError;
+        }
+
+        const rawNextMessages = systemPrefix
+          ? [systemPrefix, summaryResult.summaryMessage, ...plan.preserved]
+          : [summaryResult.summaryMessage, ...plan.preserved];
+        const nextMessages = sanitizeCompactedToolPairing(rawNextMessages);
+
+        try {
+          const retryResponse = await handler({
+            ...request,
+            messages: nextMessages
+          } as never);
+
+          const beforeTokens = prevMessageTokens + options.staticOverheadTokens;
+          const afterTokens = estimateMessagesTokens(nextMessages) + options.staticOverheadTokens;
+          const preservedCount = Math.max(0, nextMessages.length - (systemPrefix ? 2 : 1));
+          const summarizedCount = Math.max(1, plan.candidate.length);
+          const preCompactionItems = buildPreCompactionPreviewItems(plan.candidate);
+
+          onCompacted?.();
+          options.emit({
+            type: "context.compacted",
+            trigger: "auto",
+            beforeTokens,
+            afterTokens,
+            summarizedCount,
+            preservedCount,
+            summaryPreview: summaryResult.summaryBody.slice(0, 200) || undefined,
+            ...(preCompactionItems.length > 0 ? { preCompactionItems } : {})
+          });
+
+          const updateMessages = AIMessage.isInstance(retryResponse)
+            ? [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...nextMessages, retryResponse]
+            : [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...nextMessages];
+
+          return new Command({
+            update: {
+              messages: updateMessages
+            }
+          });
+        } catch (retryErr) {
+          if (!isContextOverflowError(retryErr)) {
+            throw retryErr;
+          }
+          lastOverflowError = retryErr;
+        }
+      }
+
+      throw lastOverflowError;
+    }
+  };
+}
+
+/**
+ * 独立的紧急上下文溢出恢复中间件（非 `SummarizationMiddleware` 同名槽位）。
+ * 在 `createDeepAgent` 装配中放置于 `modelFallbackMiddleware` 之后、`CacheBreakpointMiddleware` 之前，
+ * 确保主模型及每个备用模型发生 `ContextOverflowError` 时优先在当前 `request.model` 上执行压缩恢复，
+ * 仅在压缩恢复无法挽回时才冒泡给外层 `modelFallbackMiddleware` 切换备用模型。
+ *
+ * @author ding.shichen
+ */
+export function createContextOverflowRecoveryMiddleware(
+  options: AutoCompactionMiddlewareOptions
+) {
+  const thresholds = computeCompactionThresholds({
+    totalTokens: options.totalTokens,
+    autocompactThresholdRatio: options.autocompactThresholdRatio,
+    staticOverheadTokens: options.staticOverheadTokens
+  });
+  const guardedModel = wrapModelForSummaryFailureDetection(options.model);
+  const wrapModelCall = createOverflowRecoveryWrapModelCall(options, thresholds, guardedModel);
+
+  return createMiddleware({
+    name: "ContextOverflowRecoveryMiddleware",
+    wrapModelCall: wrapModelCall as never
+  });
 }
 
 /**
@@ -608,6 +923,11 @@ export function createAutoCompactionMiddleware(options: AutoCompactionMiddleware
         return undefined;
       }
 
+      // 防御上游 summarizationMiddleware 固定搜索半径切出孤立 ToolMessage 或悬空 tool_calls
+      if (!hasValidToolMessagePairing(nextMessages)) {
+        return undefined;
+      }
+
       const summaryMsg = nextMessages.find((m) => isSummaryMessage(m));
       if (!summaryMsg) {
         return undefined;
@@ -645,129 +965,16 @@ export function createAutoCompactionMiddleware(options: AutoCompactionMiddleware
     }) as typeof innerHook;
   }
 
-  // 补充 wrapModelCall 紧急上下文溢出恢复：当自定义供应商实际窗口或分词低于本地估算阈值、
-  // 导致模型直接抛出 ContextOverflowError 时，自动走带失败保护的摘要压缩并有界重试（最多 2 轮）。
-  baseMiddleware.wrapModelCall = async (request, handler) => {
-    try {
-      return await handler(request);
-    } catch (overflowErr) {
-      if (!isContextOverflowError(overflowErr)) {
-        throw overflowErr;
+  if (options.enableOverflowRecovery !== false) {
+    baseMiddleware.wrapModelCall = createOverflowRecoveryWrapModelCall(
+      options,
+      thresholds,
+      guardedModel,
+      () => {
+        skippedNoGainSignatures.clear();
       }
-
-      const rawMessages = Array.isArray(request?.messages) ? request.messages : [];
-      if (rawMessages.length === 0) {
-        throw overflowErr;
-      }
-
-      const systemPrefix = SystemMessage.isInstance(rawMessages[0]) ? rawMessages[0] : undefined;
-      const conversationMessages = systemPrefix ? rawMessages.slice(1) : rawMessages;
-
-      // 不可压缩历史（仅剩单条消息或全部已是旧摘要）：保持旧检查点不动，直接透传溢出错误
-      if (
-        conversationMessages.length <= 1 ||
-        conversationMessages.every((msg) => isSummaryMessage(msg))
-      ) {
-        throw overflowErr;
-      }
-
-      const prevMessageTokens = estimateMessagesTokens(rawMessages);
-      const emergencyKeepTokens = Math.min(
-        thresholds.keepTokens,
-        Math.max(1, Math.floor(prevMessageTokens * 0.25))
-      );
-      const firstCutoff = findOverflowCompactionCutoffIndex(
-        conversationMessages,
-        emergencyKeepTokens
-      );
-
-      const plans: Array<{ candidate: BaseMessage[]; preserved: BaseMessage[] }> = [];
-      if (firstCutoff > 0) {
-        const firstCandidate = conversationMessages.slice(0, firstCutoff);
-        if (firstCandidate.some((msg) => !isSummaryMessage(msg))) {
-          plans.push({
-            candidate: firstCandidate,
-            preserved: conversationMessages.slice(firstCutoff)
-          });
-        }
-      }
-      if (plans.length > 0 && plans[0]!.preserved.length > 0) {
-        plans.push({
-          candidate: conversationMessages,
-          preserved: []
-        });
-      }
-
-      if (plans.length === 0) {
-        throw overflowErr;
-      }
-
-      let lastOverflowError: unknown = overflowErr;
-      for (const plan of plans) {
-        const summaryResult = await generateOverflowSummaryMessage({
-          model: guardedModel,
-          messages: plan.candidate,
-          trimTokensToSummarize: Math.max(
-            2000,
-            Math.min(
-              Math.floor(thresholds.totalWindowTokens * 0.5),
-              Math.max(2000, Math.floor(prevMessageTokens * 0.8))
-            )
-          )
-        });
-        if (!summaryResult) {
-          // 摘要生成失败或返回失败占位文本：保护旧检查点且不发 context.compacted
-          throw lastOverflowError;
-        }
-
-        const nextMessages = systemPrefix
-          ? [systemPrefix, summaryResult.summaryMessage, ...plan.preserved]
-          : [summaryResult.summaryMessage, ...plan.preserved];
-
-        try {
-          const retryResponse = await handler({
-            ...request,
-            messages: nextMessages
-          });
-
-          const beforeTokens = prevMessageTokens + options.staticOverheadTokens;
-          const afterTokens = estimateMessagesTokens(nextMessages) + options.staticOverheadTokens;
-          const preservedCount = plan.preserved.length;
-          const summarizedCount = Math.max(1, plan.candidate.length);
-          const preCompactionItems = buildPreCompactionPreviewItems(plan.candidate);
-
-          skippedNoGainSignatures.clear();
-          options.emit({
-            type: "context.compacted",
-            trigger: "auto",
-            beforeTokens,
-            afterTokens,
-            summarizedCount,
-            preservedCount,
-            summaryPreview: summaryResult.summaryBody.slice(0, 200) || undefined,
-            ...(preCompactionItems.length > 0 ? { preCompactionItems } : {})
-          });
-
-          const updateMessages = AIMessage.isInstance(retryResponse)
-            ? [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...nextMessages, retryResponse]
-            : [new RemoveMessage({ id: REMOVE_ALL_MESSAGES }), ...nextMessages];
-
-          return new Command({
-            update: {
-              messages: updateMessages
-            }
-          });
-        } catch (retryErr) {
-          if (!isContextOverflowError(retryErr)) {
-            throw retryErr;
-          }
-          lastOverflowError = retryErr;
-        }
-      }
-
-      throw lastOverflowError;
-    }
-  };
+    ) as unknown as typeof baseMiddleware.wrapModelCall;
+  }
 
   return baseMiddleware;
 }
@@ -836,24 +1043,105 @@ export async function compactConversationMessages(options: {
     };
   }
 
-  const filteredConversation = conversationMessages.filter((msg) => {
-    if (excludedToolIdSet.size === 0) return true;
-    if (ToolMessage.isInstance(msg) && typeof msg.tool_call_id === "string") {
-      return !excludedToolIdSet.has(msg.tool_call_id);
+  // 建立工具调用配对索引，确保手动压缩后的固定消息序列严格维持 AIMessage(tool_calls) ↔ ToolMessage 完整闭环
+  const aiIndexByToolCallId = new Map<string, number>();
+  for (let i = 0; i < conversationMessages.length; i += 1) {
+    const msg = conversationMessages[i]!;
+    if (hasMessageToolCalls(msg)) {
+      for (const id of extractMessageToolCallIds(msg)) {
+        aiIndexByToolCallId.set(id, i);
+      }
     }
-    return true;
-  });
+  }
+
+  const getMessageLookupId = (msg: BaseMessage): string =>
+    (typeof msg.id === "string" && msg.id) ||
+    (typeof msg.additional_kwargs?.messageId === "string"
+      ? (msg.additional_kwargs.messageId as string)
+      : "");
+
+  const excludedIndices = new Set<number>();
+  const pinnedIndices = new Set<number>();
+
+  for (let i = 0; i < conversationMessages.length; i += 1) {
+    const msg = conversationMessages[i]!;
+    if (
+      excludedToolIdSet.size > 0 &&
+      ToolMessage.isInstance(msg) &&
+      typeof msg.tool_call_id === "string" &&
+      excludedToolIdSet.has(msg.tool_call_id)
+    ) {
+      excludedIndices.add(i);
+      continue;
+    }
+    const msgId = getMessageLookupId(msg);
+    if (msgId && pinnedIdSet.has(msgId)) {
+      pinnedIndices.add(i);
+    }
+  }
+
+  // 闭环规则 A：若固定了某条 ToolMessage，自动连带保留其对应的 AIMessage；
+  // 若该 ToolMessage 在历史中本身就无对应 AIMessage（孤立），则不以裸 ToolMessage 固定，转入摘要候选。
+  for (const idx of Array.from(pinnedIndices)) {
+    const msg = conversationMessages[idx]!;
+    if (!ToolMessage.isInstance(msg)) continue;
+    const parentAiIdx =
+      typeof msg.tool_call_id === "string" ? aiIndexByToolCallId.get(msg.tool_call_id) : undefined;
+    if (parentAiIdx !== undefined && !excludedIndices.has(parentAiIdx)) {
+      pinnedIndices.add(parentAiIdx);
+    } else {
+      pinnedIndices.delete(idx);
+    }
+  }
+
+  // 按所属 AIMessage 归组已固定的 ToolMessage，既保证紧邻配对顺序，也便于从 AIMessage 中剔除未固定/已排除的悬空 tool_calls
+  const pinnedToolIndicesByAi = new Map<number, number[]>();
+  const pinnedToolCallIdsByAi = new Map<number, Set<string>>();
+  for (let i = 0; i < conversationMessages.length; i += 1) {
+    if (!pinnedIndices.has(i)) continue;
+    const msg = conversationMessages[i]!;
+    if (!ToolMessage.isInstance(msg)) continue;
+    const parentAiIdx = aiIndexByToolCallId.get(msg.tool_call_id);
+    if (parentAiIdx === undefined || !pinnedIndices.has(parentAiIdx)) continue;
+    let list = pinnedToolIndicesByAi.get(parentAiIdx);
+    if (!list) {
+      list = [];
+      pinnedToolIndicesByAi.set(parentAiIdx, list);
+    }
+    list.push(i);
+    let idSet = pinnedToolCallIdsByAi.get(parentAiIdx);
+    if (!idSet) {
+      idSet = new Set<string>();
+      pinnedToolCallIdsByAi.set(parentAiIdx, idSet);
+    }
+    idSet.add(msg.tool_call_id);
+  }
 
   const pinnedMessages: BaseMessage[] = [];
   const candidateMessages: BaseMessage[] = [];
-  for (const msg of filteredConversation) {
-    const msgId =
-      (typeof msg.id === "string" && msg.id) ||
-      (typeof msg.additional_kwargs?.messageId === "string"
-        ? (msg.additional_kwargs.messageId as string)
-        : "");
-    if (msgId && pinnedIdSet.has(msgId)) {
-      pinnedMessages.push(msg);
+  const emittedPinnedIndices = new Set<number>();
+
+  for (let i = 0; i < conversationMessages.length; i += 1) {
+    if (excludedIndices.has(i)) continue;
+    const msg = conversationMessages[i]!;
+    if (pinnedIndices.has(i)) {
+      if (emittedPinnedIndices.has(i)) continue;
+      if (ToolMessage.isInstance(msg)) {
+        // 已归入其父 AIMessage 紧邻输出
+        continue;
+      }
+      emittedPinnedIndices.add(i);
+      if (hasMessageToolCalls(msg)) {
+        const allowedIds = pinnedToolCallIdsByAi.get(i) ?? new Set<string>();
+        pinnedMessages.push(cloneAiMessageWithFilteredToolCalls(msg, allowedIds));
+        const childToolIndices = pinnedToolIndicesByAi.get(i) ?? [];
+        for (const toolIdx of childToolIndices) {
+          emittedPinnedIndices.add(toolIdx);
+          pinnedMessages.push(conversationMessages[toolIdx]!);
+        }
+      } else {
+        pinnedMessages.push(msg);
+      }
     } else {
       candidateMessages.push(msg);
     }
@@ -920,14 +1208,16 @@ export async function compactConversationMessages(options: {
     }
   });
 
-  const nextMessages = systemPrompt
+  const rawNextMessages = systemPrompt
     ? [systemPrompt, summaryMessage, ...pinnedMessages]
     : [summaryMessage, ...pinnedMessages];
+  const nextMessages = sanitizeCompactedToolPairing(rawNextMessages);
+  const finalPreservedCount = Math.max(0, nextMessages.length - (systemPrompt ? 2 : 1));
   return {
     compacted: true,
     messages: nextMessages,
     summarizedMessages: candidateMessages.length,
-    preservedMessages: pinnedMessages.length,
+    preservedMessages: finalPreservedCount,
     summaryPreview: summaryBody.slice(0, 200),
     ...(preCompactionItems.length > 0 ? { preCompactionItems } : {})
   };

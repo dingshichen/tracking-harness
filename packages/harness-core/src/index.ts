@@ -17,6 +17,7 @@ export * from "./models/openai-image-generator.js";
 export * from "./models/openai-video-generator.js";
 export * from "./models/openai-completions-multimodal.js";
 export * from "./models/openai-responses-multimodal.js";
+export * from "./models/openai-tool-names.js";
 export * from "./models/builtin-model-catalog.js";
 export * from "./models/model-catalog-sync.js";
 export * from "./models/mock-model.js";

@@ -52,7 +52,10 @@ import { createBrowserTakeoverMiddleware } from "../middleware/browser-takeover.
 import { createClarifyingCardMiddleware } from "../middleware/clarifying-cards.js";
 import { createImageGenerationMiddleware } from "../middleware/image-generation.js";
 import { createVideoGenerationMiddleware } from "../middleware/video-generation.js";
-import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
+import {
+  createAutoCompactionMiddleware,
+  createContextOverflowRecoveryMiddleware
+} from "../middleware/context-compaction.js";
 import {
   buildContextSnapshot,
   computeStaticContextTokens,
@@ -1181,13 +1184,21 @@ ${extraLines}`;
             })
           ]
         : []),
+      createContextOverflowRecoveryMiddleware({
+        model,
+        totalTokens: modelConfig.contextWindowTokens,
+        autocompactThresholdRatio: settings.autocompactThresholdRatio,
+        staticOverheadTokens,
+        emit: emitForRun
+      }),
       createAnthropicCacheBreakpointMiddleware(),
       createAutoCompactionMiddleware({
         model,
         totalTokens: modelConfig.contextWindowTokens,
         autocompactThresholdRatio: settings.autocompactThresholdRatio,
         staticOverheadTokens,
-        emit: emitForRun
+        emit: emitForRun,
+        enableOverflowRecovery: false
       }),
       createClarifyingCardMiddleware(),
       createSteeringMiddleware(session.id, this.runtimeState.steeringMailbox, emitForRun),
@@ -1732,13 +1743,21 @@ ${extraLines}`;
       ...(workerFallbackModelEntries.length > 0
         ? [createLazyModelFallbackMiddleware(workerFallbackModelEntries)]
         : []),
+      createContextOverflowRecoveryMiddleware({
+        model,
+        totalTokens: modelConfig.contextWindowTokens,
+        autocompactThresholdRatio: settings.autocompactThresholdRatio,
+        staticOverheadTokens: Math.ceil(workerSystemPrompt.length / 3),
+        emit: () => {}
+      }),
       createAnthropicCacheBreakpointMiddleware(),
       createAutoCompactionMiddleware({
         model,
         totalTokens: modelConfig.contextWindowTokens,
         autocompactThresholdRatio: settings.autocompactThresholdRatio,
         staticOverheadTokens: Math.ceil(workerSystemPrompt.length / 3),
-        emit: () => {}
+        emit: () => {},
+        enableOverflowRecovery: false
       }),
       input.steeringMiddleware,
       createArtifactEmitterMiddleware(artifactEmit, new Map(), {
@@ -1867,12 +1886,12 @@ function getPermissionModeLabelCompat(mode: PermissionMode): string {
   return getPermissionModeLabel(mode);
 }
 
-interface LazyFallbackModelEntry {
+export interface LazyFallbackModelEntry {
   id: string;
   create: () => BaseChatModel;
 }
 
-interface LazyFallbackMiddlewareOptions {
+export interface LazyFallbackMiddlewareOptions {
   onFallbackRetry?: (info: { nextModelId: string; error: unknown }) => void;
 }
 
@@ -1886,7 +1905,7 @@ interface LazyFallbackMiddlewareOptions {
  *
  * @author ding.shichen
  */
-function createLazyModelFallbackMiddleware(
+export function createLazyModelFallbackMiddleware(
   entries: readonly LazyFallbackModelEntry[],
   options?: LazyFallbackMiddlewareOptions
 ) {
