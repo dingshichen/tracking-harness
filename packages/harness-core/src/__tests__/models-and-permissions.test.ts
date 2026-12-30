@@ -645,7 +645,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       fallbackModels: [],
       apiKey: "sk-oai"
     }) as unknown as { reasoning?: { effort?: string; summary?: string } };
-    expect(openAiMax.reasoning).toEqual({ effort: "high" });
+    expect(openAiMax.reasoning).toEqual({ effort: "xhigh" });
 
     const openAiResponsesMax = createChatModel({
       id: "m-max-oai-resp",
@@ -662,7 +662,7 @@ describe("HarnessEngine model catalog, providers, reasoning, usage & tool permis
       fallbackModels: [],
       apiKey: "sk-oai"
     }) as unknown as { reasoning?: { effort?: string; summary?: string } };
-    expect(openAiResponsesMax.reasoning).toEqual({ effort: "high", summary: "auto" });
+    expect(openAiResponsesMax.reasoning).toEqual({ effort: "xhigh", summary: "auto" });
 
     // 验证 sendMessage 对 supportsVision 的拦截与多模态 image_url 构造
     const driver = createInMemoryDriver();

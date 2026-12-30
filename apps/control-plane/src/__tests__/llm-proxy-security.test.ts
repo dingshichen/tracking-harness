@@ -539,4 +539,212 @@ describe("LLM proxy security: model identity locking, endpoint allowlist & strea
     expect(apiBySession.get("s-1")).toBe("high");
     expect(apiBySession.get("s-3")).toBeNull();
   }, 30_000);
+
+  it("preserves reasoning_content for DeepSeek/compatible upstreams, strips it for official OpenAI, and infers DeepSeek thinking.disabled as off (#772 #773)", async () => {
+    const capturedByUrl: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      capturedByUrl.push({ url, body: parsed });
+      return new Response(
+        JSON.stringify({
+          id: "chatcmpl-gateway",
+          model: parsed.model ?? "test-model",
+          choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 }
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "th-cp-ds-compat-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpDir);
+    const cp = await createControlPlaneServer({ sandboxManager: manager, fetchImpl: mockFetch });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Reasoning Compat Lab",
+          email: "admin@compat.test",
+          displayName: "Admin",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const adminHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${boot.accessToken}`
+    };
+
+    const dsProvider = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          name: "DeepSeek Official",
+          type: "deepseek",
+          baseUrl: "https://api.deepseek.com",
+          apiKey: "sk-ds-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const dsModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          providerId: dsProvider.id,
+          modelKey: "deepseek-v4-flash",
+          label: "DeepSeek V4 Flash",
+          inputPricePerMtok: 0.5,
+          outputPricePerMtok: 1,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const officialOpenAiProvider = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          name: "Official OpenAI",
+          type: "openai",
+          baseUrl: "https://api.openai.com/v1",
+          apiKey: "sk-oai-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const officialOpenAiModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          providerId: officialOpenAiProvider.id,
+          modelKey: "gpt-5.4",
+          label: "GPT-5.4",
+          inputPricePerMtok: 2,
+          outputPricePerMtok: 8,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const compatOpenAiProvider = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          name: "Compat Relay",
+          type: "openai",
+          baseUrl: "https://relay.compat.test/v1",
+          apiKey: "sk-relay-secret"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const compatOpenAiModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          providerId: compatOpenAiProvider.id,
+          modelKey: "deepseek-v4-flash",
+          label: "Compat DeepSeek",
+          inputPricePerMtok: 0.5,
+          outputPricePerMtok: 1,
+          enabled: true
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const rtCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { Authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    const authHeaders = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${rtCtx.llmToken}`
+    };
+
+    const messagesWithReasoning = [
+      { role: "user", content: "查询天气" },
+      {
+        role: "assistant",
+        content: "",
+        reasoning_content: "先调用工具查一下",
+        tool_calls: [
+          { id: "call_1", type: "function", function: { name: "get_weather", arguments: "{}" } }
+        ]
+      },
+      { role: "tool", tool_call_id: "call_1", content: "晴" }
+    ];
+
+    // 1. DeepSeek 网关保留 reasoning_content，且缺失头时 thinking.disabled 落库 off
+    const rDs = await fetch(`${baseUrl}/llm/deepseek/${dsModel.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-session-id": "s-ds-off" },
+      body: JSON.stringify({
+        model: "deepseek-v4-flash",
+        thinking: { type: "disabled" },
+        messages: messagesWithReasoning
+      })
+    });
+    expect(rDs.status).toBe(200);
+
+    // 2. 官方 OpenAI 网关剥离残留 reasoning_content，避免官方端点 400
+    const rOai = await fetch(`${baseUrl}/llm/openai/${officialOpenAiModel.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-session-id": "s-oai-strip" },
+      body: JSON.stringify({
+        model: "gpt-5.4",
+        reasoning_effort: "xhigh",
+        messages: messagesWithReasoning
+      })
+    });
+    expect(rOai.status).toBe(200);
+
+    // 3. 第三方 OpenAI 兼容网关原样保留 reasoning_content
+    const rCompat = await fetch(`${baseUrl}/llm/openai/${compatOpenAiModel.id}/chat/completions`, {
+      method: "POST",
+      headers: { ...authHeaders, "x-harness-session-id": "s-compat-keep" },
+      body: JSON.stringify({
+        model: "deepseek-v4-flash",
+        messages: messagesWithReasoning
+      })
+    });
+    expect(rCompat.status).toBe(200);
+
+    expect(capturedByUrl).toHaveLength(3);
+    const dsAssistant = (capturedByUrl[0]!.body.messages as Array<Record<string, unknown>>)[1]!;
+    expect(dsAssistant.reasoning_content).toBe("先调用工具查一下");
+
+    const oaiAssistant = (capturedByUrl[1]!.body.messages as Array<Record<string, unknown>>)[1]!;
+    expect(oaiAssistant.reasoning_content).toBeUndefined();
+    expect(Object.prototype.hasOwnProperty.call(oaiAssistant, "reasoning_content")).toBe(false);
+
+    const compatAssistant = (capturedByUrl[2]!.body.messages as Array<Record<string, unknown>>)[1]!;
+    expect(compatAssistant.reasoning_content).toBe("先调用工具查一下");
+
+    await new Promise((r) => setTimeout(r, 100));
+    const logs = await cp.db.query<{ session_id: string | null; reasoning_effort: string | null }>(
+      `SELECT session_id, reasoning_effort FROM cc_llm_usage_logs
+       WHERE session_id IN ('s-ds-off', 's-oai-strip')`
+    );
+    const bySession = new Map(logs.rows.map((row) => [row.session_id, row.reasoning_effort]));
+    expect(bySession.get("s-ds-off")).toBe("off");
+    expect(bySession.get("s-oai-strip")).toBe("xhigh");
+  }, 30_000);
 });

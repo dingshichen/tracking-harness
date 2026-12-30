@@ -100,9 +100,82 @@ export interface FetchProviderModelsInput {
   apiKeyEnv?: string;
 }
 
-function mapReasoningToOpenAI(effort: Exclude<ReasoningEffort, "off">): "low" | "medium" | "high" {
-  if (effort === "xhigh" || effort === "max") return "high";
-  return effort;
+const OPENAI_HIGH_ONLY_MODEL_RE = /^(?:[^/]+\/)?(?:o[134](?:$|[-_.])|gpt-5-nano(?:$|[-_.]))/i;
+const OPENAI_FIRST_PARTY_MODEL_RE = /^(?:[^/]+\/)?(?:gpt-|o[134](?:$|[-_.])|chatgpt-|codex)/i;
+const LEGACY_DEEPSEEK_FIXED_REASONER_RE = /(?:^|\/)deepseek-(?:reasoner|r1)(?:$|[-_.])/i;
+
+function mapReasoningToOpenAI(
+  effort: Exclude<ReasoningEffort, "off">,
+  config: Pick<ModelConfig, "provider" | "model" | "baseUrl" | "supportedReasoningEfforts">
+): Exclude<ReasoningEffort, "off"> {
+  if (effort === "low" || effort === "medium" || effort === "high") {
+    return effort;
+  }
+  const supportedNonOff = (config.supportedReasoningEfforts ?? []).filter(
+    (e): e is Exclude<ReasoningEffort, "off"> => e !== "off"
+  );
+  const supportsXHigh =
+    supportedNonOff.length > 0
+      ? supportedNonOff.includes("xhigh")
+      : !OPENAI_HIGH_ONLY_MODEL_RE.test(config.model);
+
+  if (effort === "xhigh") {
+    return supportsXHigh ? "xhigh" : "high";
+  }
+
+  // effort === "max"
+  // OpenAI 官方端点/官方模型与 Responses 协议最高仅支持到 xhigh（旧推理模型最高到 high）；
+  // 非官方 OpenAI 兼容网关调用第三方支持 max 的模型时，保留 max。
+  const isResponsesProtocol = config.provider === "openai-responses";
+  const isOpenAIOfficialTarget =
+    isResponsesProtocol ||
+    isOfficialOpenAIEndpoint(config.baseUrl) ||
+    OPENAI_FIRST_PARTY_MODEL_RE.test(config.model);
+  if (isOpenAIOfficialTarget) {
+    return supportsXHigh ? "xhigh" : "high";
+  }
+  return "max";
+}
+
+function mapReasoningToDeepSeek(effort: Exclude<ReasoningEffort, "off">): "low" | "high" | "max" {
+  switch (effort) {
+    case "low":
+      return "low";
+    case "max":
+      return "max";
+    case "medium":
+    case "high":
+    case "xhigh":
+      return "high";
+  }
+}
+
+/**
+ * 判断 DeepSeek 供应商模型是否应发送显式思考控制字段（`thinking` 与 `reasoning_effort`）：
+ * - 非思考模型（`supportsReasoning: false`）不注入控制字段；
+ * - 旧版固定思考模型（`deepseek-reasoner` / `deepseek-r1`）在沿用经典配置时保持不注入，确保旧配置仍可调用；
+ * - 其余支持思考的 DeepSeek 模型（如 `deepseek-v4-flash` / `deepseek-v4-pro` / `deepseek-v3.1+` 等）统一发送显式开关与受支持档位。
+ *
+ * @author ding.shichen
+ */
+function supportsDeepSeekThinkingControls(
+  config: Pick<ModelConfig, "model" | "supportsReasoning" | "supportedReasoningEfforts" | "reasoningEffort">
+): boolean {
+  if (!config.supportsReasoning) {
+    return false;
+  }
+  if (LEGACY_DEEPSEEK_FIXED_REASONER_RE.test(config.model)) {
+    const supported = config.supportedReasoningEfforts ?? [];
+    const hasSwitchableEfforts = supported.some(
+      (e) => e === "off" || e === "low" || e === "max"
+    );
+    const requestsSwitchableEffort =
+      config.reasoningEffort === "off" ||
+      config.reasoningEffort === "low" ||
+      config.reasoningEffort === "max";
+    return hasSwitchableEfforts || requestsSwitchableEffort;
+  }
+  return true;
 }
 
 function mapReasoningBudgetAnthropic(effort: Exclude<ReasoningEffort, "off">): number {
@@ -166,7 +239,19 @@ export function resolveReportedReasoningEffort(config: ModelConfig): ReasoningEf
   if (!config.supportsReasoning) {
     return null;
   }
-  return resolveEffectiveReasoningEffort(config) ?? "off";
+  const effective = resolveEffectiveReasoningEffort(config);
+  if (!effective) {
+    return "off";
+  }
+  if (config.provider === "openai" || config.provider === "openai-responses") {
+    return mapReasoningToOpenAI(effective, config);
+  }
+  if (config.provider === "deepseek") {
+    return supportsDeepSeekThinkingControls(config)
+      ? mapReasoningToDeepSeek(effective)
+      : effective;
+  }
+  return effective;
 }
 
 function normalizeBaseUrl(baseUrl?: string): string | undefined {
@@ -1100,6 +1185,20 @@ export function createChatModel(
               ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
+      const reasoningConfig =
+        reasoningEnabled && effectiveEffort
+          ? {
+              effort: mapReasoningToOpenAI(effectiveEffort, config),
+              ...(isResponsesProtocol ? { summary: "auto" as const } : {})
+            }
+          : offReasoning;
+      // @langchain/openai 的 _getReasoningParams 仅对内置正则匹配的 gpt-5/gpt-6/o* 模型放行 reasoning；
+      // 同步写入 modelKwargs 确保自定义别名、带前缀模型名与兼容端点均按协议发送推理档位。
+      const reasoningModelKwargs = reasoningConfig
+        ? isResponsesProtocol
+          ? { reasoning: reasoningConfig }
+          : { reasoning_effort: reasoningConfig.effort }
+        : undefined;
       const fields: ChatOpenAIFields = {
         model: config.model,
         apiKey: apiKey || "EMPTY",
@@ -1112,13 +1211,8 @@ export function createChatModel(
         ...(options.promptCacheKey && isOfficialOpenAIEndpoint(baseUrl)
           ? { promptCacheKey: options.promptCacheKey }
           : {}),
-        reasoning:
-          reasoningEnabled && effectiveEffort
-            ? {
-                effort: mapReasoningToOpenAI(effectiveEffort),
-                ...(isResponsesProtocol ? { summary: "auto" as const } : {})
-              }
-            : offReasoning,
+        reasoning: reasoningConfig,
+        ...(reasoningModelKwargs ? { modelKwargs: reasoningModelKwargs } : {}),
         configuration
       };
       if (isResponsesProtocol) {
@@ -1129,10 +1223,13 @@ export function createChatModel(
           transientRetryOptions
         ) as unknown as BaseChatModel;
       }
+      const preserveReasoningContent =
+        !isOfficialOpenAIEndpoint(baseUrl) || /(?:^|\/)(?:deepseek|glm)-/i.test(config.model);
       const completions = patchOpenAICompletionsMultimodalContent(
         /(?:^|\/)glm-/i.test(config.model)
           ? new GlmChatCompletions(fields)
-          : new ChatOpenAICompletions(fields)
+          : new ChatOpenAICompletions(fields),
+        { preserveReasoningContent }
       );
       syncExplicitVisionProfile(completions, config);
       return patchChatModelTransientRetry(
@@ -1181,14 +1278,34 @@ export function createChatModel(
               ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
           : undefined;
+      const sendThinkingControls = supportsDeepSeekThinkingControls(config);
+      const deepSeekEffort =
+        sendThinkingControls && effectiveEffort
+          ? mapReasoningToDeepSeek(effectiveEffort)
+          : undefined;
+      const deepSeekModelKwargs = sendThinkingControls
+        ? explicitThinkingOff
+          ? { thinking: { type: "disabled" } }
+          : deepSeekEffort
+            ? {
+                thinking: { type: "enabled" },
+                // ChatDeepSeek 继承自 ChatOpenAICompletions，其 _getReasoningParams 会过滤非 gpt-5/o* 模型名，
+                // 因此通过 modelKwargs 显式下发顶层 reasoning_effort。
+                reasoning_effort: deepSeekEffort
+              }
+            : undefined
+        : undefined;
       const deepSeekModel = patchOpenAICompletionsMultimodalContent(
         new ChatDeepSeek({
           model: config.model,
           apiKey,
           temperature: effectiveEffort !== null ? undefined : config.temperature,
           maxTokens: config.maxOutputTokens,
+          ...(deepSeekEffort ? { reasoning: { effort: deepSeekEffort } } : {}),
+          ...(deepSeekModelKwargs ? { modelKwargs: deepSeekModelKwargs } : {}),
           configuration
-        })
+        }),
+        { preserveReasoningContent: true }
       );
       syncExplicitVisionProfile(deepSeekModel, config);
       return patchChatModelTransientRetry(
