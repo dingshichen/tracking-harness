@@ -12,6 +12,9 @@
  *
  * @author ding.shichen
  */
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { CallbackManagerForLLMRun } from "@langchain/core/callbacks/manager";
+import type { BaseMessage } from "@langchain/core/messages";
 import type { ChatOpenAICompletions, OpenAIClient } from "@langchain/openai";
 
 type OpenAIImageDetail = "auto" | "low" | "high";
@@ -315,15 +318,175 @@ export function normalizeOpenAICompletionsMessages<T extends { content?: unknown
   return messagesChanged ? nextMessages : (messages as T[]);
 }
 
+const completionsReasoningSlot = new AsyncLocalStorage<ReadonlyArray<string | undefined>>();
+
+function extractMessageReasoningContent(message: BaseMessage): string | undefined {
+  const additional = message.additional_kwargs as Record<string, unknown> | undefined;
+  if (additional) {
+    if (
+      Object.prototype.hasOwnProperty.call(additional, "reasoning_content") &&
+      typeof additional.reasoning_content === "string"
+    ) {
+      return additional.reasoning_content;
+    }
+    if (typeof additional.reasoning === "string" && additional.reasoning.length > 0) {
+      return additional.reasoning;
+    }
+  }
+  if (Array.isArray(message.content)) {
+    const parts: string[] = [];
+    for (const block of message.content) {
+      if (!block || typeof block !== "object") continue;
+      const rec = block as Record<string, unknown>;
+      if (rec.type === "reasoning_content" && typeof rec.reasoning_content === "string") {
+        parts.push(rec.reasoning_content);
+      } else if (rec.type === "reasoning" && typeof rec.reasoning === "string") {
+        parts.push(rec.reasoning);
+      } else if (rec.type === "thinking" && typeof rec.thinking === "string") {
+        parts.push(rec.thinking);
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join("");
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 提取与 `convertMessagesToCompletionsMessageParams` 输出顺序对齐的 `reasoning_content` 数组；
+ * 兼容含 `additional_kwargs.audio.id` 被拆分为两条消息的特殊场景，保证下标严格对齐。
+ *
+ * @author ding.shichen
+ */
+function extractReasoningByCompletionsMessage(
+  messages: readonly BaseMessage[]
+): Array<string | undefined> {
+  const result: Array<string | undefined> = [];
+  for (const message of messages) {
+    result.push(extractMessageReasoningContent(message));
+    const audio = message.additional_kwargs?.audio;
+    if (audio && typeof audio === "object" && "id" in audio) {
+      result.push(undefined);
+    }
+  }
+  return result;
+}
+
+/**
+ * 将按原消息下标对齐的 `reasoning_content` 回填到 Chat Completions 请求中的 assistant 消息；
+ * 保留消息顺序与已有字段，若无变更则零拷贝返回原数组。
+ *
+ * @author ding.shichen
+ */
+function attachReasoningContentToMessages<
+  T extends { role?: unknown; reasoning_content?: unknown }
+>(messages: readonly T[], carried: ReadonlyArray<string | undefined>): T[] {
+  if (carried.length !== messages.length) {
+    return messages as T[];
+  }
+  let changed = false;
+  const next = messages.map((message, index) => {
+    const reasoning = carried[index];
+    if (
+      reasoning === undefined ||
+      !message ||
+      typeof message !== "object" ||
+      message.role !== "assistant" ||
+      message.reasoning_content !== undefined
+    ) {
+      return message;
+    }
+    changed = true;
+    return {
+      ...message,
+      reasoning_content: reasoning
+    };
+  });
+  return changed ? next : (messages as T[]);
+}
+
+async function* runAsyncGeneratorWithReasoning<T>(
+  carried: ReadonlyArray<string | undefined>,
+  factory: () => AsyncGenerator<T>
+): AsyncGenerator<T> {
+  const iterator = completionsReasoningSlot.run(carried, factory);
+  try {
+    while (true) {
+      const step = await completionsReasoningSlot.run(carried, () => iterator.next());
+      if (step.done) return;
+      yield step.value;
+    }
+  } finally {
+    await completionsReasoningSlot.run(carried, () => iterator.return?.(undefined as never));
+  }
+}
+
+export interface PatchOpenAICompletionsOptions {
+  /** 是否在续轮请求中将历史助手消息的 `reasoning_content` 按原顺序回传给上游。 */
+  preserveReasoningContent?: boolean;
+}
+
 /**
  * 为 `ChatOpenAICompletions` 及其子类（`ChatDeepSeek`、`GlmChatCompletions`）注入多模态内容块规范化，
- * 确保工具消息与用户消息中的标准 `image` / `file` / `audio` 块均被转换为 OpenAI 兼容协议格式。
+ * 确保工具消息与用户消息中的标准 `image` / `file` / `audio` 块均被转换为 OpenAI 兼容协议格式；
+ * 当 `preserveReasoningContent` 启用时，同步在续轮请求中保留历史助手消息的 `reasoning_content`。
  *
  * @author ding.shichen
  */
 export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAICompletions>(
-  model: T
+  model: T,
+  options: PatchOpenAICompletionsOptions = {}
 ): T {
+  const preserveReasoningContent = Boolean(options.preserveReasoningContent);
+
+  if (preserveReasoningContent) {
+    const origGenerate = model._generate.bind(model);
+    model._generate = (
+      messages: BaseMessage[],
+      callOptions: T["ParsedCallOptions"],
+      runManager?: CallbackManagerForLLMRun
+    ) => {
+      const carried = extractReasoningByCompletionsMessage(messages);
+      return completionsReasoningSlot.run(carried, () =>
+        origGenerate(messages, callOptions, runManager)
+      );
+    };
+
+    const origStreamChunks = model._streamResponseChunks.bind(model);
+    model._streamResponseChunks = function (
+      messages: BaseMessage[],
+      callOptions: T["ParsedCallOptions"],
+      runManager?: CallbackManagerForLLMRun
+    ) {
+      const carried = extractReasoningByCompletionsMessage(messages);
+      return runAsyncGeneratorWithReasoning(carried, () =>
+        origStreamChunks(messages, callOptions, runManager)
+      );
+    };
+
+    const modelWithEvents = model as unknown as {
+      _streamChatModelEvents?: (
+        messages: BaseMessage[],
+        callOptions: T["ParsedCallOptions"],
+        runManager?: CallbackManagerForLLMRun
+      ) => AsyncGenerator<unknown>;
+    };
+    if (typeof modelWithEvents._streamChatModelEvents === "function") {
+      const origStreamEvents = modelWithEvents._streamChatModelEvents.bind(model);
+      modelWithEvents._streamChatModelEvents = function (
+        messages: BaseMessage[],
+        callOptions: T["ParsedCallOptions"],
+        runManager?: CallbackManagerForLLMRun
+      ) {
+        const carried = extractReasoningByCompletionsMessage(messages);
+        return runAsyncGeneratorWithReasoning(carried, () =>
+          origStreamEvents(messages, callOptions, runManager)
+        );
+      };
+    }
+  }
+
   const origCompletionWithRetry = model.completionWithRetry.bind(model) as (
     request:
       | OpenAIClient.Chat.ChatCompletionCreateParamsStreaming
@@ -341,11 +504,18 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
   ) => {
     if (request && Array.isArray(request.messages)) {
       const normalizedMessages = normalizeOpenAICompletionsMessages(request.messages);
-      if (normalizedMessages !== request.messages) {
+      const carried = preserveReasoningContent ? completionsReasoningSlot.getStore() : undefined;
+      const finalMessages = carried
+        ? attachReasoningContentToMessages(
+            normalizedMessages as Array<{ role?: unknown; reasoning_content?: unknown }>,
+            carried
+          )
+        : normalizedMessages;
+      if (finalMessages !== request.messages) {
         return origCompletionWithRetry(
           {
             ...request,
-            messages: normalizedMessages
+            messages: finalMessages
           } as typeof request,
           requestOptions
         );

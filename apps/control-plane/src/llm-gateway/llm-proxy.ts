@@ -106,6 +106,25 @@ function buildUpstreamUrl(
   return qs ? `${target}?${qs}` : target;
 }
 
+function stripOfficialOpenAIReasoningContent(
+  messages: unknown[]
+): unknown[] {
+  let changed = false;
+  const next = messages.map((msg) => {
+    if (!msg || typeof msg !== "object" || Array.isArray(msg)) {
+      return msg;
+    }
+    const rec = msg as Record<string, unknown>;
+    if (!Object.prototype.hasOwnProperty.call(rec, "reasoning_content")) {
+      return msg;
+    }
+    changed = true;
+    const { reasoning_content: _ignored, ...rest } = rec;
+    return rest;
+  });
+  return changed ? next : messages;
+}
+
 function applyOfficialOpenAIPromptCacheKey(
   protocol: Exclude<LlmProviderId, "mock">,
   obj: Record<string, unknown>,
@@ -429,6 +448,17 @@ function prepareOutboundBody(
           if (cacheOptions?.authoritativeModelKey) {
             enforceBodyModelBinding(protocol, obj, cacheOptions.authoritativeModelKey);
           }
+          if (
+            protocol === "openai" &&
+            wildcardPath.includes("chat/completions") &&
+            isOfficialOpenAIEndpoint(cacheOptions?.upstreamBaseUrl) &&
+            Array.isArray(obj.messages)
+          ) {
+            const stripped = stripOfficialOpenAIReasoningContent(obj.messages);
+            if (stripped !== obj.messages) {
+              obj.messages = stripped;
+            }
+          }
           if (shouldInjectCacheKey) {
             applyOfficialOpenAIPromptCacheKey(protocol, obj, cacheOptions);
           }
@@ -459,11 +489,14 @@ function prepareOutboundBody(
       wildcardPath.includes("chat/completions")
     ) {
       if (Array.isArray(obj.messages)) {
-        const normalizedMessages = normalizeOpenAICompletionsMessages(
+        let nextMessages = normalizeOpenAICompletionsMessages(
           obj.messages as Array<{ content?: unknown }>
-        );
-        if (normalizedMessages !== obj.messages) {
-          obj.messages = normalizedMessages;
+        ) as unknown[];
+        if (protocol === "openai" && isOfficialOpenAIEndpoint(cacheOptions?.upstreamBaseUrl)) {
+          nextMessages = stripOfficialOpenAIReasoningContent(nextMessages);
+        }
+        if (nextMessages !== obj.messages) {
+          obj.messages = nextMessages;
         }
       }
       if (isStream && !obj.stream_options) {
@@ -1170,7 +1203,9 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
 
 function parseReasoningEffortValue(raw: unknown): ReasoningEffort | null {
   if (typeof raw !== "string") return null;
-  const parsed = ReasoningEffortSchema.safeParse(raw.trim().toLowerCase());
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "none") return "off";
+  const parsed = ReasoningEffortSchema.safeParse(normalized);
   return parsed.success ? parsed.data : null;
 }
 
@@ -1193,6 +1228,15 @@ function resolveGatewayReasoningEffort(
   }
   const obj = body as Record<string, unknown>;
   if (protocol === "openai" || protocol === "openai-responses" || protocol === "deepseek") {
+    if (
+      protocol === "deepseek" &&
+      obj.thinking &&
+      typeof obj.thinking === "object" &&
+      !Array.isArray(obj.thinking) &&
+      (obj.thinking as Record<string, unknown>).type === "disabled"
+    ) {
+      return "off";
+    }
     const direct = parseReasoningEffortValue(obj.reasoning_effort);
     if (direct) return direct;
     if (obj.reasoning && typeof obj.reasoning === "object" && !Array.isArray(obj.reasoning)) {
