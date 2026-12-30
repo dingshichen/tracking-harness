@@ -14,6 +14,8 @@ import {
   capIndexedBodyText,
   extractSearchDocsFromSessionEvents,
   getHitKindsForScope,
+  mapBackgroundTaskStatusToSearchOutcome,
+  mapTicketStateToSearchOutcome,
   normalizePermissionMode,
   prepareFtsIndexText,
   tokenizeSearchTerms,
@@ -1765,6 +1767,12 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         ? row.artifact_id ??
           (row.doc_key.startsWith("diff:") ? row.doc_key.slice("diff:".length) : undefined)
         : undefined;
+      const resolvedTaskOutcome =
+        isTask && row.tool_name
+          ? row.doc_key.startsWith("task:bg:")
+            ? mapBackgroundTaskStatusToSearchOutcome(row.tool_name)
+            : mapTicketStateToSearchOutcome(row.tool_name)
+          : undefined;
       return {
         session: rowToSession(row),
         sessionId: row.doc_session_id ?? row.id,
@@ -1780,6 +1788,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         ...(isPlan ? { planTitle: row.artifact_title ?? row.title_text } : {}),
         ...(parsedTicketId ? { ticketId: parsedTicketId } : {}),
         ...(isTask && row.tool_name ? { ticketState: row.tool_name } : {}),
+        ...(resolvedTaskOutcome ? { taskOutcome: resolvedTaskOutcome } : {}),
         ...(isTask && row.artifact_id ? { botId: row.artifact_id } : {}),
         ...(isTask && row.artifact_title ? { botName: row.artifact_title } : {}),
         ...(parsedDiffId ? { diffId: parsedDiffId } : {}),
@@ -1796,22 +1805,65 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       };
     };
 
+    // 按会话公平保留候选：先对每个会话截取相关度最高的 Top-N 命中，
+    // 再按会话内序号优先排序，防止单个长会话的数百条命中挤掉其他命中会话。
+    const hasPostSqlDocFilter = Boolean(
+      params.botId !== undefined ||
+        (params.dateRange && params.dateRange !== "all") ||
+        params.fromDate ||
+        params.toDate
+    );
+    const hasOutcomeFilter = Boolean(params.outcome && params.outcome !== "all");
+    const perSessionCap = hasPostSqlDocFilter ? 16 : 8;
+    const partitionExpr = hasOutcomeFilter
+      ? "session_id, hit_kind, COALESCE(tool_name, '')"
+      : "session_id";
+    const matchedSessionIds = new Set<string>();
+
     const ftsExpr = buildFtsMatchExpression(query);
     if (ftsExpr) {
       try {
         const ftsRows = this.db
           .prepare(
-            `SELECT ${selectCols}, bm25(search_docs_fts, 2.0, 1.0) AS fts_score
-             FROM search_docs_fts
-             JOIN search_docs d ON d.id = search_docs_fts.rowid
+            `WITH matched AS (
+               SELECT
+                 d.id AS doc_id,
+                 d.session_id,
+                 d.hit_kind,
+                 d.tool_name,
+                 d.seq,
+                 bm25(search_docs_fts, 2.0, 1.0) AS fts_score,
+                 COALESCE(s.last_user_message_at, s.created_at) AS session_sort_at,
+                 s.created_at AS session_created_at
+               FROM search_docs_fts
+               JOIN search_docs d ON d.id = search_docs_fts.rowid
+               JOIN sessions s ON s.id = d.session_id
+               WHERE search_docs_fts MATCH ? AND ${filterSql}
+             ),
+             ranked_per_session AS (
+               SELECT
+                 doc_id,
+                 fts_score,
+                 session_sort_at,
+                 session_created_at,
+                 ROW_NUMBER() OVER (
+                   PARTITION BY ${partitionExpr}
+                   ORDER BY fts_score ASC, seq DESC
+                 ) AS rn_in_session
+               FROM matched
+             )
+             SELECT ${selectCols}, r.fts_score
+             FROM ranked_per_session r
+             JOIN search_docs d ON d.id = r.doc_id
              JOIN sessions s ON s.id = d.session_id
-             WHERE search_docs_fts MATCH ? AND ${filterSql}
-             ORDER BY fts_score ASC, COALESCE(s.last_user_message_at, s.created_at) DESC, s.created_at DESC
-             LIMIT 500`
+             WHERE r.rn_in_session <= ?
+             ORDER BY r.rn_in_session ASC, r.fts_score ASC, r.session_sort_at DESC, r.session_created_at DESC`
           )
-          .all(ftsExpr, ...filterArgs) as Array<SearchJoinRow & { fts_score: number }>;
+          .all(ftsExpr, ...filterArgs, perSessionCap) as Array<SearchJoinRow & { fts_score: number }>;
         for (const row of ftsRows) {
-          candidateMap.set(row.doc_id, mapRowToCandidate(row, row.fts_score));
+          const candidate = mapRowToCandidate(row, row.fts_score);
+          candidateMap.set(row.doc_id, candidate);
+          matchedSessionIds.add(candidate.sessionId);
         }
       } catch {
         // FTS5 异常表达式安全降级到字面子串检索
@@ -1823,20 +1875,45 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
     const anchorTerm = terms.slice().sort((a, b) => b.length - a.length)[0] ?? query;
     const needsSubstringScan =
       !ftsExpr ||
-      (candidateMap.size < 200 && /[a-zA-Z0-9\W_]/.test(anchorTerm));
+      (matchedSessionIds.size < 200 && /[a-zA-Z0-9\W_]/.test(anchorTerm));
 
     if (needsSubstringScan && anchorTerm) {
       const fallbackRows = this.db
         .prepare(
-          `SELECT ${selectCols}
-           FROM search_docs d
+          `WITH matched AS (
+             SELECT
+               d.id AS doc_id,
+               d.session_id,
+               d.hit_kind,
+               d.tool_name,
+               d.seq,
+               COALESCE(s.last_user_message_at, s.created_at) AS session_sort_at,
+               s.created_at AS session_created_at
+             FROM search_docs d
+             JOIN sessions s ON s.id = d.session_id
+             WHERE ${filterSql}
+               AND INSTR(LOWER(d.title_text || char(10) || d.body_text), LOWER(?)) > 0
+           ),
+           ranked_per_session AS (
+             SELECT
+               doc_id,
+               session_sort_at,
+               session_created_at,
+               seq,
+               ROW_NUMBER() OVER (
+                 PARTITION BY ${partitionExpr}
+                 ORDER BY seq DESC
+               ) AS rn_in_session
+             FROM matched
+           )
+           SELECT ${selectCols}
+           FROM ranked_per_session r
+           JOIN search_docs d ON d.id = r.doc_id
            JOIN sessions s ON s.id = d.session_id
-           WHERE ${filterSql}
-             AND INSTR(LOWER(d.title_text || char(10) || d.body_text), LOWER(?)) > 0
-           ORDER BY COALESCE(s.last_user_message_at, s.created_at) DESC, s.created_at DESC, d.seq DESC
-           LIMIT 300`
+           WHERE r.rn_in_session <= ?
+           ORDER BY r.rn_in_session ASC, r.session_sort_at DESC, r.session_created_at DESC, r.seq DESC`
         )
-        .all(...filterArgs, anchorTerm) as SearchJoinRow[];
+        .all(...filterArgs, anchorTerm, perSessionCap) as SearchJoinRow[];
       for (const row of fallbackRows) {
         if (!candidateMap.has(row.doc_id)) {
           candidateMap.set(row.doc_id, mapRowToCandidate(row));
