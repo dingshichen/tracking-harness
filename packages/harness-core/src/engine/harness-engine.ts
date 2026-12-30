@@ -785,6 +785,8 @@ export class HarnessEngine {
     sessionId: string;
     sideChatId: string;
     prompt: string;
+    history?: Array<{ role: "user" | "assistant"; content: string }>;
+    signal?: AbortSignal;
   }): Promise<{ sideChatId: string; answer: string }> {
     return this.runExecutor.runSideChat(input);
   }
@@ -820,6 +822,7 @@ export class HarnessEngine {
     runId: string;
     accepted: boolean;
     restoredFiles: string[];
+    failedFiles: Array<{ filePath: string; error: string }>;
     detail: SessionDetail;
   }> {
     return this.historyService.editAndResendMessage(input);
@@ -834,6 +837,7 @@ export class HarnessEngine {
     runId: string;
     accepted: boolean;
     restoredFiles: string[];
+    failedFiles: Array<{ filePath: string; error: string }>;
     detail: SessionDetail;
   }> {
     return this.historyService.regenerateMessage(input);

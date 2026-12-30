@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { RemoveMessage, type BaseMessage, type HumanMessage } from "@langchain/core/messages";
 import { REMOVE_ALL_MESSAGES } from "@langchain/langgraph";
 import {
@@ -44,6 +46,35 @@ import type { SessionAndWorkspaceService } from "./session-and-workspace-service
 import type { SessionControlAndInterruptManager } from "./session-control-and-interrupts.js";
 import type { SessionRuntimeState } from "./session-runtime-state.js";
 import type { SettingsAndPolicyService } from "./settings-and-policy-service.js";
+
+/**
+ * 分叉无项目会话到新隔离临时目录时，若源/目标目录均为宿主磁盘上的真实目录且路径不同，
+ * 则尽力复制已有临时文件以保留分支前工作状态，同时保持后续写入相互隔离。
+ *
+ * @author ding.shichen
+ */
+async function copyScratchWorkspaceFilesIfPresent(
+  sourceRoot: string,
+  targetRoot: string
+): Promise<void> {
+  try {
+    const resolvedSource = path.resolve(sourceRoot);
+    const resolvedTarget = path.resolve(targetRoot);
+    if (resolvedSource === resolvedTarget) return;
+    const [srcStat, dstStat] = await Promise.all([
+      fs.stat(resolvedSource),
+      fs.stat(resolvedTarget)
+    ]);
+    if (!srcStat.isDirectory() || !dstStat.isDirectory()) return;
+    await fs.cp(resolvedSource, resolvedTarget, {
+      recursive: true,
+      force: false,
+      errorOnExist: false
+    });
+  } catch {
+    // 虚拟/内存文件系统路径或目录尚未创建时忽略宿主拷贝
+  }
+}
 
 /**
  * 封装 LangGraph 检查点单调推进与回退克隆、手动上下文压缩、编辑重发、重新生成、会话分叉与历史回滚。
@@ -395,35 +426,14 @@ export class CheckpointerAndHistoryService {
     summaryPreview?: string;
     snapshot: ContextSnapshot;
   }> {
-    if (this.runtimeState.isSessionBusy(input.sessionId)) {
-      throw new Error(
-        "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first."
-      );
-    }
-    const session = await this.driver.persistence.sessions.get(input.sessionId);
-    if (!session || this.runtimeState.deletedSessionIds.has(input.sessionId)) {
-      throw new Error(`Session not found: ${input.sessionId}`);
-    }
-    const pendingInterrupt = this.controlManager.getPendingInterrupt(input.sessionId);
-    if (
-      pendingInterrupt ||
-      session.status === "awaiting_clarification" ||
-      session.status === "awaiting_approval" ||
-      session.status === "awaiting_takeover"
-    ) {
-      const kindLabel =
-        pendingInterrupt?.kind === "approval" || session.status === "awaiting_approval"
-          ? "审批"
-          : pendingInterrupt?.kind === "takeover" || session.status === "awaiting_takeover"
-            ? "接管"
-            : "澄清";
-      throw new Error(`当前会话正在等待用户${kindLabel}，请先处理待确认项后再压缩上下文。`);
-    }
-    if (this.runtimeState.isSessionBusy(input.sessionId) || session.status === "running") {
-      throw new Error(
-        "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first."
-      );
-    }
+    const { session, release } = await this.controlManager.acquireSessionForMutation(
+      input.sessionId,
+      {
+        busyErrorMessage:
+          "Cannot compact session while a turn is in progress. Wait for it to finish or stop it first.",
+        awaitingInterruptActionLabel: "压缩上下文"
+      }
+    );
 
     // 同步登记会话级压缩互斥锁，确保压缩耗时期间拦截并发 sendMessage / 后台唤醒 / 重复 compact
     this.runtimeState.compactingRuns.add(input.sessionId);
@@ -621,6 +631,7 @@ export class CheckpointerAndHistoryService {
       }
     } finally {
       this.runtimeState.compactingRuns.delete(input.sessionId);
+      release();
       this.runtimeState.notifyIdleWaitersIfIdle();
     }
   }
@@ -641,32 +652,35 @@ export class CheckpointerAndHistoryService {
     runId: string;
     accepted: boolean;
     restoredFiles: string[];
+    failedFiles: Array<{ filePath: string; error: string }>;
     detail: SessionDetail;
   }> {
-    const session = await this.controlManager.assertSessionAvailableForMutation(input.sessionId);
-    await this.runtimeState.flushEmits(input.sessionId);
-    const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
-    const events = resolveEffectiveEvents(rawEvents);
-
-    const targetIdx = events.findIndex(
-      (env) => env.event.type === "message.user" && env.event.messageId === input.messageId
+    const { session, release } = await this.controlManager.acquireSessionForMutation(
+      input.sessionId
     );
-    if (targetIdx < 0) {
-      throw new Error(`User message not found: ${input.messageId}`);
-    }
-
-    const targetEnv = events[targetIdx]!;
-    if (targetEnv.event.type !== "message.user") {
-      throw new Error(`Message is not a user message: ${input.messageId}`);
-    }
-
-    const attachments = input.attachments ?? targetEnv.event.attachments ?? [];
-    if (!input.content.trim() && attachments.length === 0) {
-      throw new Error("Edited message content cannot be empty.");
-    }
-
-    this.runtimeState.startingRuns.add(input.sessionId);
     try {
+      await this.runtimeState.flushEmits(input.sessionId);
+      const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+      const events = resolveEffectiveEvents(rawEvents);
+
+      const targetIdx = events.findIndex(
+        (env) => env.event.type === "message.user" && env.event.messageId === input.messageId
+      );
+      if (targetIdx < 0) {
+        throw new Error(`User message not found: ${input.messageId}`);
+      }
+
+      const targetEnv = events[targetIdx]!;
+      if (targetEnv.event.type !== "message.user") {
+        throw new Error(`Message is not a user message: ${input.messageId}`);
+      }
+
+      const attachments = input.attachments ?? targetEnv.event.attachments ?? [];
+      if (!input.content.trim() && attachments.length === 0) {
+        throw new Error("Edited message content cannot be empty.");
+      }
+
+      this.runtimeState.startingRuns.add(input.sessionId);
       const settings = await this.settingsService.getSettings();
       const explicitSkill = await resolveExplicitSkillForTurn(
         this.driver,
@@ -701,6 +715,7 @@ export class CheckpointerAndHistoryService {
       });
 
       let restoredFiles: string[] = [];
+      let failedFiles: Array<{ filePath: string; error: string }> = [];
       if (input.restoreFiles) {
         const restoreRes = await restoreDiffFilesAfterSeq(
           resolveFsForRoot(this.driver, session.workspaceRoot),
@@ -708,6 +723,7 @@ export class CheckpointerAndHistoryService {
           cutoffSeq
         );
         restoredFiles = restoreRes.restoredFiles;
+        failedFiles = restoreRes.failedFiles;
       }
 
       await this.restoreCheckpointerState(
@@ -763,9 +779,10 @@ export class CheckpointerAndHistoryService {
         }
       );
 
-      return { runId, accepted: true, restoredFiles, detail };
+      return { runId, accepted: true, restoredFiles, failedFiles, detail };
     } finally {
       this.runtimeState.startingRuns.delete(input.sessionId);
+      release();
       this.runtimeState.notifyIdleWaitersIfIdle();
     }
   }
@@ -784,25 +801,28 @@ export class CheckpointerAndHistoryService {
     runId: string;
     accepted: boolean;
     restoredFiles: string[];
+    failedFiles: Array<{ filePath: string; error: string }>;
     detail: SessionDetail;
   }> {
-    const session = await this.controlManager.assertSessionAvailableForMutation(input.sessionId);
-    await this.runtimeState.flushEmits(input.sessionId);
-    const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
-    const events = resolveEffectiveEvents(rawEvents);
-
-    const userIdx = findTurnUserEventIndex(events, input.messageId, input.userMessageId);
-    if (userIdx < 0) {
-      throw new Error(`Target turn not found for message: ${input.messageId}`);
-    }
-
-    const userEnv = events[userIdx]!;
-    if (userEnv.event.type !== "message.user") {
-      throw new Error(`Target turn is missing a user message: ${input.messageId}`);
-    }
-
-    this.runtimeState.startingRuns.add(input.sessionId);
+    const { session, release } = await this.controlManager.acquireSessionForMutation(
+      input.sessionId
+    );
     try {
+      await this.runtimeState.flushEmits(input.sessionId);
+      const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+      const events = resolveEffectiveEvents(rawEvents);
+
+      const userIdx = findTurnUserEventIndex(events, input.messageId, input.userMessageId);
+      if (userIdx < 0) {
+        throw new Error(`Target turn not found for message: ${input.messageId}`);
+      }
+
+      const userEnv = events[userIdx]!;
+      if (userEnv.event.type !== "message.user") {
+        throw new Error(`Target turn is missing a user message: ${input.messageId}`);
+      }
+
+      this.runtimeState.startingRuns.add(input.sessionId);
       const settings = await this.settingsService.getSettings();
       const activeSkillId =
         userEnv.event.skillId ??
@@ -836,6 +856,7 @@ export class CheckpointerAndHistoryService {
       const cutoffSeq = userEnv.seq;
 
       let restoredFiles: string[] = [];
+      let failedFiles: Array<{ filePath: string; error: string }> = [];
       if (input.restoreFiles) {
         const restoreRes = await restoreDiffFilesAfterSeq(
           resolveFsForRoot(this.driver, session.workspaceRoot),
@@ -843,6 +864,7 @@ export class CheckpointerAndHistoryService {
           cutoffSeq
         );
         restoredFiles = restoreRes.restoredFiles;
+        failedFiles = restoreRes.failedFiles;
       }
 
       await this.restoreCheckpointerState(
@@ -874,9 +896,10 @@ export class CheckpointerAndHistoryService {
         }
       );
 
-      return { runId, accepted: true, restoredFiles, detail };
+      return { runId, accepted: true, restoredFiles, failedFiles, detail };
     } finally {
       this.runtimeState.startingRuns.delete(input.sessionId);
+      release();
       this.runtimeState.notifyIdleWaitersIfIdle();
     }
   }
@@ -893,6 +916,9 @@ export class CheckpointerAndHistoryService {
     checkpointId?: string;
     title?: string;
   }): Promise<{ session: SessionSummary; detail: SessionDetail }> {
+    if (this.runtimeState.isSessionBusy(input.sessionId)) {
+      throw new Error("当前回合正在运行中，无法创建分支会话。");
+    }
     const sourceSession = await this.driver.persistence.sessions.get(input.sessionId);
     if (!sourceSession) {
       throw new Error(`Session not found: ${input.sessionId}`);
@@ -971,27 +997,54 @@ export class CheckpointerAndHistoryService {
         : `${sourceSession.title} (分支)`).slice(0, 64);
 
     const now = nowIso();
+    const newSessionId = createId("sess");
+    const isScratchWorkspace = Boolean(sourceSession.isScratchWorkspace);
+    let forkedWorkspaceRoot = sourceSession.worktree
+      ? sourceSession.worktree.repoRoot
+      : sourceSession.workspaceRoot;
+    let allocatedScratchDir = false;
+
+    if (isScratchWorkspace && this.driver.env.getSessionScratchDir) {
+      forkedWorkspaceRoot = await this.driver.env.getSessionScratchDir(newSessionId);
+      allocatedScratchDir = true;
+      if (sourceSession.workspaceRoot && forkedWorkspaceRoot !== sourceSession.workspaceRoot) {
+        await copyScratchWorkspaceFilesIfPresent(sourceSession.workspaceRoot, forkedWorkspaceRoot);
+      }
+    }
+
     const lastCopiedUserEvent = [...copiedEvents]
       .reverse()
       .find((env) => env.event.type === "message.user");
-    const newSession = await this.driver.persistence.sessions.create({
-      id: createId("sess"),
-      title: forkedTitle,
-      status: "idle",
-      permissionMode: sourceSession.permissionMode,
-      workspaceRoot: sourceSession.worktree
-        ? sourceSession.worktree.repoRoot
-        : sourceSession.workspaceRoot,
-      modelId: sourceSession.modelId,
-      lastSeq: 0,
-      isUnread: false,
-      isPinned: false,
-      isArchived: false,
-      groupId: sourceSession.groupId,
-      createdAt: now,
-      updatedAt: now,
-      ...(lastCopiedUserEvent ? { lastUserMessageAt: lastCopiedUserEvent.timestamp } : {})
-    });
+    let newSession: SessionSummary;
+    try {
+      newSession = await this.driver.persistence.sessions.create({
+        id: newSessionId,
+        title: forkedTitle,
+        status: "idle",
+        permissionMode: sourceSession.permissionMode,
+        workspaceRoot: forkedWorkspaceRoot,
+        ...(sourceSession.projectId ? { projectId: sourceSession.projectId } : {}),
+        ...(isScratchWorkspace ? { isScratchWorkspace: true } : {}),
+        modelId: sourceSession.modelId,
+        ...(sourceSession.reasoningEffort !== undefined
+          ? { reasoningEffort: sourceSession.reasoningEffort }
+          : {}),
+        lastSeq: 0,
+        isUnread: false,
+        isPinned: false,
+        isArchived: false,
+        ...(sourceSession.isEphemeral ? { isEphemeral: true } : {}),
+        groupId: sourceSession.groupId,
+        createdAt: now,
+        updatedAt: now,
+        ...(lastCopiedUserEvent ? { lastUserMessageAt: lastCopiedUserEvent.timestamp } : {})
+      });
+    } catch (err) {
+      if (allocatedScratchDir) {
+        await this.driver.env.deleteSessionScratchDir?.(newSessionId).catch(() => {});
+      }
+      throw err;
+    }
 
     for (const env of copiedEvents) {
       await this.runtimeState.emitEvent(newSession.id, env.runId, env.event, {
@@ -1048,105 +1101,114 @@ export class CheckpointerAndHistoryService {
     failedFiles: Array<{ filePath: string; error: string }>;
     detail: SessionDetail;
   }> {
-    const session = await this.controlManager.assertSessionAvailableForMutation(input.sessionId, {
-      allowAwaitingInterrupt: true
-    });
     if (!input.checkpointId && !input.beforeMessageId) {
       throw new Error("Either checkpointId or beforeMessageId must be provided.");
     }
-
-    await this.runtimeState.flushEmits(input.sessionId);
-    const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
-    const events = resolveEffectiveEvents(rawEvents);
-
-    let cutoffSeq = 0;
-    let targetCheckpointId: string | undefined;
-    let keptEvents: HarnessEventEnvelope[] = [];
-
-    if (input.checkpointId) {
-      const cpIdx = events.findIndex(
-        (env) =>
-          env.event.type === "checkpoint.recorded" &&
-          env.event.checkpointId === input.checkpointId
-      );
-      if (cpIdx < 0) {
-        throw new Error(`Checkpoint not found: ${input.checkpointId}`);
-      }
-      cutoffSeq = findTurnEndSeq(events, cpIdx);
-      keptEvents = events.filter((env) => env.seq <= cutoffSeq);
-      targetCheckpointId = input.checkpointId;
-    } else if (input.beforeMessageId) {
-      const msgIdx = events.findIndex(
-        (env) =>
-          (env.event.type === "message.user" || env.event.type === "message.completed") &&
-          env.event.messageId === input.beforeMessageId
-      );
-      if (msgIdx < 0) {
-        throw new Error(`Message not found: ${input.beforeMessageId}`);
-      }
-      cutoffSeq = msgIdx > 0 ? events[msgIdx - 1]!.seq : 0;
-      keptEvents = events.slice(0, msgIdx);
-      targetCheckpointId = findLatestCheckpointId(keptEvents);
-    }
-
-    let restoredFiles: string[] = [];
-    let failedFiles: Array<{ filePath: string; error: string }> = [];
-    if (input.restoreFiles) {
-      const restoreRes = await restoreDiffFilesAfterSeq(
-        resolveFsForRoot(this.driver, session.workspaceRoot),
-        events,
-        cutoffSeq
-      );
-      restoredFiles = restoreRes.restoredFiles;
-      failedFiles = restoreRes.failedFiles;
-    }
-
-    const settings = await this.settingsService.getSettings();
-    const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptEvents, {
-      driver: this.driver,
-      workspaceRoot: session.workspaceRoot,
-      supportsVision: this.resolveSessionSupportsVision(settings, session.modelId)
-    });
-    await this.restoreCheckpointerState(
+    const { session, release } = await this.controlManager.acquireSessionForMutation(
       input.sessionId,
-      targetCheckpointId,
-      fallbackMessages,
-      settings
+      { allowAwaitingInterrupt: true }
     );
-    await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+    try {
+      await this.runtimeState.flushEmits(input.sessionId);
+      const rawEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+      const events = resolveEffectiveEvents(rawEvents);
 
-    if (cutoffSeq === 0 && events[0]?.event.type === "message.user") {
-      const firstEv = events[0].event;
-      const firstDerivedTitle = (
-        firstEv.content.trim() ||
-        (firstEv.attachments ?? []).map((a) => a.name).join(", ")
-      ).slice(0, 48);
-      if (firstDerivedTitle && session.title === firstDerivedTitle) {
-        await this.driver.persistence.sessions.update(input.sessionId, {
-          title: "新对话",
-          updatedAt: nowIso()
-        });
+      let cutoffSeq = 0;
+      let targetCheckpointId: string | undefined;
+      let keptEvents: HarnessEventEnvelope[] = [];
+
+      if (input.checkpointId) {
+        const cpIdx = events.findIndex(
+          (env) =>
+            env.event.type === "checkpoint.recorded" &&
+            env.event.checkpointId === input.checkpointId
+        );
+        if (cpIdx < 0) {
+          throw new Error(`Checkpoint not found: ${input.checkpointId}`);
+        }
+        cutoffSeq = findTurnEndSeq(events, cpIdx);
+        keptEvents = events.filter((env) => env.seq <= cutoffSeq);
+        targetCheckpointId = input.checkpointId;
+      } else if (input.beforeMessageId) {
+        const msgIdx = events.findIndex(
+          (env) =>
+            (env.event.type === "message.user" || env.event.type === "message.completed") &&
+            env.event.messageId === input.beforeMessageId
+        );
+        if (msgIdx < 0) {
+          throw new Error(`Message not found: ${input.beforeMessageId}`);
+        }
+        cutoffSeq = msgIdx > 0 ? events[msgIdx - 1]!.seq : 0;
+        keptEvents = events.slice(0, msgIdx);
+        targetCheckpointId = findLatestCheckpointId(keptEvents);
       }
+
+      let restoredFiles: string[] = [];
+      let failedFiles: Array<{ filePath: string; error: string }> = [];
+      if (input.restoreFiles) {
+        const restoreRes = await restoreDiffFilesAfterSeq(
+          resolveFsForRoot(this.driver, session.workspaceRoot),
+          events,
+          cutoffSeq
+        );
+        restoredFiles = restoreRes.restoredFiles;
+        failedFiles = restoreRes.failedFiles;
+      }
+
+      const settings = await this.settingsService.getSettings();
+      const fallbackMessages = await reconstructChatHistoryMessagesWithAttachments(keptEvents, {
+        driver: this.driver,
+        workspaceRoot: session.workspaceRoot,
+        supportsVision: this.resolveSessionSupportsVision(settings, session.modelId)
+      });
+      await this.restoreCheckpointerState(
+        input.sessionId,
+        targetCheckpointId,
+        fallbackMessages,
+        settings
+      );
+      await this.truncateSessionEventsAfter(input.sessionId, cutoffSeq);
+
+      if (cutoffSeq === 0 && events[0]?.event.type === "message.user") {
+        const firstEv = events[0].event;
+        const firstDerivedTitle = (
+          firstEv.content.trim() ||
+          (firstEv.attachments ?? []).map((a) => a.name).join(", ")
+        ).slice(0, 48);
+        if (firstDerivedTitle && session.title === firstDerivedTitle) {
+          await this.driver.persistence.sessions.update(input.sessionId, {
+            title: "新对话",
+            updatedAt: nowIso()
+          });
+        }
+      }
+
+      const runId = createId("rewind");
+      await this.runtimeState.emitEvent(input.sessionId, runId, {
+        type: "session.rewound",
+        toSeq: cutoffSeq,
+        checkpointId: targetCheckpointId,
+        restoredFiles
+      });
+      await this.runtimeState.transitionStatus(
+        input.sessionId,
+        runId,
+        "idle",
+        "Rewound to checkpoint"
+      );
+      await this.runtimeState.flushEmits(input.sessionId);
+
+      const detail = await this.sessionService.getSessionDetail(input.sessionId);
+      return {
+        rewound: true,
+        toSeq: cutoffSeq,
+        checkpointId: targetCheckpointId,
+        restoredFiles,
+        failedFiles,
+        detail
+      };
+    } finally {
+      release();
     }
-
-    const runId = createId("rewind");
-    await this.runtimeState.emitEvent(input.sessionId, runId, {
-      type: "session.rewound",
-      toSeq: cutoffSeq,
-      checkpointId: targetCheckpointId,
-      restoredFiles
-    });
-    await this.runtimeState.transitionStatus(input.sessionId, runId, "idle", "Rewound to checkpoint");
-    await this.runtimeState.flushEmits(input.sessionId);
-
-    const detail = await this.sessionService.getSessionDetail(input.sessionId);
-    return {
-      rewound: true,
-      toSeq: cutoffSeq,
-      checkpointId: targetCheckpointId,
-      restoredFiles,
-      failedFiles,
-      detail
-    };
   }
 }

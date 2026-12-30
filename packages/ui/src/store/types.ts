@@ -366,6 +366,7 @@ export interface SideChatMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  failed?: boolean;
 }
 
 export type AuxPanelKind =

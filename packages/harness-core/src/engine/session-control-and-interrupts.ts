@@ -610,6 +610,78 @@ export class SessionControlAndInterruptManager {
     return { released: true };
   }
 
+  /**
+   * 原子占用会话变更互斥锁，再校验会话存在性、中断状态与持久运行状态；
+   * 校验失败时自动释放互斥锁，避免任何异步读取窗口产生并发 TOCTOU 竞态。
+   *
+   * @author ding.shichen
+   */
+  async acquireSessionForMutation(
+    sessionId: string,
+    options: {
+      allowAwaitingInterrupt?: boolean;
+      busyErrorMessage?: string;
+      awaitingInterruptActionLabel?: string;
+    } = {}
+  ): Promise<{ session: SessionSummary; release: () => void }> {
+    const busyMsg =
+      options.busyErrorMessage ?? "当前回合仍在运行，请等待完成或先停止后再发送新消息。";
+    if (!this.runtimeState.tryAcquireSessionMutation(sessionId)) {
+      throw new Error(busyMsg);
+    }
+
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      this.runtimeState.releaseSessionMutation(sessionId);
+    };
+
+    try {
+      const session = await this.driver.persistence.sessions.get(sessionId);
+      if (!session || this.runtimeState.deletedSessionIds.has(sessionId)) {
+        throw new Error(`Session not found: ${sessionId}`);
+      }
+
+      if (!options.allowAwaitingInterrupt) {
+        const pendingInterrupt = this.pendingInterrupts.get(sessionId);
+        if (
+          pendingInterrupt ||
+          session.status === "awaiting_clarification" ||
+          session.status === "awaiting_approval" ||
+          session.status === "awaiting_takeover"
+        ) {
+          const kindLabel =
+            pendingInterrupt?.kind === "approval" || session.status === "awaiting_approval"
+              ? "审批"
+              : pendingInterrupt?.kind === "takeover" || session.status === "awaiting_takeover"
+                ? "接管"
+                : "澄清";
+          const actionLabel = options.awaitingInterruptActionLabel ?? "发送新消息";
+          const targetHint = options.awaitingInterruptActionLabel ? "待确认项" : "上方待确认项";
+          throw new Error(
+            `当前会话正在等待用户${kindLabel}，请先处理${targetHint}后再${actionLabel}。`
+          );
+        }
+      }
+
+      if (
+        this.runtimeState.controlClaimingRuns.has(sessionId) ||
+        this.runtimeState.startingRuns.has(sessionId) ||
+        this.runtimeState.compactingRuns.has(sessionId) ||
+        this.runtimeState.activeAbortControllers.has(sessionId) ||
+        session.status === "running"
+      ) {
+        throw new Error(busyMsg);
+      }
+
+      return { session, release };
+    } catch (err) {
+      release();
+      throw err;
+    }
+  }
+
   /** 发送新消息前确认会话空闲，默认也不允许还有未处理的审批或澄清。 */
   async assertSessionAvailableForMutation(
     sessionId: string,

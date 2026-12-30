@@ -1657,6 +1657,7 @@ export const SandboxRuntimeStatusSchema = z.object({
   busyReasons: z.array(z.string()).default([]),
   activeRuns: z.number().int().nonnegative(),
   startingRuns: z.number().int().nonnegative(),
+  activeSideChats: z.number().int().nonnegative().default(0).optional(),
   activeBotInvocations: z.number().int().nonnegative(),
   activeBackgroundTasks: z.number().int().nonnegative().default(0).optional(),
   pendingInterrupts: z.number().int().nonnegative(),

@@ -122,7 +122,9 @@ export class AgentRunExecutor {
     clientId?: string;
     deviceLabel?: string;
   }): Promise<{ runId: string; accepted: boolean }> {
-    const session = await this.controlManager.assertSessionAvailableForMutation(input.sessionId);
+    const { session, release } = await this.controlManager.acquireSessionForMutation(
+      input.sessionId
+    );
 
     this.runtimeState.controlClaimingRuns.add(input.sessionId);
     try {
@@ -217,6 +219,7 @@ export class AgentRunExecutor {
     } finally {
       this.runtimeState.controlClaimingRuns.delete(input.sessionId);
       this.runtimeState.startingRuns.delete(input.sessionId);
+      release();
       this.runtimeState.notifyIdleWaitersIfIdle();
     }
   }
@@ -536,90 +539,127 @@ export class AgentRunExecutor {
   }
 
   /**
-   * 临时 side-thread 问答：继承主线程的只读上下文，但不写入主线程检查点状态。
+   * 临时 side-thread 问答：继承主线程的只读上下文与当前侧边对话历史，但不写入主线程检查点状态，
+   * 且全程计入引擎在途活动，确保平滑排空不会提前判定为空闲。
+   *
+   * @author ding.shichen
    */
   async runSideChat(input: {
     sessionId: string;
     sideChatId: string;
     prompt: string;
+    history?: Array<{ role: "user" | "assistant"; content: string }>;
+    signal?: AbortSignal;
   }): Promise<{ sideChatId: string; answer: string }> {
-    const session = await this.driver.persistence.sessions.get(input.sessionId);
-    if (!session) {
-      throw new Error(`Session not found: ${input.sessionId}`);
-    }
-    const settings = await this.settingsService.getRawSettings();
-    const target = this.modelService.resolveModelExecutionTarget(settings, session.modelId);
-    const sideModelConfig = this.modelService.resolveSessionModelConfig(target.config, session);
-    const model = createChatModel(
-      sideModelConfig,
-      this.modelService.createModelFactoryOptionsForTarget(
-        target,
-        input.sessionId,
-        "interactive",
-        Boolean(session.isEphemeral),
-        undefined,
-        undefined,
-        resolveReportedReasoningEffort(sideModelConfig)
-      )
-    );
-
-    const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
-    const effectiveTurnEvents = resolveEffectiveEvents(existingEvents).filter(
-      (env) =>
-        env.event.type === "message.user" ||
-        env.event.type === "message.completed" ||
-        (env.event.type === "background_task.completed" && !env.event.stoppedByUser)
-    );
-    const reconstructedHistory = await reconstructChatHistoryMessagesWithAttachments(
-      effectiveTurnEvents.slice(-30),
-      {
-        driver: this.driver,
-        workspaceRoot: session.workspaceRoot,
-        supportsVision: resolveModelInputModalities(sideModelConfig).includes("image")
-      }
-    );
-    const contextMessages: BaseMessage[] = [
-      new SystemMessage(
-        "You are answering a temporary Side Chat question. Use the main conversation context to explain or verify concepts concisely. Do not mutate files or claim edits."
-      ),
-      ...reconstructedHistory,
-      new HumanMessage(input.prompt)
-    ];
-
-    let fullAnswer = "";
     const runId = createId("side");
-    const usageTracker = new TurnUsageTracker();
-    const stream = await model.stream(contextMessages);
-    for await (const chunk of stream) {
-      usageTracker.recordStreamChunk(chunk, { run_id: runId });
-      const piece = extractTextContent(chunk.content);
-      if (piece) {
-        fullAnswer += piece;
-        await this.runtimeState.emitEvent(input.sessionId, runId, {
-          type: "sidechat.delta",
-          sideChatId: input.sideChatId,
-          delta: piece,
-          done: false
-        });
+    this.runtimeState.activeSideChatRuns.add(runId);
+    this.runtimeState.touchActivity();
+    try {
+      const session = await this.driver.persistence.sessions.get(input.sessionId);
+      if (!session) {
+        throw new Error(`Session not found: ${input.sessionId}`);
       }
-    }
-    const sideCounts = usageTracker.summarize();
-    if (sideCounts.totalTokens > 0) {
-      const sideUsage = this.usageAndTraceService.buildTurnTokenUsageSummary(sideCounts, target);
-      await this.runtimeState.emitEvent(input.sessionId, runId, {
-        type: "usage.recorded",
-        usage: sideUsage
-      });
-      await this.usageAndTraceService.recordLocalUsage(sideUsage).catch(() => {});
-    }
-    await this.runtimeState.emitEvent(input.sessionId, runId, {
-      type: "sidechat.delta",
-      sideChatId: input.sideChatId,
-      delta: "",
-      done: true
-    });
+      const settings = await this.settingsService.getRawSettings();
+      const target = this.modelService.resolveModelExecutionTarget(settings, session.modelId);
+      const sideModelConfig = this.modelService.resolveSessionModelConfig(target.config, session);
+      const model = createChatModel(
+        sideModelConfig,
+        this.modelService.createModelFactoryOptionsForTarget(
+          target,
+          input.sessionId,
+          "interactive",
+          Boolean(session.isEphemeral),
+          undefined,
+          undefined,
+          resolveReportedReasoningEffort(sideModelConfig)
+        )
+      );
 
-    return { sideChatId: input.sideChatId, answer: fullAnswer };
+      const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
+      const effectiveTurnEvents = resolveEffectiveEvents(existingEvents).filter(
+        (env) =>
+          env.event.type === "message.user" ||
+          env.event.type === "message.completed" ||
+          (env.event.type === "background_task.completed" && !env.event.stoppedByUser)
+      );
+      const reconstructedHistory = await reconstructChatHistoryMessagesWithAttachments(
+        effectiveTurnEvents.slice(-30),
+        {
+          driver: this.driver,
+          workspaceRoot: session.workspaceRoot,
+          supportsVision: resolveModelInputModalities(sideModelConfig).includes("image")
+        }
+      );
+      const sideChatHistoryMessages: BaseMessage[] = [];
+      for (const turn of (input.history ?? []).slice(-30)) {
+        if (!turn.content.trim()) continue;
+        sideChatHistoryMessages.push(
+          turn.role === "assistant"
+            ? new AIMessage(turn.content)
+            : new HumanMessage(turn.content)
+        );
+      }
+      const contextMessages: BaseMessage[] = [
+        new SystemMessage(
+          "You are answering a temporary Side Chat question. Use the main conversation context and any prior Side Chat turns to explain or verify concepts concisely. Do not mutate files or claim edits."
+        ),
+        ...reconstructedHistory,
+        ...sideChatHistoryMessages,
+        new HumanMessage(input.prompt)
+      ];
+
+      if (input.signal?.aborted) {
+        const abortErr = new Error("Side chat request aborted.");
+        abortErr.name = "AbortError";
+        throw abortErr;
+      }
+
+      let fullAnswer = "";
+      const usageTracker = new TurnUsageTracker();
+      const stream = await model.stream(
+        contextMessages,
+        input.signal ? { signal: input.signal } : undefined
+      );
+      for await (const chunk of stream) {
+        if (input.signal?.aborted) {
+          const abortErr = new Error("Side chat request aborted.");
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+        usageTracker.recordStreamChunk(chunk, { run_id: runId });
+        const piece = extractTextContent(chunk.content);
+        if (piece) {
+          fullAnswer += piece;
+          await this.runtimeState.emitEvent(input.sessionId, runId, {
+            type: "sidechat.delta",
+            sideChatId: input.sideChatId,
+            delta: piece,
+            done: false
+          });
+        }
+      }
+      const sideCounts = usageTracker.summarize();
+      if (sideCounts.totalTokens > 0) {
+        const sideUsage = this.usageAndTraceService.buildTurnTokenUsageSummary(sideCounts, target);
+        await this.runtimeState.emitEvent(input.sessionId, runId, {
+          type: "usage.recorded",
+          usage: sideUsage
+        });
+        await this.usageAndTraceService.recordLocalUsage(sideUsage).catch(() => {});
+      }
+      await this.runtimeState.emitEvent(input.sessionId, runId, {
+        type: "sidechat.delta",
+        sideChatId: input.sideChatId,
+        delta: "",
+        done: true
+      });
+      await this.runtimeState.flushEmits(input.sessionId);
+
+      return { sideChatId: input.sideChatId, answer: fullAnswer };
+    } finally {
+      this.runtimeState.activeSideChatRuns.delete(runId);
+      this.runtimeState.notifyIdleWaitersIfIdle();
+    }
   }
 
   /** 把行内 Diff 批注整理成一条修订请求，等主回合空闲后再发送。 */

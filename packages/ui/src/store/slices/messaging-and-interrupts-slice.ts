@@ -713,6 +713,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
       if (res.restoredFiles.length > 0) {
         void get().refreshWorkspaceTree();
       }
+      if ((res.failedFiles?.length ?? 0) > 0) {
+        get().showToast(
+          `已重新发送，但有 ${res.failedFiles!.length} 个文件因外部修改冲突未还原`
+        );
+      }
       try {
         const updatedList = await get().client.call("session.list");
         const origin = resolveSessionOrigin(get(), targetSessionId);
@@ -827,6 +832,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
 
       if (res.restoredFiles.length > 0) {
         void get().refreshWorkspaceTree();
+      }
+      if ((res.failedFiles?.length ?? 0) > 0) {
+        get().showToast(
+          `已开始重新生成，但有 ${res.failedFiles!.length} 个文件因外部修改冲突未还原`
+        );
       }
       try {
         const updatedList = await get().client.call("session.list");
@@ -1373,6 +1383,32 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
     }
     if (get().activeSessionId !== activeSessionId) return;
 
+    const priorMessages = get().sideChatMessages;
+    const history: Array<{ role: "user" | "assistant"; content: string }> = [];
+    for (let i = 0; i < priorMessages.length; i += 1) {
+      const msg = priorMessages[i]!;
+      if (msg.role === "user") {
+        const next = priorMessages[i + 1];
+        if (next && next.role === "assistant") {
+          if (next.failed || !next.text.trim()) {
+            i += 1;
+            continue;
+          }
+          if (msg.text.trim()) {
+            history.push({ role: "user", content: msg.text });
+          }
+          history.push({ role: "assistant", content: next.text });
+          i += 1;
+          continue;
+        }
+        if (msg.text.trim()) {
+          history.push({ role: "user", content: msg.text });
+        }
+      } else if (!msg.failed && msg.text.trim()) {
+        history.push({ role: "assistant", content: msg.text });
+      }
+    }
+
     const reqSeq = ++storeRuntime.sideChatReqSeq;
     const { client } = get();
     const sideChatId = `side_${Date.now()}_${reqSeq}`;
@@ -1389,7 +1425,8 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
       const res = await client.call("session.sideChat", {
         sessionId: activeSessionId,
         sideChatId,
-        prompt
+        prompt,
+        ...(history.length > 0 ? { history } : {})
       });
       set((s) => {
         if (reqSeq !== storeRuntime.sideChatReqSeq || s.activeSessionId !== activeSessionId) {
@@ -1411,7 +1448,11 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
           sideChatLoading: false,
           sideChatMessages: s.sideChatMessages.map((m) =>
             m.id === sideChatId
-              ? { ...m, text: `错误：${err instanceof Error ? err.message : String(err)}` }
+              ? {
+                  ...m,
+                  text: `错误：${err instanceof Error ? err.message : String(err)}`,
+                  failed: true
+                }
               : m
           )
         };
