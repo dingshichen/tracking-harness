@@ -76,6 +76,7 @@ import {
   createSelectedSkillTurnMiddleware
 } from "../middleware/prompt-caching.js";
 import { createSteeringMiddleware } from "../middleware/steering.js";
+import { createInvalidToolCallsRecoveryMiddleware } from "../middleware/invalid-tool-calls.js";
 import { createHarnessTodoListMiddleware, createToolCallLimitMiddleware } from "../middleware/todo-sync.js";
 import {
   createToolPermissionMiddleware,
@@ -1218,14 +1219,16 @@ ${extraLines}`;
         ...telemetryBaseOptions,
         emit: emitForRun
       }),
+      createInvalidToolCallsRecoveryMiddleware(),
       createExecutionTracerMiddleware(() => this.runtimeState.activeRunTracers.get(session.id))
     ];
 
-    const subagentExtraMiddleware = [
+    const buildSessionSubagentExtraMiddleware = () => [
       ...(fallbackModelEntries.length > 0
         ? [createLazyModelFallbackMiddleware(fallbackModelEntries) as never]
         : []),
-      createAnthropicCacheBreakpointMiddleware() as never
+      createAnthropicCacheBreakpointMiddleware() as never,
+      createInvalidToolCallsRecoveryMiddleware() as never
     ];
 
     const createSessionSubagentPermissionMiddleware = () =>
@@ -1262,7 +1265,7 @@ ${extraLines}`;
         skillAllowedTools,
         activeSkillName: selectedSkill?.id,
         interruptOn,
-        extraMiddleware: subagentExtraMiddleware
+        extraMiddleware: buildSessionSubagentExtraMiddleware()
       }),
       ...(session.permissionMode === "plan"
         ? [
@@ -1273,7 +1276,7 @@ ${extraLines}`;
               skillAllowedTools,
               activeSkillName: selectedSkill?.id,
               interruptOn,
-              extraMiddleware: subagentExtraMiddleware
+              extraMiddleware: buildSessionSubagentExtraMiddleware()
             })
           ]
         : []),
@@ -1292,7 +1295,7 @@ ${extraLines}`;
             readTracker: new FileReadStateTracker()
           }) as never,
           createSessionSubagentPermissionMiddleware() as never,
-          ...subagentExtraMiddleware
+          ...buildSessionSubagentExtraMiddleware()
         ]
       },
       {
@@ -1310,7 +1313,7 @@ ${extraLines}`;
             readTracker: new FileReadStateTracker()
           }) as never,
           createSessionSubagentPermissionMiddleware() as never,
-          ...subagentExtraMiddleware
+          ...buildSessionSubagentExtraMiddleware()
         ]
       }
     ];
@@ -1754,14 +1757,16 @@ ${extraLines}`;
           });
           return resolved;
         }
-      })
+      }),
+      createInvalidToolCallsRecoveryMiddleware()
     ];
 
-    const workerSubagentCacheMiddleware = [
+    const buildWorkerSubagentExtraMiddleware = () => [
       ...(workerFallbackModelEntries.length > 0
         ? [createLazyModelFallbackMiddleware(workerFallbackModelEntries) as never]
         : []),
-      createAnthropicCacheBreakpointMiddleware() as never
+      createAnthropicCacheBreakpointMiddleware() as never,
+      createInvalidToolCallsRecoveryMiddleware() as never
     ];
     const createWorkerSubagentPermissionMiddleware = () =>
       createToolPermissionMiddleware({
@@ -1775,7 +1780,7 @@ ${extraLines}`;
         backend: compositeBackend,
         rules: normalizedRules,
         orgDeniedTools,
-        extraMiddleware: workerSubagentCacheMiddleware
+        extraMiddleware: buildWorkerSubagentExtraMiddleware()
       }),
       {
         name: "general-purpose",
@@ -1792,7 +1797,7 @@ ${extraLines}`;
             permissions: [],
             readTracker: new FileReadStateTracker()
           }) as never,
-          ...workerSubagentCacheMiddleware
+          ...buildWorkerSubagentExtraMiddleware()
         ]
       },
       {
@@ -1810,7 +1815,7 @@ ${extraLines}`;
             readTracker: new FileReadStateTracker()
           }) as never,
           createWorkerSubagentPermissionMiddleware() as never,
-          ...workerSubagentCacheMiddleware
+          ...buildWorkerSubagentExtraMiddleware()
         ]
       }
     ];

@@ -1543,9 +1543,44 @@ function syncExplicitInputModalitiesProfile(model: BaseChatModel, config: ModelC
   const supportsImage = resolvedModalities.includes("image");
   const supportsAudio = resolvedModalities.includes("audio");
   const supportsVideo = resolvedModalities.includes("video");
+  // OpenAI Chat Completions / DeepSeek 协议原生不支持 role="tool" 携带多模态块
+  // （由 openai-completions-multimodal.ts 提升至合成 user 消息），不得声明 imageToolMessage/pdfToolMessage: true。
+  const isChatCompletionsProtocol =
+    config.provider === "openai" || config.provider === "deepseek";
 
   const rawCurrent = (model as unknown as { profile?: Record<string, unknown> }).profile;
   const current = rawCurrent && typeof rawCurrent === "object" ? rawCurrent : undefined;
+
+  if (isChatCompletionsProtocol) {
+    const baseProfile = current ? { ...current } : {};
+    if (hasExplicitInputModalities) {
+      baseProfile.imageInputs = supportsImage;
+      baseProfile.audioInputs = supportsAudio;
+      baseProfile.videoInputs = supportsVideo;
+    } else if (supportsImage) {
+      baseProfile.imageInputs = true;
+    } else if (config.supportsVision === false) {
+      baseProfile.imageInputs = false;
+    }
+
+    if (baseProfile.imageInputs === false) {
+      baseProfile.imageToolMessage = false;
+    } else {
+      // 置为 undefined：既不错误宣称原生支持 tool message 放图，也让 UnsupportedContentMiddleware
+      // 回退依据 imageInputs 放行图片，交由 openai-completions-multimodal.ts 提升到合成 user 消息。
+      delete baseProfile.imageToolMessage;
+    }
+    if (baseProfile.pdfToolMessage === true) {
+      delete baseProfile.pdfToolMessage;
+    }
+
+    Object.defineProperty(model, "profile", {
+      configurable: true,
+      enumerable: true,
+      get: () => baseProfile
+    });
+    return;
+  }
 
   if (hasExplicitInputModalities) {
     const baseProfile = current ?? {};

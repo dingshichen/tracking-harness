@@ -554,6 +554,33 @@ export class ToolCallStreamAssembler {
       }
     }
 
+    // 兼容非流式畸形工具调用（invalid_tool_calls）：若此前未通过流式 chunk 发射 started，
+    // 补发 started 以便与 InvalidToolCallsRecoveryMiddleware 注入的 error ToolMessage 形成 tool.started → tool.completed(isError:true) 闭环。
+    const invalidCalls = Array.isArray((message as AIMessage).invalid_tool_calls)
+      ? (message as AIMessage).invalid_tool_calls!
+      : [];
+    for (const inv of invalidCalls) {
+      if (!inv || !inv.name) continue;
+      const callId = inv.id?.trim();
+      if (!callId || this.byId.has(callId)) continue;
+      const previewArgs =
+        typeof inv.args === "string" ? extractPartialJsonPreviewArgs(inv.args) : {};
+      const previewJson = stableJsonStringify(previewArgs);
+      this.byId.set(callId, {
+        toolCallId: callId,
+        toolName: inv.name,
+        rawArgsBuffer: typeof inv.args === "string" ? inv.args : "",
+        emittedStarted: true,
+        lastEmittedArgsJson: previewJson
+      });
+      actions.push({
+        kind: "started",
+        toolCallId: callId,
+        toolName: inv.name,
+        args: previewArgs
+      });
+    }
+
     return actions;
   }
 

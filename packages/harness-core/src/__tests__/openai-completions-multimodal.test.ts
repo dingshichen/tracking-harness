@@ -214,20 +214,29 @@ describe("OpenAI Chat Completions / DeepSeek 多模态内容块规范化", () =>
 
     expect(capturedBodies).toHaveLength(2);
     for (const captured of capturedBodies) {
+      // 遵循 OpenAI Chat Completions 协议：role="tool" 仅保留文本占位，多模态块提升至整批 tool 之后的合成 user 消息
+      expect(captured.messages).toHaveLength(5);
       const toolImgMsg = captured.messages[2]!;
       expect(toolImgMsg.role).toBe("tool");
-      expect(toolImgMsg.content).toEqual([
+      expect(typeof toolImgMsg.content).toBe("string");
+
+      const toolPdfMsg = captured.messages[3]!;
+      expect(toolPdfMsg.role).toBe("tool");
+      expect(typeof toolPdfMsg.content).toBe("string");
+
+      const promotedUserMsg = captured.messages[4]!;
+      expect(promotedUserMsg.role).toBe("user");
+      expect(promotedUserMsg.content).toEqual([
+        {
+          type: "text",
+          text: "Multimodal content returned by the preceding tool call(s):"
+        },
         {
           type: "image_url",
           image_url: {
             url: `data:image/png;base64,${TINY_PNG.toString("base64")}`
           }
-        }
-      ]);
-
-      const toolPdfMsg = captured.messages[3]!;
-      expect(toolPdfMsg.role).toBe("tool");
-      expect(toolPdfMsg.content).toEqual([
+        },
         {
           type: "file",
           file: {
@@ -239,14 +248,13 @@ describe("OpenAI Chat Completions / DeepSeek 多模态内容块规范化", () =>
     }
   });
 
-  it("OpenAI 兼容渠道 (provider=openai) 与 GLM 渠道同样规范化 ToolMessage 中的 image 块", async () => {
-    const seenToolContents: unknown[] = [];
+  it("OpenAI 兼容渠道 (provider=openai) 与 GLM 渠道同样规范化 ToolMessage 中的 image 块并提升至合成 user 消息", async () => {
+    const seenMessages: Array<Array<{ role: string; content: unknown }>> = [];
     const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
       const body = JSON.parse(String(init?.body)) as {
         messages: Array<{ role: string; content: unknown }>;
       };
-      const toolMsg = body.messages.find((m) => m.role === "tool");
-      seenToolContents.push(toolMsg?.content);
+      seenMessages.push(body.messages);
       return buildSseTextResponse("ok");
     });
 
@@ -287,14 +295,24 @@ describe("OpenAI Chat Completions / DeepSeek 多模态内容块规范化", () =>
       }
     }
 
-    expect(seenToolContents).toHaveLength(2);
-    for (const content of seenToolContents) {
-      expect(content).toEqual([
-        {
-          type: "image_url",
-          image_url: { url: `data:image/png;base64,${TINY_PNG.toString("base64")}` }
-        }
-      ]);
+    expect(seenMessages).toHaveLength(2);
+    for (const messages of seenMessages) {
+      expect(messages).toHaveLength(4);
+      expect(messages[2]?.role).toBe("tool");
+      expect(typeof messages[2]?.content).toBe("string");
+      expect(messages[3]).toEqual({
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: "Multimodal content returned by the preceding tool call(s):"
+          },
+          {
+            type: "image_url",
+            image_url: { url: `data:image/png;base64,${TINY_PNG.toString("base64")}` }
+          }
+        ]
+      });
     }
   });
 

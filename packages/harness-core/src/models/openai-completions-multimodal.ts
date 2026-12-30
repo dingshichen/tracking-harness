@@ -285,40 +285,219 @@ export function normalizeOpenAICompletionsContentPart(part: unknown): unknown {
   return part;
 }
 
+function isOpenAICompletionsTextPart(part: unknown): boolean {
+  return (
+    Boolean(part) &&
+    typeof part === "object" &&
+    !Array.isArray(part) &&
+    (part as Record<string, unknown>).type === "text"
+  );
+}
+
+function summarizePromotedToolText(
+  textParts: Array<Record<string, unknown>>,
+  toolName: unknown,
+  promotedCount: number
+): string | Array<Record<string, unknown>> {
+  const hasCacheControl = textParts.some(
+    (part) => part.cache_control !== undefined && part.cache_control !== null
+  );
+  const label =
+    typeof toolName === "string" && toolName.trim().length > 0 ? toolName.trim() : "Tool";
+  const note =
+    promotedCount > 1
+      ? `[${label} returned ${promotedCount} multimodal attachments; see the following user message.]`
+      : `[${label} returned a multimodal attachment; see the following user message.]`;
+
+  if (textParts.length === 0) {
+    return note;
+  }
+
+  if (hasCacheControl) {
+    return [...textParts, { type: "text", text: note }];
+  }
+
+  const combined = textParts
+    .map((part) => (typeof part.text === "string" ? part.text : ""))
+    .filter((text) => text.length > 0)
+    .join("\n")
+    .trim();
+  return combined ? `${combined}\n${note}` : note;
+}
+
 /**
- * 规范化 OpenAI Chat Completions 请求中的 `messages` 数组；若全部内容块已兼容则零拷贝返回原数组。
+ * 清洗出站 Chat Completions 消息中无紧邻配对 `role: "tool"` 的悬空 `assistant.tool_calls`，
+ * 防止检查点残留 `additional_kwargs.tool_calls`（如畸形 JSON 工具调用）触发 OpenAI 协议 HTTP 400。
  *
  * @author ding.shichen
  */
-export function normalizeOpenAICompletionsMessages<T extends { content?: unknown }>(
-  messages: readonly T[]
-): T[] {
-  let messagesChanged = false;
-  const nextMessages = messages.map((message) => {
-    if (!message || typeof message !== "object" || !Array.isArray(message.content)) {
+function sanitizeDanglingAssistantToolCalls<
+  T extends { role?: unknown; content?: unknown; tool_calls?: unknown; tool_call_id?: unknown }
+>(messages: readonly T[]): T[] {
+  let changed = false;
+  const next = messages.map((message, index) => {
+    if (
+      !message ||
+      typeof message !== "object" ||
+      message.role !== "assistant" ||
+      !Array.isArray(message.tool_calls) ||
+      message.tool_calls.length === 0
+    ) {
       return message;
     }
+
+    const answeredIds = new Set<string>();
+    for (let j = index + 1; j < messages.length; j += 1) {
+      const follower = messages[j];
+      if (!follower || typeof follower !== "object" || follower.role !== "tool") {
+        break;
+      }
+      if (typeof follower.tool_call_id === "string" && follower.tool_call_id.length > 0) {
+        answeredIds.add(follower.tool_call_id);
+      }
+    }
+
+    const keptCalls = message.tool_calls.filter((call) => {
+      if (!call || typeof call !== "object") return false;
+      const callId = (call as Record<string, unknown>).id;
+      return typeof callId === "string" && callId.length > 0 && answeredIds.has(callId);
+    });
+
+    if (keptCalls.length === message.tool_calls.length) {
+      return message;
+    }
+
+    changed = true;
+    const cloned = { ...message } as Record<string, unknown>;
+    if (keptCalls.length > 0) {
+      cloned.tool_calls = keptCalls;
+    } else {
+      delete cloned.tool_calls;
+      if (cloned.content === null || cloned.content === undefined) {
+        cloned.content = "";
+      }
+    }
+    return cloned as T;
+  });
+  return changed ? next : (messages as T[]);
+}
+
+/**
+ * 规范化 OpenAI Chat Completions 请求中的 `messages` 数组：
+ * 1) 将标准 `image` / `file` / `document` / `audio` 内容块转为 OpenAI Chat Completions 兼容格式；
+ * 2) 剥离未配对的悬空 `assistant.tool_calls` 防止协议 HTTP 400；
+ * 3) 若连续批次的 `role: "tool"` 消息包含非文本多模态块（`image_url` / `file` / `input_audio`），
+ *    将 `role: "tool"` 收敛为纯文本摘要，并把提取出的多模态块提升至紧随整批 `role: "tool"` 之后的一条合成 `role: "user"` 消息中，
+ *    在不打断 `assistant.tool_calls` → `role: "tool"` 配对顺序的前提下完整保留视觉/文档理解能力；
+ * 4) 若全部消息均已合规，则零拷贝返回原数组引用。
+ *
+ * @author ding.shichen
+ */
+export function normalizeOpenAICompletionsMessages<
+  T extends { role?: unknown; name?: unknown; content?: unknown; tool_calls?: unknown; tool_call_id?: unknown }
+>(messages: readonly T[]): T[] {
+  const withoutDangling = sanitizeDanglingAssistantToolCalls(messages);
+  let changed = withoutDangling !== messages;
+  const output: T[] = [];
+  let pendingToolMedia: unknown[] = [];
+
+  const flushPendingToolMedia = () => {
+    if (pendingToolMedia.length === 0) return;
+    changed = true;
+    output.push({
+      role: "user",
+      content: [
+        {
+          type: "text",
+          text: "Multimodal content returned by the preceding tool call(s):"
+        },
+        ...pendingToolMedia
+      ]
+    } as unknown as T);
+    pendingToolMedia = [];
+  };
+
+  for (const message of withoutDangling) {
+    const isToolMessage =
+      Boolean(message) && typeof message === "object" && message.role === "tool";
+    if (!isToolMessage) {
+      flushPendingToolMedia();
+    }
+
+    if (!message || typeof message !== "object" || !Array.isArray(message.content)) {
+      output.push(message);
+      continue;
+    }
+
     let contentChanged = false;
-    const nextContent = message.content.map((part) => {
+    const normalizedParts = message.content.map((part) => {
       const normalized = normalizeOpenAICompletionsContentPart(part);
       if (normalized !== part) {
         contentChanged = true;
       }
       return normalized;
     });
-    if (!contentChanged) {
-      return message;
+
+    if (isToolMessage) {
+      const textParts: Array<Record<string, unknown>> = [];
+      const mediaParts: unknown[] = [];
+      for (const part of normalizedParts) {
+        if (isOpenAICompletionsTextPart(part)) {
+          textParts.push(part as Record<string, unknown>);
+        } else {
+          mediaParts.push(part);
+        }
+      }
+      if (mediaParts.length > 0) {
+        changed = true;
+        pendingToolMedia.push(...mediaParts);
+        output.push({
+          ...message,
+          content: summarizePromotedToolText(textParts, message.name, mediaParts.length)
+        });
+        continue;
+      }
     }
-    messagesChanged = true;
-    return {
-      ...message,
-      content: nextContent
-    };
-  });
-  return messagesChanged ? nextMessages : (messages as T[]);
+
+    if (contentChanged) {
+      changed = true;
+      output.push({
+        ...message,
+        content: normalizedParts
+      });
+    } else {
+      output.push(message);
+    }
+  }
+
+  flushPendingToolMedia();
+  return changed ? output : (messages as T[]);
 }
 
-const completionsReasoningSlot = new AsyncLocalStorage<ReadonlyArray<string | undefined>>();
+/**
+ * 持久化保存在 `AIMessage.additional_kwargs.__openai_tool_call_extra_content` 中的条目。
+ * 故意不使用 `id` / `index` 键名，避免 `@langchain/core` 在 `AIMessageChunk.concat` 合并列表时
+ * 误触发 `_mergeDicts` 把 `thought_signature` 等字符串字段拼接翻倍。
+ */
+export interface ToolCallExtraContentEntry {
+  callIndex: number;
+  callId?: string;
+  extraContent: Record<string, unknown>;
+}
+
+const TOOL_CALL_EXTRA_CONTENT_KW_KEY = "__openai_tool_call_extra_content";
+
+interface ToolCallExtraContentLookup {
+  byId: Map<string, Record<string, unknown>>;
+  byIndex: Map<number, Record<string, unknown>>;
+}
+
+interface OutboundMessageCarry {
+  reasoningContent?: string;
+  toolCallExtraContent?: ToolCallExtraContentLookup;
+}
+
+const completionsOutboundCarrySlot = new AsyncLocalStorage<ReadonlyArray<OutboundMessageCarry | undefined>>();
 
 function extractMessageReasoningContent(message: BaseMessage): string | undefined {
   const additional = message.additional_kwargs as Record<string, unknown> | undefined;
@@ -360,18 +539,80 @@ function extractMessageReasoningContent(message: BaseMessage): string | undefine
   return undefined;
 }
 
+function isNonNullRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 /**
- * 提取与 `convertMessagesToCompletionsMessageParams` 输出顺序对齐的 `reasoning_content` 数组；
+ * 从历史 `AIMessage.additional_kwargs` 提取每个工具调用关联的 `extra_content`（如 Gemini 3 `thought_signature`）。
+ * 同时兼容入站采集保存的 `__openai_tool_call_extra_content` 与上游/旧检查点已有的 `additional_kwargs.tool_calls[].extra_content`。
+ *
+ * @author ding.shichen
+ */
+function extractMessageToolCallExtraContent(
+  message: BaseMessage
+): ToolCallExtraContentLookup | undefined {
+  const additional = message.additional_kwargs as Record<string, unknown> | undefined;
+  if (!additional) return undefined;
+
+  const byId = new Map<string, Record<string, unknown>>();
+  const byIndex = new Map<number, Record<string, unknown>>();
+
+  // 1) 回退读取 additional_kwargs.tool_calls[].extra_content
+  if (Array.isArray(additional.tool_calls)) {
+    for (let i = 0; i < additional.tool_calls.length; i += 1) {
+      const rawCall = additional.tool_calls[i];
+      if (!isNonNullRecord(rawCall) || !isNonNullRecord(rawCall.extra_content)) continue;
+      const idx = typeof rawCall.index === "number" ? rawCall.index : i;
+      byIndex.set(idx, rawCall.extra_content);
+      if (typeof rawCall.id === "string" && rawCall.id.trim().length > 0) {
+        byId.set(rawCall.id.trim(), rawCall.extra_content);
+      }
+    }
+  }
+
+  // 2) 优先读取稳定字段 __openai_tool_call_extra_content（抗流式 concat 字符串拼接污染）
+  const entries = additional[TOOL_CALL_EXTRA_CONTENT_KW_KEY];
+  if (Array.isArray(entries)) {
+    for (const item of entries) {
+      if (!isNonNullRecord(item) || !isNonNullRecord(item.extraContent)) continue;
+      if (typeof item.callIndex === "number" && Number.isFinite(item.callIndex)) {
+        byIndex.set(item.callIndex, item.extraContent);
+      }
+      if (typeof item.callId === "string" && item.callId.trim().length > 0) {
+        byId.set(item.callId.trim(), item.extraContent);
+      }
+    }
+  }
+
+  if (byId.size === 0 && byIndex.size === 0) {
+    return undefined;
+  }
+  return { byId, byIndex };
+}
+
+/**
+ * 提取与 `convertMessagesToCompletionsMessageParams` 输出顺序严格对齐的出站附带信息
+ * （`reasoning_content` 与 `tool_calls[].extra_content`）；
  * 兼容含 `additional_kwargs.audio.id` 被拆分为两条消息的特殊场景，保证下标严格对齐。
  *
  * @author ding.shichen
  */
-function extractReasoningByCompletionsMessage(
-  messages: readonly BaseMessage[]
-): Array<string | undefined> {
-  const result: Array<string | undefined> = [];
+function extractOutboundCarryByCompletionsMessage(
+  messages: readonly BaseMessage[],
+  preserveReasoningContent: boolean
+): Array<OutboundMessageCarry | undefined> {
+  const result: Array<OutboundMessageCarry | undefined> = [];
   for (const message of messages) {
-    result.push(extractMessageReasoningContent(message));
+    const reasoningContent = preserveReasoningContent
+      ? extractMessageReasoningContent(message)
+      : undefined;
+    const toolCallExtraContent = extractMessageToolCallExtraContent(message);
+    result.push(
+      reasoningContent !== undefined || toolCallExtraContent !== undefined
+        ? { reasoningContent, toolCallExtraContent }
+        : undefined
+    );
     const audio = message.additional_kwargs?.audio;
     if (audio && typeof audio === "object" && "id" in audio) {
       result.push(undefined);
@@ -381,51 +622,78 @@ function extractReasoningByCompletionsMessage(
 }
 
 /**
- * 将按原消息下标对齐的 `reasoning_content` 回填到 Chat Completions 请求中的 assistant 消息；
- * 保留消息顺序与已有字段，若无变更则零拷贝返回原数组。
+ * 将按原消息下标对齐的 `reasoning_content` 与 `tool_calls[].extra_content` 回填到
+ * Chat Completions 出站请求中的 assistant 消息；保留消息顺序与已有字段，若无变更则零拷贝返回原数组。
  *
  * @author ding.shichen
  */
-function attachReasoningContentToMessages<
-  T extends { role?: unknown; reasoning_content?: unknown }
->(messages: readonly T[], carried: ReadonlyArray<string | undefined>): T[] {
+function attachOutboundCarryToMessages<
+  T extends { role?: unknown; reasoning_content?: unknown; tool_calls?: unknown }
+>(messages: readonly T[], carried: ReadonlyArray<OutboundMessageCarry | undefined>): T[] {
   if (carried.length !== messages.length) {
     return messages as T[];
   }
   let changed = false;
   const next = messages.map((message, index) => {
-    const reasoning = carried[index];
-    if (
-      reasoning === undefined ||
-      !message ||
-      typeof message !== "object" ||
-      message.role !== "assistant" ||
-      message.reasoning_content !== undefined
-    ) {
+    const entry = carried[index];
+    if (!entry || !message || typeof message !== "object" || message.role !== "assistant") {
+      return message;
+    }
+
+    let msgChanged = false;
+    const patched: Record<string, unknown> = { ...message };
+
+    if (entry.reasoningContent !== undefined && patched.reasoning_content === undefined) {
+      patched.reasoning_content = entry.reasoningContent;
+      msgChanged = true;
+    }
+
+    if (entry.toolCallExtraContent && Array.isArray(patched.tool_calls)) {
+      const { byId, byIndex } = entry.toolCallExtraContent;
+      let callsChanged = false;
+      const nextCalls = patched.tool_calls.map((call, callIdx) => {
+        if (!isNonNullRecord(call) || call.extra_content !== undefined) {
+          return call;
+        }
+        const callId = typeof call.id === "string" ? call.id.trim() : "";
+        const matched = (callId ? byId.get(callId) : undefined) ?? byIndex.get(callIdx);
+        if (!matched) {
+          return call;
+        }
+        callsChanged = true;
+        return {
+          ...call,
+          extra_content: matched
+        };
+      });
+      if (callsChanged) {
+        patched.tool_calls = nextCalls;
+        msgChanged = true;
+      }
+    }
+
+    if (!msgChanged) {
       return message;
     }
     changed = true;
-    return {
-      ...message,
-      reasoning_content: reasoning
-    };
+    return patched as T;
   });
   return changed ? next : (messages as T[]);
 }
 
-async function* runAsyncGeneratorWithReasoning<T>(
-  carried: ReadonlyArray<string | undefined>,
+async function* runAsyncGeneratorWithOutboundCarry<T>(
+  carried: ReadonlyArray<OutboundMessageCarry | undefined>,
   factory: () => AsyncGenerator<T>
 ): AsyncGenerator<T> {
-  const iterator = completionsReasoningSlot.run(carried, factory);
+  const iterator = completionsOutboundCarrySlot.run(carried, factory);
   try {
     while (true) {
-      const step = await completionsReasoningSlot.run(carried, () => iterator.next());
+      const step = await completionsOutboundCarrySlot.run(carried, () => iterator.next());
       if (step.done) return;
       yield step.value;
     }
   } finally {
-    await completionsReasoningSlot.run(carried, () => iterator.return?.(undefined as never));
+    await completionsOutboundCarrySlot.run(carried, () => iterator.return?.(undefined as never));
   }
 }
 
@@ -454,6 +722,47 @@ function preserveProviderReasoningField(
   return converted;
 }
 
+/**
+ * 在流式 delta 与非流式 message 入站转换阶段采集 `tool_calls[].extra_content`（如 Gemini 3 `thought_signature`），
+ * 写入防拼接污染的 `additional_kwargs.__openai_tool_call_extra_content`；
+ * 普通不带 `extra_content` 的响应零开销、不附加任何多余字段。
+ *
+ * @author ding.shichen
+ */
+function preserveToolCallExtraContent(
+  converted: BaseMessage,
+  rawSource: unknown
+): BaseMessage {
+  if (!isNonNullRecord(rawSource) || !Array.isArray(rawSource.tool_calls)) {
+    return converted;
+  }
+  const captured: ToolCallExtraContentEntry[] = [];
+  for (let i = 0; i < rawSource.tool_calls.length; i += 1) {
+    const rawCall = rawSource.tool_calls[i];
+    if (!isNonNullRecord(rawCall) || !isNonNullRecord(rawCall.extra_content)) continue;
+    const callIndex = typeof rawCall.index === "number" && Number.isFinite(rawCall.index) ? rawCall.index : i;
+    const callId =
+      typeof rawCall.id === "string" && rawCall.id.trim().length > 0 ? rawCall.id.trim() : undefined;
+    captured.push({
+      callIndex,
+      ...(callId ? { callId } : {}),
+      extraContent: rawCall.extra_content
+    });
+  }
+  if (captured.length === 0) {
+    return converted;
+  }
+  const kw = (converted.additional_kwargs ?? {}) as Record<string, unknown>;
+  const existing = Array.isArray(kw[TOOL_CALL_EXTRA_CONTENT_KW_KEY])
+    ? (kw[TOOL_CALL_EXTRA_CONTENT_KW_KEY] as ToolCallExtraContentEntry[])
+    : [];
+  converted.additional_kwargs = {
+    ...kw,
+    [TOOL_CALL_EXTRA_CONTENT_KW_KEY]: [...existing, ...captured]
+  };
+  return converted;
+}
+
 export interface PatchOpenAICompletionsOptions {
   /** 是否在续轮请求中将历史助手消息的 `reasoning_content` 按原顺序回传给上游。 */
   preserveReasoningContent?: boolean;
@@ -462,8 +771,8 @@ export interface PatchOpenAICompletionsOptions {
 }
 
 /**
- * 为 `ChatOpenAICompletions` 及其子类（`ChatDeepSeek`、`GlmChatCompletions`）注入多模态内容块规范化，
- * 确保工具消息与用户消息中的标准 `image` / `file` / `audio` 块均被转换为 OpenAI 兼容协议格式；
+ * 为 `ChatOpenAICompletions` 及其子类（`ChatDeepSeek`、`GlmChatCompletions`）注入多模态内容块规范化、
+ * `role: "tool"` 媒体块提升、悬空 `assistant.tool_calls` 清洗与 `tool_calls[].extra_content` 严格往返；
  * 当 `preserveReasoningContent` 启用时，同步在续轮请求中保留历史助手消息的 `reasoning_content`；
  * 当 `maxTokensField` 指定时，按协议能力精确下发 `max_completion_tokens` 或 `max_tokens`。
  *
@@ -494,51 +803,50 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
     } as T["invocationParams"];
   }
 
-  if (preserveReasoningContent) {
-    const origGenerate = model._generate.bind(model);
-    model._generate = (
+  // 始终在调用链中传递每条历史消息的出站附带信息（tool_calls[].extra_content 始终启用，reasoning_content 按需启用）
+  const origGenerate = model._generate.bind(model);
+  model._generate = (
+    messages: BaseMessage[],
+    callOptions: T["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ) => {
+    const carried = extractOutboundCarryByCompletionsMessage(messages, preserveReasoningContent);
+    return completionsOutboundCarrySlot.run(carried, () =>
+      origGenerate(messages, callOptions, runManager)
+    );
+  };
+
+  const origStreamChunks = model._streamResponseChunks.bind(model);
+  model._streamResponseChunks = function (
+    messages: BaseMessage[],
+    callOptions: T["ParsedCallOptions"],
+    runManager?: CallbackManagerForLLMRun
+  ) {
+    const carried = extractOutboundCarryByCompletionsMessage(messages, preserveReasoningContent);
+    return runAsyncGeneratorWithOutboundCarry(carried, () =>
+      origStreamChunks(messages, callOptions, runManager)
+    );
+  };
+
+  const modelWithEvents = model as unknown as {
+    _streamChatModelEvents?: (
       messages: BaseMessage[],
       callOptions: T["ParsedCallOptions"],
       runManager?: CallbackManagerForLLMRun
-    ) => {
-      const carried = extractReasoningByCompletionsMessage(messages);
-      return completionsReasoningSlot.run(carried, () =>
-        origGenerate(messages, callOptions, runManager)
-      );
-    };
-
-    const origStreamChunks = model._streamResponseChunks.bind(model);
-    model._streamResponseChunks = function (
+    ) => AsyncGenerator<unknown>;
+  };
+  if (typeof modelWithEvents._streamChatModelEvents === "function") {
+    const origStreamEvents = modelWithEvents._streamChatModelEvents.bind(model);
+    modelWithEvents._streamChatModelEvents = function (
       messages: BaseMessage[],
       callOptions: T["ParsedCallOptions"],
       runManager?: CallbackManagerForLLMRun
     ) {
-      const carried = extractReasoningByCompletionsMessage(messages);
-      return runAsyncGeneratorWithReasoning(carried, () =>
-        origStreamChunks(messages, callOptions, runManager)
+      const carried = extractOutboundCarryByCompletionsMessage(messages, preserveReasoningContent);
+      return runAsyncGeneratorWithOutboundCarry(carried, () =>
+        origStreamEvents(messages, callOptions, runManager)
       );
     };
-
-    const modelWithEvents = model as unknown as {
-      _streamChatModelEvents?: (
-        messages: BaseMessage[],
-        callOptions: T["ParsedCallOptions"],
-        runManager?: CallbackManagerForLLMRun
-      ) => AsyncGenerator<unknown>;
-    };
-    if (typeof modelWithEvents._streamChatModelEvents === "function") {
-      const origStreamEvents = modelWithEvents._streamChatModelEvents.bind(model);
-      modelWithEvents._streamChatModelEvents = function (
-        messages: BaseMessage[],
-        callOptions: T["ParsedCallOptions"],
-        runManager?: CallbackManagerForLLMRun
-      ) {
-        const carried = extractReasoningByCompletionsMessage(messages);
-        return runAsyncGeneratorWithReasoning(carried, () =>
-          origStreamEvents(messages, callOptions, runManager)
-        );
-      };
-    }
   }
 
   const modelWithConverters = model as unknown as {
@@ -561,7 +869,10 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
       defaultRole
     ) {
       const converted = origConvertDelta(delta, rawResponse, defaultRole);
-      return preserveProviderReasoningField(converted, delta);
+      return preserveToolCallExtraContent(
+        preserveProviderReasoningField(converted, delta),
+        delta
+      );
     };
   }
   if (typeof modelWithConverters._convertCompletionsMessageToBaseMessage === "function") {
@@ -572,7 +883,10 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
       rawResponse
     ) {
       const converted = origConvertMessage(message, rawResponse);
-      return preserveProviderReasoningField(converted, message);
+      return preserveToolCallExtraContent(
+        preserveProviderReasoningField(converted, message),
+        message
+      );
     };
   }
 
@@ -592,14 +906,28 @@ export function patchOpenAICompletionsMultimodalContent<T extends ChatOpenAIComp
     requestOptions?: OpenAIClient.RequestOptions
   ) => {
     if (request && Array.isArray(request.messages)) {
-      const normalizedMessages = normalizeOpenAICompletionsMessages(request.messages);
-      const carried = preserveReasoningContent ? completionsReasoningSlot.getStore() : undefined;
-      const finalMessages = carried
-        ? attachReasoningContentToMessages(
-            normalizedMessages as Array<{ role?: unknown; reasoning_content?: unknown }>,
+      const carried = completionsOutboundCarrySlot.getStore();
+      // 先在原始下标严格对齐状态下回填 reasoning_content 与 tool_calls[].extra_content，
+      // 再执行悬空 tool_calls 清洗与 role="tool" 多模态提升（可能追加合成 user 消息改变数组长度）。
+      const withCarry = carried
+        ? attachOutboundCarryToMessages(
+            request.messages as Array<{
+              role?: unknown;
+              reasoning_content?: unknown;
+              tool_calls?: unknown;
+            }>,
             carried
           )
-        : normalizedMessages;
+        : request.messages;
+      const finalMessages = normalizeOpenAICompletionsMessages(
+        withCarry as Array<{
+          role?: unknown;
+          name?: unknown;
+          content?: unknown;
+          tool_calls?: unknown;
+          tool_call_id?: unknown;
+        }>
+      );
       if (finalMessages !== request.messages) {
         return origCompletionWithRetry(
           {
