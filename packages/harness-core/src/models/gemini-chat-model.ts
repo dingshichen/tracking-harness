@@ -179,8 +179,44 @@ export function isGemini3OrNewer(model: string): boolean {
 
 /** 判断模型标识是否属于 Gemini 2.5 Pro（禁止 `thinkingBudget: 0`，最低 128）。 */
 export function isGemini25Pro(model: string): boolean {
-  const clean = model.trim().replace(/^models\//, "");
-  return /gemini-2\.5-pro/i.test(clean);
+  const clean = model
+    .trim()
+    .replace(/^models\//i, "")
+    .replace(/^[^/]+\//, "");
+  return /^gemini-2\.5-pro(?:$|[-_.])/i.test(clean);
+}
+
+/** Gemini 2.5 系列各子模型的思考预算上下限与是否支持 `0` 关闭思考。 */
+export interface GeminiThinkingBudgetLimits {
+  min: number;
+  max: number;
+  canDisable: boolean;
+}
+
+/**
+ * 解析具体 Gemini 2.5 模型允许的 `thinkingBudget` 上下限：
+ * - `gemini-2.5-pro`: `[128, 32768]`，不支持 `0`；
+ * - `gemini-2.5-flash-lite`: `[512, 24576]`，支持 `0` 关闭；
+ * - `gemini-2.5-flash`: `[1, 24576]`，支持 `0` 关闭；
+ * - 其他支持 `thinkingBudget` 的模型默认采用 Flash 上限 `[128, 24576]`，支持 `0` 关闭。
+ *
+ * @author ding.shichen
+ */
+export function resolveGemini25ThinkingBudgetLimits(model: string): GeminiThinkingBudgetLimits {
+  const clean = model
+    .trim()
+    .replace(/^models\//i, "")
+    .replace(/^[^/]+\//, "");
+  if (/^gemini-2\.5-pro(?:$|[-_.])/i.test(clean)) {
+    return { min: 128, max: 32_768, canDisable: false };
+  }
+  if (/^gemini-2\.5-flash-lite(?:$|[-_.])/i.test(clean)) {
+    return { min: 512, max: 24_576, canDisable: true };
+  }
+  if (/^gemini-2\.5-flash(?:$|[-_.])/i.test(clean)) {
+    return { min: 1, max: 24_576, canDisable: true };
+  }
+  return { min: 128, max: 24_576, canDisable: true };
 }
 
 function mapReasoningBudgetGemini(effort: Exclude<ReasoningEffort, "off">): number {
@@ -239,14 +275,28 @@ export function buildGeminiThinkingConfig(input: {
   }
 
   // Gemini 2.5 及其他支持思考预算的模型
+  const limits = resolveGemini25ThinkingBudgetLimits(input.model);
   if (effort !== null) {
-    let budget = mapReasoningBudgetGemini(effort);
+    let budget = Math.max(limits.min, Math.min(mapReasoningBudgetGemini(effort), limits.max));
     if (
       typeof input.maxOutputTokens === "number" &&
       Number.isFinite(input.maxOutputTokens) &&
-      input.maxOutputTokens > 1024
+      input.maxOutputTokens > 0
     ) {
-      budget = Math.max(128, Math.min(budget, Math.floor(input.maxOutputTokens) - 1024));
+      const totalOutput = Math.floor(input.maxOutputTokens);
+      // 思考与正文共享 maxOutputTokens：输出上限 > 2048 时预留 1024 给正文，<= 2048 时至少保留一半给可见输出
+      const reservedForOutput = totalOutput > 2048 ? 1024 : Math.max(1, Math.ceil(totalOutput / 2));
+      const maxBudgetForOutput = Math.max(0, totalOutput - reservedForOutput);
+      if (maxBudgetForOutput < limits.min) {
+        if (limits.canDisable) {
+          return {
+            thinkingBudget: 0
+          };
+        }
+        budget = limits.min;
+      } else {
+        budget = Math.min(budget, maxBudgetForOutput);
+      }
     }
     return {
       thinkingBudget: budget,
@@ -255,7 +305,7 @@ export function buildGeminiThinkingConfig(input: {
   }
   if (input.explicitThinkingOff) {
     return {
-      thinkingBudget: isGemini25Pro(input.model) ? 128 : 0
+      thinkingBudget: limits.canDisable ? 0 : limits.min
     };
   }
   return undefined;
@@ -831,6 +881,79 @@ export async function* parseGeminiResponseStream(
       ? "json"
       : "detect";
   let sseBuffer = "";
+  let sseDataLines: string[] = [];
+
+  const dispatchSseEvent = (): GeminiGenerateContentResponse | null => {
+    if (sseDataLines.length === 0) return null;
+    const payload = sseDataLines.join("\n").trim();
+    sseDataLines = [];
+    if (!payload || payload === "[DONE]") return null;
+    try {
+      return JSON.parse(payload) as GeminiGenerateContentResponse;
+    } catch {
+      // 忽略非 JSON SSE 心跳或注释负载
+      return null;
+    }
+  };
+
+  const processSseLine = (rawLine: string): GeminiGenerateContentResponse | null => {
+    // WHATWG SSE 规范：空行表示事件边界，合并同一事件累积的多条 data 行后解析
+    if (rawLine === "") {
+      return dispatchSseEvent();
+    }
+    if (rawLine.startsWith(":")) {
+      return null;
+    }
+    const colonIdx = rawLine.indexOf(":");
+    const field = colonIdx === -1 ? rawLine : rawLine.slice(0, colonIdx);
+    let value = colonIdx === -1 ? "" : rawLine.slice(colonIdx + 1);
+    if (value.startsWith(" ")) {
+      value = value.slice(1);
+    }
+    if (field === "data") {
+      sseDataLines.push(value);
+    }
+    return null;
+  };
+
+  const feedSseText = (chunkText: string, flush = false): GeminiGenerateContentResponse[] => {
+    const out: GeminiGenerateContentResponse[] = [];
+    sseBuffer += chunkText;
+
+    let lineStart = 0;
+    for (let i = 0; i < sseBuffer.length; i += 1) {
+      const ch = sseBuffer[i]!;
+      if (ch === "\r") {
+        // 跨分片 CRLF 保护：若 `\r` 位于当前分片末尾且未结束流，等待下一分片确认是否紧跟 `\n`
+        if (i + 1 === sseBuffer.length && !flush) {
+          break;
+        }
+        const emitted = processSseLine(sseBuffer.slice(lineStart, i));
+        if (emitted) out.push(emitted);
+        if (i + 1 < sseBuffer.length && sseBuffer[i + 1] === "\n") {
+          i += 1;
+        }
+        lineStart = i + 1;
+      } else if (ch === "\n") {
+        const emitted = processSseLine(sseBuffer.slice(lineStart, i));
+        if (emitted) out.push(emitted);
+        lineStart = i + 1;
+      }
+    }
+
+    sseBuffer = sseBuffer.slice(lineStart);
+
+    if (flush) {
+      if (sseBuffer.length > 0) {
+        const emitted = processSseLine(sseBuffer);
+        if (emitted) out.push(emitted);
+        sseBuffer = "";
+      }
+      const trailing = dispatchSseEvent();
+      if (trailing) out.push(trailing);
+    }
+    return out;
+  };
 
   // JSON 数组/NDJSON 增量对象状态机
   let jsonDepth = 0;
@@ -890,20 +1013,19 @@ export async function* parseGeminiResponseStream(
 
       if (mode === "detect") {
         sseBuffer += text;
-        const trimmed = sseBuffer.trimStart();
+        const trimmed = sseBuffer.replace(/^\uFEFF/, "").trimStart();
         if (!trimmed) continue;
-        if (trimmed.startsWith("data:") || trimmed.startsWith("event:")) {
+        if (
+          trimmed.startsWith("data:") ||
+          trimmed.startsWith("event:") ||
+          trimmed.startsWith("id:") ||
+          trimmed.startsWith(":")
+        ) {
           mode = "sse";
-          const carry = sseBuffer;
+          const carry = sseBuffer.replace(/^\uFEFF/, "");
           sseBuffer = "";
-          const lines = carry.split(/\r?\n/);
-          sseBuffer = lines.pop() ?? "";
-          for (const line of lines) {
-            const l = line.trim();
-            if (!l.startsWith("data:")) continue;
-            const payload = l.slice(5).trim();
-            if (!payload || payload === "[DONE]") continue;
-            yield JSON.parse(payload) as GeminiGenerateContentResponse;
+          for (const item of feedSseText(carry, false)) {
+            yield item;
           }
           continue;
         }
@@ -920,19 +1042,8 @@ export async function* parseGeminiResponseStream(
       }
 
       if (mode === "sse") {
-        sseBuffer += text;
-        const lines = sseBuffer.split(/\r?\n/);
-        sseBuffer = lines.pop() ?? "";
-        for (const line of lines) {
-          const l = line.trim();
-          if (!l.startsWith("data:")) continue;
-          const payload = l.slice(5).trim();
-          if (!payload || payload === "[DONE]") continue;
-          try {
-            yield JSON.parse(payload) as GeminiGenerateContentResponse;
-          } catch {
-            // 忽略非 JSON SSE 心跳行
-          }
+        for (const item of feedSseText(text, false)) {
+          yield item;
         }
       } else {
         for (const item of emitJsonObjects(text)) {
@@ -942,20 +1053,28 @@ export async function* parseGeminiResponseStream(
     }
 
     const tail = decoder.decode();
-    if (mode === "sse") {
+    if (mode === "detect") {
       sseBuffer += tail;
-      if (sseBuffer.trim()) {
-        const l = sseBuffer.trim();
-        if (l.startsWith("data:")) {
-          const payload = l.slice(5).trim();
-          if (payload && payload !== "[DONE]") {
-            try {
-              yield JSON.parse(payload) as GeminiGenerateContentResponse;
-            } catch {
-              // 忽略尾部残留
-            }
-          }
+      const trimmed = sseBuffer.replace(/^\uFEFF/, "").trimStart();
+      if (
+        trimmed.startsWith("data:") ||
+        trimmed.startsWith("event:") ||
+        trimmed.startsWith("id:") ||
+        trimmed.startsWith(":")
+      ) {
+        const carry = sseBuffer.replace(/^\uFEFF/, "");
+        sseBuffer = "";
+        for (const item of feedSseText(carry, true)) {
+          yield item;
         }
+      } else if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+        for (const item of emitJsonObjects(sseBuffer)) {
+          yield item;
+        }
+      }
+    } else if (mode === "sse") {
+      for (const item of feedSseText(tail, true)) {
+        yield item;
       }
     } else if (tail) {
       for (const item of emitJsonObjects(tail)) {
