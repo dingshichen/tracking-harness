@@ -84,13 +84,18 @@ export async function registerHarnessApi(
   });
 
   app.setErrorHandler((err, request, reply) => {
-    if (
-      (err as { code?: string }).code === "FST_ERR_CTP_BODY_TOO_LARGE" &&
-      (request.url.split("?")[0] ?? "") === "/upload"
-    ) {
+    const errCode = (err as { code?: string }).code;
+    const urlPath = request.url.split("?")[0] ?? "";
+    if (errCode === "FST_ERR_CTP_BODY_TOO_LARGE" && urlPath === "/upload") {
       return reply.status(413).send({
         error: "文件体积超过 100 MB 上限。",
         code: "ATTACHMENT_TOO_LARGE"
+      });
+    }
+    if (errCode === "FST_ERR_CTP_BODY_TOO_LARGE" && urlPath === "/rpc") {
+      return reply.status(413).send({
+        error: "请求体体积超过上限，请确保导入技能目录不超过 50 MB。",
+        code: "RPC_BODY_TOO_LARGE"
       });
     }
     const statusCode =

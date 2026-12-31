@@ -753,6 +753,8 @@ export interface RemoveGitWorktreeResult {
 export interface SkillImportFileEntry {
   relativePath: string;
   content: string;
+  /** 文件内容编码：默认 `"utf8"`；二进制资源可使用 `"base64"` 无损传输。 */
+  encoding?: "utf8" | "base64";
 }
 
 /**

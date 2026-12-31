@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { MAX_RPC_BODY_LIMIT_BYTES } from "@tracking-harness/protocol";
 import { dispatchJsonRpc } from "../rpc-dispatcher.js";
 import {
   DRAIN_BLOCKED_RPC_METHODS,
@@ -11,7 +12,7 @@ import {
 export function registerRpcRoutes(app: FastifyInstance, ctx: HarnessApiContext): void {
   const { driver, engine, ptyManager, isDraining, touchServerActivity } = ctx;
 
-  app.post("/rpc", async (request, reply) => {
+  app.post("/rpc", { bodyLimit: MAX_RPC_BODY_LIMIT_BYTES }, async (request, reply) => {
     const rawBody = request.body as { id?: unknown; method?: string } | undefined;
     if (
       isDraining() &&

@@ -182,15 +182,20 @@ export class HarnessRpcClient {
   async call<M extends RpcMethodName>(
     method: M,
     params?: RpcParams<M>,
-    allowRefreshRetry = true
+    allowRefreshRetry = true,
+    explicitSessionId?: string
   ): Promise<RpcResult<M>> {
     if (allowRefreshRetry && this.authOptions.ensureFreshAccessToken) {
       await this.authOptions.ensureFreshAccessToken().catch(() => false);
     }
     const paramSessionId =
-      params && typeof params === "object" && "sessionId" in params && typeof (params as { sessionId?: unknown }).sessionId === "string"
+      explicitSessionId?.trim() ||
+      (params &&
+      typeof params === "object" &&
+      "sessionId" in params &&
+      typeof (params as { sessionId?: unknown }).sessionId === "string"
         ? (params as { sessionId: string }).sessionId
-        : undefined;
+        : undefined);
     const retryDelays = [300, 700, 1400];
     const canRetryNetwork = isReadonlyRetryableRpcMethod(method);
     const bodyPayload = JSON.stringify({
@@ -219,11 +224,46 @@ export class HarnessRpcClient {
     if (res.status === 401 && allowRefreshRetry && this.authOptions.onUnauthorized) {
       const refreshed = await this.authOptions.onUnauthorized();
       if (refreshed) {
-        return this.call(method, params, false);
+        return this.call(method, params, false, explicitSessionId);
       }
     }
     if (!res.ok) {
-      throw new Error(`RPC HTTP ${res.status}: ${await res.text()}`);
+      const rawText = await res.text();
+      let parsedMsg: string | null = null;
+      let parsedCode: string | undefined;
+      try {
+        const parsed = JSON.parse(rawText) as {
+          error?: unknown;
+          message?: unknown;
+          code?: unknown;
+        };
+        if (typeof parsed.code === "string") {
+          parsedCode = parsed.code;
+        }
+        if (typeof parsed.error === "string" && parsed.error.trim()) {
+          parsedMsg = parsed.error.trim();
+        } else if (
+          parsed.error &&
+          typeof parsed.error === "object" &&
+          typeof (parsed.error as { message?: unknown }).message === "string" &&
+          (parsed.error as { message: string }).message.trim()
+        ) {
+          parsedMsg = (parsed.error as { message: string }).message.trim();
+        } else if (typeof parsed.message === "string" && parsed.message.trim()) {
+          parsedMsg = parsed.message.trim();
+        }
+      } catch {
+        // 非 JSON 错误体保留原始 HTTP 提示
+      }
+      const err = new Error(parsedMsg || `RPC HTTP ${res.status}: ${rawText}`) as Error & {
+        status?: number;
+        code?: string;
+      };
+      err.status = res.status;
+      if (parsedCode) {
+        err.code = parsedCode;
+      }
+      throw err;
     }
     const json = (await res.json()) as JsonRpcResponse;
     if (json.error) {

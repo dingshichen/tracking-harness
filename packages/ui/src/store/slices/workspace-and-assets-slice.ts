@@ -1,4 +1,5 @@
 import {
+  getEnabledModels,
   getProjectPrimaryDirectory,
   type ArtifactRecord,
   type AssetScope,
@@ -10,6 +11,7 @@ import {
   type SkillImportFileEntry,
   type SkillSummary
 } from "@tracking-harness/protocol";
+import type { HarnessRpcClient } from "../../client/harness-client.js";
 import {
   resolveArtifactWorkspacePath
 } from "../../utils/artifact-export.js";
@@ -18,7 +20,8 @@ import {
   normalizeWorkspacePathKey
 } from "../../utils/preferences.js";
 import type {
-  HarnessStoreSlice
+  HarnessStoreSlice,
+  HarnessUiState
 } from "../types.js";
 import {
   isEnvironmentGitRepo,
@@ -27,6 +30,9 @@ import {
 import {
   storeRuntime
 } from "../runtime-context.js";
+import {
+  ensureActiveSessionId
+} from "../helpers/session-cache-and-drafts.js";
 import {
   needsLocalDaemonRuntimeContextRefresh,
   refreshBaselineContext,
@@ -109,6 +115,61 @@ type WorkspaceAndAssetsSliceKeys =
   | "upsertRoutine"
   | "deleteRoutine"
   | "triggerRoutine";
+
+/**
+ * 云端模式下在执行写入型资产操作（导入/新建技能、写入记忆）前，确保目标云端会话空间已就绪：
+ * - 当前处于云端新会话草稿态（activeSessionId 为空）时，自动实例化草稿会话，避免中控返回“请先创建或选择会话”；
+ * - 桌面统一模式下若主画布位于本机端、但在弹窗中切到「云端」写入资产，则在云端创建会话并显式返回其 sessionId。
+ * @author ding.shichen
+ */
+async function ensureCloudSessionForAssetWrite(
+  get: () => HarnessUiState,
+  set: (partial: Partial<HarnessUiState> | ((s: HarnessUiState) => Partial<HarnessUiState>)) => void,
+  targetMode: "local-daemon" | "cloud",
+  targetClient: HarnessRpcClient
+): Promise<string | undefined> {
+  if (targetMode !== "cloud") {
+    return undefined;
+  }
+  const state = get();
+  const isAuthenticatedCloud =
+    state.environment?.mode === "sandbox" ||
+    state.authStatus === "authenticated" ||
+    Boolean(state.currentUser);
+  if (!isAuthenticatedCloud) {
+    return undefined;
+  }
+
+  const unified = isUnifiedDesktopMode(state);
+  if (!unified || state.executionMode === "cloud") {
+    if (state.activeSessionId) {
+      return undefined;
+    }
+    const createdId = await ensureActiveSessionId(get, set);
+    if (!createdId) {
+      throw new Error("未能创建云端会话空间，请稍后重试。");
+    }
+    return undefined;
+  }
+
+  const cloudSettings = state.cloudSettings ?? state.settings;
+  const enabledModels = getEnabledModels(cloudSettings);
+  const preferredModelId =
+    cloudSettings?.activeModelId && enabledModels.some((m) => m.id === cloudSettings.activeModelId)
+      ? cloudSettings.activeModelId
+      : enabledModels[0]?.id;
+  const created = await targetClient.call("session.create", {
+    modelId: preferredModelId || undefined
+  });
+  set((s) => ({
+    ...buildSessionPoolUpdatePatch(s, "cloud", (list) => [
+      created,
+      ...list.filter((item) => item.id !== created.id)
+    ]),
+    cloudLastActiveSessionId: created.id
+  }));
+  return created.id;
+}
 
 export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssetsSliceKeys> = (set, get) => ({
   todos: [],
@@ -717,16 +778,28 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   }) => {
     const state = get();
     const targetMode = resolveActiveConfigMode(state);
-    const targetClient = resolveClientForMode(state, targetMode);
-    const saved = await targetClient.call("skills.write", {
+    const initialClient = resolveClientForMode(state, targetMode);
+    const explicitSessionId = await ensureCloudSessionForAssetWrite(
+      get,
+      set,
+      targetMode,
+      initialClient
+    );
+    const targetClient = resolveClientForMode(get(), targetMode);
+    const writeParams = {
       id: input.id,
       scope: input.scope ?? "project",
       content: input.content,
       ...(input.mode ? { mode: input.mode } : {})
-    });
+    };
+    const saved = explicitSessionId
+      ? await targetClient.call("skills.write", writeParams, true, explicitSessionId)
+      : await targetClient.call("skills.write", writeParams);
     let latestSkills: SkillSummary[] | null = null;
     try {
-      const listed = await targetClient.call("skills.list");
+      const listed = explicitSessionId
+        ? await targetClient.call("skills.list", undefined, true, explicitSessionId)
+        : await targetClient.call("skills.list");
       if (Array.isArray(listed)) {
         latestSkills = listed;
       }
@@ -763,16 +836,28 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   }) => {
     const state = get();
     const targetMode = resolveActiveConfigMode(state);
-    const targetClient = resolveClientForMode(state, targetMode);
-    const saved = await targetClient.call("skills.import", {
+    const initialClient = resolveClientForMode(state, targetMode);
+    const explicitSessionId = await ensureCloudSessionForAssetWrite(
+      get,
+      set,
+      targetMode,
+      initialClient
+    );
+    const targetClient = resolveClientForMode(get(), targetMode);
+    const importParams = {
       id: input.id,
       scope: input.scope ?? "project",
       files: input.files,
       ...(input.overwrite !== undefined ? { overwrite: input.overwrite } : {})
-    });
+    };
+    const saved = explicitSessionId
+      ? await targetClient.call("skills.import", importParams, true, explicitSessionId)
+      : await targetClient.call("skills.import", importParams);
     let latestSkills: SkillSummary[] | null = null;
     try {
-      const listed = await targetClient.call("skills.list");
+      const listed = explicitSessionId
+        ? await targetClient.call("skills.list", undefined, true, explicitSessionId)
+        : await targetClient.call("skills.list");
       if (Array.isArray(listed)) {
         latestSkills = listed;
       }
@@ -881,8 +966,17 @@ export const createWorkspaceAndAssetsSlice: HarnessStoreSlice<WorkspaceAndAssets
   writeMemoryFile: async (path: string, content: string) => {
     const state = get();
     const targetMode = resolveActiveConfigMode(state);
-    const targetClient = resolveClientForMode(state, targetMode);
-    const saved = await targetClient.call("memories.write", { path, content });
+    const initialClient = resolveClientForMode(state, targetMode);
+    const explicitSessionId = await ensureCloudSessionForAssetWrite(
+      get,
+      set,
+      targetMode,
+      initialClient
+    );
+    const targetClient = resolveClientForMode(get(), targetMode);
+    const saved = explicitSessionId
+      ? await targetClient.call("memories.write", { path, content }, true, explicitSessionId)
+      : await targetClient.call("memories.write", { path, content });
     set((s) => {
       const currentMemories = isUnifiedDesktopMode(s)
         ? targetMode === "cloud"

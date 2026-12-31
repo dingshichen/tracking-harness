@@ -7,6 +7,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
+  MAX_SKILL_IMPORT_FILES,
+  MAX_SKILL_IMPORT_SINGLE_FILE_BYTES,
+  MAX_SKILL_IMPORT_TOTAL_BYTES,
   normalizeSkillMarkdownText,
   parseSkillFrontmatterAllowedTools,
   type AssetScope,
@@ -483,9 +486,9 @@ export async function readSkillFileFromDirectories(
 }
 
 const SKILL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const MAX_IMPORT_FILES = 100;
-const MAX_IMPORT_SINGLE_FILE_BYTES = 512 * 1024;
-const MAX_IMPORT_TOTAL_BYTES = 2 * 1024 * 1024;
+const MAX_IMPORT_FILES = MAX_SKILL_IMPORT_FILES;
+const MAX_IMPORT_SINGLE_FILE_BYTES = MAX_SKILL_IMPORT_SINGLE_FILE_BYTES;
+const MAX_IMPORT_TOTAL_BYTES = MAX_SKILL_IMPORT_TOTAL_BYTES;
 const INVALID_WIN_CHAR_RE = /[<>:"|?*\x00-\x1F]/;
 
 /**
@@ -636,29 +639,38 @@ export async function writeSkillToScopedDirectories(
       throw new Error(`导入文件数量超过上限（最多 ${MAX_IMPORT_FILES} 个）。`);
     }
 
-    const deduped = new Map<string, { segments: string[]; content: string }>();
+    const deduped = new Map<
+      string,
+      { segments: string[]; encoding: "utf8" | "base64"; content: string; decodedBuffer?: Buffer }
+    >();
     let totalBytes = 0;
 
     for (const entry of input.files) {
       const segments = validateImportRelativePath(entry.relativePath);
       const key = segments.join("/");
       const rawContent = typeof entry.content === "string" ? entry.content : "";
-      const fileBytes = Buffer.byteLength(rawContent, "utf8");
+      const encoding = entry.encoding === "base64" ? "base64" : "utf8";
+      const decodedBuffer = encoding === "base64" ? Buffer.from(rawContent, "base64") : undefined;
+      const fileBytes = decodedBuffer ? decodedBuffer.byteLength : Buffer.byteLength(rawContent, "utf8");
       if (fileBytes > MAX_IMPORT_SINGLE_FILE_BYTES) {
-        throw new Error(`导入文件「${key}」超过单文件大小上限（512 KB）。`);
+        throw new Error(`导入文件「${key}」超过单文件大小上限（50 MB）。`);
       }
       totalBytes += fileBytes;
       if (totalBytes > MAX_IMPORT_TOTAL_BYTES) {
-        throw new Error("导入技能目录总大小超过上限（2 MB）。");
+        throw new Error("导入技能目录总大小超过上限（50 MB）。");
       }
-      deduped.set(key, { segments, content: rawContent });
+      deduped.set(key, { segments, encoding, content: rawContent, decodedBuffer });
     }
 
     const skillManifest = deduped.get("SKILL.md");
     if (!skillManifest) {
       throw new Error("导入的技能目录缺少顶层 SKILL.md 文件。");
     }
-    const normalizedManifest = normalizeSkillText(skillManifest.content);
+    const manifestRawText =
+      skillManifest.encoding === "base64" && skillManifest.decodedBuffer
+        ? skillManifest.decodedBuffer.toString("utf8")
+        : skillManifest.content;
+    const normalizedManifest = normalizeSkillText(manifestRawText);
     if (!normalizedManifest.trim()) {
       throw new Error("SKILL.md 内容不能为空。");
     }
@@ -755,11 +767,14 @@ export async function writeSkillToScopedDirectories(
         } else {
           createdFiles.push(targetFile);
         }
-        const contentToWrite = relKey === "SKILL.md" ? normalizedManifest : item.content;
-        await fs.writeFile(targetFile, contentToWrite, "utf8");
         if (relKey === "SKILL.md") {
+          await fs.writeFile(targetFile, normalizedManifest, "utf8");
           targetSkillMdPath = targetFile;
-          savedSkillMdContent = contentToWrite;
+          savedSkillMdContent = normalizedManifest;
+        } else if (item.encoding === "base64" && item.decodedBuffer) {
+          await fs.writeFile(targetFile, item.decodedBuffer);
+        } else {
+          await fs.writeFile(targetFile, item.content, "utf8");
         }
       }
     } catch (err) {

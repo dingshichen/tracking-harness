@@ -225,12 +225,25 @@ export function createRpcClientForTarget(
     return new HarnessRpcClient(normalizedUrl, {
       getAccessToken: () => get().controlCenterClient.getAccessToken(),
       getWorkspaceId: () => get().activeWorkspaceId ?? targetWorkspaceId,
-      getSessionId: () => get().activeSessionId,
+      getSessionId: () => {
+        const s = get();
+        if (!s.activeSessionId) return null;
+        if (isUnifiedDesktopMode(s) && resolveSessionOrigin(s, s.activeSessionId) !== "cloud") {
+          return null;
+        }
+        return s.activeSessionId;
+      },
       getClientId: () => get().clientId,
       getDeviceLabel: () => get().deviceLabel,
       requestWsTicket: async (purpose, workspaceId, ticketOpts) => {
-        const targetSessionId = ticketOpts?.sessionId ?? get().activeSessionId ?? undefined;
-        const res = await get().controlCenterClient.createWsTicket(
+        const s = get();
+        const activeCloudSessionId =
+          s.activeSessionId &&
+          (!isUnifiedDesktopMode(s) || resolveSessionOrigin(s, s.activeSessionId) === "cloud")
+            ? s.activeSessionId
+            : undefined;
+        const targetSessionId = ticketOpts?.sessionId ?? activeCloudSessionId;
+        const res = await s.controlCenterClient.createWsTicket(
           purpose,
           workspaceId ?? undefined,
           targetSessionId,

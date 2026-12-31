@@ -43,6 +43,12 @@ import {
   WorkspaceStorageStatsSchema
 } from "./models.js";
 import { ProjectSchema } from "./project.js";
+
+/**
+ * HTTP `/rpc` 请求体上限（80 MB）：足以容纳 50 MB 技能目录经 Base64 / JSON 序列化后的载荷。
+ * @author ding.shichen
+ */
+export const MAX_RPC_BODY_LIMIT_BYTES = 80 * 1024 * 1024;
 import { SessionLibraryFileRecordSchema } from "./library.js";
 import {
   BotTicketAttentionSchema,
@@ -922,7 +928,8 @@ export const RpcMethodSchemas = {
         .array(
           z.object({
             relativePath: z.string().trim().min(1),
-            content: z.string()
+            content: z.string(),
+            encoding: z.enum(["utf8", "base64"]).optional()
           })
         )
         .min(1),

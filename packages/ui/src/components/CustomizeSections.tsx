@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, Eye, EyeOff, FileText, Loader2, Pencil, Plus, Save, Trash2, Upload, X } from "lucide-react";
 import {
   DEFAULT_BOT_AVATAR,
+  MAX_SKILL_IMPORT_FILES,
+  MAX_SKILL_IMPORT_SINGLE_FILE_BYTES,
+  MAX_SKILL_IMPORT_TOTAL_BYTES,
   type AssetScope,
   type BotAvatar,
   type MemoryFileSummary,
@@ -21,6 +24,26 @@ import {
 function estimateDraftTokens(text: string): number {
   if (!text) return 0;
   return Math.max(1, Math.ceil(text.length / 4));
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const CHUNK_SIZE = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    const chunk = bytes.subarray(i, Math.min(i + CHUNK_SIZE, bytes.length));
+    parts.push(String.fromCharCode(...chunk));
+  }
+  return btoa(parts.join(""));
+}
+
+function formatImportBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  if (bytes >= 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  }
+  return `${bytes} B`;
 }
 
 const CLIENT_SKILL_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -148,6 +171,7 @@ export const CustomizeSkillsSection: React.FC<{
   const [importSkillId, setImportSkillId] = useState("");
   const [importOverwrite, setImportOverwrite] = useState(false);
   const [importFiles, setImportFiles] = useState<SkillImportFileEntry[]>([]);
+  const [importTotalBytes, setImportTotalBytes] = useState(0);
   const [submittingImport, setSubmittingImport] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -184,6 +208,7 @@ export const CustomizeSkillsSection: React.FC<{
       setImportSkillId("");
       setImportOverwrite(false);
       setImportFiles([]);
+      setImportTotalBytes(0);
       setEditingSkillId(null);
       setEditLoadingId(null);
       setEditDraftContent("");
@@ -354,6 +379,13 @@ export const CustomizeSkillsSection: React.FC<{
 
     try {
       const rawFiles = Array.from(fileList);
+      if (rawFiles.length > MAX_SKILL_IMPORT_FILES) {
+        setImportFiles([]);
+        setImportTotalBytes(0);
+        setSkillError(`导入文件数量超过上限（最多 ${MAX_SKILL_IMPORT_FILES} 个）。`);
+        return;
+      }
+
       const relPaths = rawFiles.map((file) => {
         const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
         return rel.replace(/^\/+/, "");
@@ -372,7 +404,8 @@ export const CustomizeSkillsSection: React.FC<{
           ? Array.from(firstSegments)[0]!
           : "";
 
-      const entries: SkillImportFileEntry[] = [];
+      const innerPaths: string[] = [];
+      let declaredTotalBytes = 0;
       for (let i = 0; i < rawFiles.length; i++) {
         const rawRel = relPaths[i]!;
         const innerRel =
@@ -384,17 +417,92 @@ export const CustomizeSkillsSection: React.FC<{
           setSkillError("导入文件路径包含非法字符或路径穿越，已拒绝。");
           return;
         }
-        const content = await rawFiles[i]!.text();
-        entries.push({ relativePath: innerRel, content });
+        const fileSize = rawFiles[i]!.size;
+        if (typeof fileSize === "number" && Number.isFinite(fileSize)) {
+          if (fileSize > MAX_SKILL_IMPORT_SINGLE_FILE_BYTES) {
+            setImportFiles([]);
+            setImportTotalBytes(0);
+            setSkillError(`导入文件「${innerRel}」超过单文件大小上限（50 MB）。`);
+            return;
+          }
+          declaredTotalBytes += fileSize;
+          if (declaredTotalBytes > MAX_SKILL_IMPORT_TOTAL_BYTES) {
+            setImportFiles([]);
+            setImportTotalBytes(0);
+            setSkillError("导入技能目录总大小超过上限（50 MB）。");
+            return;
+          }
+        }
+        innerPaths.push(innerRel);
       }
 
-      if (!entries.some((entry) => entry.relativePath === "SKILL.md")) {
+      if (!innerPaths.some((p) => p === "SKILL.md")) {
         setImportFiles([]);
+        setImportTotalBytes(0);
         setSkillError("导入的技能目录缺少顶层 SKILL.md 文件。");
         return;
       }
 
+      const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+      const utf8Encoder = new TextEncoder();
+      const entries: SkillImportFileEntry[] = [];
+      let actualTotalBytes = 0;
+      for (let i = 0; i < rawFiles.length; i++) {
+        const file = rawFiles[i]!;
+        const innerRel = innerPaths[i]!;
+        if (typeof file.arrayBuffer === "function") {
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          const fileBytes = bytes.byteLength;
+          if (fileBytes > MAX_SKILL_IMPORT_SINGLE_FILE_BYTES) {
+            setImportFiles([]);
+            setImportTotalBytes(0);
+            setSkillError(`导入文件「${innerRel}」超过单文件大小上限（50 MB）。`);
+            return;
+          }
+          actualTotalBytes += fileBytes;
+          if (actualTotalBytes > MAX_SKILL_IMPORT_TOTAL_BYTES) {
+            setImportFiles([]);
+            setImportTotalBytes(0);
+            setSkillError("导入技能目录总大小超过上限（50 MB）。");
+            return;
+          }
+          const hasNullByte = bytes.includes(0);
+          if (!hasNullByte) {
+            try {
+              const text = utf8Decoder.decode(bytes);
+              entries.push({ relativePath: innerRel, content: text });
+              continue;
+            } catch {
+              // 非法 UTF-8 序列回退至 Base64 无损传输
+            }
+          }
+          entries.push({
+            relativePath: innerRel,
+            content: uint8ArrayToBase64(bytes),
+            encoding: "base64"
+          });
+        } else {
+          const content = await file.text();
+          const fileBytes = utf8Encoder.encode(content).byteLength;
+          if (fileBytes > MAX_SKILL_IMPORT_SINGLE_FILE_BYTES) {
+            setImportFiles([]);
+            setImportTotalBytes(0);
+            setSkillError(`导入文件「${innerRel}」超过单文件大小上限（50 MB）。`);
+            return;
+          }
+          actualTotalBytes += fileBytes;
+          if (actualTotalBytes > MAX_SKILL_IMPORT_TOTAL_BYTES) {
+            setImportFiles([]);
+            setImportTotalBytes(0);
+            setSkillError("导入技能目录总大小超过上限（50 MB）。");
+            return;
+          }
+          entries.push({ relativePath: innerRel, content });
+        }
+      }
+
       setImportFiles(entries);
+      setImportTotalBytes(actualTotalBytes);
       if (sharedRoot && !importSkillId.trim()) {
         setImportSkillId(sharedRoot);
       }
@@ -434,7 +542,7 @@ export const CustomizeSkillsSection: React.FC<{
         overwrite: importOverwrite
       });
       const manifest = importFiles.find((f) => f.relativePath === "SKILL.md");
-      if (manifest) {
+      if (manifest && manifest.encoding !== "base64") {
         setPreviewCache((prev) => ({
           ...prev,
           [saved.id]: { content: manifest.content, allowedTools: saved.allowedTools }
@@ -443,6 +551,7 @@ export const CustomizeSkillsSection: React.FC<{
       setCreatorPanel("none");
       setImportSkillId("");
       setImportFiles([]);
+      setImportTotalBytes(0);
       setImportOverwrite(false);
       showToast(`已导入技能「${saved.name}」。`);
     } catch (err) {
@@ -952,7 +1061,7 @@ export const CustomizeSkillsSection: React.FC<{
               </button>
               {importFiles.length > 0 && (
                 <span className="font-code text-[11px] text-fg-muted">
-                  已选 {importFiles.length} 个文件
+                  已选 {importFiles.length} 个文件（{formatImportBytes(importTotalBytes)}）
                 </span>
               )}
             </div>

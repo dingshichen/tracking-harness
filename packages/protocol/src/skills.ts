@@ -1,6 +1,14 @@
 import { normalizeToolRulePatternList } from "./models.js";
 
 /**
+ * 技能目录导入限制常量（前后端与沙箱驱动共享单一事实来源）。
+ * @author ding.shichen
+ */
+export const MAX_SKILL_IMPORT_FILES = 500;
+export const MAX_SKILL_IMPORT_SINGLE_FILE_BYTES = 50 * 1024 * 1024;
+export const MAX_SKILL_IMPORT_TOTAL_BYTES = 50 * 1024 * 1024;
+
+/**
  * 保留给工作台内置动作的斜杠命令名集合（不作为技能 ID 匹配）。
  * @author ding.shichen
  */

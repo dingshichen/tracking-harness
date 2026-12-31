@@ -7,6 +7,7 @@ import {
   getPermissionModeLabel,
   hasDisallowedCloudMcpServers,
   isCloudOneClickMcpServer,
+  MAX_RPC_BODY_LIMIT_BYTES,
   normalizeAllowedPermissionModes,
   normalizePermissionMode,
   redactMcpServerConfig,
@@ -827,7 +828,7 @@ export function registerGatewayProxyRoutes(app: FastifyInstance, deps: GatewayPr
   });
 
   // 按会话隔离空间分发 JSON-RPC 请求
-  app.post("/rpc", async (req, reply) => {
+  app.post("/rpc", { bodyLimit: MAX_RPC_BODY_LIMIT_BYTES }, async (req, reply) => {
     const ctx = await requireAuth(req, deps.authService);
     const isAdmin = ctx.user.platformRole === "platform_admin" || ctx.orgRole === "org_admin";
     const body = (req.body ?? {}) as {
