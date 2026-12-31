@@ -185,6 +185,52 @@ export class SessionControlAndInterruptManager {
     this.resolvedControlLookups.delete(sessionId);
   }
 
+  /** 从单条控制权事件还原并缓存会话控制状态。 */
+  private cacheControlFromEnvelope(
+    sessionId: string,
+    envelope: HarnessEventEnvelope | null | undefined
+  ): SessionControlState | undefined {
+    this.resolvedControlLookups.add(sessionId);
+    if (!envelope || envelope.event.type !== "control.transferred") {
+      return undefined;
+    }
+    const ev = envelope.event;
+    const recovered: SessionControlState = {
+      controllerClientId: ev.controllerClientId,
+      ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
+      controlledAt: envelope.timestamp,
+      controlEpoch: ev.controlEpoch,
+      allowRemoteControl: ev.allowRemoteControl ?? true
+    };
+    this.sessionControllers.set(sessionId, recovered);
+    return recovered;
+  }
+
+  /**
+   * 批量预热多个会话的远程控制权缓存，避免冷启动 `session.list` 时逐会话扫描事件日志。
+   *
+   * @author ding.shichen
+   */
+  async primeSessionControls(sessions: readonly SessionSummary[]): Promise<void> {
+    if (!this.driver.persistence.events.readLatestByTypeBatch) return;
+    const missingIds: string[] = [];
+    for (const session of sessions) {
+      if (session.lastSeq <= 0) continue;
+      if (this.sessionControllers.has(session.id) || this.resolvedControlLookups.has(session.id)) {
+        continue;
+      }
+      missingIds.push(session.id);
+    }
+    if (missingIds.length === 0) return;
+    const latestMap = await this.driver.persistence.events.readLatestByTypeBatch(
+      missingIds,
+      "control.transferred"
+    );
+    for (const sessionId of missingIds) {
+      this.cacheControlFromEnvelope(sessionId, latestMap.get(sessionId));
+    }
+  }
+
   /** 取会话控制权；内存没有时优先按类型定向查最近一条控制权事件，确认无人控制后不再重复扫日志。 */
   async resolveSessionControl(
     sessionId: string,
@@ -200,38 +246,16 @@ export class SessionControlAndInterruptManager {
         sessionId,
         "control.transferred"
       );
-      this.resolvedControlLookups.add(sessionId);
-      if (latest && latest.event.type === "control.transferred") {
-        const ev = latest.event;
-        const recovered: SessionControlState = {
-          controllerClientId: ev.controllerClientId,
-          ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
-          controlledAt: latest.timestamp,
-          controlEpoch: ev.controlEpoch,
-          allowRemoteControl: ev.allowRemoteControl ?? true
-        };
-        this.sessionControllers.set(sessionId, recovered);
-        return recovered;
-      }
-      return undefined;
+      return this.cacheControlFromEnvelope(sessionId, latest);
     }
     const events =
       prefetchedEvents ?? (await this.driver.persistence.events.readAfter(sessionId, 0));
-    this.resolvedControlLookups.add(sessionId);
     for (let i = events.length - 1; i >= 0; i -= 1) {
-      const ev = events[i]!.event;
-      if (ev.type === "control.transferred") {
-        const recovered: SessionControlState = {
-          controllerClientId: ev.controllerClientId,
-          ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
-          controlledAt: events[i]!.timestamp,
-          controlEpoch: ev.controlEpoch,
-          allowRemoteControl: ev.allowRemoteControl ?? true
-        };
-        this.sessionControllers.set(sessionId, recovered);
-        return recovered;
+      if (events[i]!.event.type === "control.transferred") {
+        return this.cacheControlFromEnvelope(sessionId, events[i]);
       }
     }
+    this.resolvedControlLookups.add(sessionId);
     return undefined;
   }
 

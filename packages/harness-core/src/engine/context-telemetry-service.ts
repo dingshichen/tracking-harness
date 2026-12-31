@@ -186,11 +186,23 @@ export class ContextTelemetryService {
     if (session.isArchived || session.status === "running" || session.lastSeq <= 0) {
       return;
     }
-    const events = await this.driver.persistence.events.readAfter(session.id, 0);
     let latestSnapshot: ContextSnapshot | undefined;
-    for (const env of events) {
-      if (env.event.type === "context.snapshot") {
-        latestSnapshot = env.event.snapshot;
+    if (this.driver.persistence.events.readLatestByType) {
+      const latest = await this.driver.persistence.events.readLatestByType(
+        session.id,
+        "context.snapshot"
+      );
+      if (latest?.event.type === "context.snapshot") {
+        latestSnapshot = latest.event.snapshot;
+      }
+    } else {
+      const events = await this.driver.persistence.events.readAfter(session.id, 0);
+      for (let i = events.length - 1; i >= 0; i -= 1) {
+        const ev = events[i]!.event;
+        if (ev.type === "context.snapshot") {
+          latestSnapshot = ev.snapshot;
+          break;
+        }
       }
     }
     if (!latestSnapshot) return;
@@ -204,9 +216,12 @@ export class ContextTelemetryService {
     }
   }
 
-  /** 设置变化后，逐个刷新仍可展示上下文的会话。 */
-  async refreshSessionContextSnapshots(settings: HarnessSettings): Promise<void> {
-    const sessions = await this.driver.persistence.sessions.list();
+  /** 设置或分组配置变化后，刷新目标会话（默认全量会话）中仍可展示上下文的快照。 */
+  async refreshSessionContextSnapshots(
+    settings: HarnessSettings,
+    targetSessions?: readonly SessionSummary[]
+  ): Promise<void> {
+    const sessions = targetSessions ?? (await this.driver.persistence.sessions.list());
     for (const session of sessions) {
       await this.refreshSingleSessionContextSnapshot(session, settings);
     }
