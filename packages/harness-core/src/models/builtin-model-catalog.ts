@@ -935,6 +935,23 @@ export const BUILTIN_MODEL_CATALOG: ModelCatalogEntry[] = [
 
   // --- xAI Grok ---
   makeBuiltinEntry({
+    id: "xai/grok-4.7",
+    vendor: "xai",
+    vendorName: "xAI",
+    modelKey: "grok-4.7",
+    name: "Grok 4.7",
+    aliases: ["x-ai/grok-4.7"],
+    suggestedProviderTypes: ["openai"],
+    supportsVision: true,
+    contextWindowTokens: 500_000,
+    maxOutputTokens: 128_000,
+    supportsReasoning: true,
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    defaultReasoningEffort: "high",
+    inputPricePerMtok: 2,
+    outputPricePerMtok: 6
+  }),
+  makeBuiltinEntry({
     id: "xai/grok-4",
     vendor: "xai",
     vendorName: "xAI",

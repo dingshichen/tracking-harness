@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import { describe, expect, it } from "vitest";
+import { createChatModel } from "@tracking-harness/harness-core";
 import type {
   AuthTokensResponse,
   ControlModelSummary,
@@ -746,5 +747,255 @@ describe("LLM proxy security: model identity locking, endpoint allowlist & strea
     const bySession = new Map(logs.rows.map((row) => [row.session_id, row.reasoning_effort]));
     expect(bySession.get("s-ds-off")).toBe("off");
     expect(bySession.get("s-oai-strip")).toBe("xhigh");
+  }, 30_000);
+
+  it("end-to-end forwards real reasoning_effort / reasoning.effort from createChatModel for grok-4.7 through /llm proxy to upstream channel", async () => {
+    const capturedUpstream: Array<{
+      url: string;
+      headers: http.IncomingHttpHeaders;
+      body: Record<string, unknown>;
+    }> = [];
+
+    const upstreamServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+        capturedUpstream.push({
+          url: req.url ?? "",
+          headers: { ...req.headers },
+          body
+        });
+
+        if (req.url?.includes("/responses")) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          const writeEvt = (type: string, data: Record<string, unknown>) =>
+            res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
+          writeEvt("response.created", {
+            response: { id: "resp_grok_1", model: "grok-4.7", status: "in_progress", output: [] }
+          });
+          writeEvt("response.output_text.delta", {
+            item_id: "msg_g1",
+            output_index: 0,
+            content_index: 0,
+            delta: "grok-responses-ok"
+          });
+          writeEvt("response.completed", {
+            response: {
+              id: "resp_grok_1",
+              model: "grok-4.7",
+              status: "completed",
+              output: [
+                {
+                  id: "msg_g1",
+                  type: "message",
+                  role: "assistant",
+                  status: "completed",
+                  content: [{ type: "output_text", text: "grok-responses-ok", annotations: [] }]
+                }
+              ],
+              usage: { input_tokens: 12, output_tokens: 4, total_tokens: 16 }
+            }
+          });
+          res.end();
+          return;
+        }
+
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        res.write(
+          `data: ${JSON.stringify({
+            id: "chatcmpl-grok-1",
+            object: "chat.completion.chunk",
+            model: "grok-4.7",
+            choices: [{ index: 0, delta: { role: "assistant", content: "grok-completions-ok" }, finish_reason: "stop" }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 }
+          })}\n\n`
+        );
+        res.write("data: [DONE]\n\n");
+        res.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => upstreamServer.listen(0, "127.0.0.1", resolve));
+    const upstreamPort = (upstreamServer.address() as { port: number }).port;
+    const upstreamBase = `http://127.0.0.1:${upstreamPort}/v1`;
+    cleanups.push(() => new Promise<void>((resolve) => upstreamServer.close(() => resolve())));
+
+    const tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), "th-grok-e2e-"));
+    const manager = new LocalProcessSandboxLifecycleManager(tmpRoot);
+    const cp = await createControlPlaneServer({ sandboxManager: manager });
+    const baseUrl = await cp.listen(0, "127.0.0.1");
+    cleanups.push(async () => {
+      await cp.close();
+      await fs.rm(tmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    });
+
+    const boot = (await (
+      await fetch(`${baseUrl}/api/auth/bootstrap`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          orgName: "Grok Wire Org",
+          email: "admin@grok-wire.local",
+          displayName: "Admin",
+          password: "Password123!"
+        })
+      })
+    ).json()) as AuthTokensResponse;
+
+    const adminHeaders = {
+      authorization: `Bearer ${boot.accessToken}`,
+      "content-type": "application/json"
+    };
+
+    const completionsProvider = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          name: "Grok Completions Relay",
+          type: "openai",
+          baseUrl: upstreamBase,
+          apiKey: "sk-upstream-grok-completions"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const responsesProvider = (await (
+      await fetch(`${baseUrl}/api/admin/providers`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          name: "Grok Responses Relay",
+          type: "openai-responses",
+          baseUrl: upstreamBase,
+          apiKey: "sk-upstream-grok-responses"
+        })
+      })
+    ).json()) as ControlProviderSummary;
+
+    const completionsModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          providerId: completionsProvider.id,
+          modelKey: "grok-4.7",
+          label: "Grok 4.7 (Completions)",
+          enabled: true,
+          supportsReasoning: true,
+          supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+          reasoningEffort: "xhigh"
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const responsesModel = (await (
+      await fetch(`${baseUrl}/api/admin/models`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          providerId: responsesProvider.id,
+          modelKey: "grok-4.7",
+          label: "Grok 4.7 (Responses)",
+          enabled: true,
+          supportsReasoning: true,
+          supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+          reasoningEffort: "xhigh"
+        })
+      })
+    ).json()) as ControlModelSummary;
+
+    const runtimeCtx = (await (
+      await fetch(`${baseUrl}/api/me/runtime-context`, {
+        headers: { authorization: `Bearer ${boot.accessToken}` }
+      })
+    ).json()) as ManagedRuntimeContext;
+
+    // 1. OpenAI Completions 协议：createChatModel -> 中控 /llm/openai/:id -> 上游渠道
+    const chatCompletions = createChatModel(
+      {
+        id: completionsModel.id,
+        provider: "openai",
+        model: "grok-4.7",
+        label: "Grok 4.7 (Completions)",
+        enabled: true,
+        baseUrl: `${runtimeCtx.llmGatewayBaseUrl}/openai/${encodeURIComponent(completionsModel.id)}`,
+        apiKey: runtimeCtx.llmToken,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+        reasoningEffort: "xhigh",
+        contextWindowTokens: 500_000,
+        maxOutputTokens: 128_000,
+        temperature: 0.2,
+        fallbackModels: []
+      },
+      {
+        extraHeaders: {
+          "x-harness-session-id": "sess-grok-completions",
+          "x-harness-reasoning-effort": "xhigh"
+        }
+      }
+    );
+
+    let reply1 = "";
+    for await (const chunk of await chatCompletions.stream([["human", "hello grok completions"]])) {
+      reply1 += chunk.text;
+    }
+    expect(reply1).toBe("grok-completions-ok");
+
+    // 2. OpenAI Responses 协议：createChatModel -> 中控 /llm/openai-responses/:id -> 上游渠道
+    const chatResponses = createChatModel(
+      {
+        id: responsesModel.id,
+        provider: "openai-responses",
+        model: "grok-4.7",
+        label: "Grok 4.7 (Responses)",
+        enabled: true,
+        baseUrl: `${runtimeCtx.llmGatewayBaseUrl}/openai-responses/${encodeURIComponent(responsesModel.id)}`,
+        apiKey: runtimeCtx.llmToken,
+        supportsReasoning: true,
+        supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+        reasoningEffort: "xhigh",
+        contextWindowTokens: 500_000,
+        maxOutputTokens: 128_000,
+        temperature: 0.2,
+        fallbackModels: []
+      },
+      {
+        extraHeaders: {
+          "x-harness-session-id": "sess-grok-responses",
+          "x-harness-reasoning-effort": "xhigh"
+        }
+      }
+    );
+
+    let reply2 = "";
+    for await (const chunk of await chatResponses.stream([["human", "hello grok responses"]])) {
+      reply2 += chunk.text;
+    }
+    expect(reply2).toBe("grok-responses-ok");
+
+    expect(capturedUpstream).toHaveLength(2);
+    // 验证上游渠道真实收到的 JSON 请求体携带推理强度，且内部头已被剥离
+    expect(capturedUpstream[0]!.url).toContain("/chat/completions");
+    expect(capturedUpstream[0]!.body.model).toBe("grok-4.7");
+    expect(capturedUpstream[0]!.body.reasoning_effort).toBe("xhigh");
+    expect(capturedUpstream[0]!.headers["x-harness-reasoning-effort"]).toBeUndefined();
+
+    expect(capturedUpstream[1]!.url).toContain("/responses");
+    expect(capturedUpstream[1]!.body.model).toBe("grok-4.7");
+    expect(capturedUpstream[1]!.body.reasoning).toEqual({ effort: "xhigh", summary: "auto" });
+    expect(capturedUpstream[1]!.headers["x-harness-reasoning-effort"]).toBeUndefined();
+
+    await new Promise((r) => setTimeout(r, 100));
+    const usageRows = await cp.db.query<{ session_id: string; reasoning_effort: string | null }>(
+      `SELECT session_id, reasoning_effort
+       FROM cc_llm_usage_logs
+       WHERE session_id IN ('sess-grok-completions', 'sess-grok-responses')`
+    );
+    const usageBySession = new Map(usageRows.rows.map((r) => [r.session_id, r.reasoning_effort]));
+    expect(usageBySession.get("sess-grok-completions")).toBe("xhigh");
+    expect(usageBySession.get("sess-grok-responses")).toBe("xhigh");
   }, 30_000);
 });
