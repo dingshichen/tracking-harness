@@ -61,8 +61,6 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
-ARG SANDBOX_BUILD_VERSION=dev
-LABEL org.opencontainers.image.revision="$SANDBOX_BUILD_VERSION"
 LABEL org.opencontainers.image.variant="sandbox-desktop"
 
 RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; then \
@@ -89,7 +87,6 @@ ENV SANDBOX_DB_PATH=/data/harness.db
 ENV SANDBOX_ENABLE_DESKTOP=true
 ENV SANDBOX_BROWSER_MODE=local_gui
 ENV SANDBOX_VNC_WS_URL=ws://127.0.0.1:6080
-ENV SANDBOX_BUILD_VERSION=$SANDBOX_BUILD_VERSION
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 ENV PLAYWRIGHT_DOWNLOAD_HOST=$PLAYWRIGHT_DOWNLOAD_HOST
 ENV PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000
@@ -105,6 +102,10 @@ RUN chmod +x /entrypoint.sh /usr/local/bin/configure-mirrors.sh \
  && NPM_REGISTRY="$NPM_REGISTRY" PIP_INDEX_URL="$PIP_INDEX_URL" MAVEN_MIRROR_URL="$MAVEN_MIRROR_URL" \
     /usr/local/bin/configure-mirrors.sh --system
 
+ARG SANDBOX_BUILD_VERSION=dev
+LABEL org.opencontainers.image.revision="$SANDBOX_BUILD_VERSION"
+ENV SANDBOX_BUILD_VERSION=$SANDBOX_BUILD_VERSION
+
 EXPOSE 14310 5900 6080
 VOLUME ["/workspace", "/data"]
 ENTRYPOINT ["/entrypoint.sh"]
@@ -119,8 +120,6 @@ ARG NPM_REGISTRY=https://registry.npmmirror.com
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ARG MAVEN_MIRROR_URL=https://maven.aliyun.com/repository/public
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
-ARG SANDBOX_BUILD_VERSION=dev
-LABEL org.opencontainers.image.revision="$SANDBOX_BUILD_VERSION"
 LABEL org.opencontainers.image.variant="sandbox-lite"
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -132,7 +131,6 @@ ENV SANDBOX_DATA_DIR=/data
 ENV SANDBOX_DB_PATH=/data/harness.db
 ENV SANDBOX_ENABLE_DESKTOP=false
 ENV SANDBOX_BROWSER_MODE=disabled
-ENV SANDBOX_BUILD_VERSION=$SANDBOX_BUILD_VERSION
 
 RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; then \
       sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
@@ -157,6 +155,10 @@ RUN chmod +x /entrypoint.sh /usr/local/bin/configure-mirrors.sh \
     /usr/local/bin/configure-mirrors.sh --system \
  && mkdir -p /workspace /data/memories /data/skills /data/browser-profile \
  && chown -R harness:harness /app /workspace /data
+
+ARG SANDBOX_BUILD_VERSION=dev
+LABEL org.opencontainers.image.revision="$SANDBOX_BUILD_VERSION"
+ENV SANDBOX_BUILD_VERSION=$SANDBOX_BUILD_VERSION
 
 USER harness
 

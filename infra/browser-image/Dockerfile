@@ -38,8 +38,6 @@ FROM node:22-bookworm-slim AS runtime
 
 ARG APT_MIRROR=""
 ARG PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
-ARG BROWSER_SLOT_BUILD_VERSION=dev
-LABEL org.opencontainers.image.revision="$BROWSER_SLOT_BUILD_VERSION"
 LABEL org.opencontainers.image.variant="browser-slot"
 
 ENV DEBIAN_FRONTEND=noninteractive
@@ -52,7 +50,6 @@ ENV BROWSER_SLOT_NOVNC_PORT=6080
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 ENV PLAYWRIGHT_DOWNLOAD_HOST=$PLAYWRIGHT_DOWNLOAD_HOST
 ENV PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT=120000
-ENV BROWSER_SLOT_BUILD_VERSION=$BROWSER_SLOT_BUILD_VERSION
 
 RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; then \
       sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
@@ -78,6 +75,10 @@ RUN chmod +x /entrypoint.sh \
  && chmod 1777 /tmp/.X11-unix \
  && chown -R browser:browser /app /var/lib/browser-slot \
  && if [ -d /ms-playwright ]; then chmod -R a+rX /ms-playwright; fi
+
+ARG BROWSER_SLOT_BUILD_VERSION=dev
+LABEL org.opencontainers.image.revision="$BROWSER_SLOT_BUILD_VERSION"
+ENV BROWSER_SLOT_BUILD_VERSION=$BROWSER_SLOT_BUILD_VERSION
 
 USER browser
 

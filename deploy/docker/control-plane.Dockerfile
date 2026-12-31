@@ -56,15 +56,12 @@ RUN pnpm --filter @tracking-harness/superagent-core build \
 FROM node:22-bookworm-slim AS runtime
 
 ARG APT_MIRROR=""
-ARG BUILD_VERSION=dev
-LABEL org.opencontainers.image.revision="$BUILD_VERSION"
 
 ENV NODE_ENV=production
 ENV CONTROL_PLANE_HOST=0.0.0.0
 ENV CONTROL_PLANE_PORT=17721
 ENV CONTROL_PLANE_DB_MODE=postgres
 ENV CONTROL_PLANE_DRAIN_TIMEOUT_MS=600000
-ENV CONTROL_PLANE_BUILD_VERSION=$BUILD_VERSION
 
 RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; then \
       sed -i "s|deb.debian.org|${APT_MIRROR}|g; s|security.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
@@ -74,6 +71,10 @@ RUN if [ -n "$APT_MIRROR" ] && [ -f /etc/apt/sources.list.d/debian.sources ]; th
 
 WORKDIR /app
 COPY --from=builder /app /app
+
+ARG BUILD_VERSION=dev
+LABEL org.opencontainers.image.revision="$BUILD_VERSION"
+ENV CONTROL_PLANE_BUILD_VERSION=$BUILD_VERSION
 
 EXPOSE 17721
 
