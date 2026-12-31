@@ -729,6 +729,10 @@ async function executeRpcMethod(
       const p = params as { sessionId: string; afterSeq?: number };
       return engine.getSessionDetail(p.sessionId, p.afterSeq ?? 0);
     }
+    case "session.getSummary": {
+      const p = params as { sessionId: string };
+      return engine.getSessionSummary(p.sessionId);
+    }
     case "session.send": {
       const p = params as Parameters<HarnessEngine["sendMessage"]>[0];
       return engine.sendMessage({

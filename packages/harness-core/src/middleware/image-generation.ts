@@ -47,6 +47,8 @@ export interface ImageGenerationMiddlewareOptions {
     deliveryRole: ArtifactDeliveryRole;
     deliverableId?: string;
   }) => void;
+  /** 获取当前运行的中止信号（可选）。 */
+  getAbortSignal?: () => AbortSignal | undefined;
 }
 
 const IMAGE_GEN_PROVIDERS = new Set(["google-genai", "openai", "openai-responses"]);
@@ -105,6 +107,23 @@ function buildOutputPath(
   return `${safe}_${index + 1}.${ext}`;
 }
 
+function resolveEffectiveAbortSignal(
+  configSignal?: AbortSignal,
+  runtimeSignal?: AbortSignal
+): AbortSignal | undefined {
+  if (configSignal && runtimeSignal) {
+    return configSignal === runtimeSignal
+      ? configSignal
+      : AbortSignal.any([configSignal, runtimeSignal]);
+  }
+  return configSignal ?? runtimeSignal;
+}
+
+const IMAGE_GENERATION_ABORTED_RESULT = JSON.stringify({
+  ok: false,
+  error: "已取消图片生成。"
+});
+
 /**
  * 构建 `generate_image` 图片生成中间件；无可用 Gemini/Imagen 生图模型时返回空工具列表。
  *
@@ -131,8 +150,12 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
   const modelSummary = imageModels.map((m) => `${m.id} (${m.label})`).join(", ");
 
   const generateImageTool = tool(
-    async (input) => {
+    async (input, config) => {
+      const signal = resolveEffectiveAbortSignal(config?.signal, options.getAbortSignal?.());
       try {
+        if (signal?.aborted) {
+          return IMAGE_GENERATION_ABORTED_RESULT;
+        }
         const chosenId = input.model_id?.trim() || resolvedDefaultModel.id;
         if (!imageModels.some((m) => m.id === chosenId)) {
           return JSON.stringify({
@@ -144,10 +167,16 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
         const referenceImages: Array<{ mimeType: string; base64Data: string; filename?: string }> =
           [];
         for (const refPath of input.reference_image_paths ?? []) {
+          if (signal?.aborted) {
+            return IMAGE_GENERATION_ABORTED_RESULT;
+          }
           const safeRef = validateSafeVirtualPath(refPath);
           let bytes: Uint8Array | null = null;
           if (options.fsDriver.readBinary) {
             bytes = await options.fsDriver.readBinary(safeRef).catch(() => null);
+          }
+          if (signal?.aborted) {
+            return IMAGE_GENERATION_ABORTED_RESULT;
           }
           if (!bytes || bytes.byteLength === 0) {
             return JSON.stringify({
@@ -166,6 +195,10 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
           });
         }
 
+        if (signal?.aborted) {
+          return IMAGE_GENERATION_ABORTED_RESULT;
+        }
+
         const resolved = options.resolveTarget(chosenId);
         const result =
           resolved.config.provider === "google-genai"
@@ -176,7 +209,8 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
                   aspectRatio: input.aspect_ratio,
                   resolution: input.resolution,
                   count: input.count,
-                  referenceImages
+                  referenceImages,
+                  signal
                 },
                 resolved.factoryOptions
               )
@@ -188,10 +222,15 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
                   resolution: input.resolution,
                   quality: input.quality,
                   count: input.count,
-                  referenceImages
+                  referenceImages,
+                  signal
                 },
                 resolved.factoryOptions
               );
+
+        if (signal?.aborted) {
+          return IMAGE_GENERATION_ABORTED_RESULT;
+        }
 
         if (result.images.length === 0) {
           return JSON.stringify({
@@ -206,6 +245,9 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
         const saved: Array<{ path: string; name: string; mimeType: string; sizeBytes: number }> = [];
 
         for (let i = 0; i < result.images.length; i += 1) {
+          if (signal?.aborted) {
+            return IMAGE_GENERATION_ABORTED_RESULT;
+          }
           const img = result.images[i]!;
           const outPath = buildOutputPath(input.output_path, i, result.images.length, img.mimeType);
           const bytes = Buffer.from(img.base64Data, "base64");
@@ -213,6 +255,9 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
             await options.fsDriver.writeBinary(outPath, bytes);
           } else {
             await options.fsDriver.write(outPath, `[base64:${img.mimeType}]\n${img.base64Data}`);
+          }
+          if (signal?.aborted) {
+            return IMAGE_GENERATION_ABORTED_RESULT;
           }
           const name = outPath.split("/").pop() || outPath;
           options.onImageProduced({
@@ -238,6 +283,9 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
           images: saved
         });
       } catch (err) {
+        if (signal?.aborted) {
+          return IMAGE_GENERATION_ABORTED_RESULT;
+        }
         return JSON.stringify({
           ok: false,
           error: err instanceof Error ? err.message : String(err)

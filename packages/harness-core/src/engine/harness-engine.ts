@@ -692,6 +692,10 @@ export class HarnessEngine {
     return this.sessionService.deleteSessionGroup(groupId);
   }
 
+  getSessionSummary(sessionId: string): Promise<SessionSummary> {
+    return this.sessionService.getSessionSummary(sessionId);
+  }
+
   getSessionDetail(sessionId: string, afterSeq = 0): Promise<SessionDetail> {
     return this.sessionService.getSessionDetail(sessionId, afterSeq);
   }

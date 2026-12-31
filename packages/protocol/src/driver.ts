@@ -563,6 +563,11 @@ export interface IEventLogStore {
   ): Promise<HarnessEventEnvelope>;
   /** 读取指定序号之后的会话历史事件 */
   readAfter(sessionId: string, afterSeq?: number): Promise<HarnessEventEnvelope[]>;
+  /** 按事件类型读取指定会话最近一条匹配事件，避免为轻量状态探测扫描全量历史 */
+  readLatestByType?(
+    sessionId: string,
+    eventType: HarnessEventEnvelope["event"]["type"]
+  ): Promise<HarnessEventEnvelope | null>;
   /** 截断指定序号之后的历史事件并同步维护检索索引，保持序号单调递增 */
   truncateAfter?(
     sessionId: string,

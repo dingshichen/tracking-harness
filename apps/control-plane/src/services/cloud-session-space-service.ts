@@ -1813,14 +1813,39 @@ export class CloudSessionSpaceService {
             body: JSON.stringify({
               jsonrpc: "2.0",
               id: `active_${row.id}_${Date.now()}`,
-              method: "session.get",
-              params: { sessionId: row.id, afterSeq: 0 }
+              method: "session.getSummary",
+              params: { sessionId: row.id }
             }),
             signal: AbortSignal.timeout(3000)
           });
           if (!rpcRes.ok) return;
-          const rpc = (await rpcRes.json()) as { result?: { session?: SessionSummary }; error?: unknown };
-          const live = rpc.result?.session;
+          const rpc = (await rpcRes.json()) as {
+            result?: SessionSummary;
+            error?: { code?: number; message?: string };
+          };
+          let live: SessionSummary | undefined = rpc.result;
+          // 平滑兼容尚未升级至 session.getSummary 的旧版沙箱：降级使用 session.list 避免拉取完整事件历史
+          if (!live && rpc.error?.code === -32601) {
+            const fallbackRes = await fetch(`${endpoint.serverUrl}/rpc`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({
+                jsonrpc: "2.0",
+                id: `active_fallback_${row.id}_${Date.now()}`,
+                method: "session.list",
+                params: {}
+              }),
+              signal: AbortSignal.timeout(3000)
+            });
+            if (!fallbackRes.ok) return;
+            const fallbackRpc = (await fallbackRes.json()) as {
+              result?: SessionSummary[];
+              error?: unknown;
+            };
+            live = Array.isArray(fallbackRpc.result)
+              ? fallbackRpc.result.find((item) => item.id === row.id)
+              : undefined;
+          }
           if (
             live &&
             !live.isEphemeral &&

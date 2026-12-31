@@ -1109,6 +1109,7 @@ ${extraLines}`;
           };
         },
         fsDriver: sessionFs,
+        getAbortSignal: () => this.runtimeState.activeAbortControllers.get(session.id)?.signal,
         onImageProduced: (info) => {
           emitForRun({
             type: "file.produced",

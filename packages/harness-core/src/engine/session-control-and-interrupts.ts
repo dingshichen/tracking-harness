@@ -185,7 +185,7 @@ export class SessionControlAndInterruptManager {
     this.resolvedControlLookups.delete(sessionId);
   }
 
-  /** 取会话控制权；内存没有时从历史转移事件恢复，确认无人控制后不再重复扫日志。 */
+  /** 取会话控制权；内存没有时优先按类型定向查最近一条控制权事件，确认无人控制后不再重复扫日志。 */
   async resolveSessionControl(
     sessionId: string,
     prefetchedEvents?: readonly HarnessEventEnvelope[]
@@ -193,6 +193,26 @@ export class SessionControlAndInterruptManager {
     const cached = this.sessionControllers.get(sessionId);
     if (cached) return cached;
     if (!prefetchedEvents && this.resolvedControlLookups.has(sessionId)) {
+      return undefined;
+    }
+    if (!prefetchedEvents && this.driver.persistence.events.readLatestByType) {
+      const latest = await this.driver.persistence.events.readLatestByType(
+        sessionId,
+        "control.transferred"
+      );
+      this.resolvedControlLookups.add(sessionId);
+      if (latest && latest.event.type === "control.transferred") {
+        const ev = latest.event;
+        const recovered: SessionControlState = {
+          controllerClientId: ev.controllerClientId,
+          ...(ev.controllerDeviceLabel ? { controllerDeviceLabel: ev.controllerDeviceLabel } : {}),
+          controlledAt: latest.timestamp,
+          controlEpoch: ev.controlEpoch,
+          allowRemoteControl: ev.allowRemoteControl ?? true
+        };
+        this.sessionControllers.set(sessionId, recovered);
+        return recovered;
+      }
       return undefined;
     }
     const events =
@@ -218,7 +238,8 @@ export class SessionControlAndInterruptManager {
   /** 用正在运行的回合和待处理中断修正列表里看到的会话状态。 */
   async enrichSessionSummary(
     session: SessionSummary,
-    prefetchedEvents?: readonly HarnessEventEnvelope[]
+    prefetchedEvents?: readonly HarnessEventEnvelope[],
+    options?: { skipControlHistoryScanIfIdle?: boolean }
   ): Promise<SessionSummary> {
     let status = session.status;
     if (
@@ -239,14 +260,25 @@ export class SessionControlAndInterruptManager {
               : "awaiting_takeover";
       }
     }
-    const control =
-      this.sessionControllers.get(session.id) ??
-      (session.lastSeq > 0 || (prefetchedEvents && prefetchedEvents.length > 0)
-        ? await this.resolveSessionControl(session.id, prefetchedEvents)
-        : undefined);
     const runningBackgroundTaskCount = this.runtimeState.getSessionActiveBackgroundTaskCount(
       session.id
     );
+    const isActiveSession =
+      status === "running" ||
+      status === "awaiting_approval" ||
+      status === "awaiting_clarification" ||
+      status === "awaiting_takeover" ||
+      runningBackgroundTaskCount > 0;
+    const cachedControl = this.sessionControllers.get(session.id);
+    const shouldResolveControlFromHistory =
+      !cachedControl &&
+      !(options?.skipControlHistoryScanIfIdle && !isActiveSession) &&
+      (session.lastSeq > 0 || Boolean(prefetchedEvents && prefetchedEvents.length > 0));
+    const control =
+      cachedControl ??
+      (shouldResolveControlFromHistory
+        ? await this.resolveSessionControl(session.id, prefetchedEvents)
+        : undefined);
     return {
       ...session,
       status,
