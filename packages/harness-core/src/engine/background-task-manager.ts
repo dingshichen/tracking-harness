@@ -17,6 +17,7 @@ import type {
   HarnessEvent,
   IHarnessDriver,
   IShellDriver,
+  ShellExecuteOptions,
   ShellExecuteResult
 } from "@tracking-harness/protocol";
 import { createId, nowIso } from "../utils/id.js";
@@ -430,6 +431,8 @@ export class SessionBackgroundTaskManager {
     sessionId: string;
     command: string;
     cwd: string;
+    argv?: ShellExecuteOptions["argv"];
+    env?: Record<string, string>;
     label?: string;
     toolCallId?: string;
     runInBackground?: boolean;
@@ -554,6 +557,8 @@ export class SessionBackgroundTaskManager {
         const shellDriver = prepared?.shellDriver ?? this.driver.shell;
         const res = await shellDriver.execute(params.command, {
           cwd: params.cwd,
+          ...(params.argv ? { argv: params.argv } : {}),
+          ...(params.env ? { env: params.env } : {}),
           timeoutMs,
           signal: taskController.signal,
           onOutput: (stream, chunk) => {

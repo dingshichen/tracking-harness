@@ -12,6 +12,7 @@ import {
   detectGitContext,
   inspectGitWorktree as inspectLocalGitWorktree,
   listGitBranches as listLocalGitBranches,
+  listResolvedSkillRootsFromDirectories,
   listSkillEntriesFromDirectories,
   loadWorkspaceMcpConfigFromRoot,
   measureDirStats,
@@ -20,6 +21,7 @@ import {
   readSkillFileFromDirectories,
   removeGitWorktree as removeLocalGitWorktree,
   resolveScopedSkillDirectories,
+  resolveSkillFilePathFromDirectories,
   writeMemoryFileToCandidates,
   writeSkillToScopedDirectories,
   type MemoryFileCandidate,
@@ -35,6 +37,8 @@ import type {
   MemoryFileSummary,
   RemoveGitWorktreeOptions,
   RemoveGitWorktreeResult,
+  ResolvedSkillFile,
+  ResolvedSkillRoot,
   SessionPlanStorageHandle,
   SessionWorktreeInfo,
   SessionWorktreeStatus,
@@ -154,6 +158,22 @@ export class SandboxEnvMetadataDriver implements IEnvMetadataDriver {
 
   async readSkillFile(workspaceRoot: string, relativePath: string): Promise<string | null> {
     return readSkillFileFromDirectories(this.getSkillDirs(workspaceRoot), relativePath);
+  }
+
+  async listResolvedSkillRoots(workspaceRoot: string): Promise<ResolvedSkillRoot[]> {
+    return listResolvedSkillRootsFromDirectories(this.getSkillDirs(workspaceRoot));
+  }
+
+  async resolveSkillFilePath(
+    workspaceRoot: string,
+    skillId: string,
+    relativePath: string
+  ): Promise<ResolvedSkillFile | null> {
+    return resolveSkillFilePathFromDirectories(
+      this.getSkillDirs(workspaceRoot),
+      skillId,
+      relativePath
+    );
   }
 
   async writeSkillFile(workspaceRoot: string, input: WriteSkillFileInput): Promise<SkillSummary> {

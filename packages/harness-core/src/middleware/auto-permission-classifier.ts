@@ -307,6 +307,55 @@ export function classifyAutoToolCallStatic(
     };
   }
 
+  if (toolName === "run_skill_script") {
+    const skillId = typeof args.skill_id === "string" ? args.skill_id.trim() : "";
+    const scriptPath = typeof args.script_path === "string" ? args.script_path.trim() : "";
+    if (!skillId || !scriptPath) {
+      return {
+        decision: "ask",
+        source: "static_rule",
+        reason: "技能脚本参数不完整，需要人工确认。"
+      };
+    }
+    const sensitiveScriptReason = checkSensitivePath(scriptPath);
+    if (sensitiveScriptReason) {
+      return {
+        decision: "ask",
+        source: "static_rule",
+        reason: `技能脚本路径存在风险（${sensitiveScriptReason}）：${scriptPath}`
+      };
+    }
+    const interpreter = typeof args.interpreter === "string" ? args.interpreter.trim() : "";
+    const interpreterArgs = Array.isArray(args.interpreter_args)
+      ? args.interpreter_args.map((item) => String(item))
+      : [];
+    const scriptArgs = Array.isArray(args.args) ? args.args.map((item) => String(item)) : [];
+    const combinedCmd = [interpreter, ...interpreterArgs, scriptPath, ...scriptArgs]
+      .filter(Boolean)
+      .join(" ");
+    for (const pattern of DANGEROUS_SHELL_PATTERNS) {
+      if (pattern.re.test(combinedCmd)) {
+        return {
+          decision: "ask",
+          source: "static_rule",
+          reason: `${pattern.reason}，需要人工确认。`
+        };
+      }
+    }
+    for (const arg of scriptArgs) {
+      const sensitiveArg = checkSensitivePath(arg);
+      if (sensitiveArg) {
+        return {
+          decision: "ask",
+          source: "static_rule",
+          reason: `技能脚本参数涉及受限路径（${sensitiveArg}）：${arg}`
+        };
+      }
+    }
+    // 技能脚本执行与普通非只读 Shell 命令一致，交由轻量 LLM 分类器做语境安全评估
+    return null;
+  }
+
   if (toolName === "execute") {
     const command = extractCommandFromArgs(args);
     if (!command) {
@@ -361,6 +410,13 @@ export async function evaluateAutoToolPermission(
         decision: "ask",
         source: "static_rule",
         reason: "该 Shell 命令不在安全只读白名单内，需要人工确认。"
+      };
+    }
+    if (options.toolName === "run_skill_script") {
+      return {
+        decision: "ask",
+        source: "static_rule",
+        reason: "执行技能脚本可能产生本地变更，需要人工确认。"
       };
     }
     if (options.toolName.includes("__") && MUTATING_MCP_KEYWORDS_RE.test(options.toolName)) {

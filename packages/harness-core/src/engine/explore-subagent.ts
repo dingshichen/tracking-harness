@@ -58,7 +58,7 @@ export const EXPLORE_SUBAGENT_SYSTEM_PROMPT = `You are a strictly read-only code
 
 Rules:
 - Allowed tools ONLY: \`ls\`, \`read_file\`, \`glob\`, and \`grep\`. Never attempt to write, edit, delete files, execute shell commands, or invoke browser, web, or MCP tools regardless of requested thoroughness.
-- All paths are virtual paths rooted at \`/\` (the workspace root, e.g. \`/\` or \`/src\`), never \`/workspace\` or host OS paths.
+- All paths are virtual paths rooted at \`/\` (the workspace root, e.g. \`/\` or \`/src\`) or \`/skills/<skill_id>/...\` for read-only enabled skills — never \`/workspace\` or host/sandbox physical disk paths (such as \`/data/skills/...\`).
 - Explore efficiently: start with \`glob\`, \`ls\`, or \`grep\` (prefer \`output_mode: "files_with_matches"\` or narrow \`path\`/\`glob\` filters) to locate candidates, then inspect key sections with \`read_file\` using \`offset\`/\`limit\`.
 - Keep raw search listings and full file contents inside your own context. Return ONLY a concise, structured conclusion to the main session containing:
   1. Direct answer / conclusion
@@ -75,11 +75,12 @@ export interface ExploreReadOnlyGuardOptions {
   activeSkillName?: string;
 }
 
-/** 组装 explore 子代理所需的文件系统后端、中断配置和附加中间件。 */
+/** 组装 explore 子代理所需的文件系统后端、中断配置、可选附加路径说明和附加中间件。 */
 export interface CreateExploreSubagentOptions extends ExploreReadOnlyGuardOptions {
   backend: BackendProtocolV2;
   interruptOn?: Record<string, boolean | InterruptOnConfig>;
   extraMiddleware?: SubAgent["middleware"];
+  extraSystemPromptSection?: string;
 }
 
 function normalizeThoroughnessToken(raw: string): ExploreThoroughness | null {
@@ -457,7 +458,9 @@ export function createExploreSubagent(options: CreateExploreSubagentOptions): Su
   return {
     name: EXPLORE_SUBAGENT_NAME,
     description: EXPLORE_SUBAGENT_DESCRIPTION,
-    systemPrompt: EXPLORE_SUBAGENT_SYSTEM_PROMPT,
+    systemPrompt: options.extraSystemPromptSection?.trim()
+      ? `${EXPLORE_SUBAGENT_SYSTEM_PROMPT}\n\n${options.extraSystemPromptSection.trim()}`
+      : EXPLORE_SUBAGENT_SYSTEM_PROMPT,
     mode: "isolated",
     tools: [],
     permissions: [],

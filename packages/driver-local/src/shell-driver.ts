@@ -160,7 +160,13 @@ export class LocalShellDriver implements IShellDriver {
     };
     let tempScriptPath: string | undefined;
 
-    if (isWindowsMultiline) {
+    if (options.argv) {
+      spawnTarget = {
+        file: options.argv.file,
+        args: [...options.argv.args],
+        shell: false
+      };
+    } else if (isWindowsMultiline) {
       const psBin = resolveWindowsMultilineShell(mergedEnv);
       if (!psBin) {
         return {

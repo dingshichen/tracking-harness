@@ -68,13 +68,21 @@ export class SandboxShellDriver implements IShellDriver {
     const timeoutMs = options.timeoutMs ?? 90_000;
 
     return new Promise((resolve) => {
-      const child = spawn(command, {
-        cwd,
-        shell: process.platform === "win32" ? true : "/bin/bash",
-        detached: process.platform !== "win32",
-        env: { ...process.env, ...options.env },
-        windowsHide: true
-      });
+      const child = options.argv
+        ? spawn(options.argv.file, [...options.argv.args], {
+            cwd,
+            shell: false,
+            detached: process.platform !== "win32",
+            env: { ...process.env, ...options.env },
+            windowsHide: true
+          })
+        : spawn(command, {
+            cwd,
+            shell: process.platform === "win32" ? true : "/bin/bash",
+            detached: process.platform !== "win32",
+            env: { ...process.env, ...options.env },
+            windowsHide: true
+          });
 
       let output = "";
       let truncated = false;

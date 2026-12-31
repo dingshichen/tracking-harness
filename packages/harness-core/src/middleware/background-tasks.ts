@@ -81,7 +81,7 @@ export function createBackgroundTaskMiddleware(options: BackgroundTaskMiddleware
         {
           name: "bg_subagent",
           description:
-            "Asynchronously launches an isolated background subagent (`explore`, `code-reviewer`, or `general-purpose`) without blocking the current turn. Returns immediately with `task_id`; completion results are pushed automatically via `<background-task-notification>`. Do not poll in a loop. Note: background subagents run non-interactively (cannot prompt for approval).",
+            "Asynchronously launches an isolated background subagent (`explore`, `code-reviewer`, or `general-purpose`) without blocking the current turn. Returns immediately with `task_id`; completion results are pushed automatically via `<background-task-notification>`. Do not poll in a loop. Note: background subagents run non-interactively (cannot prompt for approval). In `prompt`, always refer to enabled skills via virtual `/skills/<skill_id>/...` paths for file tools, `run_skill_script(skill_id, script_path, args)` for executing skill scripts, and workspace-relative paths for workspace inputs/outputs—never pass physical disk paths like `/data/skills/...`.",
           schema: z.object({
             description: z
               .string()
@@ -93,7 +93,9 @@ export function createBackgroundTaskMiddleware(options: BackgroundTaskMiddleware
               .string()
               .trim()
               .min(1)
-              .describe("Complete, self-contained instructions for the background subagent."),
+              .describe(
+                "Complete, self-contained instructions for the background subagent. Use virtual `/skills/<skill_id>/...` paths for file tools, `run_skill_script` for skill scripts, and workspace-relative paths for inputs/outputs (do not mix physical disk paths like `/data/skills/...`)."
+              ),
             subagent_type: z
               .enum(["explore", "general-purpose", "code-reviewer"])
               .optional()
