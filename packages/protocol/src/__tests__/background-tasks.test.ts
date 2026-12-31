@@ -87,10 +87,27 @@ describe("background tasks protocol contracts", () => {
         totalChars: 3,
         startOffset: 0,
         endOffset: 3,
+        availableStartOffset: 0,
         hasMore: false,
         status: "completed"
       }).totalChars
     ).toBe(3);
+
+    expect(
+      BackgroundTaskOutputPageSchema.parse({
+        taskId: "bgt_2",
+        content: "tail\n",
+        totalChars: 1_048_585,
+        startOffset: 9,
+        endOffset: 14,
+        availableStartOffset: 9,
+        hasMore: true,
+        status: "unknown"
+      })
+    ).toMatchObject({
+      availableStartOffset: 9,
+      status: "unknown"
+    });
 
     expect(
       RpcMethodSchemas["backgroundTask.stop"].params.parse({

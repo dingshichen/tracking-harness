@@ -125,6 +125,9 @@ export function createBackgroundTaskMiddleware(options: BackgroundTaskMiddleware
           total_chars: page.totalChars,
           start_offset: page.startOffset,
           end_offset: page.endOffset,
+          ...(page.availableStartOffset !== undefined
+            ? { available_start_offset: page.availableStartOffset }
+            : {}),
           has_more: page.hasMore,
           content: page.content
         });

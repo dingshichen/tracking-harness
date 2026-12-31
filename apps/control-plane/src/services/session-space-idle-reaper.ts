@@ -23,7 +23,11 @@ interface RunningSessionCandidateRow extends Record<string, unknown> {
   last_active_at: unknown;
   updated_at: unknown;
   idle_timeout_minutes: number | null;
+  sort_active_iso?: string;
 }
+
+const IDLE_REAP_CANDIDATE_PAGE_SIZE = 200;
+const IDLE_REAP_MAX_PAGES_PER_TICK = 50;
 
 interface LegacyWorkspaceCandidateRow extends Record<string, unknown> {
   id: string;
@@ -120,6 +124,7 @@ export class SessionSpaceIdleReaper {
   private readonly scanIntervalMs: number;
   private readonly purgeIntervalMs: number;
   private readonly concurrency: number;
+  private candidateScanCursor: { sortActiveIso: string; id: string } | null = null;
   private readonly isSpaceUpgrading?: (spaceId: string) => boolean;
   private readonly purgeExpiredSpaces?: (orgId: string) => Promise<number>;
   private readonly onSessionSpaceIdleStopped?: (sessionId: string) => void | Promise<void>;
@@ -367,8 +372,8 @@ export class SessionSpaceIdleReaper {
     liveBySpace: Map<string, SandboxEndpointInfo>
   ): Promise<"stopped" | "cleaned_ephemeral" | "reconciled" | "skipped"> {
     const spaceId = candidate.space_id;
-    // 共享例行任务空间（rtn_*）由辅助容器回收逻辑统一处理，避免单个例行会话误停其他共享任务
-    if (!spaceId || spaceId.startsWith("rtn_")) {
+    // 共享例行任务空间（rtn_*）与共享 Bot 容器（bot_*）由辅助容器回收逻辑统一处理，避免单个会话误停共享空间
+    if (!spaceId || spaceId.startsWith("rtn_") || spaceId.startsWith("bot_")) {
       return "skipped";
     }
 
@@ -684,8 +689,10 @@ export class SessionSpaceIdleReaper {
          JOIN cc_organizations o ON o.id = s.org_id
          WHERE s.org_id = $1
            AND s.space_id IS NOT NULL
+           AND s.space_id NOT LIKE 'rtn\\_%' ESCAPE '\\'
+           AND s.space_id NOT LIKE 'bot\\_%' ESCAPE '\\'
            AND s.space_status = 'running'
-         ORDER BY s.last_active_at ASC NULLS FIRST`,
+         ORDER BY COALESCE(s.last_active_at, TO_TIMESTAMP(0)) ASC, s.id ASC`,
         [orgId]
       ),
       this.sandboxManager.listSandboxes().catch(() => [])
@@ -710,6 +717,54 @@ export class SessionSpaceIdleReaper {
   }
 
   /**
+   * 按稳定 Keyset 游标分页读取运行中的独立会话空间候选（排除交由辅助回收流程处理的 rtn_* / bot_* 共享空间）。
+   * @author ding.shichen
+   */
+  private async fetchIndependentRunningSessionCandidatesPage(
+    limit: number,
+    cursor: { sortActiveIso: string; id: string } | null
+  ): Promise<RunningSessionCandidateRow[]> {
+    const res = cursor
+      ? await this.db.query<RunningSessionCandidateRow>(
+          `SELECT s.id, s.org_id, s.owner_user_id, s.title, s.is_ephemeral, s.space_id,
+                  s.space_status, s.session_status, s.internal_token_encrypted,
+                  s.last_active_at, s.updated_at,
+                  o.session_space_idle_timeout_minutes AS idle_timeout_minutes,
+                  TO_CHAR(COALESCE(s.last_active_at, TO_TIMESTAMP(0)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_active_iso
+           FROM cc_cloud_sessions s
+           JOIN cc_organizations o ON o.id = s.org_id
+           WHERE s.space_id IS NOT NULL
+             AND s.space_id NOT LIKE 'rtn\\_%' ESCAPE '\\'
+             AND s.space_id NOT LIKE 'bot\\_%' ESCAPE '\\'
+             AND s.space_status = 'running'
+             AND (
+               COALESCE(s.last_active_at, TO_TIMESTAMP(0)) > $1::timestamptz
+               OR (COALESCE(s.last_active_at, TO_TIMESTAMP(0)) = $1::timestamptz AND s.id > $2)
+             )
+           ORDER BY COALESCE(s.last_active_at, TO_TIMESTAMP(0)) ASC, s.id ASC
+           LIMIT $3`,
+          [cursor.sortActiveIso, cursor.id, limit]
+        )
+      : await this.db.query<RunningSessionCandidateRow>(
+          `SELECT s.id, s.org_id, s.owner_user_id, s.title, s.is_ephemeral, s.space_id,
+                  s.space_status, s.session_status, s.internal_token_encrypted,
+                  s.last_active_at, s.updated_at,
+                  o.session_space_idle_timeout_minutes AS idle_timeout_minutes,
+                  TO_CHAR(COALESCE(s.last_active_at, TO_TIMESTAMP(0)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_active_iso
+           FROM cc_cloud_sessions s
+           JOIN cc_organizations o ON o.id = s.org_id
+           WHERE s.space_id IS NOT NULL
+             AND s.space_id NOT LIKE 'rtn\\_%' ESCAPE '\\'
+             AND s.space_id NOT LIKE 'bot\\_%' ESCAPE '\\'
+             AND s.space_status = 'running'
+           ORDER BY COALESCE(s.last_active_at, TO_TIMESTAMP(0)) ASC, s.id ASC
+           LIMIT $1`,
+          [limit]
+        );
+    return res.rows;
+  }
+
+  /**
    * 执行单次全平台闲置容器巡检（定时任务入口，也供集成测试与运维手动调用）。
    * @author ding.shichen
    */
@@ -728,45 +783,69 @@ export class SessionSpaceIdleReaper {
 
     this.runningTick = true;
     try {
-      const [rowsRes, liveList] = await Promise.all([
-        this.db.query<RunningSessionCandidateRow>(
-          `SELECT s.id, s.org_id, s.owner_user_id, s.title, s.is_ephemeral, s.space_id,
-                  s.space_status, s.session_status, s.internal_token_encrypted,
-                  s.last_active_at, s.updated_at,
-                  o.session_space_idle_timeout_minutes AS idle_timeout_minutes
-           FROM cc_cloud_sessions s
-           JOIN cc_organizations o ON o.id = s.org_id
-           WHERE s.space_id IS NOT NULL
-             AND s.space_status = 'running'
-           ORDER BY s.last_active_at ASC NULLS FIRST
-           LIMIT 200`
-        ),
-        this.sandboxManager.listSandboxes().catch(() => [])
-      ]);
-
+      const liveList = await this.sandboxManager.listSandboxes().catch(() => []);
       const liveBySpace = new Map(liveList.map((s) => [s.workspaceId, s]));
-      const rows = rowsRes.rows;
-      let cursor = 0;
       const result: IdleReapTickResult = { ...empty };
+      const visitedIds = new Set<string>();
 
-      const worker = async () => {
-        while (cursor < rows.length && !this.stopped) {
-          const row = rows[cursor++]!;
-          const outcome = await this.tryReapCloudSessionRow(row, liveBySpace).catch((err) => {
-            console.error(
-              `[SessionSpaceIdleReaper] Failed to reap session space "${row.id}":`,
-              err
-            );
-            return "skipped" as const;
-          });
-          if (outcome === "stopped") result.stoppedSessions += 1;
-          else if (outcome === "cleaned_ephemeral") result.cleanedEphemeral += 1;
-          else if (outcome === "reconciled") result.reconciledSessions += 1;
+      let pageCursor = this.candidateScanCursor;
+      let wrappedFromStart = pageCursor === null;
+      let pagesScanned = 0;
+
+      while (pagesScanned < IDLE_REAP_MAX_PAGES_PER_TICK && !this.stopped) {
+        const pageRows = await this.fetchIndependentRunningSessionCandidatesPage(
+          IDLE_REAP_CANDIDATE_PAGE_SIZE,
+          pageCursor
+        );
+        pagesScanned += 1;
+
+        const rows = pageRows.filter((r) => {
+          if (visitedIds.has(r.id)) return false;
+          visitedIds.add(r.id);
+          return true;
+        });
+
+        if (rows.length > 0) {
+          let cursor = 0;
+          const worker = async () => {
+            while (cursor < rows.length && !this.stopped) {
+              const row = rows[cursor++]!;
+              const outcome = await this.tryReapCloudSessionRow(row, liveBySpace).catch((err) => {
+                console.error(
+                  `[SessionSpaceIdleReaper] Failed to reap session space "${row.id}":`,
+                  err
+                );
+                return "skipped" as const;
+              });
+              if (outcome === "stopped") result.stoppedSessions += 1;
+              else if (outcome === "cleaned_ephemeral") result.cleanedEphemeral += 1;
+              else if (outcome === "reconciled") result.reconciledSessions += 1;
+            }
+          };
+
+          const workerCount = Math.min(this.concurrency, Math.max(1, rows.length));
+          await Promise.all(Array.from({ length: workerCount }, () => worker()));
         }
-      };
 
-      const workerCount = Math.min(this.concurrency, Math.max(1, rows.length));
-      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        if (pageRows.length < IDLE_REAP_CANDIDATE_PAGE_SIZE) {
+          if (!wrappedFromStart) {
+            wrappedFromStart = true;
+            pageCursor = null;
+            continue;
+          }
+          pageCursor = null;
+          break;
+        }
+
+        const lastRow = pageRows[pageRows.length - 1]!;
+        const lastSortIso =
+          typeof lastRow.sort_active_iso === "string" && lastRow.sort_active_iso
+            ? lastRow.sort_active_iso
+            : new Date(parseTimestampMs(lastRow.last_active_at)).toISOString();
+        pageCursor = { sortActiveIso: lastSortIso, id: lastRow.id };
+      }
+
+      this.candidateScanCursor = pageCursor;
 
       result.stoppedAuxiliary = await this.reapAuxiliarySandboxes(liveList).catch(() => 0);
 
