@@ -82,12 +82,21 @@ export function mergeUsageIntoSessionSummary(
   bucket.totalTokens += totTok;
   bucket.turns += turnsIncrement;
 
-  const modelKey = usage.modelKey || usage.modelId || "未知模型";
+  const modelId = usage.modelId?.trim() || undefined;
+  const modelKey = usage.modelKey || modelId || "未知模型";
   const modelLabel = usage.modelLabel || usage.modelKey || modelKey;
-  const existingModel = base.byModel.find(
-    (m) => m.source === source && m.modelKey === modelKey && m.providerType === usage.providerType
-  );
+  const existingModel = base.byModel.find((m) => {
+    if (m.source !== source || m.providerType !== usage.providerType) return false;
+    const existingId = m.modelId?.trim() || undefined;
+    if (existingId || modelId) {
+      return existingId === modelId;
+    }
+    return m.modelKey === modelKey;
+  });
   if (existingModel) {
+    if (modelLabel) {
+      existingModel.modelLabel = modelLabel;
+    }
     existingModel.inputTokens += inTok;
     existingModel.outputTokens += outTok;
     existingModel.cachedInputTokens += cachedTok;
@@ -96,6 +105,7 @@ export function mergeUsageIntoSessionSummary(
     existingModel.turns += turnsIncrement;
   } else {
     const item: SessionUsageModelItem = {
+      ...(modelId ? { modelId } : {}),
       modelKey,
       modelLabel,
       source,

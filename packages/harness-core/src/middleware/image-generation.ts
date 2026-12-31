@@ -79,7 +79,7 @@ function validateSafeVirtualPath(rawPath: string): string {
     throw new Error(`非法路径：${rawPath}`);
   }
   const normalized = normalizePosixPath(trimmed);
-  if (SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
+  if (SENSITIVE_OR_TRAVERSAL_RE.test(trimmed) || SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
     throw new Error(`禁止访问受限或越界路径：${rawPath}`);
   }
   return normalized;
@@ -163,6 +163,12 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
             error: `指定的生图模型不可用或未启用：${chosenId}。可用模型：${modelSummary}`
           });
         }
+
+        // 在调用上游供应商之前先静态校验显式输出路径，避免因路径受限或非法产生无效计费请求
+        const validatedOutputPath =
+          input.output_path !== undefined && input.output_path.trim()
+            ? validateSafeVirtualPath(input.output_path)
+            : undefined;
 
         const referenceImages: Array<{ mimeType: string; base64Data: string; filename?: string }> =
           [];
@@ -249,7 +255,7 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
             return IMAGE_GENERATION_ABORTED_RESULT;
           }
           const img = result.images[i]!;
-          const outPath = buildOutputPath(input.output_path, i, result.images.length, img.mimeType);
+          const outPath = buildOutputPath(validatedOutputPath, i, result.images.length, img.mimeType);
           const bytes = Buffer.from(img.base64Data, "base64");
           if (options.fsDriver.writeBinary) {
             await options.fsDriver.writeBinary(outPath, bytes);

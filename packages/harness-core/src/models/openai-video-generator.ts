@@ -56,9 +56,11 @@ function resolveApiKey(config: ModelConfig, options: ModelFactoryOptions): strin
   return options.envLookup?.(envName)?.trim() || undefined;
 }
 
+const PIXEL_SIZE_RE = /^\d{3,4}x\d{3,4}$/i;
+
 function resolveOpenAIVideoSize(aspectRatio?: string, resolution?: string): string | undefined {
   const rawRes = resolution?.trim();
-  if (rawRes && /^\d{3,4}x\d{3,4}$/i.test(rawRes)) {
+  if (rawRes && PIXEL_SIZE_RE.test(rawRes)) {
     return rawRes.toLowerCase();
   }
   const ar = aspectRatio?.trim();
@@ -75,6 +77,38 @@ function resolveOpenAIVideoSize(aspectRatio?: string, resolution?: string): stri
   if (isHighRes) return "1792x1024";
   if (rawRes?.toLowerCase() === "720p") return "1280x720";
   return undefined;
+}
+
+/**
+ * 按优先级合并单次请求与模型默认视频尺寸：
+ * 显式像素分辨率 > 显式宽高比（可结合显式或非像素档位默认分辨率） > 显式档位分辨率 + 默认宽高比 > 模型默认配置。
+ *
+ * @author ding.shichen
+ */
+function resolveOpenAIVideoSizeForRequest(
+  explicitAspectRatio?: string,
+  explicitResolution?: string,
+  defaultAspectRatio?: string,
+  defaultResolution?: string
+): string | undefined {
+  const reqAr = explicitAspectRatio?.trim() || undefined;
+  const reqRes = explicitResolution?.trim() || undefined;
+  const defAr = defaultAspectRatio?.trim() || undefined;
+  const defRes = defaultResolution?.trim() || undefined;
+
+  if (reqRes && PIXEL_SIZE_RE.test(reqRes)) {
+    return reqRes.toLowerCase();
+  }
+  if (reqAr) {
+    // 若仅配置了像素型默认尺寸（如 1280x720），忽略它以避免覆盖本次显式指定的宽高比；
+    // 若默认分辨率为清晰度档位（如 1080p / 4k / 720p），仍可与本次宽高比协同映射。
+    const effectiveRes = reqRes ?? (defRes && !PIXEL_SIZE_RE.test(defRes) ? defRes : undefined);
+    return resolveOpenAIVideoSize(reqAr, effectiveRes);
+  }
+  if (reqRes) {
+    return resolveOpenAIVideoSize(defAr, reqRes);
+  }
+  return resolveOpenAIVideoSize(defAr, defRes);
 }
 
 function parseOpenAIVideoError(rawText: string, status: number): Error {
@@ -171,9 +205,11 @@ export async function generateOpenAIVideos(
   const pollIntervalMs = Math.max(0, input.pollIntervalMs ?? DEFAULT_VIDEO_POLL_INTERVAL_MS);
   const timeoutMs = Math.max(1_000, input.timeoutMs ?? DEFAULT_VIDEO_TIMEOUT_MS);
 
-  const size = resolveOpenAIVideoSize(
-    input.aspectRatio || config.videoGenerationConfig?.defaultAspectRatio,
-    input.resolution || config.videoGenerationConfig?.defaultResolution
+  const size = resolveOpenAIVideoSizeForRequest(
+    input.aspectRatio,
+    input.resolution,
+    config.videoGenerationConfig?.defaultAspectRatio,
+    config.videoGenerationConfig?.defaultResolution
   );
   const durationSeconds =
     input.durationSeconds ?? config.videoGenerationConfig?.defaultDurationSeconds;

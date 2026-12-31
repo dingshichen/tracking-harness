@@ -652,6 +652,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         set((s) => ({
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
+          activeEventAppendLog: null,
           checkpoints: res.detail.checkpoints ?? built.checkpoints,
           messages: attachFallbackTodosToMessages(
             built.messages,
@@ -772,6 +773,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         set((s) => ({
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
+          activeEventAppendLog: null,
           checkpoints: res.detail.checkpoints ?? built.checkpoints,
           messages: attachFallbackTodosToMessages(
             built.messages,
@@ -920,6 +922,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         set((s) => ({
           activeSessionStatus: res.detail.session.status,
           activeEvents: res.detail.events,
+          activeEventAppendLog: null,
           checkpoints: res.detail.checkpoints ?? built.checkpoints,
           messages: attachFallbackTodosToMessages(
             built.messages,

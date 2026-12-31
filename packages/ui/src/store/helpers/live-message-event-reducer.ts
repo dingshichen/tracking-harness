@@ -59,6 +59,7 @@ import {
 import { reduceSubagentRunsEvent } from "./subagent-runs.js";
 import { reduceBackgroundTasksEvent } from "./background-tasks.js";
 import { reducePlanRecordsEvent } from "./plan-records.js";
+import { appendActiveEventLog } from "./active-event-log.js";
 
 /**
  * 单条实时 SSE/WS 事件的纯状态归约函数（与历史回放共享 Segment/Superagent 归约语义）。
@@ -72,7 +73,7 @@ export function reduceLiveMessageAndStatusEvent(
       let nextMsgs = [...s.messages];
       const nextSubagentRuns = reduceSubagentRunsEvent(s.subagentRuns, env);
       const nextBackgroundTasks = reduceBackgroundTasksEvent(s.backgroundTasks, env);
-      let nextCheckpoints = [...s.checkpoints];
+      let nextCheckpoints = s.checkpoints;
       let nextStatus = s.activeSessionStatus;
       let nextInterrupt = s.pendingInterrupt;
       let nextInterruptSubmitting = s.interruptSubmitting;
@@ -110,7 +111,13 @@ export function reduceLiveMessageAndStatusEvent(
       const isImActiveSession = isBotOrGroupSession(activeSessSnapshot);
 
       const ensureAst = (msgId: string, ticketId?: string): number => {
-        const idx = nextMsgs.findIndex((m) => m.id === msgId);
+        let idx = -1;
+        for (let i = nextMsgs.length - 1; i >= 0; i -= 1) {
+          if (nextMsgs[i]!.id === msgId) {
+            idx = i;
+            break;
+          }
+        }
         if (idx >= 0) {
           if (env.runId && !nextMsgs[idx]!.runId) {
             nextMsgs[idx] = { ...nextMsgs[idx]!, runId: env.runId };
@@ -464,7 +471,7 @@ export function reduceLiveMessageAndStatusEvent(
             timestamp: env.timestamp
           };
           if (!nextCheckpoints.some((item) => item.checkpointId === cp.checkpointId && item.seq === cp.seq)) {
-            nextCheckpoints.push(cp);
+            nextCheckpoints = [...nextCheckpoints, cp];
           }
           nextMsgs = attachCheckpointToMessages(nextMsgs, cp);
           break;
@@ -846,7 +853,6 @@ export function reduceLiveMessageAndStatusEvent(
       }
 
       const backgroundTasksChanged = nextBackgroundTasks !== s.backgroundTasks;
-      const nextRunningBgCount = countRunningBackgroundTasks(nextBackgroundTasks);
       const shouldSyncSessionSummaryPool =
         ev.type === "session.status" ||
         ev.type === "session.permission_mode_changed" ||
@@ -854,11 +860,17 @@ export function reduceLiveMessageAndStatusEvent(
         ev.type === "message.user" ||
         backgroundTasksChanged ||
         nextPreviewUpdate !== undefined;
+      const needsRunningBgCount =
+        shouldSyncSessionSummaryPool ||
+        (backgroundTasksChanged && s.activeEphemeralSession?.id === env.sessionId);
+      const nextRunningBgCount = needsRunningBgCount
+        ? countRunningBackgroundTasks(nextBackgroundTasks)
+        : 0;
 
       return {
         lastSeenSeq: env.seq,
-        activeEvents: [...s.activeEvents, env],
-        checkpoints: nextCheckpoints,
+        activeEventAppendLog: appendActiveEventLog(s, env),
+        ...(nextCheckpoints !== s.checkpoints ? { checkpoints: nextCheckpoints } : {}),
         messages: nextMsgs,
         ...(nextSubagentRuns !== s.subagentRuns ? { subagentRuns: nextSubagentRuns } : {}),
         ...(backgroundTasksChanged

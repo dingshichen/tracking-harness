@@ -80,7 +80,7 @@ function validateSafeVirtualPath(rawPath: string): string {
     throw new Error(`非法路径：${rawPath}`);
   }
   const normalized = normalizePosixPath(trimmed);
-  if (SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
+  if (SENSITIVE_OR_TRAVERSAL_RE.test(trimmed) || SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
     throw new Error(`禁止访问受限或越界路径：${rawPath}`);
   }
   return normalized;
@@ -143,6 +143,12 @@ export function createVideoGenerationMiddleware(options: VideoGenerationMiddlewa
             error: `指定的生视频模型不可用或未启用：${chosenId}。可用模型：${modelSummary}`
           });
         }
+
+        // 在提交上游视频生成请求之前先静态校验显式输出路径，避免无效请求与计费
+        const validatedOutputPath =
+          input.output_path !== undefined && input.output_path.trim()
+            ? validateSafeVirtualPath(input.output_path)
+            : undefined;
 
         let referenceImage: { mimeType: string; base64Data: string; filename?: string } | undefined;
         if (input.reference_image_path?.trim()) {
@@ -217,7 +223,7 @@ export function createVideoGenerationMiddleware(options: VideoGenerationMiddlewa
 
         for (let i = 0; i < result.videos.length; i += 1) {
           const vid = result.videos[i]!;
-          const outPath = buildOutputPath(input.output_path, i, result.videos.length, vid.mimeType);
+          const outPath = buildOutputPath(validatedOutputPath, i, result.videos.length, vid.mimeType);
           const buf = Buffer.from(vid.bytes.buffer, vid.bytes.byteOffset, vid.bytes.byteLength);
           if (options.fsDriver.writeBinary) {
             await options.fsDriver.writeBinary(outPath, buf);

@@ -741,7 +741,7 @@ export const AccountUsageSection: React.FC<{
                     <tbody>
                       {localModels.map((item) => (
                         <tr
-                          key={`${item.source}:${item.providerType ?? ""}:${item.modelKey}`}
+                          key={`${item.source}:${item.providerType ?? ""}:${item.modelId ?? ""}:${item.modelKey}`}
                           className="border-b border-subtle last:border-b-0"
                         >
                           <td className="py-1.5 pr-2">
