@@ -1,6 +1,8 @@
 import {
   getEnabledModels,
   inferMimeTypeFromFilename,
+  resolveDownloadFileName,
+  resolveEffectiveFileMimeType,
   type BotSummary
 } from "@tracking-harness/protocol";
 import {
@@ -495,9 +497,14 @@ export const createCloudBotsAndImSlice: HarnessStoreSlice<CloudBotsAndImSliceKey
             mimeType: rawRes.mimeType
           };
         }
-        fileName = source.name.trim() || bin.name || "attachment";
+        fileName = resolveDownloadFileName({
+          name: source.name,
+          fallbackName: bin.name,
+          path: source.path,
+          mimeType: source.mimeType || bin.mimeType
+        });
         contentBase64 = bin.contentBase64;
-        mimeType = source.mimeType || bin.mimeType || inferMimeTypeFromFilename(fileName);
+        mimeType = resolveEffectiveFileMimeType(fileName, source.mimeType, bin.mimeType);
       }
 
       let targetSessionId = "";

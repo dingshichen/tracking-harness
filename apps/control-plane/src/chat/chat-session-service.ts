@@ -11,6 +11,7 @@ import {
   matchesSearchText,
   normalizeLibraryFilePath,
   resolveAttachmentMimeAndKind,
+  resolveEffectiveFileMimeType,
   tokenizeSearchTerms,
   XLSX_MIME_TYPE,
   type ArtifactRecord,
@@ -2372,12 +2373,13 @@ export class ChatSessionService {
       if (att.byte_size > CHAT_ATTACHMENT_MAX_BYTES) {
         throw new HttpError(413, "ATTACHMENT_TOO_LARGE", "文件体积超过 100 MB 上限，无法读取。");
       }
+      const resolvedMimeType = resolveEffectiveFileMimeType(att.name, att.mime_type);
       if (input.encoding === "utf8") {
         return {
           path: normPath,
           content: Buffer.from(att.data_base64, "base64").toString("utf8"),
           encoding: "utf8",
-          mimeType: att.mime_type,
+          mimeType: resolvedMimeType,
           sizeBytes: att.byte_size
         };
       }
@@ -2386,12 +2388,12 @@ export class ChatSessionService {
         content: att.data_base64,
         encoding: "base64",
         contentBase64: att.data_base64,
-        mimeType: att.mime_type,
+        mimeType: resolvedMimeType,
         sizeBytes: att.byte_size
       };
     }
 
-    return this.executeBotSandboxFileRpc<{
+    const res = await this.executeBotSandboxFileRpc<{
       path: string;
       content: string;
       encoding?: "utf8" | "base64";
@@ -2411,5 +2413,9 @@ export class ChatSessionService {
       "READ_FAILED",
       "暂时无法读取该文件内容。"
     );
+    return {
+      ...res,
+      mimeType: resolveEffectiveFileMimeType(res.path || normPath, res.mimeType)
+    };
   }
 }

@@ -123,11 +123,56 @@ const TEXT_READ_SAFE_MIMES = new Set([
   "image/svg+xml"
 ]);
 
+const GENERIC_CONTAINER_OR_FALLBACK_MIMES = new Set([
+  "application/octet-stream",
+  "binary/octet-stream",
+  "application/zip",
+  "application/x-zip-compressed"
+]);
+
+const DOWNLOAD_EXT_BY_EXPLICIT_MIME: Record<string, string> = {
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.oasis.opendocument.spreadsheet": "ods",
+  "text/csv": "csv",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/msword": "doc",
+  "application/vnd.oasis.opendocument.text": "odt",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "application/vnd.ms-powerpoint": "ppt",
+  "application/vnd.oasis.opendocument.presentation": "odp",
+  "application/pdf": "pdf",
+  "application/epub+zip": "epub",
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+  "text/markdown": "md",
+  "application/json": "json"
+};
+
 function extractFileExtension(filename: string): string {
   const base = filename.split(/[\\/]/).pop() ?? "";
   const dotIdx = base.lastIndexOf(".");
   if (dotIdx <= 0 || dotIdx === base.length - 1) return "";
   return base.slice(dotIdx + 1).toLowerCase();
+}
+
+function extractSafeDownloadExtension(filenameOrPath?: string): string {
+  if (!filenameOrPath) return "";
+  const base = filenameOrPath.replaceAll("\\", "/").replace(/\/+$/, "").split("/").pop() ?? "";
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return "";
+  const ext = base.slice(dotIdx + 1).toLowerCase();
+  if (ext.length > 12 || !/^[a-z0-9]*[a-z][a-z0-9]*$/i.test(ext)) {
+    return "";
+  }
+  return `.${ext}`;
+}
+
+function normalizeMimeToken(rawMime?: string | null): string {
+  return rawMime?.split(";")[0]?.trim().toLowerCase() ?? "";
 }
 
 /**
@@ -183,8 +228,83 @@ export function inferMimeTypeFromFilename(filename: string): string {
 }
 
 /**
+ * 解析文件最终应使用的精确 MIME 类型：
+ * 当文件扩展名对应明确的非笼统格式（如 `.xlsx`/`.docx`/`.pptx`/`.ods`/`.xls`/`.csv`/`.pdf`）时，
+ * 避免被 PKZIP/OLE2 魔数嗅探出的通用容器或兜底类型（`application/zip`、`application/octet-stream`）覆盖。
+ *
+ * @author ding.shichen
+ */
+export function resolveEffectiveFileMimeType(
+  filename: string,
+  ...candidateMimeTypes: Array<string | null | undefined>
+): string {
+  const extMime = inferMimeTypeFromFilename(filename);
+  const extIsSpecific = !GENERIC_CONTAINER_OR_FALLBACK_MIMES.has(extMime);
+  const extBinaryMime = inferBinaryMimeTypeFromFilename(filename);
+  const extIsNonImageBinary = Boolean(
+    extBinaryMime &&
+      !extBinaryMime.startsWith("image/") &&
+      extBinaryMime !== "application/octet-stream"
+  );
+
+  for (const rawCandidate of candidateMimeTypes) {
+    const clean = normalizeMimeToken(rawCandidate);
+    if (!clean) continue;
+    if (extIsSpecific) {
+      if (GENERIC_CONTAINER_OR_FALLBACK_MIMES.has(clean)) continue;
+      if (extIsNonImageBinary && clean === "text/plain") continue;
+    }
+    return clean;
+  }
+
+  return extMime;
+}
+
+/**
+ * 解析浏览器下载或跨会话转发时使用的安全文件名，并确保保留源文件扩展名：
+ * 当展示名来自中文标题（如 `deliver_file` 的 `title`）而缺少 `.xlsx` 等真实后缀时，
+ * 自动从源文件路径、预览文件名或明确 MIME 补齐扩展名，防止浏览器按错误 MIME 追加 `.zip` 后缀。
+ *
+ * @author ding.shichen
+ */
+export function resolveDownloadFileName(options: {
+  name?: string;
+  fallbackName?: string;
+  path?: string;
+  mimeType?: string;
+}): string {
+  const pathBase =
+    options.path?.replaceAll("\\", "/").replace(/\/+$/, "").split("/").filter(Boolean).pop()?.trim() ??
+    "";
+  const fallbackName = options.fallbackName?.trim() ?? "";
+  const rawPrimary = options.name?.trim() || fallbackName || pathBase || "download";
+  const sanitizedPrimary =
+    rawPrimary
+      .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "_")
+      .replace(/\s+/g, " ")
+      .trim() || "download";
+
+  let sourceExt =
+    extractSafeDownloadExtension(pathBase) || extractSafeDownloadExtension(fallbackName);
+  if (!sourceExt && !extractSafeDownloadExtension(sanitizedPrimary)) {
+    const cleanMime = normalizeMimeToken(options.mimeType);
+    const mimeExt = cleanMime ? DOWNLOAD_EXT_BY_EXPLICIT_MIME[cleanMime] : undefined;
+    if (mimeExt) {
+      sourceExt = `.${mimeExt}`;
+    }
+  }
+
+  if (sourceExt && !sanitizedPrimary.toLowerCase().endsWith(sourceExt.toLowerCase())) {
+    const stem = sanitizedPrimary.replace(/\.+$/, "") || "download";
+    return `${stem}${sourceExt}`;
+  }
+  return sanitizedPrimary;
+}
+
+/**
  * 解析上传附件的类别（`image` / `file`）与标准 `mimeType`：
- * 保留客户端已提供的有效 `image/*` 类型；缺失或非图片 MIME 时按常见图片扩展名补全。
+ * 保留客户端已提供的有效 `image/*` 类型；缺失或非图片 MIME 时按常见图片扩展名补全；
+ * 对已提供但被误判为通用容器/兜底类型（如 `.xlsx` 误带 `application/zip`）的非图片文件自动还原精确 MIME。
  *
  * @author ding.shichen
  */
@@ -200,9 +320,12 @@ export function resolveAttachmentMimeAndKind(
   if (inferredImageMime) {
     return { kind: "image", mimeType: inferredImageMime };
   }
+  const effectiveMime = trimmedMime
+    ? resolveEffectiveFileMimeType(filename, trimmedMime)
+    : undefined;
   return {
     kind: "file",
-    ...(trimmedMime ? { mimeType: trimmedMime } : {})
+    ...(effectiveMime ? { mimeType: effectiveMime } : {})
   };
 }
 

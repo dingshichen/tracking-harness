@@ -1,6 +1,6 @@
 import path from "node:path";
 import {
-  inferImageMimeTypeFromFilename,
+  inferBinaryMimeTypeFromFilename,
   inferMimeTypeFromFilename,
   inferPreviewFileKindFromFilename,
   inferPreviewableImageMimeTypeFromFilename,
@@ -483,10 +483,13 @@ async function readWorkspaceFileBinary(
   const resolvedPath = st?.path ?? normalizePreviewDisplayPath(cleanPath);
   const fileName = st?.name || path.posix.basename(resolvedPath) || cleanPath;
   const sniffed = sniffBinaryMagic(bytes);
+  const extBinaryMime = inferBinaryMimeTypeFromFilename(fileName);
   const mimeType =
     sniffed?.kind === "image"
       ? sniffed.mimeType
-      : inferImageMimeTypeFromFilename(fileName) ??
+      : (extBinaryMime && extBinaryMime !== "application/octet-stream"
+          ? extBinaryMime
+          : undefined) ??
         sniffed?.mimeType ??
         inferMimeTypeFromFilename(fileName);
 

@@ -213,13 +213,50 @@ describe("control-plane .xlsx attachment preview", () => {
     expect(brokenPreview.kind).toBe("unsupported");
     expect(brokenPreview.reason).toContain("无法在线预览");
 
-    // 下载原件返回完整原始字节
-    const rawRead = await rpcCall<{ contentBase64?: string }>(
+    // 下载原件返回完整原始字节与精确 .xlsx MIME（不会被污染为 application/zip）
+    const rawRead = await rpcCall<{ contentBase64?: string; mimeType?: string }>(
       baseUrl,
       bob.accessToken,
       "workspace.readFile",
       { sessionId: group.id, path: xlsxAtt.path, encoding: "base64" }
     );
     expect(Buffer.from(rawRead.contentBase64 ?? "", "base64").equals(xlsxBytes)).toBe(true);
+    expect(rawRead.mimeType).toBe(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+
+    // 即使上传时传入被污染的 application/zip，落库与下载均自动纠正为精确 .xlsx MIME
+    const pollutedUploadRes = await fetch(`${baseUrl}/upload`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${alice.accessToken}`
+      },
+      body: JSON.stringify({
+        sessionId: group.id,
+        name: "polluted-sheet.xlsx",
+        mimeType: "application/zip",
+        contentBase64: xlsxBytes.toString("base64")
+      })
+    });
+    expect(pollutedUploadRes.status).toBe(200);
+    const pollutedAtt = (await pollutedUploadRes.json()) as AttachmentRef;
+    expect(pollutedAtt.mimeType).toBe(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+    await rpcCall(baseUrl, alice.accessToken, "session.send", {
+      sessionId: group.id,
+      content: "补发一份测试表格",
+      attachments: [pollutedAtt]
+    });
+    const pollutedRead = await rpcCall<{ contentBase64?: string; mimeType?: string }>(
+      baseUrl,
+      bob.accessToken,
+      "workspace.readFile",
+      { sessionId: group.id, path: pollutedAtt.path, encoding: "base64" }
+    );
+    expect(pollutedRead.mimeType).toBe(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
   }, 30_000);
 });

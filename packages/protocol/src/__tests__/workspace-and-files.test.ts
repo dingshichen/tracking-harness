@@ -22,7 +22,10 @@ import {
   isMarkdownFilename,
   isPreviewableImageMimeType,
   resolveAttachmentMimeAndKind,
-  WorkspaceFilePreviewResultSchema
+  resolveDownloadFileName,
+  resolveEffectiveFileMimeType,
+  WorkspaceFilePreviewResultSchema,
+  XLSX_MIME_TYPE
 } from "../index.js";
 
 describe("protocol workspace, git worktree & file MIME schemas", () => {
@@ -351,5 +354,76 @@ describe("protocol workspace, git worktree & file MIME schemas", () => {
     });
     expect(parsedSpreadsheet.kind).toBe("spreadsheet");
     expect(parsedSpreadsheet.spreadsheet?.sheets[0]?.name).toBe("汇总");
+  });
+
+  it("prevents OOXML/Office files from falling back to application/zip or losing file extensions on download", () => {
+    expect(resolveEffectiveFileMimeType("sales.xlsx", "application/zip")).toBe(XLSX_MIME_TYPE);
+    expect(
+      resolveEffectiveFileMimeType("sales.xlsx", "application/x-zip-compressed", XLSX_MIME_TYPE)
+    ).toBe(XLSX_MIME_TYPE);
+    expect(resolveEffectiveFileMimeType("sales.xlsx", "application/octet-stream")).toBe(
+      XLSX_MIME_TYPE
+    );
+    expect(resolveEffectiveFileMimeType("legacy.xls", "application/octet-stream")).toBe(
+      "application/vnd.ms-excel"
+    );
+    expect(resolveEffectiveFileMimeType("proposal.docx", "application/zip")).toBe(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+    expect(resolveEffectiveFileMimeType("slides.pptx", "application/zip")).toBe(
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    );
+    expect(resolveEffectiveFileMimeType("sheet.ods", "application/zip")).toBe(
+      "application/vnd.oasis.opendocument.spreadsheet"
+    );
+    expect(resolveEffectiveFileMimeType("archive.zip", "application/zip")).toBe("application/zip");
+    expect(resolveEffectiveFileMimeType("mystery-blob", "application/zip")).toBe("application/zip");
+    expect(resolveEffectiveFileMimeType("photo.png", "image/jpeg")).toBe("image/jpeg");
+
+    expect(resolveAttachmentMimeAndKind("sales.xlsx", "application/zip")).toEqual({
+      kind: "file",
+      mimeType: XLSX_MIME_TYPE
+    });
+
+    expect(
+      resolveDownloadFileName({
+        name: "2026年销售统计表",
+        fallbackName: "sales.xlsx",
+        path: "/reports/sales.xlsx",
+        mimeType: XLSX_MIME_TYPE
+      })
+    ).toBe("2026年销售统计表.xlsx");
+    expect(
+      resolveDownloadFileName({
+        name: "v1.2 季度汇总",
+        path: "/work/task-1/q1_summary.xlsx"
+      })
+    ).toBe("v1.2 季度汇总.xlsx");
+    expect(
+      resolveDownloadFileName({
+        name: "Q1/Q2:报表",
+        path: "/reports/q1.xlsx"
+      })
+    ).toBe("Q1_Q2_报表.xlsx");
+    expect(
+      resolveDownloadFileName({
+        name: "SALES.XLSX",
+        path: "/reports/sales.xlsx"
+      })
+    ).toBe("SALES.XLSX");
+    expect(
+      resolveDownloadFileName({
+        name: "预算表",
+        path: "/chat-attachments/att_123456",
+        mimeType: XLSX_MIME_TYPE
+      })
+    ).toBe("预算表.xlsx");
+    expect(
+      resolveDownloadFileName({
+        name: "README",
+        path: "/README",
+        mimeType: "text/plain"
+      })
+    ).toBe("README");
   });
 });

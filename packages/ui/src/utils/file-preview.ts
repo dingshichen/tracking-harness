@@ -3,6 +3,8 @@ import {
   isMarkdownFilename,
   isPreviewableImageMimeType,
   isPreviewableSpreadsheetFilename,
+  resolveDownloadFileName,
+  resolveEffectiveFileMimeType,
   type SpreadsheetSheetPreview,
   type WorkspaceFilePreviewKind,
   type WorkspaceFilePreviewResult
@@ -246,27 +248,32 @@ export async function downloadWorkspaceOrChatFile(
     preview?: WorkspaceFilePreviewResult | null;
   }
 ): Promise<void> {
-  const fileName =
-    options.name?.trim() ||
-    options.preview?.name?.trim() ||
-    options.path.replaceAll("\\", "/").split("/").filter(Boolean).pop() ||
-    "download";
-  const mime =
-    options.mimeType ||
-    options.preview?.mimeType ||
-    inferMimeTypeFromFilename(fileName) ||
-    "application/octet-stream";
+  const fileName = resolveDownloadFileName({
+    name: options.name,
+    fallbackName: options.preview?.name,
+    path: options.path,
+    mimeType: options.mimeType || options.preview?.mimeType
+  });
+  const baseMime = resolveEffectiveFileMimeType(
+    fileName,
+    options.mimeType,
+    options.preview?.mimeType
+  );
 
   let blob: Blob | null = null;
-  if (options.preview?.kind === "text" && typeof options.preview.textContent === "string" && !options.preview.truncated) {
-    blob = new Blob([options.preview.textContent], { type: `${mime};charset=utf-8` });
+  if (
+    options.preview?.kind === "text" &&
+    typeof options.preview.textContent === "string" &&
+    !options.preview.truncated
+  ) {
+    blob = new Blob([options.preview.textContent], { type: `${baseMime};charset=utf-8` });
   } else if (options.preview?.kind === "image" && typeof options.preview.contentBase64 === "string") {
     const bin = atob(options.preview.contentBase64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i += 1) {
       bytes[i] = bin.charCodeAt(i);
     }
-    blob = new Blob([bytes], { type: mime });
+    blob = new Blob([bytes], { type: baseMime });
   } else if (client && typeof client.readWorkspaceFileBinary === "function") {
     const res = await client.readWorkspaceFileBinary({
       path: options.path,
@@ -277,7 +284,8 @@ export async function downloadWorkspaceOrChatFile(
     for (let i = 0; i < bin.length; i += 1) {
       bytes[i] = bin.charCodeAt(i);
     }
-    blob = new Blob([bytes], { type: res.mimeType || mime });
+    const finalMime = resolveEffectiveFileMimeType(fileName, res.mimeType, baseMime);
+    blob = new Blob([bytes], { type: finalMime });
   } else if (client && typeof client.call === "function") {
     const res = await client.call("workspace.readFile", {
       path: options.path,
@@ -290,7 +298,8 @@ export async function downloadWorkspaceOrChatFile(
       for (let i = 0; i < bin.length; i += 1) {
         bytes[i] = bin.charCodeAt(i);
       }
-      blob = new Blob([bytes], { type: res.mimeType || mime });
+      const finalMime = resolveEffectiveFileMimeType(fileName, res.mimeType, baseMime);
+      blob = new Blob([bytes], { type: finalMime });
     }
   }
 
@@ -301,6 +310,16 @@ export async function downloadWorkspaceOrChatFile(
   const link = document.createElement("a");
   link.href = url;
   link.download = fileName;
-  link.click();
-  URL.revokeObjectURL(url);
+  link.style.display = "none";
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    if (typeof window !== "undefined" && typeof window.setTimeout === "function") {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    } else {
+      URL.revokeObjectURL(url);
+    }
+  }
 }

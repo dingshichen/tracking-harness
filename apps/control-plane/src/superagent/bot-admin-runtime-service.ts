@@ -5,6 +5,7 @@ import {
   isExcludedLibraryFilePath,
   isFinalArtifact,
   normalizeLibraryFilePath,
+  resolveEffectiveFileMimeType,
   resolveRoutineTimezone,
   type AdminBotDecisionItem,
   type AdminBotDeliverableDownloadResult,
@@ -1751,14 +1752,17 @@ export class BotAdminRuntimeService {
     });
     const name = path.basename(normPath) || deliverable.title || "deliverable";
     const encoding: "utf8" | "base64" = fileRes.encoding === "utf8" ? "utf8" : "base64";
+    const resolvedMimeType = resolveEffectiveFileMimeType(
+      name,
+      fileRes.mimeType,
+      deliverable.mimeType
+    );
     return {
       path: normPath,
       name,
       content: encoding === "base64" ? (fileRes.contentBase64 ?? fileRes.content) : fileRes.content,
       encoding,
-      ...(fileRes.mimeType ?? deliverable.mimeType
-        ? { mimeType: fileRes.mimeType ?? deliverable.mimeType }
-        : {}),
+      ...(resolvedMimeType ? { mimeType: resolvedMimeType } : {}),
       ...(fileRes.sizeBytes ?? deliverable.sizeBytes !== undefined
         ? { sizeBytes: fileRes.sizeBytes ?? deliverable.sizeBytes }
         : {})

@@ -1,11 +1,12 @@
-import type {
-  AttachmentRef,
-  HarnessEventEnvelope,
-  JsonRpcResponse,
-  RpcMethodName,
-  RpcParams,
-  RpcResult,
-  WsTicketPurpose
+import {
+  resolveEffectiveFileMimeType,
+  type AttachmentRef,
+  type HarnessEventEnvelope,
+  type JsonRpcResponse,
+  type RpcMethodName,
+  type RpcParams,
+  type RpcResult,
+  type WsTicketPurpose
 } from "@tracking-harness/protocol";
 
 export interface HarnessClientAuthOptions {
@@ -461,11 +462,14 @@ export class HarnessRpcClient {
       resolvedPath.split(/[\\/]/).filter(Boolean).pop() ||
       trimmedPath.split(/[\\/]/).filter(Boolean).pop() ||
       "attachment";
+    const resolvedMimeType = res.mimeType
+      ? resolveEffectiveFileMimeType(baseName, res.mimeType)
+      : undefined;
     return {
       path: resolvedPath,
       name: baseName,
       contentBase64: res.contentBase64,
-      ...(res.mimeType ? { mimeType: res.mimeType } : {}),
+      ...(resolvedMimeType ? { mimeType: resolvedMimeType } : {}),
       ...(typeof res.sizeBytes === "number" ? { sizeBytes: res.sizeBytes } : {})
     };
   }

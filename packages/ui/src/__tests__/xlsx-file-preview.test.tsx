@@ -13,6 +13,7 @@ import { FileTreePane } from "../components/FileTreePane.js";
 import { SpreadsheetPreview } from "../components/SpreadsheetPreview.js";
 import { useHarnessStore } from "../store/useHarnessStore.js";
 import {
+  downloadWorkspaceOrChatFile,
   formatPreviewKindBadge,
   formatSpreadsheetSheetAsTsv,
   indexToSpreadsheetColLabel
@@ -244,5 +245,82 @@ describe(".xlsx spreadsheet preview across workbench surfaces", () => {
     const compactGrid = within(treePane).getByTestId("spreadsheet-preview");
     expect(compactGrid.getAttribute("data-compact")).toBe("true");
     expect(within(compactGrid).getByText("华东")).toBeTruthy();
+  });
+
+  it("云端无后缀中文标题表格在服务端误返回 application/zip 时，下载仍保留 .xlsx 后缀与精确 MIME", async () => {
+    const capturedBlobs: Blob[] = [];
+    const capturedDownloads: string[] = [];
+    const origCreateUrl = URL.createObjectURL;
+    const origRevokeUrl = URL.revokeObjectURL;
+    const origClick = HTMLAnchorElement.prototype.click;
+
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      if (blob instanceof Blob) {
+        capturedBlobs.push(blob);
+      }
+      return "blob:xlsx-cloud-fix";
+    });
+    URL.revokeObjectURL = vi.fn();
+    HTMLAnchorElement.prototype.click = function clickSpy(this: HTMLAnchorElement) {
+      capturedDownloads.push(this.download);
+    };
+
+    try {
+      const staleSandboxClient = {
+        call: vi.fn(async () => ({})),
+        readWorkspaceFileBinary: vi.fn(async () => ({
+          path: "/work/task-1/q4-summary.xlsx",
+          name: "q4-summary.xlsx",
+          contentBase64: "UEsDBAoAAAAA",
+          mimeType: "application/zip",
+          sizeBytes: 9
+        }))
+      };
+
+      await downloadWorkspaceOrChatFile(staleSandboxClient as never, {
+        path: "/work/task-1/q4-summary.xlsx",
+        name: "2026年Q4销售统计表",
+        mimeType: "application/zip",
+        sessionId: "sess-cloud-xlsx",
+        preview: {
+          ...SAMPLE_XLSX_PREVIEW,
+          path: "/work/task-1/q4-summary.xlsx",
+          name: "q4-summary.xlsx"
+        }
+      });
+
+      expect(capturedDownloads).toEqual(["2026年Q4销售统计表.xlsx"]);
+      expect(capturedBlobs).toHaveLength(1);
+      expect(capturedBlobs[0]?.type).toBe(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      );
+
+      // 真正的 .zip 文件仍保持 .zip 后缀与 application/zip 类型
+      await downloadWorkspaceOrChatFile(
+        {
+          call: vi.fn(async () => ({})),
+          readWorkspaceFileBinary: vi.fn(async () => ({
+            path: "/exports/bundle.zip",
+            name: "bundle.zip",
+            contentBase64: "UEsDBAoAAAAA",
+            mimeType: "application/zip",
+            sizeBytes: 9
+          }))
+        } as never,
+        {
+          path: "/exports/bundle.zip",
+          name: "导出压缩包",
+          mimeType: "application/zip",
+          sessionId: "sess-cloud-zip"
+        }
+      );
+
+      expect(capturedDownloads[1]).toBe("导出压缩包.zip");
+      expect(capturedBlobs[1]?.type).toBe("application/zip");
+    } finally {
+      URL.createObjectURL = origCreateUrl;
+      URL.revokeObjectURL = origRevokeUrl;
+      HTMLAnchorElement.prototype.click = origClick;
+    }
   });
 });

@@ -15,10 +15,12 @@ import {
   Search,
   X
 } from "lucide-react";
-import type {
-  AdminBotDeliverableItem,
-  SandboxStatus,
-  WorkspaceFilePreviewResult
+import {
+  resolveDownloadFileName,
+  resolveEffectiveFileMimeType,
+  type AdminBotDeliverableItem,
+  type SandboxStatus,
+  type WorkspaceFilePreviewResult
 } from "@tracking-harness/protocol";
 import { SpreadsheetPreview } from "@tracking-harness/ui";
 import { Button, Input, Switch } from "@tracking-harness/ui/primitives";
@@ -408,12 +410,24 @@ export const BotDeliverablesPanel: React.FC<{
     setDownloadingId(item.id);
     try {
       const res = await client.downloadBotDeliverableFile(botId, item.filePath);
+      const downloadName = resolveDownloadFileName({
+        name: res.name || item.title,
+        path: item.filePath,
+        mimeType: res.mimeType || item.mimeType
+      });
+      const resolvedMime = resolveEffectiveFileMimeType(
+        downloadName,
+        res.mimeType,
+        item.mimeType
+      );
       const blob =
         res.encoding === "base64"
-          ? base64ToBlob(res.content, res.mimeType)
-          : new Blob([res.content], { type: res.mimeType ?? "text/plain;charset=utf-8" });
-      triggerBlobDownload(res.name || item.title, blob);
-      toast.success(`已下载产物「${res.name || item.title}」`);
+          ? base64ToBlob(res.content, resolvedMime)
+          : new Blob([res.content], {
+              type: res.mimeType ?? "text/plain;charset=utf-8"
+            });
+      triggerBlobDownload(downloadName, blob);
+      toast.success(`已下载产物「${downloadName}」`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally {

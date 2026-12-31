@@ -662,6 +662,53 @@ describe("harness-server workspace files, uploads & preview", () => {
     expect(corruptXlsxRes.result?.kind).toBe("unsupported");
     expect(corruptXlsxRes.result?.reason).toContain("无法在线预览");
 
+    // 3.6 workspace.readFile (encoding: base64) 读取 .xlsx/.docx/.xls 等二进制办公文档时返回精确 MIME，不被 PKZIP/OLE2 魔数覆写为 application/zip
+    await driver.fs.writeBinary!("/reports/summary.docx", xlsxBytes);
+    await driver.fs.writeBinary!(
+      "/reports/legacy.xls",
+      Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00])
+    );
+    await driver.fs.writeBinary!("/reports/raw-zip-no-ext", xlsxBytes);
+
+    const readXlsxBin = await rpc("workspace.readFile", {
+      path: "/reports/sales.xlsx",
+      encoding: "base64"
+    });
+    expect(readXlsxBin.error).toBeUndefined();
+    expect((readXlsxBin.result as { mimeType?: string }).mimeType).toBe(
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    );
+
+    const readDocxBin = await rpc("workspace.readFile", {
+      path: "/reports/summary.docx",
+      encoding: "base64"
+    });
+    expect(readDocxBin.error).toBeUndefined();
+    expect((readDocxBin.result as { mimeType?: string }).mimeType).toBe(
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    );
+
+    const readXlsBin = await rpc("workspace.readFile", {
+      path: "/reports/legacy.xls",
+      encoding: "base64"
+    });
+    expect(readXlsBin.error).toBeUndefined();
+    expect((readXlsBin.result as { mimeType?: string }).mimeType).toBe("application/vnd.ms-excel");
+
+    const readZipBin = await rpc("workspace.readFile", {
+      path: "/docs/bundle.zip",
+      encoding: "base64"
+    });
+    expect(readZipBin.error).toBeUndefined();
+    expect((readZipBin.result as { mimeType?: string }).mimeType).toBe("application/zip");
+
+    const readNoExtZipBin = await rpc("workspace.readFile", {
+      path: "/reports/raw-zip-no-ext",
+      encoding: "base64"
+    });
+    expect(readNoExtZipBin.error).toBeUndefined();
+    expect((readNoExtZipBin.result as { mimeType?: string }).mimeType).toBe("application/zip");
+
     // 4. Worktree 会话通过 sessionId 隔离读取 worktree 内文件
     const wtCreateRes = await rpc("session.create", {
       title: "Preview WT 179",
