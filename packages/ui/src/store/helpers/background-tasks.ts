@@ -229,9 +229,12 @@ export function applyBackgroundTaskOutputPage(
   const next = [...tasks];
   next[idx] = {
     ...existing,
-    status: existing.status === "running" ? page.status : existing.status,
+    status:
+      existing.status === "running" && page.status !== "unknown"
+        ? page.status
+        : existing.status,
     fullOutput: nextFull,
-    fullOutputTotalChars: page.totalChars,
+    fullOutputTotalChars: page.endOffset,
     totalOutputChars: Math.max(existing.totalOutputChars ?? 0, page.totalChars),
     loadingOutput: false,
     outputError: null

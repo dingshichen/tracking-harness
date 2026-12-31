@@ -421,6 +421,8 @@ export function formatBackgroundTaskStatusLabel(status: string | undefined | nul
       return "执行失败";
     case "stopped":
       return "已停止";
+    case "unknown":
+      return "未知";
     default:
       return status || "未知";
   }

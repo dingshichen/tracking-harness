@@ -56,6 +56,20 @@ export const BackgroundTaskRecordSchema = z.object({
 export type BackgroundTaskRecord = z.infer<typeof BackgroundTaskRecordSchema>;
 
 /**
+ * 后台任务日志页返回的状态枚举 Schema：
+ * 除任务常规生命周期状态外，在进程重启且无法从持久化事件恢复任务终态时返回 `"unknown"`。
+ * @author ding.shichen
+ */
+export const BackgroundTaskOutputStatusSchema = z.enum([
+  "running",
+  "completed",
+  "failed",
+  "stopped",
+  "unknown"
+]);
+export type BackgroundTaskOutputStatus = z.infer<typeof BackgroundTaskOutputStatusSchema>;
+
+/**
  * 按需分页或尾部读取后台任务日志的返回数据结构 Schema。
  * @author ding.shichen
  */
@@ -65,7 +79,8 @@ export const BackgroundTaskOutputPageSchema = z.object({
   totalChars: z.number().int().nonnegative(),
   startOffset: z.number().int().nonnegative(),
   endOffset: z.number().int().nonnegative(),
+  availableStartOffset: z.number().int().nonnegative().optional(),
   hasMore: z.boolean(),
-  status: BackgroundTaskStatusSchema
+  status: BackgroundTaskOutputStatusSchema
 });
 export type BackgroundTaskOutputPage = z.infer<typeof BackgroundTaskOutputPageSchema>;

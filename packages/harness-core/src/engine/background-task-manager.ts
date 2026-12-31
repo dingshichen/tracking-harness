@@ -10,6 +10,7 @@ import path from "node:path";
 const runInDetachedAsyncContext = AsyncLocalStorage.snapshot();
 import type {
   BackgroundTaskOutputPage,
+  BackgroundTaskOutputStatus,
   BackgroundTaskOutputStream,
   BackgroundTaskRecord,
   BackgroundTaskStatus,
@@ -144,6 +145,7 @@ export class SessionBackgroundTaskManager {
   private readonly onActivityChange?: SessionBackgroundTaskManagerOptions["onActivityChange"];
   private readonly maxRunningPerSession: number;
   private readonly tasksBySession = new Map<string, Map<string, InternalTaskEntry>>();
+  private readonly persistedStatusCache = new Map<string, Exclude<BackgroundTaskStatus, "running">>();
 
   constructor(options: SessionBackgroundTaskManagerOptions) {
     this.driver = options.driver;
@@ -807,6 +809,42 @@ export class SessionBackgroundTaskManager {
     return count;
   }
 
+  /**
+   * 进程重启后内存中不再保留任务表时，从持久化会话事件日志恢复任务的真实终态；
+   * 若事件记录缺失、读取失败或仅记录启动而无终态事件，则明确返回 `"unknown"`。
+   * @author ding.shichen
+   */
+  private async resolvePersistedTaskStatus(
+    sessionId: string,
+    taskId: string
+  ): Promise<BackgroundTaskOutputStatus> {
+    const cacheKey = `${sessionId}:${taskId}`;
+    const cached = this.persistedStatusCache.get(cacheKey);
+    if (cached) return cached;
+
+    const eventsStore = this.driver.persistence?.events;
+    if (!eventsStore) {
+      return "unknown";
+    }
+    try {
+      const history = await eventsStore.readAfter(sessionId, 0);
+      for (let i = history.length - 1; i >= 0; i -= 1) {
+        const ev = history[i]?.event;
+        if (ev?.type === "background_task.completed" && ev.task.taskId === taskId) {
+          const terminal = ev.task.status;
+          if (terminal === "completed" || terminal === "failed" || terminal === "stopped") {
+            this.persistedStatusCache.set(cacheKey, terminal);
+            return terminal;
+          }
+          return "unknown";
+        }
+      }
+    } catch {
+      // 事件存储不可读时返回未知，避免误报已完成
+    }
+    return "unknown";
+  }
+
   /** 按需读取后台任务输出日志（支持 `tailChars` 尾部读取或 `offsetChars` + `limitChars` 分页读取，兼容重启后读取落盘日志）。 */
   async readOutput(
     sessionId: string,
@@ -856,12 +894,16 @@ export class SessionBackgroundTaskManager {
       await entry.logWriteQueue;
     }
 
-    let fullContent = "";
+    let contentSource = "";
+    let totalChars = 0;
+    let availableStartOffset = 0;
     const diskPath = entry?.logFilePath ?? this.resolveLogFilePath(sessionId, taskId);
     let readFromDisk = false;
     if (diskPath) {
       try {
-        fullContent = await fs.readFile(diskPath, "utf8");
+        contentSource = await fs.readFile(diskPath, "utf8");
+        totalChars = contentSource.length;
+        availableStartOffset = 0;
         readFromDisk = true;
       } catch {
         // 文件尚未写入或已被清理，回退至内存缓冲
@@ -871,34 +913,42 @@ export class SessionBackgroundTaskManager {
       if (!entry) {
         throw new Error(`未找到后台任务「${taskId}」或日志已不可用。`);
       }
-      fullContent = entry.memoryBuffer;
+      contentSource = entry.memoryBuffer;
+      totalChars = Math.max(entry.totalChars, contentSource.length);
+      availableStartOffset = Math.max(0, totalChars - contentSource.length);
     }
 
-    const totalChars = fullContent.length;
     const limitChars = Math.min(262_144, Math.max(256, options?.limitChars ?? 32_768));
 
-    let startOffset = 0;
+    let startOffset = availableStartOffset;
     let endOffset = totalChars;
     if (typeof options?.tailChars === "number" && options.tailChars > 0) {
       const tail = Math.min(262_144, Math.max(256, options.tailChars));
-      startOffset = Math.max(0, totalChars - tail);
+      startOffset = Math.max(availableStartOffset, totalChars - tail);
       endOffset = totalChars;
     } else if (typeof options?.offsetChars === "number" && options.offsetChars >= 0) {
-      startOffset = Math.min(totalChars, options.offsetChars);
+      startOffset = Math.min(totalChars, Math.max(availableStartOffset, options.offsetChars));
       endOffset = Math.min(totalChars, startOffset + limitChars);
-    } else if (totalChars > limitChars) {
-      startOffset = totalChars - limitChars;
+    } else if (totalChars - availableStartOffset > limitChars) {
+      startOffset = Math.max(availableStartOffset, totalChars - limitChars);
       endOffset = totalChars;
     }
 
+    const sliceStart = Math.max(0, startOffset - availableStartOffset);
+    const sliceEnd = Math.max(sliceStart, endOffset - availableStartOffset);
+    const status: BackgroundTaskOutputStatus = entry
+      ? entry.record.status
+      : await this.resolvePersistedTaskStatus(sessionId, taskId);
+
     return {
       taskId,
-      content: fullContent.slice(startOffset, endOffset),
+      content: contentSource.slice(sliceStart, sliceEnd),
       totalChars,
       startOffset,
       endOffset,
+      availableStartOffset,
       hasMore: endOffset < totalChars,
-      status: entry?.record.status ?? "completed"
+      status
     };
   }
 
@@ -954,6 +1004,12 @@ export class SessionBackgroundTaskManager {
 
     if (options?.removeRecords) {
       this.tasksBySession.delete(sessionId);
+      const prefix = `${sessionId}:`;
+      for (const key of this.persistedStatusCache.keys()) {
+        if (key.startsWith(prefix)) {
+          this.persistedStatusCache.delete(key);
+        }
+      }
       this.onActivityChange?.();
     }
 

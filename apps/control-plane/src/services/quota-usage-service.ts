@@ -662,6 +662,9 @@ export class QuotaUsageService {
         [input.orgId]
       );
 
+      // 若存在绕过 recordUsage 直接写入的未归档组织流水，利用部分索引 O(1) 探测并原子归档至计数器
+      await this.syncUnappliedOrgUsageCounters(input.orgId, tx);
+
       let allowedMaxOutputTokens = Number.POSITIVE_INFINITY;
       const estimatedInputCostUsd = (estimatedInputTokens * inPrice) / 1_000_000;
       const minRequiredTokens = estimatedInputTokens + minOutputTokens;
@@ -670,10 +673,9 @@ export class QuotaUsageService {
 
       for (const row of rulesRes.rows) {
         const rule = mapQuotaRow(row);
-        const committed = await this.measureQuotaUsage(rule, tx);
-        const inFlight = await this.measureInFlightReservations(rule, tx);
-        const usedTokens = committed.usedTokens + inFlight.reservedTokens;
-        const usedCostUsd = committed.usedCostUsd + inFlight.reservedCostUsd;
+        const snapshot = await this.measureRuleUsageAndReservations(rule, tx);
+        const usedTokens = snapshot.usedTokens + snapshot.reservedTokens;
+        const usedCostUsd = snapshot.usedCostUsd + snapshot.reservedCostUsd;
 
         if (rule.maxTotalTokens !== null && rule.maxTotalTokens !== undefined) {
           const remainingTokens = rule.maxTotalTokens - usedTokens;
@@ -822,49 +824,226 @@ export class QuotaUsageService {
     return "org_id";
   }
 
+  /**
+   * 检查并原子归档尚未计入预聚合计数器的组织流水（仅针对绕过 recordUsage 直接写库的场景）；
+   * 正常路径中 recordUsage 同事务已标为 quota_counter_applied = TRUE，部分索引为空，读成本恒为 O(1)。
+   * @author ding.shichen
+   */
+  private async syncUnappliedOrgUsageCounters(
+    orgId: string,
+    runner: PgQueryable = this.db
+  ): Promise<void> {
+    const probe = await runner.query<{ has_unapplied: number }>(
+      `SELECT 1 AS has_unapplied
+       FROM cc_llm_usage_logs
+       WHERE org_id = $1
+         AND billing_source = 'org'
+         AND quota_counter_applied = FALSE
+       LIMIT 1`,
+      [orgId]
+    );
+    if (probe.rows.length === 0) return;
+
+    await runner.query(
+      `WITH claimed AS (
+         UPDATE cc_llm_usage_logs
+         SET quota_counter_applied = TRUE
+         WHERE id IN (
+           SELECT id
+           FROM cc_llm_usage_logs
+           WHERE org_id = $1
+             AND billing_source = 'org'
+             AND quota_counter_applied = FALSE
+         )
+         RETURNING org_id, user_id, workspace_id, model_id, total_tokens, cost_usd, status, created_at
+       ),
+       billable AS (
+         SELECT org_id,
+                user_id,
+                workspace_id,
+                model_id,
+                total_tokens,
+                cost_usd,
+                (date_trunc('day', created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS day_start,
+                (date_trunc('month', created_at AT TIME ZONE 'UTC') AT TIME ZONE 'UTC') AS month_start
+         FROM claimed
+         WHERE status = 'ok' OR (status = 'error' AND (total_tokens > 0 OR cost_usd > 0))
+       ),
+       expanded AS (
+         SELECT org_id, 'org'::TEXT AS target_type, org_id AS target_id, 'daily'::TEXT AS period, day_start AS period_start, total_tokens, cost_usd FROM billable
+         UNION ALL
+         SELECT org_id, 'org'::TEXT, org_id, 'monthly'::TEXT, month_start, total_tokens, cost_usd FROM billable
+         UNION ALL
+         SELECT org_id, 'user'::TEXT, user_id, 'daily'::TEXT, day_start, total_tokens, cost_usd FROM billable
+         UNION ALL
+         SELECT org_id, 'user'::TEXT, user_id, 'monthly'::TEXT, month_start, total_tokens, cost_usd FROM billable
+         UNION ALL
+         SELECT org_id, 'workspace'::TEXT, workspace_id, 'daily'::TEXT, day_start, total_tokens, cost_usd FROM billable
+         UNION ALL
+         SELECT org_id, 'workspace'::TEXT, workspace_id, 'monthly'::TEXT, month_start, total_tokens, cost_usd FROM billable
+         UNION ALL
+         SELECT org_id, 'model'::TEXT, model_id, 'daily'::TEXT, day_start, total_tokens, cost_usd FROM billable
+         UNION ALL
+         SELECT org_id, 'model'::TEXT, model_id, 'monthly'::TEXT, month_start, total_tokens, cost_usd FROM billable
+       ),
+       aggregated AS (
+         SELECT org_id,
+                target_type,
+                target_id,
+                period,
+                period_start,
+                COALESCE(SUM(total_tokens), 0)::BIGINT AS delta_tokens,
+                COALESCE(SUM(cost_usd), 0)::NUMERIC(14, 6) AS delta_cost_usd
+         FROM expanded
+         GROUP BY org_id, target_type, target_id, period, period_start
+         ORDER BY org_id, target_type, target_id, period, period_start
+       )
+       INSERT INTO cc_llm_quota_usage_counters
+         (org_id, target_type, target_id, period, period_start, used_tokens, used_cost_usd, updated_at)
+       SELECT org_id, target_type, target_id, period, period_start, delta_tokens, delta_cost_usd, NOW()
+       FROM aggregated
+       WHERE delta_tokens > 0 OR delta_cost_usd > 0
+       ON CONFLICT (org_id, target_type, target_id, period, period_start) DO UPDATE SET
+         used_tokens = cc_llm_quota_usage_counters.used_tokens + EXCLUDED.used_tokens,
+         used_cost_usd = cc_llm_quota_usage_counters.used_cost_usd + EXCLUDED.used_cost_usd,
+         updated_at = NOW()`,
+      [orgId]
+    );
+  }
+
+  /**
+   * 在 recordUsage 同一数据库事务内将新落库的组织计费流水按固定主键顺序原子累加到预聚合计数器。
+   * @author ding.shichen
+   */
+  private async applyUsageRowToCounters(
+    row: UsageLogRow,
+    runner: PgQueryable
+  ): Promise<void> {
+    if (row.billing_source !== "org") return;
+    const totalTokens = Math.max(0, Math.floor(Number(row.total_tokens)));
+    const costUsd = Math.max(0, toNum(row.cost_usd));
+    const isBillable =
+      row.status === "ok" || (row.status === "error" && (totalTokens > 0 || costUsd > 0));
+    if (!isBillable || (totalTokens === 0 && costUsd === 0)) return;
+
+    const createdAt = new Date(toIso(row.created_at));
+    const dayStart = periodStartIso("daily", createdAt);
+    const monthStart = periodStartIso("monthly", createdAt);
+
+    // 严格按 (org_id, target_type, target_id, period, period_start) 字典序排列，避免并发更新死锁
+    const targets: Array<{ targetType: QuotaTargetType; targetId: string }> = [
+      { targetType: "model", targetId: row.model_id },
+      { targetType: "org", targetId: row.org_id },
+      { targetType: "user", targetId: row.user_id },
+      { targetType: "workspace", targetId: row.workspace_id }
+    ];
+
+    const valuesSql: string[] = [];
+    const params: unknown[] = [row.org_id, totalTokens, costUsd];
+    for (const t of targets) {
+      for (const [period, periodStart] of [
+        ["daily", dayStart],
+        ["monthly", monthStart]
+      ] as const) {
+        const typeIdx = params.push(t.targetType);
+        const idIdx = params.push(t.targetId);
+        const periodIdx = params.push(period);
+        const startIdx = params.push(periodStart);
+        valuesSql.push(
+          `($1, $${typeIdx}, $${idIdx}, $${periodIdx}, $${startIdx}::timestamptz, $2::bigint, $3::numeric, NOW())`
+        );
+      }
+    }
+
+    await runner.query(
+      `INSERT INTO cc_llm_quota_usage_counters
+       (org_id, target_type, target_id, period, period_start, used_tokens, used_cost_usd, updated_at)
+       VALUES ${valuesSql.join(", ")}
+       ON CONFLICT (org_id, target_type, target_id, period, period_start) DO UPDATE SET
+         used_tokens = cc_llm_quota_usage_counters.used_tokens + EXCLUDED.used_tokens,
+         used_cost_usd = cc_llm_quota_usage_counters.used_cost_usd + EXCLUDED.used_cost_usd,
+         updated_at = NOW()`,
+      params
+    );
+  }
+
   private async measureQuotaUsage(
     rule: QuotaRule,
     runner: PgQueryable = this.db
   ): Promise<{ usedTokens: number; usedCostUsd: number }> {
+    await this.syncUnappliedOrgUsageCounters(rule.orgId, runner);
     const startIso = periodStartIso(rule.period);
-    const filterCol = this.resolveRuleFilterCol(rule);
 
-    const res = await runner.query<{ sum_tokens: unknown; sum_cost: unknown }>(
-      `SELECT COALESCE(SUM(total_tokens), 0)::bigint AS sum_tokens,
-              COALESCE(SUM(cost_usd), 0)::numeric AS sum_cost
-       FROM cc_llm_usage_logs
+    const res = await runner.query<{ used_tokens: unknown; used_cost_usd: unknown }>(
+      `SELECT used_tokens, used_cost_usd
+       FROM cc_llm_quota_usage_counters
        WHERE org_id = $1
-         AND ${filterCol} = $2
-         AND billing_source = 'org'
-         AND ${billableUsageClause()}
-         AND created_at >= $3::timestamptz`,
-      [rule.orgId, rule.targetId, startIso]
+         AND target_type = $2
+         AND target_id = $3
+         AND period = $4
+         AND period_start = $5::timestamptz`,
+      [rule.orgId, rule.targetType, rule.targetId, rule.period, startIso]
     );
 
     return {
-      usedTokens: toNum(res.rows[0]?.sum_tokens),
-      usedCostUsd: toNum(res.rows[0]?.sum_cost)
+      usedTokens: toNum(res.rows[0]?.used_tokens),
+      usedCostUsd: toNum(res.rows[0]?.used_cost_usd)
     };
   }
 
-  private async measureInFlightReservations(
+  /**
+   * 在单条 SQL 快照内以主键 O(1) 读取配额周期预聚合计数器与当前在途预留，
+   * 避免在持 cc_quotas 行锁期间扫描当期全量 cc_llm_usage_logs 流水，并防止记账/释放切换的微窗竞态。
+   * @author ding.shichen
+   */
+  private async measureRuleUsageAndReservations(
     rule: QuotaRule,
     runner: PgQueryable = this.db
-  ): Promise<{ reservedTokens: number; reservedCostUsd: number }> {
+  ): Promise<{
+    usedTokens: number;
+    usedCostUsd: number;
+    reservedTokens: number;
+    reservedCostUsd: number;
+  }> {
+    const startIso = periodStartIso(rule.period);
     const filterCol = this.resolveRuleFilterCol(rule);
-    const res = await runner.query<{ sum_tokens: unknown; sum_cost: unknown }>(
-      `SELECT COALESCE(SUM(reserved_tokens), 0)::bigint AS sum_tokens,
-              COALESCE(SUM(reserved_cost_usd), 0)::numeric AS sum_cost
-       FROM cc_llm_quota_reservations
-       WHERE org_id = $1
-         AND ${filterCol} = $2
-         AND billing_source = 'org'
-         AND expires_at > NOW()`,
-      [rule.orgId, rule.targetId]
+
+    const res = await runner.query<{
+      used_tokens: unknown;
+      used_cost_usd: unknown;
+      reserved_tokens: unknown;
+      reserved_cost_usd: unknown;
+    }>(
+      `SELECT
+         COALESCE(c.used_tokens, 0)::bigint AS used_tokens,
+         COALESCE(c.used_cost_usd, 0)::numeric AS used_cost_usd,
+         COALESCE(r.reserved_tokens, 0)::bigint AS reserved_tokens,
+         COALESCE(r.reserved_cost_usd, 0)::numeric AS reserved_cost_usd
+       FROM (SELECT 1) AS _one
+       LEFT JOIN cc_llm_quota_usage_counters c
+         ON c.org_id = $1
+        AND c.target_type = $2
+        AND c.target_id = $3
+        AND c.period = $4
+        AND c.period_start = $5::timestamptz
+       LEFT JOIN LATERAL (
+         SELECT COALESCE(SUM(reserved_tokens), 0)::bigint AS reserved_tokens,
+                COALESCE(SUM(reserved_cost_usd), 0)::numeric AS reserved_cost_usd
+         FROM cc_llm_quota_reservations
+         WHERE org_id = $1
+           AND ${filterCol} = $3
+           AND billing_source = 'org'
+           AND expires_at > NOW()
+       ) r ON TRUE`,
+      [rule.orgId, rule.targetType, rule.targetId, rule.period, startIso]
     );
+
+    const row = res.rows[0];
     return {
-      reservedTokens: toNum(res.rows[0]?.sum_tokens),
-      reservedCostUsd: toNum(res.rows[0]?.sum_cost)
+      usedTokens: toNum(row?.used_tokens),
+      usedCostUsd: toNum(row?.used_cost_usd),
+      reservedTokens: toNum(row?.reserved_tokens),
+      reservedCostUsd: toNum(row?.reserved_cost_usd)
     };
   }
 
@@ -893,8 +1072,8 @@ export class QuotaUsageService {
         `INSERT INTO cc_llm_usage_logs
          (id, request_id, org_id, user_id, workspace_id, session_id, run_id, provider_id, model_id,
           provider_type, model_key, reasoning_effort, billing_source, call_source, input_tokens, output_tokens,
-          cached_input_tokens, cache_creation_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, ttft_ms, http_status, status, error_code)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+          cached_input_tokens, cache_creation_input_tokens, reasoning_tokens, total_tokens, cost_usd, latency_ms, ttft_ms, http_status, status, error_code, quota_counter_applied)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,TRUE)
          ON CONFLICT (request_id) DO NOTHING
          RETURNING *`,
         [
@@ -926,6 +1105,9 @@ export class QuotaUsageService {
           input.errorCode ?? null
         ]
       );
+      if (res.rows[0]) {
+        await this.applyUsageRowToCounters(res.rows[0], tx);
+      }
       await tx.query("DELETE FROM cc_llm_quota_reservations WHERE request_id = $1", [input.requestId]);
       if (res.rows[0]) return mapUsageLogRow(res.rows[0]);
       const existing = await tx.query<UsageLogRow>(

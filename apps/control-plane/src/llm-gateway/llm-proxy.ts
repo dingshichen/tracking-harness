@@ -1085,6 +1085,37 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             void reader.cancel().catch(() => {});
           }
         };
+        const waitForWritableDrain = (): Promise<boolean> => {
+          if (
+            clientDisconnected ||
+            streamFailed ||
+            reply.raw.destroyed ||
+            reply.raw.writableEnded ||
+            upstreamAbort.signal.aborted
+          ) {
+            return Promise.resolve(false);
+          }
+          return new Promise<boolean>((resolve) => {
+            let settled = false;
+            const settle = (canContinue: boolean) => {
+              if (settled) return;
+              settled = true;
+              reply.raw.off("drain", onDrain);
+              reply.raw.off("close", onStop);
+              reply.raw.off("error", onStop);
+              reply.raw.off("finish", onStop);
+              upstreamAbort.signal.removeEventListener("abort", onStop);
+              resolve(canContinue);
+            };
+            const onDrain = () => settle(true);
+            const onStop = () => settle(false);
+            reply.raw.once("drain", onDrain);
+            reply.raw.once("close", onStop);
+            reply.raw.once("error", onStop);
+            reply.raw.once("finish", onStop);
+            upstreamAbort.signal.addEventListener("abort", onStop, { once: true });
+          });
+        };
         reply.raw.off("close", onClientClose);
         reply.raw.on("close", onResponseClose);
         reply.raw.on("error", onResponseError);
@@ -1103,7 +1134,14 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
                 streamFailed = true;
                 break;
               }
-              reply.raw.write(Buffer.from(value));
+              const okToContinue = reply.raw.write(Buffer.from(value));
+              if (!okToContinue) {
+                const drained = await waitForWritableDrain();
+                if (!drained) {
+                  streamFailed = true;
+                  break;
+                }
+              }
             }
           }
         } catch {
