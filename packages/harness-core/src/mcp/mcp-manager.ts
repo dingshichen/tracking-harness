@@ -737,7 +737,7 @@ async function discoverClientCapabilities(
 
   let rawResources: Parameters<typeof normalizeDiscoveredResources>[0] = [];
   let rawTemplates: Parameters<typeof normalizeDiscoveredResources>[1] = [];
-  let resourcesError: string | undefined;
+  const resourceErrors: string[] = [];
 
   if (caps?.resources) {
     try {
@@ -749,7 +749,10 @@ async function discoverClientCapabilities(
       rawResources = resList?.resources ?? [];
     } catch (err) {
       if (!isMethodNotFoundError(err)) {
-        resourcesError = sanitizeMcpErrorMessage(err, server, extraSecrets);
+        const sanitized = sanitizeMcpErrorMessage(err, server, extraSecrets);
+        if (sanitized && !resourceErrors.includes(sanitized)) {
+          resourceErrors.push(sanitized);
+        }
       }
     }
 
@@ -761,11 +764,15 @@ async function discoverClientCapabilities(
       );
       rawTemplates = tplList?.resourceTemplates ?? [];
     } catch (err) {
-      if (!isMethodNotFoundError(err) && !resourcesError && rawResources.length === 0) {
-        resourcesError = sanitizeMcpErrorMessage(err, server, extraSecrets);
+      if (!isMethodNotFoundError(err)) {
+        const sanitized = sanitizeMcpErrorMessage(err, server, extraSecrets);
+        if (sanitized && !resourceErrors.includes(sanitized)) {
+          resourceErrors.push(sanitized);
+        }
       }
     }
   }
+  const resourcesError = resourceErrors.length > 0 ? resourceErrors.join("；") : undefined;
 
   let rawPrompts: Parameters<typeof normalizeDiscoveredPrompts>[0] = [];
   let promptsError: string | undefined;

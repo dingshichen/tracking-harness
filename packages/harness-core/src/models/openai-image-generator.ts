@@ -65,13 +65,15 @@ function isDallE3(modelKey: string): boolean {
   return /^dall-e-3/i.test(modelKey.trim());
 }
 
+const PIXEL_SIZE_RE = /^\d{3,4}x\d{3,4}$/i;
+
 function resolveOpenAIImageSize(
   modelKey: string,
   aspectRatio?: string,
   resolution?: string
 ): string | undefined {
   const rawRes = resolution?.trim();
-  if (rawRes && /^\d{3,4}x\d{3,4}$/i.test(rawRes)) {
+  if (rawRes && PIXEL_SIZE_RE.test(rawRes)) {
     return rawRes.toLowerCase();
   }
   const ar = aspectRatio?.trim();
@@ -87,9 +89,33 @@ function resolveOpenAIImageSize(
     return "1024x1024";
   }
   if (ar === "1:1") return "1024x1024";
-  if (ar === "16:9" || ar === "3:2" || ar === "4:3") return "1536x1024";
+  if (ar === "16:9" || ar === "3:2" || ar === "4:3" || ar === "21:9") return "1536x1024";
   if (ar === "9:16" || ar === "2:3" || ar === "3:4") return "1024x1536";
   return undefined;
+}
+
+/**
+ * 按优先级合并单次请求与模型默认尺寸：
+ * 显式像素分辨率 > 显式宽高比 > 模型默认分辨率/默认宽高比，防止默认像素尺寸覆盖本次指定的宽高比。
+ *
+ * @author ding.shichen
+ */
+function resolveOpenAIImageSizeForRequest(
+  modelKey: string,
+  explicitAspectRatio?: string,
+  explicitResolution?: string,
+  defaultAspectRatio?: string,
+  defaultResolution?: string
+): string | undefined {
+  const reqAr = explicitAspectRatio?.trim() || undefined;
+  const reqRes = explicitResolution?.trim() || undefined;
+  if (reqRes && PIXEL_SIZE_RE.test(reqRes)) {
+    return reqRes.toLowerCase();
+  }
+  if (reqAr) {
+    return resolveOpenAIImageSize(modelKey, reqAr, reqRes);
+  }
+  return resolveOpenAIImageSize(modelKey, defaultAspectRatio, reqRes ?? defaultResolution);
 }
 
 function resolveOpenAIImageQuality(modelKey: string, rawQuality?: string): string | undefined {
@@ -172,10 +198,12 @@ export async function generateOpenAIImages(
 
   const maxAllowed = Math.max(1, Math.min(16, config.imageGenerationConfig?.maxCount ?? 4));
   const requestedCount = Math.max(1, Math.min(maxAllowed, Math.floor(input.count ?? 1)));
-  const size = resolveOpenAIImageSize(
+  const size = resolveOpenAIImageSizeForRequest(
     config.model,
-    input.aspectRatio || config.imageGenerationConfig?.defaultAspectRatio,
-    input.resolution || config.imageGenerationConfig?.defaultResolution
+    input.aspectRatio,
+    input.resolution,
+    config.imageGenerationConfig?.defaultAspectRatio,
+    config.imageGenerationConfig?.defaultResolution
   );
   const quality = resolveOpenAIImageQuality(
     config.model,

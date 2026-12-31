@@ -17,6 +17,7 @@ import {
   applyTokenUsageToSessionSummary,
   createEmptySessionUsageSummary,
   createEmptySourceTotals,
+  isSameUsageModelBucket,
   type RawTokenCounts
 } from "../utils/tokens.js";
 import type { ResolvedModelExecutionTarget } from "./engine-types.js";
@@ -120,18 +121,24 @@ export class UsageAndTraceService {
         ? (existing.value.entries as Array<TokenUsageSummary & { turns?: number }>)
         : [];
 
-      const modelKey = usage.modelKey || usage.modelId || "unknown-model";
+      const modelId = usage.modelId?.trim() || undefined;
+      const modelKey = usage.modelKey || modelId || "unknown-model";
       const modelLabel = usage.modelLabel || modelKey;
       let matched = false;
       const nextEntries = prevEntries.map((entry) => {
         if (
-          entry.source === usage.source &&
-          (entry.modelKey || entry.modelId) === modelKey &&
-          entry.providerType === usage.providerType
+          isSameUsageModelBucket(entry, {
+            source: usage.source,
+            providerType: usage.providerType,
+            modelId,
+            modelKey
+          })
         ) {
           matched = true;
           return {
             ...entry,
+            ...(modelId ? { modelId } : {}),
+            modelKey,
             modelLabel,
             inputTokens: (entry.inputTokens ?? 0) + usage.inputTokens,
             outputTokens: (entry.outputTokens ?? 0) + usage.outputTokens,
@@ -146,6 +153,7 @@ export class UsageAndTraceService {
       if (!matched) {
         nextEntries.push({
           ...usage,
+          ...(modelId ? { modelId } : {}),
           modelKey,
           modelLabel,
           turns: 1

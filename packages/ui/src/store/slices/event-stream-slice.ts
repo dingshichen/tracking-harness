@@ -55,6 +55,10 @@ import {
   reduceLiveMessageAndStatusEvent
 } from "../helpers/live-message-event-reducer.js";
 import {
+  appendActiveEventLog,
+  collectActiveEvents
+} from "../helpers/active-event-log.js";
+import {
   upsertTodoSegmentInMessages
 } from "../helpers/message-segment-reducers.js";
 import {
@@ -167,11 +171,12 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
 
     if (ev.type === "session.rewound") {
       set((s) => {
+        const allEvents = collectActiveEvents(s);
         const nextActiveEvents =
-          s.activeEvents.length > 0
-            ? [...s.activeEvents.filter((item) => item.seq <= ev.toSeq), env]
+          allEvents.length > 0
+            ? [...allEvents.filter((item) => item.seq <= ev.toSeq), env]
             : [env];
-        if (s.activeEvents.length > 0) {
+        if (allEvents.length > 0) {
           const built = buildMessagesFromEvents(nextActiveEvents, "idle");
           const aux = reconstructAuxStateFromEvents(nextActiveEvents);
           const nextActiveSubagentId =
@@ -204,6 +209,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
           return {
             lastSeenSeq: env.seq,
             activeEvents: nextActiveEvents,
+            activeEventAppendLog: null,
             checkpoints: built.checkpoints,
             messages: built.messages,
             subagentRuns: built.subagentRuns,
@@ -269,6 +275,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         return {
           lastSeenSeq: env.seq,
           activeEvents: nextActiveEvents,
+          activeEventAppendLog: null,
           messages: trimmedMessages,
           subagentRuns: ev.toSeq === 0 ? [] : s.subagentRuns,
           backgroundTasks: nextFallbackBgTasks,
@@ -328,13 +335,13 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
 
     if (ev.type === "sidechat.delta") {
       set((s) => {
-        const nextEvents = [...s.activeEvents, env];
+        const nextLog = appendActiveEventLog(s, env);
         if (!s.sideChatMessages.some((m) => m.id === ev.sideChatId)) {
-          return { lastSeenSeq: env.seq, activeEvents: nextEvents };
+          return { lastSeenSeq: env.seq, activeEventAppendLog: nextLog };
         }
         return {
           lastSeenSeq: env.seq,
-          activeEvents: nextEvents,
+          activeEventAppendLog: nextLog,
           sideChatMessages: s.sideChatMessages.map((m) =>
             m.id === ev.sideChatId ? { ...m, text: m.text + ev.delta } : m
           )
@@ -346,7 +353,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
     if (ev.type === "todo.updated") {
       set((s) => ({
         lastSeenSeq: env.seq,
-        activeEvents: [...s.activeEvents, env],
+        activeEventAppendLog: appendActiveEventLog(s, env),
         todos: ev.items,
         messages: upsertTodoSegmentInMessages(s.messages, ev.items, {
           timestamp: env.timestamp,
@@ -361,7 +368,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
     if (ev.type === "context.snapshot") {
       set((s) => ({
         lastSeenSeq: env.seq,
-        activeEvents: [...s.activeEvents, env],
+        activeEventAppendLog: appendActiveEventLog(s, env),
         contextSnapshot: ev.snapshot
       }));
       return;
@@ -382,7 +389,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
       };
       set((s) => ({
         lastSeenSeq: env.seq,
-        activeEvents: [...s.activeEvents, env],
+        activeEventAppendLog: appendActiveEventLog(s, env),
         compactions: s.compactions.some((item) => item.id === record.id)
           ? s.compactions
           : [...s.compactions, record]
@@ -409,7 +416,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             !nextArtifacts.some((art) => art.artifactId === s.activeArtifactId);
           return {
             lastSeenSeq: env.seq,
-            activeEvents: [...s.activeEvents, env],
+            activeEventAppendLog: appendActiveEventLog(s, env),
             messages,
             artifacts: nextArtifacts,
             ...(activeWasRemoved
@@ -450,7 +457,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         ]);
         return {
           lastSeenSeq: env.seq,
-          activeEvents: [...s.activeEvents, env],
+          activeEventAppendLog: appendActiveEventLog(s, env),
           messages,
           artifacts: nextArtifacts,
           ...(isImActiveSession
@@ -484,7 +491,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
             );
             return {
               lastSeenSeq: env.seq,
-              activeEvents: [...s.activeEvents, env],
+              activeEventAppendLog: appendActiveEventLog(s, env),
               ...(nextMsgs !== s.messages ? { messages: nextMsgs } : {}),
               ...(s.sessionLibrarySessionId === env.sessionId &&
               nextLibraryFiles.length !== baseFiles.length
@@ -526,7 +533,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
               : s.sessionLibraryFiles;
           return {
             lastSeenSeq: env.seq,
-            activeEvents: [...s.activeEvents, env],
+            activeEventAppendLog: appendActiveEventLog(s, env),
             messages: nextMsgs,
             ...(ev.type === "bot.file.produced" || s.sessionLibrarySessionId === env.sessionId
               ? {
@@ -539,7 +546,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
       } else {
         set((s) => ({
           lastSeenSeq: env.seq,
-          activeEvents: [...s.activeEvents, env]
+          activeEventAppendLog: appendActiveEventLog(s, env)
         }));
       }
       return;
@@ -553,7 +560,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         ].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
         return {
           lastSeenSeq: env.seq,
-          activeEvents: [...s.activeEvents, env],
+          activeEventAppendLog: appendActiveEventLog(s, env),
           traceRuns: nextRuns,
           selectedTraceRunId: s.selectedTraceRunId ?? ev.run.runId
         };
@@ -570,7 +577,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         ].sort((a, b) => a.seq - b.seq);
         return {
           lastSeenSeq: env.seq,
-          activeEvents: [...s.activeEvents, env],
+          activeEventAppendLog: appendActiveEventLog(s, env),
           traceSpansByRunId: {
             ...s.traceSpansByRunId,
             [ev.span.runId]: nextSpans
@@ -603,7 +610,7 @@ export const createEventStreamSlice: HarnessStoreSlice<EventStreamSliceKeys> = (
         }
         return {
           lastSeenSeq: env.seq,
-          activeEvents: [...s.activeEvents, env],
+          activeEventAppendLog: appendActiveEventLog(s, env),
           diffs: [...s.diffs, ev.diff],
           messages: nextMsgs
         };

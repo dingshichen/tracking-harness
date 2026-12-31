@@ -375,6 +375,46 @@ export class TurnUsageTracker {
   }
 }
 
+function normalizeOptionalModelId(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/**
+ * 判断两条用量记录是否归属同一模型配置：
+ * - 任一方携带稳定 `modelId` 时按 `modelId` 严格区分，避免不同自定义供应商的同名上游模型被误合并；
+ * - 双方均缺失 `modelId`（历史旧数据）时回退按 `modelKey` 匹配，保持旧存储记录可读与向后兼容。
+ *
+ * @author ding.shichen
+ */
+export function isSameUsageModelBucket(
+  a: {
+    source?: TokenUsageSource;
+    providerType?: string;
+    modelId?: string;
+    modelKey?: string;
+  },
+  b: {
+    source?: TokenUsageSource;
+    providerType?: string;
+    modelId?: string;
+    modelKey?: string;
+  }
+): boolean {
+  const sourceA = a.source ?? "unknown";
+  const sourceB = b.source ?? "unknown";
+  if (sourceA !== sourceB) return false;
+  if (a.providerType !== b.providerType) return false;
+  const idA = normalizeOptionalModelId(a.modelId);
+  const idB = normalizeOptionalModelId(b.modelId);
+  if (idA || idB) {
+    return idA === idB;
+  }
+  const keyA = a.modelKey || a.modelId || "unknown-model";
+  const keyB = b.modelKey || b.modelId || "unknown-model";
+  return keyA === keyB;
+}
+
 /**
  * 将单条用量摘要增量合并到会话级累计汇总对象中（原地不可变返回新对象或更新副本）。
  * @author ding.shichen
@@ -419,12 +459,21 @@ export function applyTokenUsageToSessionSummary(
   bucket.totalTokens += totTok;
   bucket.turns += turnsIncrement;
 
-  const modelKey = usage.modelKey || usage.modelId || "unknown-model";
+  const modelId = normalizeOptionalModelId(usage.modelId);
+  const modelKey = usage.modelKey || modelId || "unknown-model";
   const modelLabel = usage.modelLabel || usage.modelKey || modelKey;
-  const existingModel = base.byModel.find(
-    (m) => m.source === source && m.modelKey === modelKey && m.providerType === usage.providerType
+  const existingModel = base.byModel.find((m) =>
+    isSameUsageModelBucket(m, {
+      source,
+      providerType: usage.providerType,
+      modelId,
+      modelKey
+    })
   );
   if (existingModel) {
+    if (modelLabel) {
+      existingModel.modelLabel = modelLabel;
+    }
     existingModel.inputTokens += inTok;
     existingModel.outputTokens += outTok;
     existingModel.cachedInputTokens += cachedTok;
@@ -433,6 +482,7 @@ export function applyTokenUsageToSessionSummary(
     existingModel.turns += turnsIncrement;
   } else {
     const item: SessionUsageModelItem = {
+      ...(modelId ? { modelId } : {}),
       modelKey,
       modelLabel,
       source,

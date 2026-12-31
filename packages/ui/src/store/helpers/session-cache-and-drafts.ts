@@ -30,6 +30,10 @@ import {
   readScopedActiveSessionId
 } from "../../utils/preferences.js";
 import {
+  collectActiveEvents,
+  type ActiveEventAppendLog
+} from "./active-event-log.js";
+import {
   clearSessionBucketActiveSession,
   getSessionBucketDrafts,
   getValidSessionBucketCache,
@@ -108,6 +112,7 @@ export const EMPTY_ACTIVE_SESSION_STATE = {
   activeSessionSnapshotUnavailable: false,
   wakingSessionSpace: false,
   activeEvents: [] as HarnessEventEnvelope[],
+  activeEventAppendLog: null as ActiveEventAppendLog | null,
   checkpoints: [] as TurnCheckpoint[],
   pendingSessionReasoningEffort: null as ReasoningEffort | null,
   pendingSessionGroupId: null as string | null,
@@ -301,7 +306,7 @@ export function buildCachedActiveSnapshotFromState(
     sessionId: matched.id,
     session: matched,
     status: state.activeSessionStatus,
-    events: state.activeEvents,
+    events: collectActiveEvents(state),
     messages: state.messages,
     subagentRuns: state.subagentRuns,
     backgroundTasks: state.backgroundTasks,
@@ -630,6 +635,7 @@ export function buildHydrationPatchFromBucket(
             activeSessionSnapshotUnavailable: Boolean(activeSnap.snapshotUnavailable),
             wakingSessionSpace: false,
             activeEvents: [...activeSnap.events],
+            activeEventAppendLog: null,
             messages: [...activeSnap.messages],
             subagentRuns: Array.isArray(activeSnap.subagentRuns)
               ? [...activeSnap.subagentRuns]

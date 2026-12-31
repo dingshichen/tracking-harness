@@ -55,6 +55,7 @@ import {
 import {
   buildMessagesFromEvents
 } from "../helpers/history-event-replay.js";
+import { collectActiveEvents } from "../helpers/active-event-log.js";
 import {
   reconcileBackgroundTasksWithLiveSnapshot
 } from "../helpers/background-tasks.js";
@@ -121,6 +122,7 @@ type SessionLifecycleSliceKeys =
   | "activeSessionSnapshotUnavailable"
   | "wakingSessionSpace"
   | "activeEvents"
+  | "activeEventAppendLog"
   | "checkpoints"
   | "pendingSessionReasoningEffort"
   | "pendingSessionGroupId"
@@ -227,6 +229,8 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
   wakingSessionSpace: false,
 
   activeEvents: [],
+
+  activeEventAppendLog: null,
 
   checkpoints: [],
 
@@ -1037,6 +1041,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         wakingSessionSpace: false,
         ...(isDormantCloudSpace ? { workspaceTree: [] } : {}),
         activeEvents: detail.events,
+        activeEventAppendLog: null,
         checkpoints: detail.checkpoints ?? built.checkpoints,
         pendingSessionReasoningEffort: null,
         pendingSessionGroupId: null,
@@ -1931,7 +1936,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
         result = formatSessionExport(
           {
             session: fallbackSession,
-            events: get().activeEvents,
+            events: collectActiveEvents(get()),
             todos: get().todos,
             diffs: get().diffs,
             artifacts: get().artifacts,
@@ -1948,7 +1953,7 @@ export const createSessionLifecycleSlice: HarnessStoreSlice<SessionLifecycleSlic
           result = formatSessionExport(
             {
               session: fallbackSession,
-              events: get().activeEvents,
+              events: collectActiveEvents(get()),
               todos: get().todos,
               diffs: get().diffs,
               artifacts: get().artifacts,

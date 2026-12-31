@@ -295,6 +295,7 @@ export type SessionUsageSourceTotals = z.infer<typeof SessionUsageSourceTotalsSc
  * @author ding.shichen
  */
 export const SessionUsageModelItemSchema = z.object({
+  modelId: z.string().optional(),
   modelKey: z.string(),
   modelLabel: z.string(),
   source: TokenUsageSourceSchema,

@@ -1,6 +1,7 @@
 import type {
   WorkbenchToastTone
 } from "../utils/toast-format.js";
+import type { ActiveEventAppendLog } from "./helpers/active-event-log.js";
 import type {
   ActiveCloudSessionItem,
   ArtifactRecord,
@@ -729,6 +730,7 @@ export interface HarnessUiState {
   activeSessionSnapshotUnavailable: boolean;
   wakingSessionSpace: boolean;
   activeEvents: HarnessEventEnvelope[];
+  activeEventAppendLog: ActiveEventAppendLog | null;
   checkpoints: TurnCheckpoint[];
   pendingSessionReasoningEffort: ReasoningEffort | null;
   pendingSessionGroupId: string | null;
