@@ -185,6 +185,11 @@ export interface ShellExecuteOptions {
   timeoutMs?: number;
   /** 追加或覆盖的环境变量 */
   env?: Record<string, string>;
+  /** 可选结构化可执行文件与参数数组；驱动支持时直接以 `shell: false` 启动，避免空格路径与命令行注入风险 */
+  argv?: {
+    file: string;
+    args: readonly string[];
+  };
   /** 用于取消命令执行的中止信号 */
   signal?: AbortSignal;
   /** 实时输出流回调 */
@@ -771,6 +776,34 @@ export interface WriteSkillFileInput {
 }
 
 /**
+ * 驱动侧按优先级解析后的技能物理根目录元数据。
+ * @author ding.shichen
+ */
+export interface ResolvedSkillRoot {
+  /** 技能目录标识 */
+  skillId: string;
+  /** 生效技能所属作用域 */
+  scope: AssetScope;
+  /** 技能目录绝对路径 */
+  skillRootAbs: string;
+  /** 经 realpath 规范化后的真实技能目录绝对路径 */
+  realSkillRootAbs: string;
+}
+
+/**
+ * 驱动侧按优先级解析后的技能内部真实文件路径元数据（防路径穿越与符号链接逃逸）。
+ * @author ding.shichen
+ */
+export interface ResolvedSkillFile extends ResolvedSkillRoot {
+  /** 目标文件的真实绝对路径 */
+  fileAbs: string;
+  /** 相对于技能根目录的 POSIX 路径（如 `scripts/run.py`） */
+  relativePath: string;
+  /** 对应的只读虚拟技能路径（如 `/skills/demo/scripts/run.py`） */
+  virtualPath: string;
+}
+
+/**
  * 会话级 Plan 方案文件存储句柄（隔离在用户工作区外，默认落在 `~/.tracking-harness/plans/<sessionId>/` 或沙箱 `/data/plans/<sessionId>/`）。
  * @author ding.shichen
  */
@@ -804,6 +837,14 @@ export interface IEnvMetadataDriver {
   listSkillEntries?(workspaceRoot: string, relativePath: string): Promise<FileEntryInfo[] | null>;
   /** 读取指定虚拟技能路径下的文件内容 */
   readSkillFile?(workspaceRoot: string, relativePath: string): Promise<string | null>;
+  /** 按优先级列出当前工作区各生效技能对应的真实物理根目录（用于识别混用路径，不直接暴露给模型） */
+  listResolvedSkillRoots?(workspaceRoot: string): Promise<ResolvedSkillRoot[]>;
+  /** 按技能标识与相对路径安全解析生效技能内的真实文件路径（用于受控执行技能脚本） */
+  resolveSkillFilePath?(
+    workspaceRoot: string,
+    skillId: string,
+    relativePath: string
+  ): Promise<ResolvedSkillFile | null>;
   /** 在指定作用域安全创建、更新或导入技能目录及 SKILL.md 文件 */
   writeSkillFile?(workspaceRoot: string, input: WriteSkillFileInput): Promise<SkillSummary>;
   /** 在可写作用域目录内安全删除指定技能目录（拒绝路径穿越与符号链接逃逸） */

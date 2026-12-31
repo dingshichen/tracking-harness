@@ -34,6 +34,8 @@ import {
   type PrepareTextFileMutation,
   type ReadTextWindowOptions,
   type ReadTextWindowResult,
+  type ResolvedSkillRoot,
+  type ShellExecuteOptions,
   type SkillSummary
 } from "@tracking-harness/protocol";
 import { normalizePosixPath } from "../utils/id.js";
@@ -184,10 +186,84 @@ export async function normalizeWorkspaceVirtualPath(
   return normalized;
 }
 
-/** 工作区后端的可选路径修正，主要用来去掉模型重复拼上的虚拟前缀。 */
+/** 工作区后端的可选路径修正，主要用来去掉模型重复拼上的虚拟前缀或识别已启用 Skill 的混用磁盘路径。 */
 export interface DriverSandboxBackendOptions {
   /** 当 fsDriver 根已隔离在子目录（如 Worker `/work/<shortName>`）时，自动剥离模型重复拼接的前缀。 */
   stripVirtualPrefix?: string;
+  /** 当前会话已启用且按优先级胜出的技能真实根目录列表，仅用于识别文件工具收到的混用磁盘路径，不放开任意宿主路径。 */
+  enabledSkillRoots?: readonly ResolvedSkillRoot[];
+}
+
+function normalizeSkillDiskComparePath(raw: string): { posix: string; cmp: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\0")) return null;
+  const slashed = trimmed.replaceAll("\\", "/");
+  const unprefixed = /^\/+[A-Za-z]:(?:\/|$)/.test(slashed)
+    ? slashed.replace(/^\/+/, "")
+    : slashed;
+  const isWin = /^[A-Za-z]:(?:\/|$)/.test(unprefixed);
+  if (!isWin && !unprefixed.startsWith("/")) {
+    return null;
+  }
+  const segments = unprefixed.split("/").filter(Boolean);
+  if (segments.some((seg) => seg === "." || seg === "..")) {
+    return null;
+  }
+  const posix = isWin
+    ? segments.join("/")
+    : `/${segments.join("/")}`;
+  const cleaned = posix.length > 1 ? posix.replace(/\/+$/, "") : posix;
+  return {
+    posix: cleaned,
+    cmp: isWin || process.platform === "win32" ? cleaned.toLowerCase() : cleaned
+  };
+}
+
+/**
+ * 判断一条绝对磁盘路径是否精确落在当前会话已启用（且优先级胜出）的 Skill 根目录内。
+ * - 严格按 `/` 路径分隔边界匹配，防止同前缀目录名（如 `demo` vs `demo2`）误命中；
+ * - 拒绝 `..`、`.` 与 NUL 字节，绝不匹配禁用 Skill 或任意非 Skill 宿主路径。
+ *
+ * @author ding.shichen
+ */
+export function matchEnabledSkillDiskPath(
+  rawPath: string,
+  enabledSkillRoots: readonly ResolvedSkillRoot[] | undefined
+): { skillId: string; virtualPath: string; matchedRootPosix: string } | null {
+  if (!enabledSkillRoots || enabledSkillRoots.length === 0) return null;
+  const candidate = normalizeSkillDiskComparePath(rawPath);
+  if (!candidate) return null;
+
+  for (const root of enabledSkillRoots) {
+    const rootCandidates = [root.skillRootAbs, root.realSkillRootAbs];
+    for (const rawRoot of rootCandidates) {
+      const normRoot = normalizeSkillDiskComparePath(rawRoot);
+      if (!normRoot || normRoot.posix === "/") continue;
+      if (candidate.cmp === normRoot.cmp) {
+        return {
+          skillId: root.skillId,
+          virtualPath: `/skills/${root.skillId}`,
+          matchedRootPosix: normRoot.posix
+        };
+      }
+      if (candidate.cmp.startsWith(`${normRoot.cmp}/`)) {
+        const tail = candidate.posix.slice(normRoot.posix.length + 1);
+        const tailSegments = tail.split("/").filter(Boolean);
+        if (tailSegments.some((seg) => seg === "." || seg === "..")) {
+          return null;
+        }
+        return {
+          skillId: root.skillId,
+          virtualPath:
+            tailSegments.length > 0
+              ? `/skills/${root.skillId}/${tailSegments.join("/")}`
+              : `/skills/${root.skillId}`,
+          matchedRootPosix: normRoot.posix
+        };
+      }
+    }
+  }
+  return null;
 }
 
 /**
@@ -198,6 +274,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   private readonly textEncoder = new TextEncoder();
   private readonly textDecoder = new TextDecoder();
   private readonly stripVirtualPrefix?: string;
+  private readonly enabledSkillRoots: readonly ResolvedSkillRoot[];
 
   constructor(
     readonly fsDriver: IFileSystemDriver,
@@ -206,6 +283,61 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   ) {
     this.id = `${fsDriver.id}:${shellDriver.id}`;
     this.stripVirtualPrefix = options?.stripVirtualPrefix;
+    this.enabledSkillRoots = options?.enabledSkillRoots ? [...options.enabledSkillRoots] : [];
+  }
+
+  /**
+   * 检测文件工具收到的路径是否对应当前已启用 Skill 的真实磁盘路径：
+   * - 若当前工作区中真实存在同名文件/目录（或其同名根路径），优先保留工作区语义、绝不劫持；
+   * - 仅对当前会话已启用且按优先级胜出的 Skill 返回规范 `/skills/<skillId>/...` 虚拟路径。
+   *
+   * @author ding.shichen
+   */
+  async resolveEnabledSkillVirtualPath(
+    rawPath: string
+  ): Promise<{ skillId: string; virtualPath: string } | null> {
+    if (this.enabledSkillRoots.length === 0) return null;
+    const trimmed = rawPath.trim();
+    if (!trimmed || trimmed.includes("\0")) return null;
+    const slashed = trimmed.replaceAll("\\", "/");
+    if (slashed === "/skills" || slashed.startsWith("/skills/")) {
+      return null;
+    }
+
+    let matched = matchEnabledSkillDiskPath(trimmed, this.enabledSkillRoots);
+    if (!matched && slashed.startsWith("/workspace/")) {
+      const hasRealWorkspace = await this.fsDriver.exists("/workspace").catch(() => false);
+      if (!hasRealWorkspace) {
+        matched = matchEnabledSkillDiskPath(
+          slashed.slice("/workspace".length),
+          this.enabledSkillRoots
+        );
+      }
+    }
+    if (!matched) return null;
+
+    // 保护真实同名工作区目录与项目内真实路径：只要工作区下真实存在对应条目或其同名目录，绝不劫持
+    const wsCandidate = await this.normalizePath(rawPath, { allowWorkspaceAlias: true });
+    if (wsCandidate && wsCandidate !== "/") {
+      const targetExistsInWorkspace = await this.fsDriver.exists(wsCandidate).catch(() => false);
+      if (targetExistsInWorkspace) {
+        return null;
+      }
+    }
+    const matchedRootInWs = await this.normalizePath(matched.matchedRootPosix, {
+      allowWorkspaceAlias: true
+    });
+    if (matchedRootInWs && matchedRootInWs !== "/") {
+      const rootExistsInWorkspace = await this.fsDriver.exists(matchedRootInWs).catch(() => false);
+      if (rootExistsInWorkspace) {
+        return null;
+      }
+    }
+
+    return {
+      skillId: matched.skillId,
+      virtualPath: matched.virtualPath
+    };
   }
 
   /**
@@ -536,9 +668,16 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   }
 
   /** 在当前工作区根目录执行命令，并带回退出码和截断标记。 */
-  async execute(command: string): Promise<ExecuteResponse> {
+  async execute(
+    command: string,
+    options?: Pick<ShellExecuteOptions, "argv" | "env" | "timeoutMs" | "signal">
+  ): Promise<ExecuteResponse> {
     const result = await this.shellDriver.execute(command, {
-      cwd: this.fsDriver.getRootPath()
+      cwd: this.fsDriver.getRootPath(),
+      ...(options?.argv ? { argv: options.argv } : {}),
+      ...(options?.env ? { env: options.env } : {}),
+      ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options?.signal ? { signal: options.signal } : {})
     });
     return {
       output: result.output,

@@ -27,6 +27,7 @@ import {
   type BackgroundTaskRecord,
   type PrepareTextFileMutation,
   type ReadTextWindowResult,
+  type ShellExecuteOptions,
   type ShellExecuteResult
 } from "@tracking-harness/protocol";
 import { z } from "zod";
@@ -39,6 +40,11 @@ import {
 import { prepareImageForModel, preparePdfForModel } from "../backends/media-file-reader.js";
 import { normalizePosixPath } from "../utils/id.js";
 import { FileReadStateTracker } from "./file-read-state.js";
+import {
+  buildVirtualSkillShellFailureHint,
+  prepareSkillScriptInvocation,
+  type SkillScriptResolver
+} from "./skill-script-runner.js";
 
 export { FileReadStateTracker };
 
@@ -114,21 +120,50 @@ function resolveRouteTarget(
 
 /**
  * 通过底层工作区后端将工具入参路径统一转换为规范虚拟路径，确保权限校验、读状态追踪与路由命中同一口径。
+ * 当入参为当前已启用 Skill 的物理磁盘路径且工作区无真实同名目录时：
+ * - 只读操作安全映射至 `/skills/<skillId>/...`，经只读 `SkillVirtualBackend` 处理；
+ * - 写/删操作返回明确的只读虚拟路径提示错误，避免在工作区误建同名目录。
  *
  * @author ding.shichen
  */
+async function resolveCanonicalToolPathWithSkillGuard(
+  backend: BackendProtocolV2,
+  rawPath: string,
+  options?: { allowWorkspaceAlias?: boolean; mode?: "read" | "write" }
+): Promise<{ canonicalPath: string; skillDiskWriteError?: string }> {
+  const { routedBackend } = resolveRouteTarget(backend, "/");
+  const driverBackend =
+    resolveDriverSandboxBackend(routedBackend) ?? resolveDriverSandboxBackend(backend);
+  if (driverBackend) {
+    const skillMatch = await driverBackend.resolveEnabledSkillVirtualPath(rawPath);
+    if (skillMatch) {
+      if (options?.mode === "write") {
+        return {
+          canonicalPath: skillMatch.virtualPath,
+          skillDiskWriteError: `Error: '${rawPath}' resolves to read-only enabled skill '${skillMatch.skillId}' (virtual path: '${skillMatch.virtualPath}'). Skills are read-only; inspect them via '${skillMatch.virtualPath}' and write outputs to regular workspace paths (e.g., '/output.txt').`
+        };
+      }
+      return { canonicalPath: skillMatch.virtualPath };
+    }
+    return {
+      canonicalPath: await driverBackend.normalizePath(rawPath, {
+        allowWorkspaceAlias: options?.allowWorkspaceAlias
+      })
+    };
+  }
+  return { canonicalPath: normalizePosixPath(rawPath) };
+}
+
 async function resolveCanonicalToolPath(
   backend: BackendProtocolV2,
   rawPath: string,
   options?: { allowWorkspaceAlias?: boolean }
 ): Promise<string> {
-  const { routedBackend } = resolveRouteTarget(backend, "/");
-  const driverBackend =
-    resolveDriverSandboxBackend(routedBackend) ?? resolveDriverSandboxBackend(backend);
-  if (driverBackend) {
-    return driverBackend.normalizePath(rawPath, options);
-  }
-  return normalizePosixPath(rawPath);
+  const { canonicalPath } = await resolveCanonicalToolPathWithSkillGuard(backend, rawPath, {
+    ...options,
+    mode: "read"
+  });
+  return canonicalPath;
 }
 
 function formatLineNumberedWindow(content: string, startLine: number, endLine: number): string {
@@ -207,9 +242,11 @@ export interface FileWrittenNotification {
   toolCallId?: string;
 }
 
-/** 增强版 `execute` 工具的执行委托签名（支持同步、显式后台与 `wait_ms` 自动晋升后台）。 */
+/** 增强版 `execute` 工具的执行委托签名（支持同步、显式后台、`wait_ms` 自动晋升后台与可选 `argv`/`env`）。 */
 export type EnhancedExecuteHandler = (input: {
   command: string;
+  argv?: ShellExecuteOptions["argv"];
+  env?: Record<string, string>;
   runInBackground?: boolean;
   waitMs?: number;
   timeoutMs?: number;
@@ -220,7 +257,7 @@ export type EnhancedExecuteHandler = (input: {
   | { mode: "background"; task: BackgroundTaskRecord }
 >;
 
-/** 文件系统工具使用的后端、权限、可读工具范围和写入通知。 */
+/** 文件系统工具使用的后端、权限、可读工具范围、技能脚本解析器和写入通知。 */
 export interface EnhancedFilesystemMiddlewareOptions {
   backend: BackendProtocolV2 | ((runtime: unknown) => BackendProtocolV2);
   permissions?: FilesystemPermission[];
@@ -230,10 +267,19 @@ export interface EnhancedFilesystemMiddlewareOptions {
   readTracker?: FileReadStateTracker;
   onFileWritten?: (info: FileWrittenNotification) => void;
   onExecute?: EnhancedExecuteHandler;
+  /** 当前会话已启用 Skill 的受控脚本解析器；仅当同时启用 `execute` 工具时暴露 `run_skill_script`。 */
+  skillScriptResolver?: SkillScriptResolver;
 }
+
+const LS_DESC = [
+  "Lists files and directories at a virtual path rooted at `/` (the workspace root).",
+  "- Use `/` or `/src` for workspace directories, and `/skills/<skill_id>/...` to inspect enabled skills (read-only).",
+  "- Do NOT prepend `/workspace` or pass host/sandbox disk paths such as `/data/skills/...`."
+].join("\n");
 
 const READ_FILE_DESC = [
   "Reads a file from the filesystem with built-in size, token, and media guardrails.",
+  "- Paths are virtual paths rooted at `/` (e.g. `/src/index.ts`, or `/skills/<skill_id>/SKILL.md` for read-only enabled skills); do NOT prepend `/workspace` or pass host/sandbox disk paths.",
   "- Text files: defaults to up to 500 lines and 256KB / 25,000 estimated tokens. Large files return a `[PARTIAL VIEW]` with `offset`/`limit` continuation instructions instead of loading the entire file into memory.",
   "- Pass `allow_large=true` only when remaining context budget is sufficient (still enforced with hard memory limits).",
   "- Only complete lines returned by `read_file` can be edited. Page again to read missing lines.",
@@ -261,23 +307,30 @@ const GREP_DESC = [
   "Searches file contents using the official ripgrep (`rg`) regular expression engine.",
   "- Supports full ripgrep regex syntax in `pattern`; invalid regex returns an actionable syntax diagnostic rather than empty results.",
   "- Respects `.gitignore` and shares ignore rules (`node_modules`, `.git`, `dist`, etc.) with `glob`. When `path` points directly to a specific file, that file is still searched even if gitignored.",
-  "- Paths are virtual paths rooted at `/` (the workspace root, e.g. `/` or `/src`), NOT `/workspace` or host filesystem paths.",
+  "- Paths are virtual paths rooted at `/` (the workspace root, e.g. `/` or `/src`, or `/skills/<skill_id>/...` for enabled skills), NOT `/workspace` or host/sandbox disk paths.",
   "- Always prefer `grep` over running `rg` through `execute`."
 ].join("\n");
 
 const GLOB_DESC = [
   "Finds files matching a glob pattern, sorted by modification time (most recent first).",
   "- Shares the exact same `.gitignore` and ignore rules as `grep`.",
-  "- Base `path` is a virtual path rooted at `/` (the workspace root), NOT `/workspace` or host filesystem paths.",
+  "- Base `path` is a virtual path rooted at `/` (the workspace root, or `/skills/<skill_id>/...` for enabled skills), NOT `/workspace` or host/sandbox disk paths.",
   "- Returns a truncation notice when results exceed the limit."
 ].join("\n");
 
 const EXECUTE_DESC = [
   "Executes a shell command in the workspace/sandbox and returns combined stdout/stderr with exit code.",
-  "- Runs with the workspace root as the current working directory. Shell commands can only access regular workspace files on disk (using workspace-relative paths) and CANNOT access session-only virtual routes such as `/scratch/` or `/memories/`. Write scripts or data files needed by `execute` to a regular workspace path with `write_file`.",
+  "- Runs with the workspace root as the current working directory. Shell commands can only access regular workspace files on disk (using workspace-relative paths) and CANNOT access virtual routes such as `/skills/`, `/scratch/`, or `/memories/`. Write custom scripts or data files needed by `execute` to a regular workspace path with `write_file`; to run a bundled script from an enabled skill, use `run_skill_script` instead of passing `/skills/...` to `execute`.",
   "- MUST NOT be used as a substitute for `grep` (`rg`/`grep`) or `glob` (`find`). Use the `grep` and `glob` tools directly for code and file search.",
   "- Use `read_file` rather than `cat`/`head`/`tail`.",
   "- For long-running commands (builds, full test suites, dev servers, scripts > 10s), pass `run_in_background=true` or set `wait_ms` (e.g. 5000-10000) so short commands return synchronously while slow commands seamlessly continue in the background and push `<background-task-notification>` upon completion (do NOT poll in a loop)."
+].join("\n");
+
+const RUN_SKILL_SCRIPT_DESC = [
+  "Executes a bundled script belonging to an enabled skill without exposing or guessing physical disk paths.",
+  "- Resolves `skill_id` and `script_path` (relative to the skill root, e.g. `scripts/run.py`) on the driver side with project-over-global precedence, preserving the skill directory layout, sibling assets, and relative imports.",
+  "- Runs with the current workspace root as `cwd`, so workspace-relative input/output arguments (e.g. `data.csv`, `out/result.json`) read from and write directly to the workspace (immediately accessible to `read_file`/`ls` at `/out/result.json`).",
+  "- Passes arguments as an explicit argv array (safe for paths with spaces and special characters). Infers the interpreter automatically from the file extension (`.py`, `.js`/`.mjs`/`.cjs`, `.sh`, `.ps1`, `.ts`, etc.) or accepts an explicit `interpreter` name."
 ].join("\n");
 
 function isSessionVirtualScratchPath(
@@ -292,9 +345,11 @@ function isSessionVirtualScratchPath(
 
 function formatSyncExecuteResult(
   toolCallId: string | undefined,
-  result: ShellExecuteResult
+  result: ShellExecuteResult,
+  options?: { toolName?: string; command?: string }
 ): string | ToolMessage {
   const { output, exitCode, truncated } = result;
+  const toolName = options?.toolName ?? "execute";
   const parts: string[] = [];
   if (output) {
     parts.push(output);
@@ -303,8 +358,14 @@ function formatSyncExecuteResult(
     parts.push("[Output truncated]");
   }
   if (exitCode !== null && exitCode !== 0) {
+    if (toolName === "execute" && options?.command) {
+      const hint = buildVirtualSkillShellFailureHint(options.command, output);
+      if (hint) {
+        parts.push(hint);
+      }
+    }
     parts.push(`[Command exited with code ${exitCode}]`);
-    return makeToolError(toolCallId, "execute", parts.join("\n"));
+    return makeToolError(toolCallId, toolName, parts.join("\n"));
   }
   if (parts.length === 0) {
     parts.push("[Command succeeded with no output]");
@@ -338,9 +399,58 @@ export function createEnhancedFilesystemMiddleware(
     baseByName.set(t.name, t);
   }
 
+  const baseLsTool = baseByName.get("ls");
   const baseWriteTool = baseByName.get("write_file");
   const baseEditTool = baseByName.get("edit_file");
   const baseExecuteTool = baseByName.get("execute");
+
+  const enhancedLsTool = baseLsTool
+    ? tool(
+        async (input, runtime) => {
+          const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
+          const targetPath = await resolveCanonicalToolPath(resolvedBackend, input.path ?? "/", {
+            allowWorkspaceAlias: true
+          });
+          const permErr = checkFsPermission(resolvePermissions(), "read", targetPath);
+          if (permErr) {
+            return makeToolError(runtime.toolCall?.id, "ls", permErr);
+          }
+          const lsResult = await resolvedBackend.ls(targetPath);
+          if (lsResult.error) {
+            return makeToolError(runtime.toolCall?.id, "ls", `Error: ${lsResult.error}`);
+          }
+          const infos = (lsResult.files ?? []).filter(
+            (info) => !checkFsPermission(resolvePermissions(), "read", normalizePosixPath(info.path))
+          );
+          if (infos.length === 0) {
+            return `No files found in ${targetPath}`;
+          }
+          const lines: string[] = [];
+          for (const info of infos) {
+            if (info.is_dir) {
+              lines.push(`${info.path} (directory)`);
+            } else {
+              const size = info.size ? ` (${info.size} bytes)` : "";
+              lines.push(`${info.path}${size}`);
+            }
+          }
+          return lines.join("\n");
+        },
+        {
+          name: "ls",
+          description: LS_DESC,
+          schema: z.object({
+            path: z
+              .string()
+              .optional()
+              .default("/")
+              .describe(
+                "Virtual directory path rooted at `/` to list (default: `/`, or `/skills/<skill_id>/...` for enabled skills; do not pass `/workspace` or host disk paths)"
+              )
+          })
+        }
+      )
+    : undefined;
 
   const enhancedReadTool = tool(
     async (input, runtime) => {
@@ -528,9 +638,18 @@ export function createEnhancedFilesystemMiddleware(
     ? tool(
         async (input, runtime) => {
           const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
-          const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, input.file_path, {
-            allowWorkspaceAlias: false
-          });
+          const resolvedPath = await resolveCanonicalToolPathWithSkillGuard(
+            resolvedBackend,
+            input.file_path,
+            {
+              allowWorkspaceAlias: false,
+              mode: "write"
+            }
+          );
+          if (resolvedPath.skillDiskWriteError) {
+            return makeToolError(runtime.toolCall?.id, "write_file", resolvedPath.skillDiskWriteError);
+          }
+          const normalizedPath = resolvedPath.canonicalPath;
           const checkOverwrite = tracker.prepareOverwrite(normalizedPath);
           const permErr = checkFsPermission(resolvePermissions(), "write", normalizedPath);
           if (permErr) {
@@ -610,9 +729,18 @@ export function createEnhancedFilesystemMiddleware(
     ? tool(
         async (input, runtime) => {
           const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
-          const normalizedPath = await resolveCanonicalToolPath(resolvedBackend, input.file_path, {
-            allowWorkspaceAlias: true
-          });
+          const resolvedPath = await resolveCanonicalToolPathWithSkillGuard(
+            resolvedBackend,
+            input.file_path,
+            {
+              allowWorkspaceAlias: true,
+              mode: "write"
+            }
+          );
+          if (resolvedPath.skillDiskWriteError) {
+            return makeToolError(runtime.toolCall?.id, "edit_file", resolvedPath.skillDiskWriteError);
+          }
+          const normalizedPath = resolvedPath.canonicalPath;
           const permErr = checkFsPermission(resolvePermissions(), "write", normalizedPath);
           if (permErr) {
             return makeToolError(runtime.toolCall?.id, "edit_file", permErr);
@@ -837,7 +965,10 @@ export function createEnhancedFilesystemMiddleware(
                     : "命令已在后台启动。任务完成后系统会自动推送结果通知，无需轮询；如需查看实时或完整日志可调用 bg_output，如需中止可调用 bg_stop。"
                 });
               }
-              return formatSyncExecuteResult(runtime?.toolCall?.id, outcome.result);
+              return formatSyncExecuteResult(runtime?.toolCall?.id, outcome.result, {
+                toolName: "execute",
+                command: input.command
+              });
             } catch (err) {
               return makeToolError(
                 runtime?.toolCall?.id,
@@ -909,7 +1040,10 @@ export function createEnhancedFilesystemMiddleware(
                 );
               }
               const result = await sandboxBackend.execute(input.command);
-              return formatSyncExecuteResult(runtime?.toolCall?.id, result);
+              return formatSyncExecuteResult(runtime?.toolCall?.id, result, {
+                toolName: "execute",
+                command: input.command
+              });
             } catch (err) {
               return makeToolError(
                 runtime?.toolCall?.id,
@@ -928,7 +1062,179 @@ export function createEnhancedFilesystemMiddleware(
         )
     : undefined;
 
+  const runSkillScriptSchema = z.object({
+    skill_id: z
+      .string()
+      .trim()
+      .min(1)
+      .describe("Enabled skill identifier (e.g. 'demo' from '/skills/demo/SKILL.md')."),
+    script_path: z
+      .string()
+      .trim()
+      .min(1)
+      .describe(
+        "Relative script path inside the skill directory (e.g. 'scripts/run.py'; '/skills/<skill_id>/...' matching the same skill_id is also accepted)."
+      ),
+    args: z
+      .array(z.string())
+      .optional()
+      .default([])
+      .describe(
+        "Optional argv arguments passed to the script (use workspace-relative paths for workspace inputs/outputs)."
+      ),
+    interpreter: z
+      .string()
+      .trim()
+      .min(1)
+      .optional()
+      .describe(
+        "Optional executable name (e.g. 'python3', 'node', 'bash', 'pwsh'). Inferred from file extension when omitted."
+      ),
+    interpreter_args: z
+      .array(z.string())
+      .optional()
+      .default([])
+      .describe(
+        "Optional flags passed to the interpreter before the script path (e.g. ['-u']). Inline eval flags like '-c'/'-e' are rejected."
+      ),
+    run_in_background: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe(
+        "Run asynchronously in background when supported and return immediately with `task_id`; completion is pushed automatically."
+      ),
+    wait_ms: z
+      .number()
+      .int()
+      .min(200)
+      .max(60_000)
+      .optional()
+      .describe(
+        "Wait synchronously up to this many ms; if still running, seamlessly promote to a background task."
+      ),
+    timeout_ms: z
+      .number()
+      .int()
+      .min(5_000)
+      .max(1_800_000)
+      .optional()
+      .describe("Maximum execution timeout in ms (default 60s sync / 10m background, max 30m)."),
+    label: z
+      .string()
+      .max(80)
+      .optional()
+      .describe("Optional concise display label shown in the Background Tasks panel.")
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const runSkillScriptTool: any =
+    baseExecuteTool && options.skillScriptResolver
+      ? tool(
+          async (input, runtime) => {
+            try {
+              const prepared = await prepareSkillScriptInvocation({
+                skillId: input.skill_id,
+                scriptPath: input.script_path,
+                args: input.args,
+                interpreter: input.interpreter,
+                interpreterArgs: input.interpreter_args,
+                resolver: options.skillScriptResolver!
+              });
+              if ("error" in prepared) {
+                return makeToolError(runtime?.toolCall?.id, "run_skill_script", prepared.error);
+              }
+              const defaultLabel =
+                input.label?.trim() || `${prepared.resolved.skillId}/${prepared.resolved.relativePath}`;
+
+              if (options.onExecute) {
+                const outcome = await options.onExecute({
+                  command: prepared.command,
+                  argv: prepared.argv,
+                  env: prepared.env,
+                  runInBackground: input.run_in_background,
+                  waitMs: input.wait_ms,
+                  timeoutMs: input.timeout_ms,
+                  label: defaultLabel,
+                  toolCallId: runtime?.toolCall?.id
+                });
+                if (outcome.mode === "background") {
+                  return JSON.stringify({
+                    task_id: outcome.task.taskId,
+                    kind: outcome.task.kind,
+                    label: outcome.task.label,
+                    status: outcome.task.status,
+                    skill_id: prepared.resolved.skillId,
+                    script_path: prepared.resolved.relativePath,
+                    ...(outcome.task.autoBackgrounded ? { auto_backgrounded: true } : {}),
+                    ...(outcome.task.latestLine ? { latest_line: outcome.task.latestLine } : {}),
+                    message: outcome.task.autoBackgrounded
+                      ? "技能脚本运行超出同步等待窗口，已自动转入后台继续执行。任务完成后系统会自动推送结果通知，无需轮询。"
+                      : "技能脚本已在后台启动。任务完成后系统会自动推送结果通知，无需轮询；如需查看实时或完整日志可调用 bg_output，如需中止可调用 bg_stop。"
+                  });
+                }
+                return formatSyncExecuteResult(runtime?.toolCall?.id, outcome.result, {
+                  toolName: "run_skill_script"
+                });
+              }
+
+              const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
+              const { routedBackend } = resolveRouteTarget(resolvedBackend, "/");
+              const driverBackend =
+                resolveDriverSandboxBackend(routedBackend) ??
+                resolveDriverSandboxBackend(resolvedBackend);
+              if (driverBackend) {
+                const result = await driverBackend.execute(prepared.command, {
+                  argv: prepared.argv,
+                  env: prepared.env,
+                  timeoutMs: input.timeout_ms
+                });
+                return formatSyncExecuteResult(runtime?.toolCall?.id, result, {
+                  toolName: "run_skill_script"
+                });
+              }
+
+              const candidateResolved = resolvedBackend as unknown as {
+                execute?: (command: string) => Promise<ShellExecuteResult>;
+              };
+              const candidateRouted = routedBackend as unknown as {
+                execute?: (command: string) => Promise<ShellExecuteResult>;
+              };
+              const sandboxBackend =
+                typeof candidateResolved.execute === "function"
+                  ? candidateResolved
+                  : typeof candidateRouted.execute === "function"
+                    ? candidateRouted
+                    : null;
+              if (!sandboxBackend?.execute) {
+                return makeToolError(
+                  runtime?.toolCall?.id,
+                  "run_skill_script",
+                  "Error: Shell execution is not available in this backend."
+                );
+              }
+              const result = await sandboxBackend.execute(prepared.command);
+              return formatSyncExecuteResult(runtime?.toolCall?.id, result, {
+                toolName: "run_skill_script"
+              });
+            } catch (err) {
+              return makeToolError(
+                runtime?.toolCall?.id,
+                "run_skill_script",
+                err instanceof Error ? err.message : String(err)
+              );
+            }
+          },
+          {
+            name: "run_skill_script",
+            description: RUN_SKILL_SCRIPT_DESC,
+            schema: runSkillScriptSchema
+          }
+        )
+      : undefined;
+
   const replacedTools = baseTools.map((t) => {
+    if (t.name === "ls" && enhancedLsTool) return enhancedLsTool;
     if (t.name === "read_file") return enhancedReadTool;
     if (t.name === "write_file" && enhancedWriteTool) return enhancedWriteTool;
     if (t.name === "edit_file" && enhancedEditTool) return enhancedEditTool;
@@ -937,49 +1243,56 @@ export function createEnhancedFilesystemMiddleware(
     if (t.name === "execute" && enhancedExecuteTool) return enhancedExecuteTool;
     return t;
   });
+  const finalTools = runSkillScriptTool ? [...replacedTools, runSkillScriptTool] : replacedTools;
 
   const originalWrapToolCall = baseMiddleware.wrapToolCall;
-  const wrappedDeleteGuard =
-    options.getPermissions || (options.permissions && options.permissions.length > 0)
-      ? {
-          wrapToolCall: (async (request, handler) => {
-            const currentPermissions = resolvePermissions();
-            if (request.toolCall.name === "delete" && currentPermissions && currentPermissions.length > 0) {
-              const args = request.toolCall.args as Record<string, unknown> | undefined;
-              const rawPath =
-                typeof args?.file_path === "string"
-                  ? args.file_path
-                  : typeof args?.path === "string"
-                    ? args.path
-                    : "";
-              if (rawPath) {
-                const runtime = (request as { runtime?: unknown }).runtime;
-                const normalizedPath =
-                  typeof options.backend === "function" && !runtime
-                    ? normalizePosixPath(rawPath)
-                    : await resolveCanonicalToolPath(
-                        await resolveBackend(options.backend as never, runtime as never),
-                        rawPath,
-                        { allowWorkspaceAlias: false }
-                      );
-                const permErr = checkFsPermission(currentPermissions, "write", normalizedPath);
-                if (permErr) {
-                  return makeToolError(request.toolCall.id, "delete", permErr);
-                }
-              }
+  const wrappedDeleteGuard = {
+    wrapToolCall: (async (request, handler) => {
+      if (request.toolCall.name === "delete") {
+        const currentPermissions = resolvePermissions();
+        const args = request.toolCall.args as Record<string, unknown> | undefined;
+        const rawPath =
+          typeof args?.file_path === "string"
+            ? args.file_path
+            : typeof args?.path === "string"
+              ? args.path
+              : "";
+        if (rawPath) {
+          const runtime = (request as { runtime?: unknown }).runtime;
+          const resolvedDelete =
+            typeof options.backend === "function" && !runtime
+              ? { canonicalPath: normalizePosixPath(rawPath) }
+              : await resolveCanonicalToolPathWithSkillGuard(
+                  await resolveBackend(options.backend as never, runtime as never),
+                  rawPath,
+                  { allowWorkspaceAlias: false, mode: "write" }
+                );
+          if (resolvedDelete.skillDiskWriteError) {
+            return makeToolError(request.toolCall.id, "delete", resolvedDelete.skillDiskWriteError);
+          }
+          if (currentPermissions && currentPermissions.length > 0) {
+            const permErr = checkFsPermission(
+              currentPermissions,
+              "write",
+              resolvedDelete.canonicalPath
+            );
+            if (permErr) {
+              return makeToolError(request.toolCall.id, "delete", permErr);
             }
-            if (typeof originalWrapToolCall === "function") {
-              return originalWrapToolCall(request, handler);
-            }
-            return handler(request);
-          }) as typeof originalWrapToolCall
+          }
         }
-      : {};
+      }
+      if (typeof originalWrapToolCall === "function") {
+        return originalWrapToolCall(request, handler);
+      }
+      return handler(request);
+    }) as typeof originalWrapToolCall
+  };
 
   return {
     ...baseMiddleware,
     ...wrappedDeleteGuard,
     name: "FilesystemMiddleware",
-    tools: replacedTools
+    tools: finalTools
   };
 }

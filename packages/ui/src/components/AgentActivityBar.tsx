@@ -353,6 +353,28 @@ export function formatToolSingleLineAction(tc: UiToolCallRecord, active: boolean
           ? `执行了命令 ${truncateInline(cmd, 36)}`
           : "执行了命令";
     }
+    case "run_skill_script": {
+      const skillId = typeof tc.args?.skill_id === "string" ? tc.args.skill_id.trim() : "";
+      const scriptPath = typeof tc.args?.script_path === "string" ? tc.args.script_path.trim() : "";
+      const target = [skillId, scriptPath].filter(Boolean).join("/");
+      const isBg = tc.args?.run_in_background === true;
+      if (isBg) {
+        return active
+          ? target
+            ? `正在后台运行技能脚本 ${truncateInline(target, 32)}`
+            : "正在后台运行技能脚本"
+          : target
+            ? `后台启动了技能脚本 ${truncateInline(target, 32)}`
+            : "后台启动了技能脚本";
+      }
+      return active
+        ? target
+          ? `正在运行技能脚本 ${truncateInline(target, 36)}`
+          : "正在运行技能脚本"
+        : target
+          ? `运行了技能脚本 ${truncateInline(target, 36)}`
+          : "运行了技能脚本";
+    }
     case "bg_subagent": {
       const bgLabel =
         typeof tc.args?.description === "string" ? tc.args.description.trim() : "";
@@ -480,6 +502,8 @@ export function formatToolCompactCompletedAction(tc: UiToolCallRecord): string {
       return "搜索了代码";
     case "execute":
       return tc.args?.run_in_background === true ? "后台启动了命令" : "执行了命令";
+    case "run_skill_script":
+      return tc.args?.run_in_background === true ? "后台启动了技能脚本" : "运行了技能脚本";
     case "bg_subagent":
       return "启动了后台子代理";
     case "bg_output":
@@ -555,6 +579,8 @@ export function formatToolFailedSummary(tc: UiToolCallRecord): string {
         : "搜索代码失败";
     case "execute":
       return tc.args?.run_in_background === true ? "后台启动命令失败" : "执行命令失败";
+    case "run_skill_script":
+      return tc.args?.run_in_background === true ? "后台启动技能脚本失败" : "运行技能脚本失败";
     case "web_search":
       return "搜索网页失败";
     case "web_fetch":
@@ -593,6 +619,8 @@ function formatToolPendingSummary(tc: UiToolCallRecord): string {
       return fileTarget ? `删除 ${fileTarget}` : "删除文件";
     case "execute":
       return "执行命令";
+    case "run_skill_script":
+      return "运行技能脚本";
     case "web_fetch":
       return host ? `抓取 ${host}` : "抓取网页";
     case "browser_navigate":

@@ -1731,6 +1731,7 @@ export const MANUAL_DEFAULT_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
   "edit_file",
   "delete",
   "execute",
+  "run_skill_script",
   "bg_subagent",
   "browser_navigate",
   "browser_click",
@@ -1750,6 +1751,7 @@ export const ASK_DEFAULT_INTERACTIVE_TOOLS: ReadonlySet<string> = MANUAL_DEFAULT
 export const ACCEPT_EDITS_APPROVAL_TOOLS: ReadonlySet<string> = new Set([
   "delete",
   "execute",
+  "run_skill_script",
   "bg_subagent",
   "browser_navigate",
   "browser_click",
@@ -1803,20 +1805,37 @@ export function resolveToolPermissionDecision(
     | "user-allow"
     | "mode-default";
 } {
+  const isSkillScriptTool = toolName === "run_skill_script";
   const cleanOrgDenied = normalizeToolRulePatternList(orgDeniedTools);
-  if (cleanOrgDenied.some((p) => matchToolPermissionPattern(toolName, p))) {
+  if (
+    cleanOrgDenied.some(
+      (p) =>
+        matchToolPermissionPattern(toolName, p) ||
+        (isSkillScriptTool && matchToolPermissionPattern("execute", p))
+    )
+  ) {
     return { decision: "deny", source: "organization" };
   }
 
   const normalizedRules = normalizeToolPermissionRules(rules);
-  if (normalizedRules.deny.some((p) => matchToolPermissionPattern(toolName, p))) {
+  if (
+    normalizedRules.deny.some(
+      (p) =>
+        matchToolPermissionPattern(toolName, p) ||
+        (isSkillScriptTool && matchToolPermissionPattern("execute", p))
+    )
+  ) {
     return { decision: "deny", source: "user-deny" };
   }
 
   const cleanSkillAllowed = normalizeToolRulePatternList(skillAllowedTools);
   if (
     cleanSkillAllowed.length > 0 &&
-    !cleanSkillAllowed.some((p) => matchToolPermissionPattern(toolName, p))
+    !cleanSkillAllowed.some(
+      (p) =>
+        matchToolPermissionPattern(toolName, p) ||
+        (isSkillScriptTool && matchToolPermissionPattern("execute", p))
+    )
   ) {
     return { decision: "deny", source: "skill-allowed-tools" };
   }
@@ -1844,7 +1863,13 @@ export function resolveToolPermissionDecision(
     return { decision: "allow", source: "session-allow" };
   }
 
-  if (normalizedRules.ask.some((p) => matchToolPermissionPattern(toolName, p))) {
+  if (
+    normalizedRules.ask.some(
+      (p) =>
+        matchToolPermissionPattern(toolName, p) ||
+        (isSkillScriptTool && matchToolPermissionPattern("execute", p))
+    )
+  ) {
     return { decision: "ask", source: "user-ask" };
   }
   if (normalizedRules.allow.some((p) => matchToolPermissionPattern(toolName, p))) {
@@ -1866,7 +1891,7 @@ export function resolveToolPermissionDecision(
   }
 
   if (mode === "plan") {
-    if (toolName === "execute") {
+    if (toolName === "execute" || isSkillScriptTool) {
       return { decision: "ask", source: "mode-default" };
     }
     return { decision: "allow", source: "mode-default" };

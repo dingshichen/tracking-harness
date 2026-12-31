@@ -124,6 +124,8 @@ function buildApprovalReadableSummary(
   let actionLabel = "执行工具操作";
   if (normalizedName === "execute" || normalizedName === "run_shell" || normalizedName === "bash") {
     actionLabel = args.run_in_background === true ? "后台执行终端命令" : "执行终端命令";
+  } else if (normalizedName === "run_skill_script") {
+    actionLabel = args.run_in_background === true ? "后台运行技能脚本" : "运行技能脚本";
   } else if (normalizedName === "write_file") {
     actionLabel = "写入工作区文件";
   } else if (normalizedName === "edit_file") {
@@ -152,6 +154,27 @@ function buildApprovalReadableSummary(
   }
 
   const details: ApprovalDetailItem[] = [];
+  if (normalizedName === "run_skill_script") {
+    const skillId = pickStringArg(args, ["skill_id"]);
+    const scriptPath = pickStringArg(args, ["script_path"]);
+    const interpreter = pickStringArg(args, ["interpreter"]);
+    if (skillId) {
+      details.push({ label: "技能", value: skillId, mono: true });
+    }
+    if (scriptPath) {
+      details.push({ label: "脚本路径", value: scriptPath, mono: true });
+    }
+    if (interpreter) {
+      details.push({ label: "解释器", value: interpreter, mono: true });
+    }
+    if (Array.isArray(args.args) && args.args.length > 0) {
+      details.push({
+        label: "参数",
+        value: args.args.map((item) => String(item)).join(" "),
+        mono: true
+      });
+    }
+  }
   if (command) {
     details.push({ label: "执行命令", value: command, mono: true });
   }

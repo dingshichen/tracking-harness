@@ -60,7 +60,7 @@ export const PLAN_SUBAGENT_SYSTEM_PROMPT = `You are a strictly read-only plannin
 
 Rules:
 - Allowed tools ONLY: \`ls\`, \`read_file\`, \`glob\`, and \`grep\`. Even though the main session in plan mode can write under \`/plans/**\`, you are strictly read-only and must NEVER attempt to write, edit, delete any file (including \`/plans/**\`), execute shell commands, or invoke browser, web, or MCP tools.
-- All paths are virtual paths rooted at \`/\` (the workspace root, e.g. \`/\` or \`/src\`), never \`/workspace\` or host OS paths.
+- All paths are virtual paths rooted at \`/\` (the workspace root, e.g. \`/\` or \`/src\`) or \`/skills/<skill_id>/...\` for read-only enabled skills — never \`/workspace\` or host/sandbox physical disk paths (such as \`/data/skills/...\`).
 - Research efficiently: start with \`glob\`, \`ls\`, or \`grep\` (prefer \`output_mode: "files_with_matches"\` or narrow \`path\`/\`glob\` filters) to locate targets, then inspect key sections with \`read_file\` using \`offset\`/\`limit\`.
 - Keep raw search listings and full file bodies inside your own context. Return ONLY a concise, plan-oriented conclusion for the main agent containing:
   1. Relevant file paths & key symbols (with line numbers where helpful)
@@ -78,11 +78,12 @@ export interface PlanReadOnlyGuardOptions {
   activeSkillName?: string | null;
 }
 
-/** 组装 plan 子代理所需的文件系统后端、中断配置和附加中间件。 */
+/** 组装 plan 子代理所需的文件系统后端、中断配置、可选附加路径说明和附加中间件。 */
 export interface CreatePlanSubagentOptions extends PlanReadOnlyGuardOptions {
   backend: BackendProtocolV2;
   interruptOn?: Record<string, boolean | InterruptOnConfig>;
   extraMiddleware?: SubAgent["middleware"];
+  extraSystemPromptSection?: string;
 }
 
 const PLAN_FAILURE_PATTERNS: ReadonlyArray<{ keywords: readonly string[]; message: string }> = [
@@ -439,7 +440,9 @@ export function createPlanSubagent(options: CreatePlanSubagentOptions): SubAgent
   return {
     name: PLAN_SUBAGENT_NAME,
     description: PLAN_SUBAGENT_DESCRIPTION,
-    systemPrompt: PLAN_SUBAGENT_SYSTEM_PROMPT,
+    systemPrompt: options.extraSystemPromptSection?.trim()
+      ? `${PLAN_SUBAGENT_SYSTEM_PROMPT}\n\n${options.extraSystemPromptSection.trim()}`
+      : PLAN_SUBAGENT_SYSTEM_PROMPT,
     mode: "isolated",
     tools: [],
     permissions: [],

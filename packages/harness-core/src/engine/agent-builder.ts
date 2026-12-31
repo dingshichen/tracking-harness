@@ -66,6 +66,10 @@ import {
   createEnhancedFilesystemMiddleware,
   FileReadStateTracker
 } from "../middleware/enhanced-filesystem.js";
+import {
+  buildSkillAndPathContextSection,
+  type SkillScriptResolver
+} from "../middleware/skill-script-runner.js";
 import { createBackgroundTaskMiddleware } from "../middleware/background-tasks.js";
 import { createExecutionTracerMiddleware } from "../middleware/execution-tracer.js";
 import {
@@ -587,8 +591,54 @@ ${extraLines}`;
     const activeSkillIds = new Set(skills.map((s) => s.id));
     const activeMemoryPaths = new Set(memoryFiles.map((m) => m.path));
     const listSkillEntries = this.driver.env.listSkillEntries?.bind(this.driver.env);
+    const listResolvedSkillRoots = this.driver.env.listResolvedSkillRoots?.bind(this.driver.env);
+    const resolveSkillFilePath = this.driver.env.resolveSkillFilePath?.bind(this.driver.env);
     const readMemoryFile = this.driver.env.readMemoryFile?.bind(this.driver.env);
     const writeMemoryFile = this.driver.env.writeMemoryFile?.bind(this.driver.env);
+
+    const enabledSkillRoots =
+      listResolvedSkillRoots && skills.length > 0
+        ? (await listResolvedSkillRoots(workspaceRoot).catch(() => [])).filter((root) =>
+            activeSkillIds.has(root.skillId)
+          )
+        : [];
+
+    const skillScriptResolver: SkillScriptResolver | undefined =
+      resolveSkillFilePath && skills.length > 0
+        ? async (skillId, relativeScriptPath) => {
+            const cleanedId = skillId
+              .trim()
+              .replace(/^\/+/, "")
+              .replace(/\/+$/, "")
+              .replace(/^skills\//, "");
+            if (!cleanedId || !activeSkillIds.has(cleanedId)) {
+              return null;
+            }
+            return resolveSkillFilePath(workspaceRoot, cleanedId, relativeScriptPath);
+          }
+        : undefined;
+
+    const mainPathContextBlock = buildSkillAndPathContextSection({
+      workspaceRoot: sessionFs.getRootPath(),
+      skills,
+      canExecute: true,
+      hasSkillScriptTool: Boolean(skillScriptResolver),
+      isSubagent: false
+    });
+    const subagentExecPathContextBlock = buildSkillAndPathContextSection({
+      workspaceRoot: sessionFs.getRootPath(),
+      skills,
+      canExecute: true,
+      hasSkillScriptTool: Boolean(skillScriptResolver),
+      isSubagent: true
+    });
+    const subagentReadOnlyPathContextBlock = buildSkillAndPathContextSection({
+      workspaceRoot: sessionFs.getRootPath(),
+      skills,
+      canExecute: false,
+      hasSkillScriptTool: false,
+      isSubagent: true
+    });
 
     const resolveActiveSkillIdFromPath = (relativePath: string): string | null => {
       if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
@@ -685,7 +735,7 @@ ${extraLines}`;
           ...(sessionGitHubFailure ? { mcpError: sessionGitHubFailure.error } : {})
         })}`
       : "";
-    const finalSessionSystemPrompt = `${systemPrompt}${sessionGitHubPromptBlock}`;
+    const finalSessionSystemPrompt = `${systemPrompt}\n\n${mainPathContextBlock}${sessionGitHubPromptBlock}`;
 
     const diskPlanStorage = this.driver.env.getSessionPlanStorage?.(session.id, workspaceRoot);
     const sessionPlanFs =
@@ -701,7 +751,7 @@ ${extraLines}`;
       this.storeAdapter,
       skillsSource,
       memoriesSource,
-      undefined,
+      enabledSkillRoots.length > 0 ? { enabledSkillRoots } : undefined,
       plansBackend
     );
 
@@ -782,6 +832,7 @@ ${extraLines}`;
         backend: compositeBackend,
         getPermissions: getDynamicFsPermissions,
         readTracker: this.runtimeState.getSessionReadTracker(session.id),
+        ...(skillScriptResolver ? { skillScriptResolver } : {}),
         ...(this.backgroundTasks
           ? {
               onExecute: async (execInput) => {
@@ -793,6 +844,8 @@ ${extraLines}`;
                   sessionId: session.id,
                   command: execInput.command,
                   cwd: sessionFs.getRootPath(),
+                  ...(execInput.argv ? { argv: execInput.argv } : {}),
+                  ...(execInput.env ? { env: execInput.env } : {}),
                   label: execInput.label,
                   toolCallId: execInput.toolCallId,
                   runInBackground: execInput.runInBackground,
@@ -884,15 +937,15 @@ ${extraLines}`;
                   this.storeAdapter,
                   skillsSource,
                   memoriesSource,
-                  undefined,
+                  enabledSkillRoots.length > 0 ? { enabledSkillRoots } : undefined,
                   plansBackend
                 );
                 const bgPrompt =
                   subagentType === "explore"
-                    ? EXPLORE_SUBAGENT_SYSTEM_PROMPT
+                    ? `${EXPLORE_SUBAGENT_SYSTEM_PROMPT}\n\n${subagentReadOnlyPathContextBlock}`
                     : subagentType === "code-reviewer"
-                      ? "You are a read-only code review subagent operating in an isolated background context. Inspect git diffs, modified files, and tests carefully using ONLY `ls`, `read_file`, `glob`, and `grep` for correctness, edge cases, and regressions. Return a concise, structured Chinese review report."
-                      : "You are a general-purpose subagent operating in an isolated non-interactive background context. Complete the delegated task autonomously using available tools and return a concise, verified summary of your findings or changes.";
+                      ? `You are a read-only code review subagent operating in an isolated background context. Inspect git diffs, modified files, and tests carefully using ONLY \`ls\`, \`read_file\`, \`glob\`, and \`grep\` for correctness, edge cases, and regressions. Return a concise, structured Chinese review report.\n\n${subagentReadOnlyPathContextBlock}`
+                      : `You are a general-purpose subagent operating in an isolated non-interactive background context. Complete the delegated task autonomously using available tools and return a concise, verified summary of your findings or changes.\n\n${subagentExecPathContextBlock}`;
 
                 const bgMiddlewares =
                   subagentType === "explore"
@@ -954,9 +1007,12 @@ ${extraLines}`;
                             backend: bgBackend,
                             getPermissions: getDynamicFsPermissions,
                             readTracker: new FileReadStateTracker(),
+                            ...(skillScriptResolver ? { skillScriptResolver } : {}),
                             onExecute: async (subExec) => {
                               const res = await bgShellDriver.execute(subExec.command, {
                                 cwd: sessionFs.getRootPath(),
+                                ...(subExec.argv ? { argv: subExec.argv } : {}),
+                                ...(subExec.env ? { env: subExec.env } : {}),
                                 timeoutMs: subExec.timeoutMs,
                                 signal
                               });
@@ -1277,6 +1333,7 @@ ${extraLines}`;
         skillAllowedTools,
         activeSkillName: selectedSkill?.id,
         interruptOn,
+        extraSystemPromptSection: subagentReadOnlyPathContextBlock,
         extraMiddleware: buildSessionSubagentExtraMiddleware()
       }),
       ...(session.permissionMode === "plan"
@@ -1288,6 +1345,7 @@ ${extraLines}`;
               skillAllowedTools,
               activeSkillName: selectedSkill?.id,
               interruptOn,
+              extraSystemPromptSection: subagentReadOnlyPathContextBlock,
               extraMiddleware: buildSessionSubagentExtraMiddleware()
             })
           ]
@@ -1296,15 +1354,15 @@ ${extraLines}`;
         name: "general-purpose",
         description:
           "General-purpose subagent for complex, multi-step tasks requiring full workspace access.",
-        systemPrompt:
-          "You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes. Note: `/scratch/` is a session-only virtual filesystem accessible to file tools (`write_file`/`read_file`/`edit_file`) but NOT visible to shell commands in `execute`; write any script or data file that needs to be run or read via `execute` to a regular workspace path (e.g. `/script.py`) and reference it using a workspace-relative path in `execute`.",
+        systemPrompt: `You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes. Note: \`/scratch/\` is a session-only virtual filesystem accessible to file tools (\`write_file\`/\`read_file\`/\`edit_file\`) but NOT visible to shell commands in \`execute\`; write any custom script or data file that needs to be run or read via \`execute\` to a regular workspace path (e.g. \`/script.py\`) and reference it using a workspace-relative path in \`execute\`.\n\n${subagentExecPathContextBlock}`,
         tools: mcpToolset.tools as SubAgent["tools"],
         permissions: [],
         middleware: [
           createEnhancedFilesystemMiddleware({
             backend: compositeBackend,
             getPermissions: getDynamicFsPermissions,
-            readTracker: new FileReadStateTracker()
+            readTracker: new FileReadStateTracker(),
+            ...(skillScriptResolver ? { skillScriptResolver } : {})
           }) as never,
           createSessionSubagentPermissionMiddleware() as never,
           ...buildSessionSubagentExtraMiddleware()
@@ -1313,8 +1371,7 @@ ${extraLines}`;
       {
         name: "code-reviewer",
         description: "Read-only subagent that reviews code changes, diffs, and test results in an isolated context.",
-        systemPrompt:
-          "Inspect git diffs and modified files carefully for correctness and regressions. You are strictly read-only and may ONLY use `ls`, `read_file`, `glob`, and `grep`.",
+        systemPrompt: `Inspect git diffs and modified files carefully for correctness and regressions. You are strictly read-only and may ONLY use \`ls\`, \`read_file\`, \`glob\`, and \`grep\`.\n\n${subagentReadOnlyPathContextBlock}`,
         tools: [],
         permissions: [],
         middleware: [
@@ -1572,11 +1629,73 @@ ${extraLines}`;
       input.onFileWritten?.(info);
     };
 
+    const workerSkillBaseRoot = this.driver.fs.getRootPath();
     const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
+    const listSkillEntries = this.driver.env.listSkillEntries?.bind(this.driver.env);
+    const listResolvedSkillRoots = this.driver.env.listResolvedSkillRoots?.bind(this.driver.env);
+    const resolveSkillFilePath = this.driver.env.resolveSkillFilePath?.bind(this.driver.env);
     const activeSkillIds = new Set(skills.map((s) => s.id));
+    const workerEnabledSkillRoots =
+      listResolvedSkillRoots && skills.length > 0
+        ? (await listResolvedSkillRoots(workerSkillBaseRoot).catch(() => [])).filter((root) =>
+            activeSkillIds.has(root.skillId)
+          )
+        : [];
+    const workerSkillScriptResolver: SkillScriptResolver | undefined =
+      resolveSkillFilePath && skills.length > 0
+        ? async (skillId, relativeScriptPath) => {
+            const cleanedId = skillId
+              .trim()
+              .replace(/^\/+/, "")
+              .replace(/\/+$/, "")
+              .replace(/^skills\//, "");
+            if (!cleanedId || !activeSkillIds.has(cleanedId)) {
+              return null;
+            }
+            return resolveSkillFilePath(workerSkillBaseRoot, cleanedId, relativeScriptPath);
+          }
+        : undefined;
+    const workerPathContextBlock = buildSkillAndPathContextSection({
+      workspaceRoot: sessionFs.getRootPath(),
+      skills,
+      canExecute: true,
+      hasSkillScriptTool: Boolean(workerSkillScriptResolver),
+      isSubagent: false
+    });
+    const workerSubagentExecPathContextBlock = buildSkillAndPathContextSection({
+      workspaceRoot: sessionFs.getRootPath(),
+      skills,
+      canExecute: true,
+      hasSkillScriptTool: Boolean(workerSkillScriptResolver),
+      isSubagent: true
+    });
+    const workerSubagentReadOnlyPathContextBlock = buildSkillAndPathContextSection({
+      workspaceRoot: sessionFs.getRootPath(),
+      skills,
+      canExecute: false,
+      hasSkillScriptTool: false,
+      isSubagent: true
+    });
+
     const skillsSource: SkillsBackendSource | undefined = readSkillFile
       ? {
           listSkills: async () => skills,
+          ...(listSkillEntries
+            ? {
+                listSkillEntries: async (relativePath) => {
+                  const normalized = relativePath.replace(/^\/+/, "");
+                  const skillId = (
+                    normalized.startsWith("skills/")
+                      ? normalized.slice("skills/".length)
+                      : normalized
+                  )
+                    .split("/")
+                    .filter(Boolean)[0];
+                  if (!skillId || !activeSkillIds.has(skillId)) return null;
+                  return listSkillEntries(workerSkillBaseRoot, relativePath);
+                }
+              }
+            : {}),
           readSkillFile: async (relativePath) => {
             const normalized = relativePath.replace(/^\/+/, "");
             const skillId = (
@@ -1585,7 +1704,7 @@ ${extraLines}`;
               .split("/")
               .filter(Boolean)[0];
             if (!skillId || !activeSkillIds.has(skillId)) return null;
-            return readSkillFile(this.driver.fs.getRootPath(), relativePath);
+            return readSkillFile(workerSkillBaseRoot, relativePath);
           }
         }
       : undefined;
@@ -1605,14 +1724,15 @@ ${extraLines}`;
       (f) => f.serverId === CLOUD_ONE_CLICK_GITHUB_ID
     );
     const workerGitHubToolCount = mcpToolset.serverToolCounts[CLOUD_ONE_CLICK_GITHUB_ID] ?? 0;
-    const workerSystemPrompt =
+    const workerGitHubSection =
       hasWorkerGitHubServer || Boolean(disposeWorkerGitProxy)
-        ? `${input.systemPrompt}\n\n${buildWorkerGitHubConnectionSection({
+        ? `\n\n${buildWorkerGitHubConnectionSection({
             gitProxyActive: Boolean(disposeWorkerGitProxy),
             mcpToolCount: workerGitHubToolCount,
             ...(workerGitHubFailure ? { mcpError: workerGitHubFailure.error } : {})
           })}`
-        : input.systemPrompt;
+        : "";
+    const workerSystemPrompt = `${input.systemPrompt}\n\n${workerPathContextBlock}${workerGitHubSection}`;
 
     const compositeBackend = createHarnessCompositeBackend(
       sessionFs,
@@ -1620,7 +1740,14 @@ ${extraLines}`;
       this.storeAdapter,
       skillsSource,
       undefined,
-      workerWorkPrefix ? { stripVirtualPrefix: workerWorkPrefix } : undefined
+      workerWorkPrefix || workerEnabledSkillRoots.length > 0
+        ? {
+            ...(workerWorkPrefix ? { stripVirtualPrefix: workerWorkPrefix } : {}),
+            ...(workerEnabledSkillRoots.length > 0
+              ? { enabledSkillRoots: workerEnabledSkillRoots }
+              : {})
+          }
+        : undefined
     );
 
     const artifactEmit = (ev: HarnessEvent) => {
@@ -1635,6 +1762,7 @@ ${extraLines}`;
         backend: compositeBackend,
         permissions: [],
         readTracker: this.runtimeState.getSessionReadTracker(input.sessionId),
+        ...(workerSkillScriptResolver ? { skillScriptResolver: workerSkillScriptResolver } : {}),
         onFileWritten: input.onFileWritten
           ? (info) => {
               emitWorkerFileWritten({
@@ -1800,14 +1928,14 @@ ${extraLines}`;
         backend: compositeBackend,
         rules: normalizedRules,
         orgDeniedTools,
+        extraSystemPromptSection: workerSubagentReadOnlyPathContextBlock,
         extraMiddleware: buildWorkerSubagentExtraMiddleware()
       }),
       {
         name: "general-purpose",
         description:
           "General-purpose subagent for complex, multi-step tasks requiring full workspace access.",
-        systemPrompt:
-          "You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes. Note: `/scratch/` is a session-only virtual filesystem accessible to file tools (`write_file`/`read_file`/`edit_file`) but NOT visible to shell commands in `execute`; write any script or data file that needs to be run or read via `execute` to a regular workspace path (e.g. `/script.py`) and reference it using a workspace-relative path in `execute`.",
+        systemPrompt: `You are a general-purpose subagent operating in an isolated context. Complete the delegated task thoroughly and return a concise summary of your findings or changes. Note: \`/scratch/\` is a session-only virtual filesystem accessible to file tools (\`write_file\`/\`read_file\`/\`edit_file\`) but NOT visible to shell commands in \`execute\`; write any custom script or data file that needs to be run or read via \`execute\` to a regular workspace path (e.g. \`/script.py\`) and reference it using a workspace-relative path in \`execute\`.\n\n${workerSubagentExecPathContextBlock}`,
         tools: [...mcpToolset.tools, ...input.extraTools] as SubAgent["tools"],
         permissions: [],
         middleware: [
@@ -1815,7 +1943,8 @@ ${extraLines}`;
           createEnhancedFilesystemMiddleware({
             backend: compositeBackend,
             permissions: [],
-            readTracker: new FileReadStateTracker()
+            readTracker: new FileReadStateTracker(),
+            ...(workerSkillScriptResolver ? { skillScriptResolver: workerSkillScriptResolver } : {})
           }) as never,
           ...buildWorkerSubagentExtraMiddleware()
         ]
@@ -1823,8 +1952,7 @@ ${extraLines}`;
       {
         name: "code-reviewer",
         description: "Read-only subagent that reviews code changes, diffs, and test results in an isolated context.",
-        systemPrompt:
-          "Inspect git diffs and modified files carefully for correctness and regressions. You are strictly read-only and may ONLY use `ls`, `read_file`, `glob`, and `grep`.",
+        systemPrompt: `Inspect git diffs and modified files carefully for correctness and regressions. You are strictly read-only and may ONLY use \`ls\`, \`read_file\`, \`glob\`, and \`grep\`.\n\n${workerSubagentReadOnlyPathContextBlock}`,
         tools: [],
         permissions: [],
         middleware: [

@@ -29,6 +29,7 @@ export * from "./middleware/clarifying-cards.js";
 export * from "./middleware/steering.js";
 export * from "./middleware/diff-tracker.js";
 export * from "./middleware/enhanced-filesystem.js";
+export * from "./middleware/skill-script-runner.js";
 export * from "./middleware/background-tasks.js";
 export * from "./middleware/browser-takeover.js";
 export * from "./middleware/artifact-emitter.js";

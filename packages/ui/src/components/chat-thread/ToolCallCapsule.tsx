@@ -67,6 +67,7 @@ export const ToolCallCapsule: React.FC<ToolCallCapsuleProps> = ({
     if (byToolCall) return byToolCall;
     if (
       (toolName === "execute" ||
+        toolName === "run_skill_script" ||
         toolName === "bg_subagent" ||
         toolName === "bg_output" ||
         toolName === "bg_stop") &&
