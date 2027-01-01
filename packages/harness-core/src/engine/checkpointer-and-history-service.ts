@@ -38,6 +38,7 @@ import {
 import type { ModelAndCatalogService } from "./model-and-catalog-service.js";
 import {
   prepareHumanMessageForTurn,
+  resolveExplicitSkillForEditedTurn,
   resolveExplicitSkillForTurn,
   resolveFsForRoot,
   syncPreSessionUploadsToSessionWorkspace
@@ -650,6 +651,7 @@ export class CheckpointerAndHistoryService {
     content: string;
     attachments?: AttachmentRef[];
     restoreFiles?: boolean;
+    skillId?: string | null;
   }): Promise<{
     runId: string;
     accepted: boolean;
@@ -688,12 +690,16 @@ export class CheckpointerAndHistoryService {
       this.runtimeState.activeAbortControllers.set(input.sessionId, controller);
       try {
         const settings = await this.settingsService.getSettings();
-        const explicitSkill = await resolveExplicitSkillForTurn(
-          this.driver,
-          session.workspaceRoot,
+        const explicitSkill = await resolveExplicitSkillForEditedTurn({
+          driver: this.driver,
+          workspaceRoot: session.workspaceRoot,
+          isScratchWorkspace: Boolean(session.isScratchWorkspace),
           settings,
-          input.content
-        );
+          newContent: input.content,
+          requestedSkillId: input.skillId,
+          originalContent: targetEnv.event.content,
+          originalSkillId: targetEnv.event.skillId
+        });
         const modelConfig = this.modelService.resolveModelConfig(settings, session.modelId, false);
         await syncPreSessionUploadsToSessionWorkspace(
           this.driver,

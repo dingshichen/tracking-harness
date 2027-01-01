@@ -703,6 +703,153 @@ function normalizeSkillContent(content: string): string {
   return content.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
 }
 
+function extractSkillManifestId(normalizedPath: string): string | null {
+  const trimmed = normalizedPath.replace(/^\/+/, "");
+  const withoutPrefix = trimmed.startsWith("skills/") ? trimmed.slice("skills/".length) : trimmed;
+  const segments = withoutPrefix.split("/").filter(Boolean);
+  if (segments.length === 2 && segments[1] === "SKILL.md") {
+    return segments[0] ?? null;
+  }
+  return null;
+}
+
+function inspectFrontmatterForDeepAgents(frontmatterBody: string): {
+  validMapping: boolean;
+  hasName: boolean;
+  hasDescription: boolean;
+} {
+  const lines = frontmatterBody.split("\n");
+  let seenTopKey = false;
+  let hasName = false;
+  let hasDescription = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    if (!line.trim() || /^\s*#/.test(line)) {
+      continue;
+    }
+    if (/^\s+/.test(line)) {
+      if (!seenTopKey) {
+        return { validMapping: false, hasName: false, hasDescription: false };
+      }
+      continue;
+    }
+    const keyMatch = line.match(/^([A-Za-z0-9_.-]+|"[^"\n]+"|'[^'\n]+'):[ \t]*(.*)$/);
+    if (!keyMatch) {
+      return { validMapping: false, hasName: false, hasDescription: false };
+    }
+    seenTopKey = true;
+    const rawKey = (keyMatch[1] ?? "").replace(/^["']|["']$/g, "").toLowerCase();
+    const rawValue = (keyMatch[2] ?? "").trim();
+
+    // YAML 块标量（> / >- / | / |-）读取缩进正文
+    if (/^[>|](?:[+-]?\d*|\d*[+-]?)$/.test(rawValue)) {
+      const blockLines: string[] = [];
+      let baseIndent: number | null = null;
+      let j = i + 1;
+      for (; j < lines.length; j += 1) {
+        const sub = lines[j] ?? "";
+        if (!sub.trim()) {
+          blockLines.push("");
+          continue;
+        }
+        const indentMatch = sub.match(/^(\s+)/);
+        if (!indentMatch) break;
+        const indent = (indentMatch[1] ?? "").length;
+        if (baseIndent === null) baseIndent = indent;
+        if (indent < baseIndent) break;
+        blockLines.push(sub.slice(baseIndent));
+      }
+      i = j - 1;
+      const blockText = blockLines.join("\n").trim();
+      if (rawKey === "name" && blockText) hasName = true;
+      if (rawKey === "description" && blockText) hasDescription = true;
+      continue;
+    }
+
+    // 未加引号的单行标量若包含 `: ` 或以 `:` 结尾会触发 YAML 解析错误
+    const isQuoted =
+      (rawValue.startsWith('"') && rawValue.endsWith('"') && rawValue.length >= 2) ||
+      (rawValue.startsWith("'") && rawValue.endsWith("'") && rawValue.length >= 2);
+    const isFlowCollection =
+      (rawValue.startsWith("[") && rawValue.endsWith("]")) ||
+      (rawValue.startsWith("{") && rawValue.endsWith("}"));
+    if (
+      rawValue &&
+      !isQuoted &&
+      !isFlowCollection &&
+      (/(?:^|\s)[^#\s]*:\s/.test(rawValue) || /:$/.test(rawValue))
+    ) {
+      return { validMapping: false, hasName: false, hasDescription: false };
+    }
+
+    if (rawKey === "name" || rawKey === "description") {
+      const cleaned = isQuoted ? rawValue.slice(1, -1).trim() : rawValue.replace(/\s+#.*$/, "").trim();
+      if (cleaned && !/^(?:null|~)$/i.test(cleaned)) {
+        if (rawKey === "name") hasName = true;
+        if (rawKey === "description") hasDescription = true;
+      }
+    }
+  }
+
+  return { validMapping: true, hasName, hasDescription };
+}
+
+/**
+ * 为虚拟挂载到 Deep Agents 的 `/skills/<id>/SKILL.md` 补齐缺失的 YAML Frontmatter 元数据：
+ * - 已有合法 YAML Frontmatter 且含非空 `name` 与 `description` 时原样保留（仅补全闭合 `---` 后缺失换行）；
+ * - 仅缺失 `name` 或 `description` 时在原 Frontmatter 内按已发现的 `SkillSummary` 元数据就地补齐，保留其余字段；
+ * - 无 Frontmatter 的纯 Markdown 文件或畸形 Frontmatter 时在顶部合成标准 Frontmatter，完整保留原始正文。
+ *
+ * @author ding.shichen
+ */
+export function ensureDeepAgentsSkillFrontmatter(
+  rawContent: string,
+  skillId: string,
+  skill?: Pick<SkillSummary, "id" | "name" | "description" | "allowedTools">
+): string {
+  const normalized = normalizeSkillContent(rawContent);
+  const fallbackName = (skill?.name?.trim() || skill?.id?.trim() || skillId)
+    .replace(/\s+/g, " ")
+    .trim();
+  const fallbackDescription = (skill?.description?.trim() || "Local workspace skill")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const fmMatch = normalized.match(/^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/);
+  if (fmMatch) {
+    const fmBody = fmMatch[1] ?? "";
+    const restBody = normalized.slice(fmMatch[0].length);
+    const inspected = inspectFrontmatterForDeepAgents(fmBody);
+    if (inspected.validMapping) {
+      if (inspected.hasName && inspected.hasDescription) {
+        return fmMatch[0].endsWith("\n") ? normalized : `${normalized}\n`;
+      }
+      const injected: string[] = [];
+      if (!inspected.hasName) {
+        injected.push(`name: ${JSON.stringify(fallbackName)}`);
+      }
+      if (!inspected.hasDescription) {
+        injected.push(`description: ${JSON.stringify(fallbackDescription)}`);
+      }
+      const nextFmBody = fmBody.trim() ? `${injected.join("\n")}\n${fmBody}` : injected.join("\n");
+      return `---\n${nextFmBody}\n---\n${restBody}`;
+    }
+  }
+
+  const headerLines = [
+    "---",
+    `name: ${JSON.stringify(fallbackName)}`,
+    `description: ${JSON.stringify(fallbackDescription)}`,
+    ...(skill?.allowedTools && skill.allowedTools.length > 0
+      ? [`allowed-tools: ${JSON.stringify(skill.allowedTools.join(" "))}`]
+      : []),
+    "---",
+    ""
+  ];
+  return `${headerLines.join("\n")}${normalized}`;
+}
+
 function hasUnsafeVirtualPath(rawPath: string): boolean {
   if (rawPath.includes("\0") || rawPath.includes("\\")) {
     return true;
@@ -870,6 +1017,20 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     }
   }
 
+  private async formatSkillFileContent(
+    normalizedPath: string,
+    rawText: string,
+    prefetchedSkills?: readonly SkillSummary[]
+  ): Promise<string> {
+    const manifestSkillId = extractSkillManifestId(normalizedPath);
+    if (!manifestSkillId) {
+      return normalizeSkillContent(rawText);
+    }
+    const skills = prefetchedSkills ?? (await this.source.listSkills().catch(() => []));
+    const skill = skills.find((s) => s.id === manifestSkillId);
+    return ensureDeepAgentsSkillFrontmatter(rawText, manifestSkillId, skill);
+  }
+
   /** 分页读取技能文件，并先把换行和 BOM 收成稳定文本。 */
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
     try {
@@ -881,7 +1042,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
       if (rawText === null) {
         return { error: `Skill file not found: ${normalized}` };
       }
-      const text = normalizeSkillContent(rawText);
+      const text = await this.formatSkillFileContent(normalized, rawText);
       const allLines = text.split("\n");
       const sliced = allLines.slice(offset, offset + limit);
       return {
@@ -906,7 +1067,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
       if (rawText === null) {
         return { error: `Skill file not found: ${normalized}` };
       }
-      const text = normalizeSkillContent(rawText);
+      const text = await this.formatSkillFileContent(normalized, rawText);
       const now = new Date().toISOString();
       const data: FileData = {
         content: text,
@@ -922,6 +1083,15 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
 
   /** 批量导出技能文件字节，单个失败不会影响其余文件。 */
   async downloadFiles(paths: string[]): Promise<FileDownloadResponse[]> {
+    const needsSkillSummaries = paths.some(
+      (rawPath) =>
+        !hasUnsafeVirtualPath(rawPath) &&
+        extractSkillManifestId(normalizePosixPath(rawPath)) !== null
+    );
+    const prefetchedSkills = needsSkillSummaries
+      ? await this.source.listSkills().catch(() => [])
+      : undefined;
+
     return Promise.all(
       paths.map(async (rawPath): Promise<FileDownloadResponse> => {
         try {
@@ -933,7 +1103,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
           if (rawText === null) {
             return { path: rawPath, content: null, error: "file_not_found" };
           }
-          const text = normalizeSkillContent(rawText);
+          const text = await this.formatSkillFileContent(normalized, rawText, prefetchedSkills);
           return {
             path: rawPath,
             content: this.encoder.encode(text),

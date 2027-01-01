@@ -662,7 +662,8 @@ export const RpcMethodSchemas = {
       messageId: z.string().min(1),
       content: z.string(),
       attachments: z.array(AttachmentRefSchema).optional(),
-      restoreFiles: z.boolean().default(false)
+      restoreFiles: z.boolean().default(false),
+      skillId: z.string().trim().min(1).nullable().optional()
     }),
     result: z.object({
       runId: z.string(),

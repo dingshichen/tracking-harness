@@ -616,7 +616,13 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
     }
   },
 
-  editAndResendMessage: async ({ messageId, content, attachments, restoreFiles = false }) => {
+  editAndResendMessage: async ({
+    messageId,
+    content,
+    attachments,
+    restoreFiles = false,
+    skillId
+  }) => {
     const preState = get();
     const targetSessionId = preState.activeSessionId;
     if (!targetSessionId) return false;
@@ -639,6 +645,7 @@ export const createMessagingAndInterruptsSlice: HarnessStoreSlice<MessagingAndIn
         messageId,
         content,
         ...(attachments !== undefined ? { attachments } : {}),
+        ...(skillId !== undefined ? { skillId } : {}),
         restoreFiles
       });
 

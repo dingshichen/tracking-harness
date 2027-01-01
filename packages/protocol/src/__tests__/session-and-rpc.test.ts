@@ -500,6 +500,31 @@ describe("protocol session state machine, events & RPC schemas", () => {
       restoreFiles: true
     });
     expect(editParams.restoreFiles).toBe(true);
+    expect(editParams.skillId).toBeUndefined();
+    expect(
+      RpcMethodSchemas["session.editAndResend"].params.parse({
+        sessionId: "sess_cp_1",
+        messageId: "msg_user_1",
+        content: "Switch skill",
+        skillId: "demo"
+      }).skillId
+    ).toBe("demo");
+    expect(
+      RpcMethodSchemas["session.editAndResend"].params.parse({
+        sessionId: "sess_cp_1",
+        messageId: "msg_user_1",
+        content: "Clear skill",
+        skillId: null
+      }).skillId
+    ).toBeNull();
+    expect(
+      RpcMethodSchemas["session.editAndResend"].params.safeParse({
+        sessionId: "sess_cp_1",
+        messageId: "msg_user_1",
+        content: "Blank skill",
+        skillId: "   "
+      }).success
+    ).toBe(false);
     expect(
       RpcMethodSchemas["session.editAndResend"].params.safeParse({
         sessionId: "sess_cp_1",

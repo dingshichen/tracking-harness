@@ -37,6 +37,7 @@ import {
   isRetryableGatewayError,
   sleepWithAbort
 } from "../utils/resilient-gateway-fetch.js";
+import { estimateTextTokens, extractTextContent } from "../utils/tokens.js";
 
 /** 模型首包前遇到瞬时过载或网关抖动时的退避参数，测试可以替换等待和随机数。 */
 export interface TransientModelRetryOptions {
@@ -454,6 +455,108 @@ function wrapOpenAIBaseUrlFallbackFetch(
     await fallbackRes.body?.cancel?.().catch(() => {});
     return res;
   };
+}
+
+const GEMINI_VERSIONED_BASE_RE = /\/v\d+(?:beta|alpha)?$/i;
+
+/**
+ * 查询自定义 Gemini 兼容端点对应的已解析协议根路径（例如 `https://host` → `https://host/v1`）。
+ * 显式携带 `/v1`、`/v1beta`、`/v1alpha` 等版本后缀的地址原样保留，不参与缓存覆盖。
+ * @author ding.shichen
+ */
+export function resolveGeminiCompatibleBaseUrl(baseUrl?: string): string | undefined {
+  const normalized = normalizeBaseUrl(baseUrl);
+  if (!normalized) return undefined;
+  if (GEMINI_VERSIONED_BASE_RE.test(normalized)) {
+    return normalized;
+  }
+  return (
+    resolvedProviderBaseUrlCache.get(buildResolvedBaseUrlCacheKey("google-genai", normalized)) ??
+    normalized
+  );
+}
+
+/**
+ * 规范化直连 Anthropic SDK 的 `baseURL`：仅剥离末尾单层 `/v1`（保留 `/proxy/anthropic` 等自定义前缀，
+ * 且不重复剥离多层 `/v1`），避免 `@anthropic-ai/sdk` 追加 `/v1/messages` 时出现 `/v1/v1/messages`。
+ * @author ding.shichen
+ */
+export function normalizeAnthropicSdkBaseUrl(baseUrl?: string): string | undefined {
+  const normalized = normalizeBaseUrl(baseUrl);
+  if (!normalized) return undefined;
+  const stripped = normalized.replace(/\/v1$/i, "");
+  return stripped || normalized;
+}
+
+/**
+ * 为未带版本后缀的自定义 Gemini 兼容端点构造 `/v1beta` 404 → `/v1` 一次性回退 `fetch`：
+ * - 若直连 `/v1beta/...` 返回非 404，记录 `/v1beta` 为有效根路径并原样返回（绝不对已开始流或非路径错误重试）；
+ * - 若直连 `/v1beta/...` 返回 404，自动向 `<baseUrl>/v1/<subpath>` 重试一次，若非 404 则记住 `/v1` 根路径。
+ *
+ * @author ding.shichen
+ */
+function wrapGeminiBaseUrlFallbackFetch(baseFetch: typeof fetch, rawBaseUrl: string): typeof fetch {
+  const v1betaRoot = `${rawBaseUrl}/v1beta`;
+  const v1betaPrefix = `${v1betaRoot}/`;
+  return async (
+    input: Parameters<typeof fetch>[0],
+    init?: Parameters<typeof fetch>[1]
+  ): Promise<Response> => {
+    const rawUrl =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+
+    const alreadyCached = resolvedProviderBaseUrlCache.get(
+      buildResolvedBaseUrlCacheKey("google-genai", rawBaseUrl)
+    );
+    if (alreadyCached && alreadyCached !== v1betaRoot && rawUrl.startsWith(v1betaPrefix)) {
+      const rewritten = `${alreadyCached}/${rawUrl.slice(v1betaPrefix.length)}`;
+      return baseFetch(rewritten, init);
+    }
+
+    const res = await baseFetch(input, init);
+    if (!rawUrl.startsWith(v1betaPrefix)) {
+      return res;
+    }
+
+    if (res.status !== 404) {
+      if (res.status < 500) {
+        rememberResolvedProviderBaseUrl("google-genai", rawBaseUrl, v1betaRoot);
+      }
+      return res;
+    }
+
+    const bodyIsStream =
+      typeof ReadableStream !== "undefined" && init?.body instanceof ReadableStream;
+    if (bodyIsStream || (typeof input !== "string" && !(input instanceof URL) && input.bodyUsed)) {
+      return res;
+    }
+
+    const subpath = rawUrl.slice(v1betaPrefix.length);
+    const fallbackBase = `${rawBaseUrl}/v1`;
+    const fallbackUrl = `${fallbackBase}/${subpath}`;
+    const fallbackRes = await baseFetch(fallbackUrl, init);
+    if (fallbackRes.status !== 404) {
+      await res.body?.cancel?.().catch(() => {});
+      rememberResolvedProviderBaseUrl("google-genai", rawBaseUrl, fallbackBase);
+      return fallbackRes;
+    }
+    await fallbackRes.body?.cancel?.().catch(() => {});
+    return res;
+  };
+}
+
+/**
+ * 为 LangChain 模型实例覆写纯本地、零外网依赖的 Token 估算实现，避免 `ChatOpenAICompletions._generate`
+ * 等流式聚合路径在冷启动时向 `tiktoken.pages.dev` 拉取分词表导致内网环境下评估超时。
+ * @author ding.shichen
+ */
+function patchOfflineLocalTokenCounter<T extends BaseChatModel>(model: T): T {
+  model.getNumTokens = async (content) => estimateTextTokens(extractTextContent(content));
+  return model;
 }
 
 /**
@@ -1697,10 +1800,16 @@ export function createChatModel(
       if (!apiKey) {
         throw new Error(formatMissingApiKeyMessage(`Anthropic model ${config.model}`, envName));
       }
+      const isViaControlPlaneGateway = Boolean(
+        options.gatewayRetry || options.resolveGatewayToken
+      );
+      const anthropicBaseUrl = !isViaControlPlaneGateway
+        ? normalizeAnthropicSdkBaseUrl(baseUrl)
+        : baseUrl;
       const clientOptions =
-        baseUrl || extraHeaders || effectiveFetch
+        anthropicBaseUrl || extraHeaders || effectiveFetch
           ? {
-              ...(baseUrl ? { baseURL: baseUrl } : {}),
+              ...(anthropicBaseUrl ? { baseURL: anthropicBaseUrl } : {}),
               ...(extraHeaders ? { defaultHeaders: extraHeaders } : {}),
               ...(effectiveFetch ? { fetch: effectiveFetch } : {})
             }
@@ -1748,6 +1857,7 @@ export function createChatModel(
         })
       );
       syncExplicitInputModalitiesProfile(anthropicModel, config);
+      patchOfflineLocalTokenCounter(anthropicModel);
       return patchChatModelTransientRetry(
         anthropicModel,
         transientRetryOptions
@@ -1853,6 +1963,7 @@ export function createChatModel(
       if (isResponsesProtocol) {
         const responses = patchOpenAIResponsesMultimodalContent(new ChatOpenAIResponses(fields));
         syncExplicitInputModalitiesProfile(responses, config);
+        patchOfflineLocalTokenCounter(responses);
         return patchChatModelTransientRetry(
           responses,
           transientRetryOptions
@@ -1869,6 +1980,7 @@ export function createChatModel(
         { preserveReasoningContent, maxTokensField }
       );
       syncExplicitInputModalitiesProfile(completions, config);
+      patchOfflineLocalTokenCounter(completions);
       return patchChatModelTransientRetry(
         completions,
         transientRetryOptions
@@ -1879,10 +1991,23 @@ export function createChatModel(
       if (!apiKey) {
         throw new Error(formatMissingApiKeyMessage(`Google Gemini model ${config.model}`, envName));
       }
+      const isViaControlPlaneGateway = Boolean(
+        options.gatewayRetry || options.resolveGatewayToken
+      );
+      const resolvedBaseUrl =
+        !isViaControlPlaneGateway && baseUrl ? resolveGeminiCompatibleBaseUrl(baseUrl) : baseUrl;
+      const needsGeminiFallbackFetch =
+        !isViaControlPlaneGateway &&
+        Boolean(resolvedBaseUrl) &&
+        resolvedBaseUrl === baseUrl &&
+        !GEMINI_VERSIONED_BASE_RE.test(resolvedBaseUrl!);
+      const geminiFetch = needsGeminiFallbackFetch
+        ? wrapGeminiBaseUrlFallbackFetch(effectiveFetch ?? globalThis.fetch, resolvedBaseUrl!)
+        : effectiveFetch;
       const geminiModel = new GeminiChatModel({
         model: config.model,
         apiKey,
-        baseUrl,
+        baseUrl: resolvedBaseUrl,
         temperature: config.temperature,
         maxOutputTokens: config.maxOutputTokens,
         streaming: true,
@@ -1893,10 +2018,11 @@ export function createChatModel(
         supportsImageGeneration: resolveModelOutputModalities(config).includes("image"),
         imageGenerationConfig: config.imageGenerationConfig ?? undefined,
         extraHeaders,
-        fetchImpl: effectiveFetch,
-        viaControlPlaneGateway: Boolean(options.gatewayRetry || options.resolveGatewayToken)
+        fetchImpl: geminiFetch,
+        viaControlPlaneGateway: isViaControlPlaneGateway
       });
       syncExplicitInputModalitiesProfile(geminiModel, config);
+      patchOfflineLocalTokenCounter(geminiModel);
       return patchChatModelTransientRetry(
         geminiModel,
         transientRetryOptions
@@ -1965,6 +2091,7 @@ export function createChatModel(
         { preserveReasoningContent: true, maxTokensField }
       );
       syncExplicitInputModalitiesProfile(deepSeekModel, config);
+      patchOfflineLocalTokenCounter(deepSeekModel);
       return patchChatModelTransientRetry(
         deepSeekModel,
         transientRetryOptions
@@ -2336,6 +2463,10 @@ export async function fetchProviderModels(
         url: matchedUrl,
         headers: matchedHeaders
       } = await fetchJsonWithFallback(fetchImpl, urls, headerVariants);
+      if (customBase && !GEMINI_VERSIONED_BASE_RE.test(customBase)) {
+        const resolvedRoot = matchedUrl.replace(/\/models(?:\?.*)?$/i, "");
+        rememberResolvedProviderBaseUrl("google-genai", customBase, resolvedRoot);
+      }
 
       const rawModels: unknown[] = [];
       const seenPageTokens = new Set<string>();
