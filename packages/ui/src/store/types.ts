@@ -1119,6 +1119,7 @@ export interface HarnessUiState {
     content: string;
     attachments?: AttachmentRef[];
     restoreFiles?: boolean;
+    skillId?: string | null;
   }) => Promise<boolean>;
   regenerateMessage: (input: {
     messageId: string;

@@ -822,6 +822,7 @@ export class HarnessEngine {
     content: string;
     attachments?: AttachmentRef[];
     restoreFiles?: boolean;
+    skillId?: string | null;
   }): Promise<{
     runId: string;
     accepted: boolean;

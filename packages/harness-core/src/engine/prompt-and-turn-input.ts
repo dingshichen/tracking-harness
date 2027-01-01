@@ -483,3 +483,71 @@ export async function resolveExplicitSkillForTurn(
   );
   return matched ?? null;
 }
+
+/**
+ * 解析编辑重发回合生效的显式技能：
+ * - `requestedSkillId === null`：明确取消技能选择，返回 `null`；
+ * - `requestedSkillId` 为非空字符串：明确切换为指定技能（不存在或已停用时抛错）；
+ * - `requestedSkillId === undefined`：优先匹配新正文开头的 `/<skillId>`；若未改选且原消息通过独立
+ *   `skillId` 参数选择了技能（即原文开头不含对应 `/<skillId>` 斜杠命令），且该技能当前仍存在并启用，
+ *   则保留原技能；若原技能来自被用户删去的斜杠命令，或原技能已停用/删除，则返回 `null`。
+ *
+ * @author ding.shichen
+ */
+export async function resolveExplicitSkillForEditedTurn(input: {
+  driver: IHarnessDriver;
+  workspaceRoot: string;
+  isScratchWorkspace?: boolean;
+  settings: HarnessSettings;
+  newContent: string;
+  requestedSkillId?: string | null;
+  originalContent: string;
+  originalSkillId?: string;
+}): Promise<SkillSummary | null> {
+  if (input.requestedSkillId === null) {
+    return null;
+  }
+
+  const rawSkills = await input.driver.env.listSkills(input.workspaceRoot);
+  const availableSkills = input.isScratchWorkspace
+    ? rawSkills.filter((sk) => sk.scope !== "project")
+    : rawSkills;
+  const disabledSet = new Set(input.settings.disabledSkillIds ?? []);
+
+  const trimmedRequested = input.requestedSkillId?.trim();
+  if (trimmedRequested) {
+    const found = availableSkills.find((sk) => sk.id === trimmedRequested);
+    if (!found) {
+      throw new Error(`未找到技能「${trimmedRequested}」。`);
+    }
+    if (found.enabled === false || disabledSet.has(found.id)) {
+      throw new Error(`技能「${trimmedRequested}」当前未启用，请先在设置中启用后再使用。`);
+    }
+    return found;
+  }
+
+  const newSlashToken = extractLeadingSlashSkillToken(input.newContent);
+  if (newSlashToken) {
+    const slashMatched = availableSkills.find(
+      (sk) => sk.id === newSlashToken && sk.enabled !== false && !disabledSet.has(sk.id)
+    );
+    if (slashMatched) {
+      return slashMatched;
+    }
+  }
+
+  const originalSkillId = input.originalSkillId?.trim();
+  if (!originalSkillId) {
+    return null;
+  }
+  const originalSlashToken = extractLeadingSlashSkillToken(input.originalContent);
+  if (originalSlashToken === originalSkillId) {
+    // 原技能来源于正文开头的 `/<skillId>` 斜杠命令，用户编辑时已删去或改写，不强制保留
+    return null;
+  }
+
+  const preserved = availableSkills.find(
+    (sk) => sk.id === originalSkillId && sk.enabled !== false && !disabledSet.has(sk.id)
+  );
+  return preserved ?? null;
+}

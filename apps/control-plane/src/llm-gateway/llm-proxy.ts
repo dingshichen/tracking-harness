@@ -11,6 +11,7 @@ import {
   normalizeOpenAICompletionsMessages,
   normalizeOpenAIResponsesInput,
   rememberResolvedProviderBaseUrl,
+  resolveGeminiCompatibleBaseUrl,
   resolveOpenAICompatibleBaseUrl
 } from "@tracking-harness/harness-core";
 import { extractClientIp } from "../auth/auth-middleware.js";
@@ -203,12 +204,16 @@ function buildUpstreamUrl(
   const base = (configuredBaseUrl?.trim() || DEFAULT_UPSTREAM_BASE[protocol]).replace(/\/+$/, "");
   let cleanRest = wildcardPath.replace(/^\/+/, "");
 
-  // 智能去重：避免 base 已含 /v1、/v1beta 或 /v1alpha 时再次拼接导致 /v1/v1/...
+  // 智能去重：避免 base 已含 /v1、/v1beta 或 /v1alpha 时再次拼接导致 /v1/v1/... 或 /v1/v1beta/...
   const baseVerMatch = base.match(/\/(v\d+(?:beta|alpha)?)$/i);
   if (baseVerMatch?.[1]) {
-    const verPrefix = new RegExp(`^${baseVerMatch[1]}\\/`, "i");
-    if (verPrefix.test(cleanRest)) {
-      cleanRest = cleanRest.slice(baseVerMatch[1].length + 1);
+    if (protocol === "google-genai") {
+      cleanRest = cleanRest.replace(/^v\d+(?:beta|alpha)?\//i, "");
+    } else {
+      const verPrefix = new RegExp(`^${baseVerMatch[1]}\\/`, "i");
+      if (verPrefix.test(cleanRest)) {
+        cleanRest = cleanRest.slice(baseVerMatch[1].length + 1);
+      }
     }
   }
 
@@ -853,11 +858,14 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       const rawQueryString = rawQueryIndex >= 0 ? req.url.slice(rawQueryIndex + 1) : "";
       const isOpenAICompatProtocol =
         protocol === "openai" || protocol === "openai-responses" || protocol === "deepseek";
+      const isGeminiProtocol = protocol === "google-genai";
       const configuredBaseUrl = resolved.provider.baseUrl?.trim() || null;
       const effectiveBaseUrl =
         isOpenAICompatProtocol && configuredBaseUrl
           ? resolveOpenAICompatibleBaseUrl(protocol, configuredBaseUrl) ?? configuredBaseUrl
-          : configuredBaseUrl;
+          : isGeminiProtocol && configuredBaseUrl
+            ? resolveGeminiCompatibleBaseUrl(configuredBaseUrl) ?? configuredBaseUrl
+            : configuredBaseUrl;
       const targetUrl = buildUpstreamUrl(protocol, effectiveBaseUrl, wildcard, rawQueryString);
 
       const outboundHeaders = new Headers();
@@ -911,42 +919,14 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
       const startedAt = Date.now();
       let upstream: Response;
       try {
-        upstream = await fetchUpstreamWithSafeRedirects(fetchImpl, targetUrl, {
+        let activeTargetUrl = targetUrl;
+        upstream = await fetchUpstreamWithSafeRedirects(fetchImpl, activeTargetUrl, {
           method,
           headers: outboundHeaders,
           body,
           signal: upstreamAbort.signal
         });
         if (
-          supportsBearerAuthFallback &&
-          configuredBaseUrl &&
-          (upstream.status === 401 || upstream.status === 403)
-        ) {
-          const alternateAuthMode: CustomProviderAuthMode =
-            initialAuthMode === "native" ? "bearer" : "native";
-          const fallbackHeaders = new Headers(outboundHeaders);
-          applyUpstreamAuthHeaders(fallbackHeaders, protocol, apiKey, alternateAuthMode);
-          const fallbackUpstream = await fetchUpstreamWithSafeRedirects(fetchImpl, targetUrl, {
-            method,
-            headers: fallbackHeaders,
-            body,
-            signal: upstreamAbort.signal
-          });
-          if (fallbackUpstream.status !== 401 && fallbackUpstream.status !== 403) {
-            await upstream.body?.cancel?.().catch(() => {});
-            rememberResolvedProviderAuthMode(protocol, configuredBaseUrl, alternateAuthMode);
-            upstream = fallbackUpstream;
-          } else {
-            await fallbackUpstream.body?.cancel?.().catch(() => {});
-          }
-        } else if (
-          supportsBearerAuthFallback &&
-          configuredBaseUrl &&
-          upstream.status !== 401 &&
-          upstream.status !== 403
-        ) {
-          rememberResolvedProviderAuthMode(protocol, configuredBaseUrl, initialAuthMode);
-        } else if (
           upstream.status === 404 &&
           isOpenAICompatProtocol &&
           configuredBaseUrl &&
@@ -966,9 +946,48 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
             await upstream.body?.cancel?.().catch(() => {});
             rememberResolvedProviderBaseUrl(protocol, configuredBaseUrl, fallbackBaseUrl);
             upstream = fallbackUpstream;
+            activeTargetUrl = fallbackUrl;
           } else {
             await fallbackUpstream.body?.cancel?.().catch(() => {});
           }
+        } else if (
+          upstream.status === 404 &&
+          isGeminiProtocol &&
+          configuredBaseUrl &&
+          effectiveBaseUrl === configuredBaseUrl &&
+          !/\/v\d+(?:beta|alpha)?$/i.test(configuredBaseUrl.replace(/\/+$/, "")) &&
+          /^v1beta\//i.test(wildcard.replace(/^\/+/, ""))
+        ) {
+          const fallbackBaseUrl = `${configuredBaseUrl.replace(/\/+$/, "")}/v1`;
+          const fallbackUrl = buildUpstreamUrl(protocol, fallbackBaseUrl, wildcard, rawQueryString);
+          const fallbackUpstream = await fetchUpstreamWithSafeRedirects(fetchImpl, fallbackUrl, {
+            method,
+            headers: outboundHeaders,
+            body,
+            signal: upstreamAbort.signal
+          });
+          if (fallbackUpstream.status !== 404) {
+            await upstream.body?.cancel?.().catch(() => {});
+            rememberResolvedProviderBaseUrl(protocol, configuredBaseUrl, fallbackBaseUrl);
+            upstream = fallbackUpstream;
+            activeTargetUrl = fallbackUrl;
+          } else {
+            await fallbackUpstream.body?.cancel?.().catch(() => {});
+          }
+        } else if (
+          upstream.status !== 404 &&
+          upstream.status < 500 &&
+          isGeminiProtocol &&
+          configuredBaseUrl &&
+          effectiveBaseUrl === configuredBaseUrl &&
+          !/\/v\d+(?:beta|alpha)?$/i.test(configuredBaseUrl.replace(/\/+$/, "")) &&
+          /^v1beta\//i.test(wildcard.replace(/^\/+/, ""))
+        ) {
+          rememberResolvedProviderBaseUrl(
+            protocol,
+            configuredBaseUrl,
+            `${configuredBaseUrl.replace(/\/+$/, "")}/v1beta`
+          );
         } else if (
           upstream.status !== 404 &&
           isOpenAICompatProtocol &&
@@ -976,6 +995,37 @@ export function registerLlmProxyRoutes(app: FastifyInstance, deps: LlmProxyDeps)
           effectiveBaseUrl === configuredBaseUrl
         ) {
           rememberResolvedProviderBaseUrl(protocol, configuredBaseUrl, configuredBaseUrl);
+        }
+
+        if (
+          supportsBearerAuthFallback &&
+          configuredBaseUrl &&
+          (upstream.status === 401 || upstream.status === 403)
+        ) {
+          const alternateAuthMode: CustomProviderAuthMode =
+            initialAuthMode === "native" ? "bearer" : "native";
+          const fallbackHeaders = new Headers(outboundHeaders);
+          applyUpstreamAuthHeaders(fallbackHeaders, protocol, apiKey, alternateAuthMode);
+          const fallbackUpstream = await fetchUpstreamWithSafeRedirects(fetchImpl, activeTargetUrl, {
+            method,
+            headers: fallbackHeaders,
+            body,
+            signal: upstreamAbort.signal
+          });
+          if (fallbackUpstream.status !== 401 && fallbackUpstream.status !== 403) {
+            await upstream.body?.cancel?.().catch(() => {});
+            rememberResolvedProviderAuthMode(protocol, configuredBaseUrl, alternateAuthMode);
+            upstream = fallbackUpstream;
+          } else {
+            await fallbackUpstream.body?.cancel?.().catch(() => {});
+          }
+        } else if (
+          supportsBearerAuthFallback &&
+          configuredBaseUrl &&
+          upstream.status !== 401 &&
+          upstream.status !== 403
+        ) {
+          rememberResolvedProviderAuthMode(protocol, configuredBaseUrl, initialAuthMode);
         }
       } catch (err) {
         reply.raw.off("close", onClientClose);
