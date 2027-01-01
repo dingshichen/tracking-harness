@@ -71,6 +71,8 @@ export class GeminiApiError extends Error {
   readonly retryAfterMs?: number;
   readonly blockReason?: string;
   readonly promptFeedback?: GeminiGenerateContentResponse["promptFeedback"];
+  readonly finishReason?: string;
+  readonly finishMessage?: string;
 
   constructor(
     message: string,
@@ -80,6 +82,8 @@ export class GeminiApiError extends Error {
       retryAfterMs?: number;
       blockReason?: string;
       promptFeedback?: GeminiGenerateContentResponse["promptFeedback"];
+      finishReason?: string;
+      finishMessage?: string;
     }
   ) {
     super(message);
@@ -89,7 +93,47 @@ export class GeminiApiError extends Error {
     this.retryAfterMs = options?.retryAfterMs;
     this.blockReason = options?.blockReason;
     this.promptFeedback = options?.promptFeedback;
+    this.finishReason = options?.finishReason;
+    this.finishMessage = options?.finishMessage;
   }
+}
+
+const GEMINI_TOOL_CALL_FAILURE_FINISH_REASONS = new Set([
+  "MALFORMED_FUNCTION_CALL",
+  "UNEXPECTED_TOOL_CALL",
+  "TOO_MANY_TOOL_CALLS"
+]);
+
+/**
+ * 识别 Gemini 候选级工具调用失败终态（如 `MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`）
+ * 并转换为带原始原因与 `finishMessage` 的结构化 `GeminiApiError`，避免空候选被当作成功终态吞掉。
+ *
+ * @author ding.shichen
+ */
+export function extractGeminiCandidateFailureError(
+  payload: GeminiGenerateContentResponse
+): GeminiApiError | null {
+  const candidate = payload.candidates?.[0];
+  const rawReason =
+    typeof candidate?.finishReason === "string" ? candidate.finishReason.trim() : "";
+  if (!rawReason) {
+    return null;
+  }
+  const normalizedReason = rawReason.toUpperCase();
+  if (!GEMINI_TOOL_CALL_FAILURE_FINISH_REASONS.has(normalizedReason)) {
+    return null;
+  }
+  const finishMessage =
+    typeof candidate?.finishMessage === "string" ? candidate.finishMessage.trim() : "";
+  const detailSuffix = finishMessage ? `：${finishMessage}` : "";
+  return new GeminiApiError(
+    `Google Gemini 工具调用失败（finishReason=${rawReason}）${detailSuffix}`,
+    {
+      code: rawReason,
+      finishReason: rawReason,
+      ...(finishMessage ? { finishMessage } : {})
+    }
+  );
 }
 
 /**
@@ -1533,6 +1577,10 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
       if (blockedError) {
         throw blockedError;
       }
+      const candidateFailureError = extractGeminiCandidateFailureError(item);
+      if (candidateFailureError) {
+        throw candidateFailureError;
+      }
       if (item.promptFeedback) {
         latestPromptFeedback = item.promptFeedback;
       }
@@ -1703,6 +1751,10 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
     const blockedError = extractGeminiPromptBlockedError(payload);
     if (blockedError) {
       throw blockedError;
+    }
+    const candidateFailureError = extractGeminiCandidateFailureError(payload);
+    if (candidateFailureError) {
+      throw candidateFailureError;
     }
 
     const toolSeqRef = { value: 0 };

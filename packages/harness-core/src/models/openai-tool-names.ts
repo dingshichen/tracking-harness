@@ -220,9 +220,34 @@ export function encodeOpenAICompletionsToolNames<T extends CompletionsRequest>(
   };
 }
 
+type CompletionsToolCallDelta = NonNullable<
+  NonNullable<CompletionsChunk["choices"][number]["delta"]>["tool_calls"]
+>[number];
+
+function hasNonEmptyChoiceDeltaPayload(
+  delta: CompletionsChunk["choices"][number]["delta"] | undefined
+): boolean {
+  if (!delta || typeof delta !== "object") return false;
+  const rec = delta as Record<string, unknown>;
+  for (const [key, value] of Object.entries(rec)) {
+    if (value === undefined || value === null) continue;
+    if (key === "tool_calls") {
+      if (Array.isArray(value) && value.length > 0) return true;
+      continue;
+    }
+    if (typeof value === "string") {
+      if (value.length > 0) return true;
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
 /**
  * 包装 OpenAI Chat Completions 流式响应：
- * 1) 为省略 `tool_calls[].id` 的自定义兼容端点在槽位首帧补齐稳定 `id`，避免上下游 ID 失配；
+ * 1) 对省略 `tool_calls[].id` 的兼容端点暂存同槽位未定 ID 分片：若后续帧补发真实 `id` 则回填首帧并按序放行，
+ *    始终未下发 `id` 时在 `finish_reason` 或流尾补齐唯一稳定 `id`，同时锁死已确认槽位 ID 防止中途变更拆分调用；
  * 2) 按需将工具别名无损还原为原始名称，且当 `arguments` 已开始输出或后续分片无名称增量时及时放行已注册原名，
  *    避免与带哈希后缀别名共享前缀的非别名工具名被扣留到 `finish_reason`。
  *
@@ -235,106 +260,232 @@ export async function* decodeOpenAICompletionsStream(
   const hasAliases = codec.hasAliases();
   const pendingNames = new Map<number, Map<number, string>>();
   const seenCallIdsByChoiceSlot = new Map<string, string>();
+  const pendingCallsByChoice = new Map<number, Map<number, CompletionsToolCallDelta[]>>();
   let lastChunkId = "chatcmpl_reconciled";
   let lastModel = "";
   let lastCreated = 0;
+
+  const decodeAliasForCall = (choiceIndex: number, call: CompletionsToolCallDelta): void => {
+    if (!hasAliases) return;
+    const fn = call.function;
+    if (!fn) return;
+    let names = pendingNames.get(choiceIndex);
+    if (!names) {
+      names = new Map<number, string>();
+      pendingNames.set(choiceIndex, names);
+    }
+    const callIndex = typeof call.index === "number" ? call.index : 0;
+    const hasNameDelta = typeof fn.name === "string" && fn.name.length > 0;
+    const hasNonEmptyArgs = typeof fn.arguments === "string" && fn.arguments.length > 0;
+    const hasArgsField = typeof fn.arguments === "string";
+
+    if (hasNameDelta) {
+      const combined = (names.get(callIndex) ?? "") + fn.name!;
+      if (codec.isAlias(combined)) {
+        names.delete(callIndex);
+        fn.name = codec.decode(combined);
+      } else if (codec.isStrictPrefixOfAnyAlias(combined)) {
+        if (codec.isRegisteredValidName(combined) && hasNonEmptyArgs) {
+          // 已是完整注册的非别名名称且参数流已开始，直接放行不扣留
+          names.delete(callIndex);
+          fn.name = combined;
+        } else {
+          names.set(callIndex, combined);
+          delete fn.name;
+        }
+      } else {
+        names.delete(callIndex);
+        fn.name = codec.decode(combined);
+      }
+    } else if (names.has(callIndex)) {
+      const buffered = names.get(callIndex)!;
+      if (hasNonEmptyArgs || (hasArgsField && codec.isRegisteredValidName(buffered))) {
+        // 收到同槽位无名称增量的参数帧，立即放行此前暂缓的名称
+        names.delete(callIndex);
+        fn.name = codec.decode(buffered);
+      }
+    }
+  };
+
+  const drainBufferedSlotCalls = (
+    choiceIndex: number,
+    callIndex: number,
+    resolvedId: string,
+    outChunks: CompletionsChunk[]
+  ): void => {
+    const slots = pendingCallsByChoice.get(choiceIndex);
+    const buffered = slots?.get(callIndex);
+    if (!buffered || buffered.length === 0) return;
+    slots!.delete(callIndex);
+    if (slots!.size === 0) {
+      pendingCallsByChoice.delete(choiceIndex);
+    }
+    for (let i = 0; i < buffered.length; i += 1) {
+      const item = buffered[i]!;
+      if (i === 0) {
+        item.id = resolvedId;
+      } else if (typeof item.id === "string" && item.id.trim().length === 0) {
+        delete item.id;
+      }
+      decodeAliasForCall(choiceIndex, item);
+      outChunks.push({
+        id: lastChunkId,
+        object: "chat.completion.chunk",
+        created: lastCreated,
+        model: lastModel,
+        choices: [
+          {
+            index: choiceIndex,
+            delta: { tool_calls: [item] },
+            finish_reason: null
+          }
+        ]
+      } as CompletionsChunk);
+    }
+  };
+
+  const flushChoicePendingCalls = (
+    choiceIndex: number,
+    outChunks: CompletionsChunk[]
+  ): void => {
+    const slots = pendingCallsByChoice.get(choiceIndex);
+    if (!slots || slots.size === 0) return;
+    for (const callIndex of Array.from(slots.keys())) {
+      const slotKey = `${choiceIndex}:${callIndex}`;
+      const existing = seenCallIdsByChoiceSlot.get(slotKey);
+      const resolvedId = existing ?? createId("tc");
+      seenCallIdsByChoiceSlot.set(slotKey, resolvedId);
+      drainBufferedSlotCalls(choiceIndex, callIndex, resolvedId, outChunks);
+    }
+  };
 
   for await (const chunk of stream) {
     if (typeof chunk?.id === "string" && chunk.id) lastChunkId = chunk.id;
     if (typeof chunk?.model === "string" && chunk.model) lastModel = chunk.model;
     if (typeof chunk?.created === "number" && chunk.created) lastCreated = chunk.created;
 
+    const prefixChunks: CompletionsChunk[] = [];
+    let bufferedAnyCall = false;
+
     if (Array.isArray(chunk?.choices)) {
       for (const choice of chunk.choices) {
         const choiceIndex = typeof choice.index === "number" ? choice.index : 0;
         const delta = choice.delta;
         const finishReason = choice.finish_reason;
-        const names = hasAliases
-          ? (pendingNames.get(choiceIndex) ?? new Map<number, string>())
-          : undefined;
-        if (hasAliases && names) {
-          pendingNames.set(choiceIndex, names);
-        }
 
         const toolCalls = delta?.tool_calls;
         if (Array.isArray(toolCalls)) {
+          const keptCalls: CompletionsToolCallDelta[] = [];
           for (const call of toolCalls) {
             if (!call || typeof call !== "object") continue;
             const callIndex = typeof call.index === "number" ? call.index : 0;
             const slotKey = `${choiceIndex}:${callIndex}`;
 
-            // 1) 为省略 tool_calls[].id 的兼容端点在槽位首帧补齐稳定 id
             const explicitId =
               typeof call.id === "string" && call.id.trim().length > 0 ? call.id.trim() : undefined;
-            if (explicitId) {
+            const existingId = seenCallIdsByChoiceSlot.get(slotKey);
+
+            if (existingId) {
+              // 槽位已确认 ID：保持原 ID 或锁死为首个确认 ID，防止中途变换 ID 拆出重复调用
+              if (explicitId) {
+                call.id = existingId;
+              } else if (typeof call.id === "string") {
+                delete call.id;
+              }
+              decodeAliasForCall(choiceIndex, call);
+              keptCalls.push(call);
+            } else if (explicitId) {
+              // 首次收到该槽位真实 ID（首帧或晚到）：先回填并按序放行此前暂存分片，再放行当前帧
               seenCallIdsByChoiceSlot.set(slotKey, explicitId);
-            } else if (!seenCallIdsByChoiceSlot.has(slotKey)) {
+              call.id = explicitId;
+              drainBufferedSlotCalls(choiceIndex, callIndex, explicitId, prefixChunks);
+              decodeAliasForCall(choiceIndex, call);
+              keptCalls.push(call);
+            } else {
+              if (typeof call.id === "string") {
+                delete call.id;
+              }
               const fn = call.function;
+              const existingPending = pendingCallsByChoice.get(choiceIndex)?.get(callIndex);
               const hasStartPayload =
+                Boolean(existingPending) ||
                 Boolean(fn && typeof fn.name === "string" && fn.name.length > 0) ||
                 Boolean(fn && typeof fn.arguments === "string" && fn.arguments.length > 0) ||
                 call.type === "function";
               if (hasStartPayload) {
-                const syntheticId = createId("tc");
-                seenCallIdsByChoiceSlot.set(slotKey, syntheticId);
-                call.id = syntheticId;
-              }
-            }
-
-            // 2) 工具别名流式解码（仅当本次请求存在改名工具时生效）
-            if (!hasAliases || !names) continue;
-            const fn = call.function;
-            if (!fn) continue;
-
-            const hasNameDelta = typeof fn.name === "string" && fn.name.length > 0;
-            const hasNonEmptyArgs = typeof fn.arguments === "string" && fn.arguments.length > 0;
-            const hasArgsField = typeof fn.arguments === "string";
-
-            if (hasNameDelta) {
-              const combined = (names.get(callIndex) ?? "") + fn.name!;
-              if (codec.isAlias(combined)) {
-                names.delete(callIndex);
-                fn.name = codec.decode(combined);
-              } else if (codec.isStrictPrefixOfAnyAlias(combined)) {
-                if (codec.isRegisteredValidName(combined) && hasNonEmptyArgs) {
-                  // 已是完整注册的非别名名称且参数流已开始，直接放行不扣留
-                  names.delete(callIndex);
-                  fn.name = combined;
-                } else {
-                  names.set(callIndex, combined);
-                  delete fn.name;
+                let choiceSlots = pendingCallsByChoice.get(choiceIndex);
+                if (!choiceSlots) {
+                  choiceSlots = new Map<number, CompletionsToolCallDelta[]>();
+                  pendingCallsByChoice.set(choiceIndex, choiceSlots);
                 }
+                let queue = choiceSlots.get(callIndex);
+                if (!queue) {
+                  queue = [];
+                  choiceSlots.set(callIndex, queue);
+                }
+                queue.push(call);
+                bufferedAnyCall = true;
               } else {
-                names.delete(callIndex);
-                fn.name = codec.decode(combined);
-              }
-            } else if (names.has(callIndex)) {
-              const buffered = names.get(callIndex)!;
-              if (hasNonEmptyArgs || (hasArgsField && codec.isRegisteredValidName(buffered))) {
-                // 收到同槽位无名称增量的参数帧，立即放行此前暂缓的名称
-                names.delete(callIndex);
-                fn.name = codec.decode(buffered);
+                decodeAliasForCall(choiceIndex, call);
+                keptCalls.push(call);
               }
             }
+          }
+
+          if (keptCalls.length > 0) {
+            delta.tool_calls = keptCalls;
+          } else {
+            delete delta.tool_calls;
           }
         }
 
-        if (hasAliases && names && finishReason) {
-          if (names.size > 0 && delta) {
-            const extraCalls = (delta.tool_calls ??= []);
-            for (const [callIndex, buffered] of names) {
-              extraCalls.push({
-                index: callIndex,
-                function: { name: codec.decode(buffered) }
-              });
+        if (finishReason) {
+          flushChoicePendingCalls(choiceIndex, prefixChunks);
+          const names = pendingNames.get(choiceIndex);
+          if (hasAliases && names) {
+            if (names.size > 0 && delta) {
+              const extraCalls = (delta.tool_calls ??= []);
+              for (const [callIndex, buffered] of names) {
+                extraCalls.push({
+                  index: callIndex,
+                  function: { name: codec.decode(buffered) }
+                });
+              }
             }
+            pendingNames.delete(choiceIndex);
           }
-          pendingNames.delete(choiceIndex);
         }
       }
     }
 
+    for (const prefixChunk of prefixChunks) {
+      yield prefixChunk;
+    }
+
+    if (bufferedAnyCall) {
+      const hasUsage = Boolean((chunk as { usage?: unknown }).usage);
+      const hasMeaningfulChoice =
+        Array.isArray(chunk?.choices) &&
+        chunk.choices.some(
+          (choice) => Boolean(choice.finish_reason) || hasNonEmptyChoiceDeltaPayload(choice.delta)
+        );
+      if (!hasUsage && !hasMeaningfulChoice) {
+        continue;
+      }
+    }
+
     yield chunk;
+  }
+
+  // 流结束兜底：若代理未下发 finish_reason，先为仍无真实 ID 的暂存槽位分配稳定 ID 并放行
+  if (pendingCallsByChoice.size > 0) {
+    const trailingIdChunks: CompletionsChunk[] = [];
+    for (const choiceIndex of Array.from(pendingCallsByChoice.keys())) {
+      flushChoicePendingCalls(choiceIndex, trailingIdChunks);
+    }
+    for (const trailingChunk of trailingIdChunks) {
+      yield trailingChunk;
+    }
   }
 
   // 防御部分代理流式结束未下发 finish_reason 时丢失暂缓名称

@@ -93,7 +93,6 @@ import {
 import { createWebToolsMiddleware } from "../middleware/web-tools.js";
 import {
   createChatModel,
-  isAlwaysOnThinkingModel,
   resolveReportedReasoningEffort
 } from "../models/provider-factory.js";
 import type { BuildWorkerAgentInput, BuiltWorkerAgent } from "../superagent/agent-host.js";
@@ -1545,12 +1544,10 @@ ${extraLines}`;
             effectiveCtx
           );
           const fallbackBaseConfig = fallbackTarget.config;
-          const fallbackModelConfig =
-            input.reasoningEffort !== undefined &&
-            fallbackBaseConfig.supportsReasoning &&
-            !(input.reasoningEffort === "off" && isAlwaysOnThinkingModel(fallbackBaseConfig))
-              ? { ...fallbackBaseConfig, reasoningEffort: input.reasoningEffort }
-              : fallbackBaseConfig;
+          const fallbackModelConfig = this.modelService.resolveModelConfigWithReasoningOverride(
+            fallbackBaseConfig,
+            input.reasoningEffort
+          );
           return createChatModel(
             fallbackModelConfig,
             this.modelService.createModelFactoryOptionsForTarget(
