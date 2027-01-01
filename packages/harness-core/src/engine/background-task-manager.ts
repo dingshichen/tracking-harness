@@ -21,6 +21,7 @@ import type {
   ShellExecuteResult
 } from "@tracking-harness/protocol";
 import { createId, nowIso } from "../utils/id.js";
+import { BackgroundTaskDiskLogReader } from "./background-task-log-reader.js";
 
 const DEFAULT_MAX_RUNNING_PER_SESSION = 8;
 const DEFAULT_BG_SHELL_TIMEOUT_MS = 10 * 60 * 1000;
@@ -68,6 +69,7 @@ interface InternalTaskEntry {
   summaryTimer?: ReturnType<typeof setTimeout>;
   lastSummaryEmitMs: number;
   logWriteQueue: Promise<void>;
+  hasWrittenDiskLog?: boolean;
   outputWaiters: Set<() => void>;
   stoppedByUser: boolean;
   timeoutTimer?: ReturnType<typeof setTimeout>;
@@ -147,6 +149,7 @@ export class SessionBackgroundTaskManager {
   private readonly maxRunningPerSession: number;
   private readonly tasksBySession = new Map<string, Map<string, InternalTaskEntry>>();
   private readonly persistedStatusCache = new Map<string, Exclude<BackgroundTaskStatus, "running">>();
+  private readonly diskLogReader = new BackgroundTaskDiskLogReader();
 
   constructor(options: SessionBackgroundTaskManagerOptions) {
     this.driver = options.driver;
@@ -209,12 +212,21 @@ export class SessionBackgroundTaskManager {
   private appendToLogFile(entry: InternalTaskEntry, chunk: string): void {
     if (!entry.logFilePath || !chunk) return;
     const targetPath = entry.logFilePath;
+    const chunkBuf = Buffer.from(chunk, "utf8");
+    const chunkChars = chunk.length;
+    const isInitialWrite = !entry.hasWrittenDiskLog;
+    entry.hasWrittenDiskLog = true;
     entry.logWriteQueue = entry.logWriteQueue
       .then(async () => {
         await fs.mkdir(path.dirname(targetPath), { recursive: true });
-        await fs.appendFile(targetPath, chunk, "utf8");
+        await fs.appendFile(targetPath, chunkBuf);
+        this.diskLogReader.recordAppendedChunk(targetPath, chunkBuf, chunkChars, {
+          createIfMissing: isInitialWrite
+        });
       })
-      .catch(() => {});
+      .catch(() => {
+        this.diskLogReader.invalidate(targetPath);
+      });
   }
 
   private appendMemoryChunk(entry: InternalTaskEntry, chunk: string): void {
@@ -832,10 +844,14 @@ export class SessionBackgroundTaskManager {
       return "unknown";
     }
     try {
-      const history = await eventsStore.readAfter(sessionId, 0);
-      for (let i = history.length - 1; i >= 0; i -= 1) {
-        const ev = history[i]?.event;
-        if (ev?.type === "background_task.completed" && ev.task.taskId === taskId) {
+      const history = eventsStore.readByTypes
+        ? await eventsStore.readByTypes(sessionId, ["background_task.completed"], {
+            order: "desc"
+          })
+        : (await eventsStore.readAfter(sessionId, 0)).reverse();
+      for (const env of history) {
+        const ev = env.event;
+        if (ev.type === "background_task.completed" && ev.task.taskId === taskId) {
           const terminal = ev.task.status;
           if (terminal === "completed" || terminal === "failed" || terminal === "stopped") {
             this.persistedStatusCache.set(cacheKey, terminal);
@@ -899,55 +915,65 @@ export class SessionBackgroundTaskManager {
       await entry.logWriteQueue;
     }
 
-    let contentSource = "";
-    let totalChars = 0;
-    let availableStartOffset = 0;
+    const limitChars = Math.min(262_144, Math.max(256, options?.limitChars ?? 32_768));
     const diskPath = entry?.logFilePath ?? this.resolveLogFilePath(sessionId, taskId);
+    let content = "";
+    let totalChars = 0;
+    let startOffset = 0;
+    let endOffset = 0;
+    let availableStartOffset = 0;
     let readFromDisk = false;
+
     if (diskPath) {
-      try {
-        contentSource = await fs.readFile(diskPath, "utf8");
-        totalChars = contentSource.length;
+      const diskResult = await this.diskLogReader
+        .readWindow(diskPath, {
+          offsetChars: options?.offsetChars,
+          limitChars,
+          tailChars: options?.tailChars
+        })
+        .catch(() => null);
+      if (diskResult) {
+        content = diskResult.content;
+        totalChars = diskResult.totalChars;
+        startOffset = diskResult.startOffset;
+        endOffset = diskResult.endOffset;
         availableStartOffset = 0;
         readFromDisk = true;
-      } catch {
-        // 文件尚未写入或已被清理，回退至内存缓冲
       }
     }
+
     if (!readFromDisk) {
       if (!entry) {
         throw new Error(`未找到后台任务「${taskId}」或日志已不可用。`);
       }
-      contentSource = entry.memoryBuffer;
+      const contentSource = entry.memoryBuffer;
       totalChars = Math.max(entry.totalChars, contentSource.length);
       availableStartOffset = Math.max(0, totalChars - contentSource.length);
+      startOffset = availableStartOffset;
+      endOffset = totalChars;
+      if (typeof options?.tailChars === "number" && options.tailChars > 0) {
+        const tail = Math.min(262_144, Math.max(256, options.tailChars));
+        startOffset = Math.max(availableStartOffset, totalChars - tail);
+        endOffset = totalChars;
+      } else if (typeof options?.offsetChars === "number" && options.offsetChars >= 0) {
+        startOffset = Math.min(totalChars, Math.max(availableStartOffset, options.offsetChars));
+        endOffset = Math.min(totalChars, startOffset + limitChars);
+      } else if (totalChars - availableStartOffset > limitChars) {
+        startOffset = Math.max(availableStartOffset, totalChars - limitChars);
+        endOffset = totalChars;
+      }
+      const sliceStart = Math.max(0, startOffset - availableStartOffset);
+      const sliceEnd = Math.max(sliceStart, endOffset - availableStartOffset);
+      content = contentSource.slice(sliceStart, sliceEnd);
     }
 
-    const limitChars = Math.min(262_144, Math.max(256, options?.limitChars ?? 32_768));
-
-    let startOffset = availableStartOffset;
-    let endOffset = totalChars;
-    if (typeof options?.tailChars === "number" && options.tailChars > 0) {
-      const tail = Math.min(262_144, Math.max(256, options.tailChars));
-      startOffset = Math.max(availableStartOffset, totalChars - tail);
-      endOffset = totalChars;
-    } else if (typeof options?.offsetChars === "number" && options.offsetChars >= 0) {
-      startOffset = Math.min(totalChars, Math.max(availableStartOffset, options.offsetChars));
-      endOffset = Math.min(totalChars, startOffset + limitChars);
-    } else if (totalChars - availableStartOffset > limitChars) {
-      startOffset = Math.max(availableStartOffset, totalChars - limitChars);
-      endOffset = totalChars;
-    }
-
-    const sliceStart = Math.max(0, startOffset - availableStartOffset);
-    const sliceEnd = Math.max(sliceStart, endOffset - availableStartOffset);
     const status: BackgroundTaskOutputStatus = entry
       ? entry.record.status
       : await this.resolvePersistedTaskStatus(sessionId, taskId);
 
     return {
       taskId,
-      content: contentSource.slice(sliceStart, sliceEnd),
+      content,
       totalChars,
       startOffset,
       endOffset,
@@ -1008,6 +1034,14 @@ export class SessionBackgroundTaskManager {
     }
 
     if (options?.removeRecords) {
+      const removedBucket = this.tasksBySession.get(sessionId);
+      if (removedBucket) {
+        for (const removedEntry of removedBucket.values()) {
+          if (removedEntry.logFilePath) {
+            this.diskLogReader.invalidate(removedEntry.logFilePath);
+          }
+        }
+      }
       this.tasksBySession.delete(sessionId);
       const prefix = `${sessionId}:`;
       for (const key of this.persistedStatusCache.keys()) {
@@ -1041,6 +1075,7 @@ export class SessionBackgroundTaskManager {
       });
       total += stoppedCount;
     }
+    this.diskLogReader.clear();
     return total;
   }
 }

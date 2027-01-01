@@ -391,9 +391,95 @@ export async function runRipgrepSearch(params: {
   });
 }
 
+const DEFAULT_GLOB_STAT_CONCURRENCY = 32;
+const GLOB_PENDING_HIGH_WATER_MARK = DEFAULT_GLOB_STAT_CONCURRENCY * 4;
+const GLOB_PENDING_LOW_WATER_MARK = DEFAULT_GLOB_STAT_CONCURRENCY * 2;
+const MAX_GLOB_STDERR_CHARS = 4096;
+
+interface GlobCandidate {
+  entry: FileEntryInfo;
+  mtimeMs: number;
+}
+
+/**
+ * 比较两条 glob 候选条目（返回负数表示 a 排在 b 前面）：
+ * 按修改时间倒序排列，时间戳相同时按路径字典序升序稳定排序。
+ * @author ding.shichen
+ */
+function compareGlobCandidates(a: GlobCandidate, b: GlobCandidate): number {
+  return b.mtimeMs - a.mtimeMs || a.entry.path.localeCompare(b.entry.path);
+}
+
+/**
+ * 固定容量为 K 的候选堆：堆顶始终保存当前前 K 项中“最差”的一条，
+ * 使宽泛 glob 仅保留至多 K 条候选对象，无需在内存中缓存并排序全量命中结果。
+ * @author ding.shichen
+ */
+class BoundedTopKGlobHeap {
+  private readonly items: GlobCandidate[] = [];
+
+  constructor(private readonly maxSize: number) {}
+
+  push(candidate: GlobCandidate): void {
+    if (this.items.length < this.maxSize) {
+      this.items.push(candidate);
+      this.siftUp(this.items.length - 1);
+      return;
+    }
+    if (compareGlobCandidates(candidate, this.items[0]!) < 0) {
+      this.items[0] = candidate;
+      this.siftDown(0);
+    }
+  }
+
+  toSortedEntries(): FileEntryInfo[] {
+    return this.items
+      .slice()
+      .sort(compareGlobCandidates)
+      .map((item) => item.entry);
+  }
+
+  private siftUp(index: number): void {
+    let i = index;
+    while (i > 0) {
+      const parent = (i - 1) >> 1;
+      // 堆顶为最差项（compareGlobCandidates > 0 表示更靠后/更差）
+      if (compareGlobCandidates(this.items[i]!, this.items[parent]!) > 0) {
+        const tmp = this.items[i]!;
+        this.items[i] = this.items[parent]!;
+        this.items[parent] = tmp;
+        i = parent;
+      } else {
+        break;
+      }
+    }
+  }
+
+  private siftDown(index: number): void {
+    const n = this.items.length;
+    let i = index;
+    while (true) {
+      const left = (i << 1) + 1;
+      const right = left + 1;
+      let worst = i;
+      if (left < n && compareGlobCandidates(this.items[left]!, this.items[worst]!) > 0) {
+        worst = left;
+      }
+      if (right < n && compareGlobCandidates(this.items[right]!, this.items[worst]!) > 0) {
+        worst = right;
+      }
+      if (worst === i) break;
+      const tmp = this.items[i]!;
+      this.items[i] = this.items[worst]!;
+      this.items[worst] = tmp;
+      i = worst;
+    }
+  }
+}
+
 /**
  * 调用官方 `rg --files` 执行 glob 文件枚举，与 `grep` 共用同一套 `.gitignore` 与默认忽略规则，
- * 返回包含真实 `size` / `isDir` / `modifiedAt` 且按修改时间倒序排列的条目，并在超限时提供截断标记。
+ * 流式消费文件名并限制并发 `stat` 与前 K 项候选堆峰值，返回按修改时间倒序排列的条目及截断标记。
  *
  * @author ding.shichen
  */
@@ -422,65 +508,164 @@ export async function runRipgrepGlob(params: {
     args.push("-g", ignoreGlob);
   }
 
-  const relFiles = await new Promise<string[]>((resolve, reject) => {
+  const basePrefix = targetRelPosix === "/" ? "" : targetRelPosix.replace(/\/+$/, "");
+  const topK = new BoundedTopKGlobHeap(limit);
+
+  return await new Promise<GlobSearchResult>((resolve, reject) => {
     const child = spawn(rgBin, args, {
       cwd: targetAbs,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true
     });
-    let stdout = "";
-    let stderr = "";
-    child.stdout?.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
-    child.on("error", (err) => {
-      reject(new Error(`调用 ripgrep 枚举文件失败：${err.message}`));
-    });
-    child.on("close", (code) => {
-      if (code === 0 || code === 1) {
-        const list = stdout
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean);
-        resolve(list);
+
+    const pendingQueue: string[] = [];
+    let queueHead = 0;
+    let inFlightStats = 0;
+    let totalCount = 0;
+    let stdoutBuffer = "";
+    let stderrText = "";
+    let stdoutPaused = false;
+    let processClosed = false;
+    let processExitCode: number | null = null;
+    let settled = false;
+
+    const pendingLength = () => pendingQueue.length - queueHead;
+
+    const maybeResumeStdout = () => {
+      if (stdoutPaused && !settled && pendingLength() <= GLOB_PENDING_LOW_WATER_MARK) {
+        stdoutPaused = false;
+        child.stdout?.resume();
+      }
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      pendingQueue.length = 0;
+      queueHead = 0;
+      try {
+        child.kill();
+      } catch {
+        // 忽略已退出进程的清理错误
+      }
+      reject(err);
+    };
+
+    const maybeFinish = () => {
+      if (settled || !processClosed || inFlightStats > 0 || pendingLength() > 0) {
         return;
       }
-      reject(new Error(`glob 模式 "${pattern}" 执行失败：${stderr.trim() || `rg exit ${code}`}`));
+      if (processExitCode === 0 || processExitCode === 1) {
+        settled = true;
+        resolve({
+          entries: topK.toSortedEntries(),
+          truncated: totalCount > limit,
+          totalCount
+        });
+        return;
+      }
+      fail(
+        new Error(
+          `glob 模式 "${pattern}" 执行失败：${stderrText.trim() || `rg exit ${processExitCode}`}`
+        )
+      );
+    };
+
+    const pumpStats = () => {
+      if (settled) return;
+      while (inFlightStats < DEFAULT_GLOB_STAT_CONCURRENCY && queueHead < pendingQueue.length) {
+        const relRaw = pendingQueue[queueHead]!;
+        queueHead += 1;
+        if (queueHead >= 256 && queueHead * 2 >= pendingQueue.length) {
+          pendingQueue.splice(0, queueHead);
+          queueHead = 0;
+        }
+        inFlightStats += 1;
+        const normalizedRel = relRaw.replaceAll("\\", "/").replace(/^\.?\//, "");
+        const fullAbs = path.join(targetAbs, relRaw);
+        void fs
+          .stat(fullAbs)
+          .then((st) => {
+            if (settled) return;
+            const entryPath = `${basePrefix}/${normalizedRel}`.replace(/\/+/g, "/");
+            totalCount += 1;
+            topK.push({
+              entry: {
+                path: entryPath.startsWith("/") ? entryPath : `/${entryPath}`,
+                name: path.posix.basename(normalizedRel),
+                isDir: st.isDirectory(),
+                size: st.isDirectory() ? 0 : st.size,
+                modifiedAt: st.mtime.toISOString()
+              },
+              mtimeMs: st.mtimeMs
+            });
+          })
+          .catch(() => {
+            // 忽略枚举期间消失或无法访问的文件
+          })
+          .finally(() => {
+            inFlightStats -= 1;
+            maybeResumeStdout();
+            if (!settled) {
+              pumpStats();
+              maybeFinish();
+            }
+          });
+      }
+      maybeResumeStdout();
+      maybeFinish();
+    };
+
+    const enqueueLine = (rawLine: string) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed) return;
+      pendingQueue.push(trimmed);
+      if (!stdoutPaused && pendingLength() >= GLOB_PENDING_HIGH_WATER_MARK) {
+        stdoutPaused = true;
+        child.stdout?.pause();
+      }
+    };
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (settled) return;
+      stdoutBuffer += chunk.toString("utf8");
+      let newlineIdx = stdoutBuffer.indexOf("\n");
+      while (newlineIdx !== -1) {
+        const line = stdoutBuffer.slice(0, newlineIdx);
+        stdoutBuffer = stdoutBuffer.slice(newlineIdx + 1);
+        enqueueLine(line);
+        newlineIdx = stdoutBuffer.indexOf("\n");
+      }
+      pumpStats();
+    });
+
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderrText += chunk.toString("utf8");
+      if (stderrText.length > MAX_GLOB_STDERR_CHARS) {
+        stderrText = stderrText.slice(0, MAX_GLOB_STDERR_CHARS);
+      }
+    });
+
+    child.on("error", (err) => {
+      fail(new Error(`调用 ripgrep 枚举文件失败：${err.message}`));
+    });
+
+    child.on("close", (code) => {
+      if (settled) return;
+      if (stdoutBuffer.trim()) {
+        enqueueLine(stdoutBuffer);
+        stdoutBuffer = "";
+      }
+      processClosed = true;
+      processExitCode = code;
+      if (code !== 0 && code !== 1) {
+        fail(
+          new Error(`glob 模式 "${pattern}" 执行失败：${stderrText.trim() || `rg exit ${code}`}`)
+        );
+        return;
+      }
+      pumpStats();
+      maybeFinish();
     });
   });
-
-  const basePrefix = targetRelPosix === "/" ? "" : targetRelPosix.replace(/\/+$/, "");
-  const withStats = await Promise.all(
-    relFiles.map(async (relRaw) => {
-      const normalizedRel = relRaw.replaceAll("\\", "/").replace(/^\.?\//, "");
-      const fullAbs = path.join(targetAbs, relRaw);
-      const st = await fs.stat(fullAbs).catch(() => null);
-      if (!st) return null;
-      const entryPath = `${basePrefix}/${normalizedRel}`.replace(/\/+/g, "/");
-      return {
-        entry: {
-          path: entryPath.startsWith("/") ? entryPath : `/${entryPath}`,
-          name: path.posix.basename(normalizedRel),
-          isDir: st.isDirectory(),
-          size: st.isDirectory() ? 0 : st.size,
-          modifiedAt: st.mtime.toISOString()
-        } satisfies FileEntryInfo,
-        mtimeMs: st.mtimeMs
-      };
-    })
-  );
-
-  const valid = withStats.filter((item): item is NonNullable<typeof item> => item !== null);
-  valid.sort((a, b) => b.mtimeMs - a.mtimeMs || a.entry.path.localeCompare(b.entry.path));
-
-  const totalCount = valid.length;
-  const truncated = totalCount > limit;
-  return {
-    entries: valid.slice(0, limit).map((item) => item.entry),
-    truncated,
-    totalCount
-  };
 }

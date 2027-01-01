@@ -8,6 +8,7 @@ import {
   type FileDiffRecord,
   type HarnessEvent,
   type HarnessEventEnvelope,
+  type IEventLogStore,
   type IFileSystemDriver,
   type IHarnessDriver,
   type SessionDetail,
@@ -40,6 +41,138 @@ export function resolveEffectiveEvents(
     effective.push(env);
   }
   return effective;
+}
+
+const SIDE_CHAT_HISTORY_EVENT_TYPES = [
+  "message.user",
+  "message.completed",
+  "background_task.completed"
+] as const;
+
+function isSideChatHistoryEvent(env: HarnessEventEnvelope): boolean {
+  return (
+    env.event.type === "message.user" ||
+    env.event.type === "message.completed" ||
+    (env.event.type === "background_task.completed" && !env.event.stoppedByUser)
+  );
+}
+
+/**
+ * 根据 `session.rewound` 事件计算仍然有效的 `seq` 不交区间列表（按从新到旧排序）。
+ * 每段区间的语义为 `(afterSeq, maxSeqInclusive]`，`maxSeqInclusive` 省略表示无上界。
+ *
+ * @author ding.shichen
+ */
+export function computeEffectiveSeqIntervalsDesc(
+  rewindEvents: readonly HarnessEventEnvelope[]
+): Array<{ afterSeq: number; maxSeqInclusive?: number }> {
+  const excluded: Array<{ startExclusive: number; endInclusive: number }> = [];
+  for (const env of rewindEvents) {
+    if (env.event.type !== "session.rewound") continue;
+    const toSeq = Math.max(0, env.event.toSeq);
+    if (toSeq < env.seq) {
+      excluded.push({ startExclusive: toSeq, endInclusive: env.seq });
+    }
+  }
+  if (excluded.length === 0) {
+    return [{ afterSeq: 0 }];
+  }
+
+  // 按区间的上界倒序排序并合并重叠或相邻的被撤销区间
+  excluded.sort(
+    (a, b) => b.endInclusive - a.endInclusive || a.startExclusive - b.startExclusive
+  );
+  const merged: Array<{ startExclusive: number; endInclusive: number }> = [];
+  for (const range of excluded) {
+    const prev = merged[merged.length - 1];
+    if (prev && range.endInclusive >= prev.startExclusive) {
+      prev.startExclusive = Math.min(prev.startExclusive, range.startExclusive);
+    } else {
+      merged.push({ ...range });
+    }
+  }
+
+  // 取被撤销区间的补集，按从新到旧生成存活区间
+  const surviving: Array<{ afterSeq: number; maxSeqInclusive?: number }> = [];
+  surviving.push({ afterSeq: merged[0]!.endInclusive });
+  for (let i = 0; i < merged.length - 1; i += 1) {
+    const newerExcl = merged[i]!;
+    const olderExcl = merged[i + 1]!;
+    if (newerExcl.startExclusive > olderExcl.endInclusive) {
+      surviving.push({
+        afterSeq: olderExcl.endInclusive,
+        maxSeqInclusive: newerExcl.startExclusive
+      });
+    }
+  }
+  const oldestExcl = merged[merged.length - 1]!;
+  if (oldestExcl.startExclusive > 0) {
+    surviving.push({
+      afterSeq: 0,
+      maxSeqInclusive: oldestExcl.startExclusive
+    });
+  }
+  return surviving;
+}
+
+/**
+ * 从会话事件流尾部按事件类型和有效历史区间读取侧边对话所需的最近主对话事件，
+ * 避免全量读取并反序列化海量早期工具调用与流式增量事件；当底层存储不支持 `readByTypes` 时自动回退。
+ *
+ * @author ding.shichen
+ */
+export async function readRecentEffectiveEventsForSideChat(
+  eventsStore: IEventLogStore,
+  sessionId: string,
+  limit = 30
+): Promise<HarnessEventEnvelope[]> {
+  const cappedLimit = Math.max(0, Math.floor(limit));
+  if (cappedLimit === 0) return [];
+
+  if (!eventsStore.readByTypes) {
+    const existingEvents = await eventsStore.readAfter(sessionId, 0);
+    return resolveEffectiveEvents(existingEvents)
+      .filter(isSideChatHistoryEvent)
+      .slice(-cappedLimit);
+  }
+
+  const rewindEvents = await eventsStore.readByTypes(sessionId, ["session.rewound"], {
+    order: "desc"
+  });
+  const intervals = computeEffectiveSeqIntervalsDesc(rewindEvents);
+  const collectedDesc: HarnessEventEnvelope[] = [];
+
+  for (const interval of intervals) {
+    if (collectedDesc.length >= cappedLimit) break;
+    let cursorMaxSeq = interval.maxSeqInclusive;
+    while (collectedDesc.length < cappedLimit) {
+      if (cursorMaxSeq !== undefined && cursorMaxSeq <= interval.afterSeq) {
+        break;
+      }
+      const need = cappedLimit - collectedDesc.length;
+      const batch = await eventsStore.readByTypes(sessionId, SIDE_CHAT_HISTORY_EVENT_TYPES, {
+        afterSeq: interval.afterSeq,
+        maxSeqInclusive: cursorMaxSeq,
+        limit: need,
+        order: "desc"
+      });
+      if (batch.length === 0) break;
+
+      for (const env of batch) {
+        if (isSideChatHistoryEvent(env)) {
+          collectedDesc.push(env);
+          if (collectedDesc.length >= cappedLimit) break;
+        }
+      }
+      if (batch.length < need) break;
+      const oldestSeqInBatch = batch[batch.length - 1]!.seq;
+      if (oldestSeqInBatch <= interval.afterSeq + 1) break;
+      cursorMaxSeq = oldestSeqInBatch - 1;
+    }
+  }
+
+  collectedDesc.reverse();
+  return collectedDesc;
 }
 
 /** 找到当前有效历史里最后一条用户消息，用来定位正在进行的回合。 */
