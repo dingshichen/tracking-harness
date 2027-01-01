@@ -665,7 +665,8 @@ export function resolveEffectiveReasoningEffort(
     (e): e is Exclude<ReasoningEffort, "off"> => e !== "off"
   );
   if (config.reasoningEffort === "off") {
-    if (isAlwaysOnThinkingModel(config)) {
+    const explicitDisallowsOff = hasExplicitSupported && !effectiveSupported.includes("off");
+    if (isAlwaysOnThinkingModel(config) || explicitDisallowsOff) {
       const picked =
         supported.length > 0
           ? (pickDefaultReasoningEffort(supported) as Exclude<ReasoningEffort, "off"> | undefined)
@@ -784,7 +785,14 @@ const NON_RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
   "prohibited_content",
   "blocklist",
   "image_safety",
-  "model_armor"
+  "model_armor",
+  "malformed_function_call",
+  "unexpected_tool_call",
+  "too_many_tool_calls",
+  "max_output_tokens",
+  "content_filter",
+  "response_incomplete",
+  "response.incomplete"
 ]);
 
 const RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
@@ -926,6 +934,8 @@ export function isRetryableTransientModelError(err: unknown): boolean {
       rateLimitType?: unknown;
       blockReason?: unknown;
       promptFeedback?: unknown;
+      finishReason?: unknown;
+      incompleteReason?: unknown;
     };
     if (typeof rec.name === "string" && NON_RETRYABLE_ERROR_NAMES.has(rec.name)) {
       return false;
@@ -937,6 +947,15 @@ export function isRetryableTransientModelError(err: unknown): boolean {
       return false;
     }
     if (rec.promptFeedback && typeof rec.promptFeedback === "object") {
+      return false;
+    }
+    if (
+      typeof rec.finishReason === "string" &&
+      NON_RETRYABLE_ERROR_TYPES_OR_CODES.has(rec.finishReason.trim().toLowerCase())
+    ) {
+      return false;
+    }
+    if (typeof rec.incompleteReason === "string" && rec.incompleteReason.trim().length > 0) {
       return false;
     }
   }
@@ -1119,11 +1138,24 @@ function hasSubstantiveReasoningValue(value: unknown): boolean {
   return false;
 }
 
+const NON_SUBSTANTIVE_FAILURE_FINISH_REASONS = new Set([
+  "MALFORMED_FUNCTION_CALL",
+  "UNEXPECTED_TOOL_CALL",
+  "TOO_MANY_TOOL_CALLS"
+]);
+
+function isSubstantiveFinishReason(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  return !NON_SUBSTANTIVE_FAILURE_FINISH_REASONS.has(trimmed.toUpperCase());
+}
+
 /**
- * 判断流式分片是否已包含模型实质输出（非空文本、思考、工具调用、非空内容块、非零输出 token 或结束原因）。
+ * 判断流式分片是否已包含模型实质输出（非空文本、思考、工具调用、非空内容块、非零输出 token 或正常结束原因）。
  * OpenAI/第三方代理（如 sub2api）的空角色握手首包（`delta: { role: "assistant" }`）、Responses API 的
- * `response.created`、Anthropic 的 `message_start`（`output_tokens: 0`）均视为前置握手帧而非实质输出，
- * 避免在真实内容开始生成前过早锁死瞬时过载重试保护。
+ * `response.created`、Anthropic 的 `message_start`（`output_tokens: 0`）以及候选级工具调用失败终态
+ * （如 `MALFORMED_FUNCTION_CALL`）均不视为实质输出。
  *
  * @author ding.shichen
  */
@@ -1132,7 +1164,7 @@ export function isSubstantiveChatGenerationChunk(chunk: ChatGenerationChunk): bo
     return true;
   }
   const genInfo = chunk.generationInfo as Record<string, unknown> | undefined;
-  if (hasNonEmptyString(genInfo?.finish_reason) || hasNonEmptyString(genInfo?.stop_reason)) {
+  if (isSubstantiveFinishReason(genInfo?.finish_reason) || isSubstantiveFinishReason(genInfo?.stop_reason)) {
     return true;
   }
   const msg = chunk.message as unknown as Record<string, unknown> | undefined;
@@ -1178,7 +1210,7 @@ export function isSubstantiveChatGenerationChunk(chunk: ChatGenerationChunk): bo
     return true;
   }
   const respMeta = msg.response_metadata as Record<string, unknown> | undefined;
-  if (hasNonEmptyString(respMeta?.finish_reason) || hasNonEmptyString(respMeta?.stop_reason)) {
+  if (isSubstantiveFinishReason(respMeta?.finish_reason) || isSubstantiveFinishReason(respMeta?.stop_reason)) {
     return true;
   }
   return false;
@@ -2114,19 +2146,6 @@ function parseOpenAiCompatibleModels(payload: unknown): DiscoveredModel[] {
         ? (obj.reasoning as Record<string, unknown>)
         : undefined;
 
-    let supportsReasoning: boolean | undefined;
-    if (typeof obj.reasoning === "boolean") {
-      supportsReasoning =
-        obj.reasoning ||
-        supportedParams.includes("reasoning") ||
-        supportedParams.includes("include_reasoning");
-    } else if (reasoningObj) {
-      supportsReasoning = true;
-    } else if (supportedParams.length > 0) {
-      supportsReasoning =
-        supportedParams.includes("reasoning") || supportedParams.includes("include_reasoning");
-    }
-
     const rawExplicitEfforts = parseDiscoveredReasoningEfforts(
       reasoningObj?.supported_efforts ??
         obj.supported_reasoning_efforts ??
@@ -2135,6 +2154,23 @@ function parseOpenAiCompatibleModels(payload: unknown): DiscoveredModel[] {
     const explicitDefaultEffort = parseDiscoveredReasoningEffort(
       reasoningObj?.default_effort ?? obj.default_reasoning_effort
     );
+    const hasReasoningParam =
+      supportedParams.includes("reasoning") ||
+      supportedParams.includes("include_reasoning") ||
+      supportedParams.includes("reasoning_effort");
+    const hasActiveExplicitEffort =
+      rawExplicitEfforts.some((effort) => effort !== "off") ||
+      (explicitDefaultEffort !== undefined && explicitDefaultEffort !== "off");
+
+    let supportsReasoning: boolean | undefined;
+    if (typeof obj.reasoning === "boolean") {
+      supportsReasoning = obj.reasoning || hasReasoningParam || hasActiveExplicitEffort;
+    } else if (reasoningObj || hasReasoningParam || hasActiveExplicitEffort) {
+      supportsReasoning = true;
+    } else if (supportedParams.length > 0) {
+      supportsReasoning = false;
+    }
+
     const supportedReasoningEfforts =
       supportsReasoning && rawExplicitEfforts.length > 0
         ? explicitDefaultEffort && !rawExplicitEfforts.includes(explicitDefaultEffort)

@@ -588,7 +588,36 @@ export interface OpenAIResponsesFailedError extends Error {
   type?: string;
   param?: string | null;
   responseId?: string;
+  incompleteReason?: string;
   error?: Record<string, unknown>;
+}
+
+function createOpenAIResponsesIncompleteError(
+  rawDetails: unknown,
+  responseId?: string
+): OpenAIResponsesFailedError {
+  const detailsRec =
+    rawDetails && typeof rawDetails === "object" && !Array.isArray(rawDetails)
+      ? (rawDetails as Record<string, unknown>)
+      : undefined;
+  const reason = readNonEmptyString(detailsRec?.reason);
+  const formattedMessage =
+    reason === "max_output_tokens"
+      ? `OpenAI Responses 输出未完成（${reason}）：已达到最大输出长度上限，回答被截断。`
+      : reason === "content_filter"
+        ? `OpenAI Responses 输出未完成（${reason}）：响应被内容安全策略拦截而提前结束。`
+        : reason
+          ? `OpenAI Responses 输出未完成（${reason}）：响应提前结束，内容可能不完整。`
+          : "OpenAI Responses 输出未完成：响应提前结束，内容可能不完整。";
+
+  const err = new Error(formattedMessage) as OpenAIResponsesFailedError;
+  err.name = "OpenAIResponsesFailedError";
+  err.code = reason ?? "response_incomplete";
+  err.type = "response.incomplete";
+  err.incompleteReason = reason ?? "incomplete";
+  if (responseId) err.responseId = responseId;
+  if (detailsRec) err.error = detailsRec;
+  return err;
 }
 
 function createOpenAIResponsesFailureError(
@@ -621,8 +650,9 @@ function createOpenAIResponsesFailureError(
 }
 
 /**
- * 检查 OpenAI Responses 流式事件或非流式响应对象是否处于失败终态（`response.failed`、`error` 或 `status: "failed"`），
- * 若失败则构造带上游错误码与原因的结构化异常供上层传播，避免将半截输出误记为已完成。
+ * 检查 OpenAI Responses 流式事件或非流式响应对象是否处于失败或未完成终态
+ * （`response.failed`、`response.incomplete`、`error` 或 `status: "failed" | "incomplete"`），
+ * 若未正常完成则构造带上游错误码或截断原因的结构化异常供上层传播，避免将半截输出误记为已完成。
  *
  * @author ding.shichen
  */
@@ -641,14 +671,29 @@ export function extractOpenAIResponsesFailureError(payload: unknown): OpenAIResp
   if (eventType === "response.failed") {
     return createOpenAIResponsesFailureError(resp?.error ?? rec.error, respId);
   }
+  if (eventType === "response.incomplete") {
+    return createOpenAIResponsesIncompleteError(
+      resp?.incomplete_details ?? rec.incomplete_details,
+      respId
+    );
+  }
   if (eventType === "error") {
     return createOpenAIResponsesFailureError(rec.error ?? rec, respId);
   }
   if (eventType === "response.completed" && resp?.status === "failed") {
     return createOpenAIResponsesFailureError(resp.error ?? rec.error, respId);
   }
+  if (eventType === "response.completed" && resp?.status === "incomplete") {
+    return createOpenAIResponsesIncompleteError(
+      resp.incomplete_details ?? rec.incomplete_details,
+      respId
+    );
+  }
   if (!eventType && rec.status === "failed") {
     return createOpenAIResponsesFailureError(rec.error, respId);
+  }
+  if (!eventType && rec.status === "incomplete") {
+    return createOpenAIResponsesIncompleteError(rec.incomplete_details, respId);
   }
   return null;
 }

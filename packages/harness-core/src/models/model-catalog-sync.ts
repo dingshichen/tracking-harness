@@ -366,21 +366,37 @@ function buildOpenRouterCandidates(payload: unknown, nowIso: string): CatalogCan
     const maxOutputTokens = parsedOutput ?? 16_384;
 
     const supportedParams = Array.isArray(obj.supported_parameters)
-      ? obj.supported_parameters.filter((x): x is string => typeof x === "string")
+      ? obj.supported_parameters
+          .filter((x): x is string => typeof x === "string")
+          .map((x) => x.trim().toLowerCase())
       : [];
     const reasoningObj =
       obj.reasoning && typeof obj.reasoning === "object"
         ? (obj.reasoning as Record<string, unknown>)
         : undefined;
 
-    const hasExplicitReasoningFlag = Boolean(reasoningObj || supportedParams.length > 0);
-    const supportsReasoning = Boolean(
-      reasoningObj ||
-        supportedParams.includes("reasoning") ||
-        supportedParams.includes("include_reasoning")
+    const rawExplicitEfforts = parseExplicitEfforts(
+      reasoningObj?.supported_efforts ??
+        obj.supported_reasoning_efforts ??
+        obj.reasoning_efforts
     );
-    const rawExplicitEfforts = parseExplicitEfforts(reasoningObj?.supported_efforts);
-    const rawDefaultEffort = parseReasoningEffortToken(reasoningObj?.default_effort);
+    const rawDefaultEffort = parseReasoningEffortToken(
+      reasoningObj?.default_effort ?? obj.default_reasoning_effort
+    );
+    const hasReasoningParam =
+      supportedParams.includes("reasoning") ||
+      supportedParams.includes("include_reasoning") ||
+      supportedParams.includes("reasoning_effort");
+    const hasActiveExplicitEffort =
+      rawExplicitEfforts.some((effort) => effort !== "off") ||
+      (rawDefaultEffort !== undefined && rawDefaultEffort !== "off");
+
+    const hasExplicitReasoningFlag = Boolean(
+      reasoningObj || supportedParams.length > 0 || hasActiveExplicitEffort
+    );
+    const supportsReasoning = Boolean(
+      reasoningObj || hasReasoningParam || hasActiveExplicitEffort
+    );
     const combinedExplicitEfforts =
       rawExplicitEfforts.length > 0 && rawDefaultEffort && !rawExplicitEfforts.includes(rawDefaultEffort)
         ? sortUniqueReasoningEfforts([...rawExplicitEfforts, rawDefaultEffort])
@@ -1025,7 +1041,11 @@ export function enrichDiscoveredModels(
             matched.outputModalities,
             item.supportsImageGeneration ? ["text", "image"] : ["text"]
           );
-    const supportsReasoning = item.supportsReasoning ?? matched.supportsReasoning;
+    const hasExplicitItemReasoning =
+      Boolean(item.supportedReasoningEfforts?.some((effort) => effort !== "off")) ||
+      (item.defaultReasoningEffort !== undefined && item.defaultReasoningEffort !== "off");
+    const supportsReasoning =
+      item.supportsReasoning ?? (hasExplicitItemReasoning ? true : matched.supportsReasoning);
     return {
       ...item,
       catalogModelId: matched.id,

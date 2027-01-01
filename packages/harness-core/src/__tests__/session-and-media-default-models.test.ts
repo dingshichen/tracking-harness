@@ -167,7 +167,7 @@ describe("packages/harness-core session & media default models", () => {
           label: "Gemini 2.5 Flash Classifier",
           enabled: true,
           supportsReasoning: true,
-          supportedReasoningEfforts: ["low", "medium", "high"],
+          supportedReasoningEfforts: ["off", "low", "medium", "high"],
           reasoningEffort: "high",
           contextWindowTokens: 1_000_000,
           maxOutputTokens: 8_192,

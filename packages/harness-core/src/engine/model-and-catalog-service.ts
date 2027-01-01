@@ -1,6 +1,8 @@
 import {
   getEnabledModels,
+  reconcileSessionReasoningEffortForModel,
   resolveEffectiveModelConfig,
+  resolveModelDisplayedReasoningEffort,
   type DiscoveredModel,
   type HarnessSettings,
   type IHarnessDriver,
@@ -215,20 +217,38 @@ export class ModelAndCatalogService {
     };
   }
 
-  resolveSessionModelConfig(baseConfig: ModelConfig, session: SessionSummary): ModelConfig {
-    if (session.reasoningEffort !== undefined) {
-      if (!baseConfig.supportsReasoning) {
-        return baseConfig;
-      }
-      if (session.reasoningEffort === "off" && isAlwaysOnThinkingModel(baseConfig)) {
+  resolveModelConfigWithReasoningOverride(
+    baseConfig: ModelConfig,
+    overrideEffort?: ReasoningEffort | null
+  ): ModelConfig {
+    if (overrideEffort === undefined || overrideEffort === null) {
+      return baseConfig;
+    }
+    if (!baseConfig.supportsReasoning) {
+      return baseConfig;
+    }
+    if (overrideEffort === "off" && isAlwaysOnThinkingModel(baseConfig)) {
+      return baseConfig;
+    }
+    const reconciled = reconcileSessionReasoningEffortForModel(baseConfig, overrideEffort);
+    if (reconciled === null) {
+      const resolved = resolveModelDisplayedReasoningEffort(baseConfig, overrideEffort);
+      if (!resolved || resolved === baseConfig.reasoningEffort) {
         return baseConfig;
       }
       return {
         ...baseConfig,
-        reasoningEffort: session.reasoningEffort
+        reasoningEffort: resolved
       };
     }
-    return baseConfig;
+    return {
+      ...baseConfig,
+      reasoningEffort: reconciled
+    };
+  }
+
+  resolveSessionModelConfig(baseConfig: ModelConfig, session: SessionSummary): ModelConfig {
+    return this.resolveModelConfigWithReasoningOverride(baseConfig, session.reasoningEffort);
   }
 
   resolveModelConfig(
