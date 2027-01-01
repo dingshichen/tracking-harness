@@ -55,7 +55,7 @@ interface SubscriptionRow extends Record<string, unknown> {
   bound: boolean;
 }
 
-interface TicketRow extends Record<string, unknown> {
+export interface TicketRow extends Record<string, unknown> {
   id: string;
   bot_id: string;
   title: string;
@@ -116,9 +116,54 @@ function mapAssignmentRow(r: AssignmentRow): Assignment {
   };
 }
 
-async function hydrateTickets(
+interface AssignmentSnapshot {
+  seq: number;
+  state: Assignment["state"];
+  reportJson: string | null;
+  deliveredAt: string | null;
+  idleAt: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  endedReason: string | null;
+}
+
+function toAssignmentSnapshot(a: Assignment, seq: number): AssignmentSnapshot {
+  return {
+    seq,
+    state: a.state,
+    reportJson: a.report ? JSON.stringify(a.report) : null,
+    deliveredAt: a.deliveredAt ?? null,
+    idleAt: a.idleAt ?? null,
+    createdAt: a.createdAt,
+    startedAt: a.startedAt ?? null,
+    endedAt: a.endedAt ?? null,
+    endedReason: a.endedReason ?? null
+  };
+}
+
+function isSameAssignmentSnapshot(a: AssignmentSnapshot, b: AssignmentSnapshot): boolean {
+  return (
+    a.seq === b.seq &&
+    a.state === b.state &&
+    a.reportJson === b.reportJson &&
+    a.deliveredAt === b.deliveredAt &&
+    a.idleAt === b.idleAt &&
+    a.createdAt === b.createdAt &&
+    a.startedAt === b.startedAt &&
+    a.endedAt === b.endedAt &&
+    a.endedReason === b.endedReason
+  );
+}
+
+/**
+ * 批量水合工单列表及其派工记录（单次 `ANY($1::text[])` 查全批派工），供仓储与编排器共用。
+ * @author ding.shichen
+ */
+export async function hydrateTickets(
   q: PgQueryable,
-  rows: TicketRow[]
+  rows: TicketRow[],
+  loadedAssignments?: Map<string, Map<string, AssignmentSnapshot>>
 ): Promise<Ticket[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
@@ -127,13 +172,26 @@ async function hydrateTickets(
     [ids]
   );
   const asgByTicket = new Map<string, Assignment[]>();
+  const snapByTicket = loadedAssignments ? new Map<string, Map<string, AssignmentSnapshot>>() : null;
   for (const r of asgRes.rows) {
+    const mapped = mapAssignmentRow(r);
     const list = asgByTicket.get(r.ticket_id) ?? [];
-    list.push(mapAssignmentRow(r));
+    list.push(mapped);
     asgByTicket.set(r.ticket_id, list);
+    if (snapByTicket) {
+      let snaps = snapByTicket.get(r.ticket_id);
+      if (!snaps) {
+        snaps = new Map<string, AssignmentSnapshot>();
+        snapByTicket.set(r.ticket_id, snaps);
+      }
+      snaps.set(mapped.id, toAssignmentSnapshot(mapped, r.seq));
+    }
   }
 
   return rows.map((r) => {
+    if (loadedAssignments) {
+      loadedAssignments.set(r.id, snapByTicket?.get(r.id) ?? new Map<string, AssignmentSnapshot>());
+    }
     const attention = parseJsonValue<Ticket["attention"] | null>(r.attention, null);
     const ended = parseJsonValue<Ticket["ended"] | null>(r.ended, null);
     const execution = parseJsonValue<Ticket["execution"] | null>(r.execution, null);
@@ -210,6 +268,126 @@ async function hydrateThreads(
 
 function createScopedTx(q: PgQueryable, botId: string, inTx: boolean): PgTxRepositories {
   const lock = inTx ? " FOR UPDATE" : "";
+  // 事务作用域内记录已水合工单的派工值快照，保存时仅写入新增或字段发生变化的派工
+  const loadedAssignments = inTx ? new Map<string, Map<string, AssignmentSnapshot>>() : undefined;
+
+  async function upsertAssignments(
+    ticketId: string,
+    entries: Array<{ id: string; snap: AssignmentSnapshot }>
+  ): Promise<void> {
+    if (entries.length === 0) return;
+    if (entries.length === 1) {
+      const { id, snap } = entries[0]!;
+      await q.query(
+        `INSERT INTO sa_assignments (
+           id, ticket_id, seq, state, report, delivered_at, idle_at,
+           created_at, started_at, ended_at, ended_reason
+         ) VALUES (
+           $1, $2, $3, $4, $5::jsonb, $6::timestamptz, $7::timestamptz,
+           $8::timestamptz, $9::timestamptz, $10::timestamptz, $11
+         )
+         ON CONFLICT (id) DO UPDATE SET
+           seq = EXCLUDED.seq,
+           state = EXCLUDED.state,
+           report = EXCLUDED.report,
+           delivered_at = EXCLUDED.delivered_at,
+           idle_at = EXCLUDED.idle_at,
+           started_at = EXCLUDED.started_at,
+           ended_at = EXCLUDED.ended_at,
+           ended_reason = EXCLUDED.ended_reason
+         WHERE sa_assignments.seq IS DISTINCT FROM EXCLUDED.seq
+            OR sa_assignments.state IS DISTINCT FROM EXCLUDED.state
+            OR sa_assignments.report IS DISTINCT FROM EXCLUDED.report
+            OR sa_assignments.delivered_at IS DISTINCT FROM EXCLUDED.delivered_at
+            OR sa_assignments.idle_at IS DISTINCT FROM EXCLUDED.idle_at
+            OR sa_assignments.started_at IS DISTINCT FROM EXCLUDED.started_at
+            OR sa_assignments.ended_at IS DISTINCT FROM EXCLUDED.ended_at
+            OR sa_assignments.ended_reason IS DISTINCT FROM EXCLUDED.ended_reason`,
+        [
+          id,
+          ticketId,
+          snap.seq,
+          snap.state,
+          snap.reportJson,
+          snap.deliveredAt,
+          snap.idleAt,
+          snap.createdAt,
+          snap.startedAt,
+          snap.endedAt,
+          snap.endedReason
+        ]
+      );
+      return;
+    }
+
+    const ids: string[] = [];
+    const ticketIds: string[] = [];
+    const seqs: number[] = [];
+    const states: string[] = [];
+    const reports: Array<string | null> = [];
+    const deliveredAts: Array<string | null> = [];
+    const idleAts: Array<string | null> = [];
+    const createdAts: string[] = [];
+    const startedAts: Array<string | null> = [];
+    const endedAts: Array<string | null> = [];
+    const endedReasons: Array<string | null> = [];
+
+    for (const { id, snap } of entries) {
+      ids.push(id);
+      ticketIds.push(ticketId);
+      seqs.push(snap.seq);
+      states.push(snap.state);
+      reports.push(snap.reportJson);
+      deliveredAts.push(snap.deliveredAt);
+      idleAts.push(snap.idleAt);
+      createdAts.push(snap.createdAt);
+      startedAts.push(snap.startedAt);
+      endedAts.push(snap.endedAt);
+      endedReasons.push(snap.endedReason);
+    }
+
+    await q.query(
+      `INSERT INTO sa_assignments (
+         id, ticket_id, seq, state, report, delivered_at, idle_at,
+         created_at, started_at, ended_at, ended_reason
+       )
+       SELECT * FROM UNNEST(
+         $1::text[], $2::text[], $3::int[], $4::text[], $5::jsonb[],
+         $6::timestamptz[], $7::timestamptz[], $8::timestamptz[],
+         $9::timestamptz[], $10::timestamptz[], $11::text[]
+       )
+       ON CONFLICT (id) DO UPDATE SET
+         seq = EXCLUDED.seq,
+         state = EXCLUDED.state,
+         report = EXCLUDED.report,
+         delivered_at = EXCLUDED.delivered_at,
+         idle_at = EXCLUDED.idle_at,
+         started_at = EXCLUDED.started_at,
+         ended_at = EXCLUDED.ended_at,
+         ended_reason = EXCLUDED.ended_reason
+       WHERE sa_assignments.seq IS DISTINCT FROM EXCLUDED.seq
+          OR sa_assignments.state IS DISTINCT FROM EXCLUDED.state
+          OR sa_assignments.report IS DISTINCT FROM EXCLUDED.report
+          OR sa_assignments.delivered_at IS DISTINCT FROM EXCLUDED.delivered_at
+          OR sa_assignments.idle_at IS DISTINCT FROM EXCLUDED.idle_at
+          OR sa_assignments.started_at IS DISTINCT FROM EXCLUDED.started_at
+          OR sa_assignments.ended_at IS DISTINCT FROM EXCLUDED.ended_at
+          OR sa_assignments.ended_reason IS DISTINCT FROM EXCLUDED.ended_reason`,
+      [
+        ids,
+        ticketIds,
+        seqs,
+        states,
+        reports,
+        deliveredAts,
+        idleAts,
+        createdAts,
+        startedAts,
+        endedAts,
+        endedReasons
+      ]
+    );
+  }
 
   return {
     queryable: q,
@@ -357,7 +535,7 @@ function createScopedTx(q: PgQueryable, botId: string, inTx: boolean): PgTxRepos
           [id, botId]
         );
         if (!res.rows[0]) return undefined;
-        const hydrated = await hydrateTickets(q, [res.rows[0]]);
+        const hydrated = await hydrateTickets(q, [res.rows[0]], loadedAssignments);
         return hydrated[0];
       },
       save: async (ticket) => {
@@ -407,38 +585,24 @@ function createScopedTx(q: PgQueryable, botId: string, inTx: boolean): PgTxRepos
           ]
         );
 
+        const prevSnaps = loadedAssignments?.get(ticket.id);
+        const dirtyEntries: Array<{ id: string; snap: AssignmentSnapshot }> = [];
+        const nextSnaps = loadedAssignments ? new Map<string, AssignmentSnapshot>() : null;
+
         for (let i = 0; i < ticket.assignments.length; i += 1) {
           const a = ticket.assignments[i]!;
-          await q.query(
-            `INSERT INTO sa_assignments (
-               id, ticket_id, seq, state, report, delivered_at, idle_at,
-               created_at, started_at, ended_at, ended_reason
-             ) VALUES (
-               $1, $2, $3, $4, $5::jsonb, $6::timestamptz, $7::timestamptz,
-               $8::timestamptz, $9::timestamptz, $10::timestamptz, $11
-             )
-             ON CONFLICT (id) DO UPDATE SET
-               state = EXCLUDED.state,
-               report = EXCLUDED.report,
-               delivered_at = EXCLUDED.delivered_at,
-               idle_at = EXCLUDED.idle_at,
-               started_at = EXCLUDED.started_at,
-               ended_at = EXCLUDED.ended_at,
-               ended_reason = EXCLUDED.ended_reason`,
-            [
-              a.id,
-              ticket.id,
-              i,
-              a.state,
-              a.report ? JSON.stringify(a.report) : null,
-              a.deliveredAt ?? null,
-              a.idleAt ?? null,
-              a.createdAt,
-              a.startedAt ?? null,
-              a.endedAt ?? null,
-              a.endedReason ?? null
-            ]
-          );
+          const snap = toAssignmentSnapshot(a, i);
+          if (nextSnaps) nextSnaps.set(a.id, snap);
+          const prev = prevSnaps?.get(a.id);
+          if (!prevSnaps || !prev || !isSameAssignmentSnapshot(prev, snap)) {
+            dirtyEntries.push({ id: a.id, snap });
+          }
+        }
+
+        await upsertAssignments(ticket.id, dirtyEntries);
+
+        if (loadedAssignments && nextSnaps) {
+          loadedAssignments.set(ticket.id, nextSnaps);
         }
       },
       list: async () => {
@@ -446,14 +610,14 @@ function createScopedTx(q: PgQueryable, botId: string, inTx: boolean): PgTxRepos
           `SELECT * FROM sa_tickets WHERE bot_id = $1 ORDER BY created_at DESC`,
           [botId]
         );
-        return hydrateTickets(q, res.rows);
+        return hydrateTickets(q, res.rows, loadedAssignments);
       },
       open: async () => {
         const res = await q.query<TicketRow>(
           `SELECT * FROM sa_tickets WHERE bot_id = $1 AND ended IS NULL ORDER BY created_at DESC`,
           [botId]
         );
-        return hydrateTickets(q, res.rows);
+        return hydrateTickets(q, res.rows, loadedAssignments);
       },
       active: async () => {
         const res = await q.query<TicketRow>(
@@ -462,7 +626,7 @@ function createScopedTx(q: PgQueryable, botId: string, inTx: boolean): PgTxRepos
            ORDER BY created_at DESC`,
           [botId]
         );
-        const all = await hydrateTickets(q, res.rows);
+        const all = await hydrateTickets(q, res.rows, loadedAssignments);
         return all.filter((t) => {
           const latest = latestAssignment(t);
           return (

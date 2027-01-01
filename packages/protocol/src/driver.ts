@@ -573,6 +573,11 @@ export interface IEventLogStore {
     sessionId: string,
     eventType: HarnessEventEnvelope["event"]["type"]
   ): Promise<HarnessEventEnvelope | null>;
+  /** 批量按事件类型读取多个会话各自最近一条匹配事件，避免冷启动列表时逐会话扫描 */
+  readLatestByTypeBatch?(
+    sessionIds: readonly string[],
+    eventType: HarnessEventEnvelope["event"]["type"]
+  ): Promise<Map<string, HarnessEventEnvelope>>;
   /** 截断指定序号之后的历史事件并同步维护检索索引，保持序号单调递增 */
   truncateAfter?(
     sessionId: string,

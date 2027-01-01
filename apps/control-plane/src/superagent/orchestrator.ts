@@ -75,7 +75,12 @@ import { CHAT_ATTACHMENT_PATH_RE, ChatSessionService } from "../chat/chat-sessio
 import { isBotDisabled, parseJsonValue, type BotRow } from "../chat/types.js";
 import { SuperagentEffectsQueue } from "./effects.js";
 import { SuperagentOutboxService } from "./outbox.js";
-import { createPgSuperagentRepositories, extractQueryable } from "./pg-repositories.js";
+import {
+  createPgSuperagentRepositories,
+  extractQueryable,
+  hydrateTickets,
+  type TicketRow
+} from "./pg-repositories.js";
 import { readSuperagentResource } from "./resources.js";
 import { SuperagentSandboxClient } from "./sandbox-client.js";
 import { verifySuperagentCallbackToken } from "./types.js";
@@ -2312,18 +2317,25 @@ export class SuperagentOrchestrator {
 
   private async resolveAttentionRecipientUserId(
     botId: string,
-    ticket: Ticket
+    ticket: Ticket,
+    prefetchedTriggers?: ReadonlyMap<string, Trigger>
   ): Promise<string | undefined> {
     const repo = this.getRepo(botId);
+    const getTrigger = async (id: string): Promise<Trigger | undefined> => {
+      if (prefetchedTriggers) {
+        return prefetchedTriggers.get(`${botId}:${id}`);
+      }
+      return repo.triggers.get(id);
+    };
     const triggerId = ticket.attention?.triggerId ?? ticket.origin.triggerId;
     if (triggerId) {
-      const trig = await repo.triggers.get(triggerId);
+      const trig = await getTrigger(triggerId);
       if (trig?.actor.source === "chat" && trig.actor.id) {
         return trig.actor.id;
       }
     }
     if (ticket.origin.triggerId && ticket.origin.triggerId !== triggerId) {
-      const orig = await repo.triggers.get(ticket.origin.triggerId);
+      const orig = await getTrigger(ticket.origin.triggerId);
       if (orig?.actor.source === "chat" && orig.actor.id) {
         return orig.actor.id;
       }
@@ -2396,23 +2408,71 @@ export class SuperagentOrchestrator {
     tickets: BotTicketCard[];
     pendingAttentions: BotTicketAttention[];
   }> {
-    const rows = await this.db.query<{ id: string; bot_id: string; bot_name: string }>(
-      `SELECT DISTINCT t.id, t.bot_id, b.name AS bot_name
+    type TicketWithBotRow = TicketRow & { bot_name: string };
+    const rows = await this.db.query<TicketWithBotRow>(
+      `SELECT t.*, b.name AS bot_name
        FROM sa_tickets t
        JOIN cc_bots b ON b.id = t.bot_id
-       LEFT JOIN sa_subscriptions s ON s.bot_id = t.bot_id AND s.ticket_id = t.id
-       WHERE s.thread_key LIKE $1 OR t.channels::text LIKE $2`,
+       WHERE EXISTS (
+         SELECT 1
+         FROM sa_subscriptions s
+         WHERE s.bot_id = t.bot_id
+           AND s.ticket_id = t.id
+           AND s.thread_key LIKE $1
+       )
+          OR t.channels::text LIKE $2`,
       [`chat:${sessionId}:%`, `%"sessionId":"${sessionId}"%`]
     );
+    const hydratedTickets = await hydrateTickets(this.db, rows.rows);
     const tickets: BotTicketCard[] = [];
     const pendingAttentions: BotTicketAttention[] = [];
-    for (const r of rows.rows) {
-      const t = await this.getRepo(r.bot_id).tickets.get(r.id);
-      if (!t) continue;
+
+    // 批量预加载待确认工单关联的 Trigger，避免多工单待确认时逐条查询 sa_triggers
+    const attentionTriggerIds = new Set<string>();
+    const attentionBotIds = new Set<string>();
+    for (let i = 0; i < hydratedTickets.length; i += 1) {
+      const t = hydratedTickets[i]!;
+      const r = rows.rows[i]!;
+      if (!t.ended && t.attention) {
+        if (t.attention.triggerId) {
+          attentionTriggerIds.add(t.attention.triggerId);
+          attentionBotIds.add(r.bot_id);
+        }
+        if (t.origin.triggerId) {
+          attentionTriggerIds.add(t.origin.triggerId);
+          attentionBotIds.add(r.bot_id);
+        }
+      }
+    }
+
+    let prefetchedTriggers: Map<string, Trigger> | undefined;
+    if (attentionTriggerIds.size > 0) {
+      const trigRes = await this.db.query<{ id: string; bot_id: string; value: unknown }>(
+        `SELECT id, bot_id, value
+         FROM sa_triggers
+         WHERE id = ANY($1::text[]) AND bot_id = ANY($2::text[])`,
+        [Array.from(attentionTriggerIds), Array.from(attentionBotIds)]
+      );
+      prefetchedTriggers = new Map<string, Trigger>();
+      for (const tr of trigRes.rows) {
+        const parsed = parseJsonValue<Trigger | null>(tr.value, null);
+        if (parsed) {
+          prefetchedTriggers.set(`${tr.bot_id}:${tr.id}`, parsed);
+        }
+      }
+    }
+
+    for (let i = 0; i < hydratedTickets.length; i += 1) {
+      const t = hydratedTickets[i]!;
+      const r = rows.rows[i]!;
       const card = this.toProtocolTicketCard(r.bot_id, r.bot_name, t);
       tickets.push(card);
       if (!t.ended && t.attention) {
-        const recipientUserId = await this.resolveAttentionRecipientUserId(r.bot_id, t);
+        const recipientUserId = await this.resolveAttentionRecipientUserId(
+          r.bot_id,
+          t,
+          prefetchedTriggers
+        );
         if (!viewerUserId || !recipientUserId || recipientUserId === viewerUserId) {
           pendingAttentions.push({
             id: t.attention.id,
@@ -2437,11 +2497,16 @@ export class SuperagentOrchestrator {
         .listActiveBotTakeoverLeasesForSession(sessionId)
         .catch(() => []);
       const ticketById = new Map(tickets.map((t) => [t.ticketId, t]));
+      const botRowCache = new Map<string, Awaited<ReturnType<typeof this.botDirectory.getBotRow>>>();
       for (const lease of activeTakeoverLeases) {
         if (!lease.ticket_id) continue;
         const ticketCard = ticketById.get(lease.ticket_id);
         if (ticketCard?.ended) continue;
-        const botRow = await this.botDirectory.getBotRow(lease.scope_id).catch(() => null);
+        let botRow = botRowCache.get(lease.scope_id);
+        if (botRow === undefined && !botRowCache.has(lease.scope_id)) {
+          botRow = await this.botDirectory.getBotRow(lease.scope_id).catch(() => null);
+          botRowCache.set(lease.scope_id, botRow);
+        }
         if (!botRow) continue;
         const recipientUserId = botRow.owner_user_id;
         if (viewerUserId && viewerUserId !== recipientUserId) {
@@ -2499,20 +2564,21 @@ export class SuperagentOrchestrator {
     sessionId: string,
     rootMessageId: string
   ): Promise<BotTicketCard[]> {
+    type TicketWithBotRow = TicketRow & { bot_name: string };
     const tKey = `chat:${sessionId}:${rootMessageId}`;
-    const rows = await this.db.query<{ ticket_id: string; bot_id: string; bot_name: string }>(
-      `SELECT s.ticket_id, s.bot_id, b.name AS bot_name
+    const rows = await this.db.query<TicketWithBotRow>(
+      `SELECT t.*, b.name AS bot_name
        FROM sa_subscriptions s
+       JOIN sa_tickets t ON t.id = s.ticket_id AND t.bot_id = s.bot_id
        JOIN cc_bots b ON b.id = s.bot_id
        WHERE s.thread_key = $1`,
       [tKey]
     );
-    const out: BotTicketCard[] = [];
-    for (const r of rows.rows) {
-      const t = await this.getRepo(r.bot_id).tickets.get(r.ticket_id);
-      if (t) out.push(this.toProtocolTicketCard(r.bot_id, r.bot_name, t));
-    }
-    return out;
+    const hydratedTickets = await hydrateTickets(this.db, rows.rows);
+    return hydratedTickets.map((t, idx) => {
+      const r = rows.rows[idx]!;
+      return this.toProtocolTicketCard(r.bot_id, r.bot_name, t);
+    });
   }
 
   private async stopAllTicketsInSession(sessionId: string, reason: string): Promise<void> {

@@ -559,6 +559,29 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       }
     );
 
+    const readLatestByTypeStmt = this.db.prepare(
+      `SELECT session_id, seq, run_id, timestamp, event_json
+       FROM event_log
+       WHERE session_id = ?
+         AND (CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.type') END) = ?
+       ORDER BY seq DESC
+       LIMIT 1`
+    );
+
+    const rowToEnvelope = (row: {
+      session_id: string;
+      seq: number;
+      run_id: string;
+      timestamp: string;
+      event_json: string;
+    }): HarnessEventEnvelope => ({
+      seq: row.seq,
+      sessionId: row.session_id,
+      runId: row.run_id,
+      timestamp: row.timestamp,
+      event: JSON.parse(row.event_json) as HarnessEvent
+    });
+
     this.events = {
       append: async (sessionId, runId, event) => {
         const envelope = appendTx(sessionId, runId, event);
@@ -577,24 +600,10 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           timestamp: string;
           event_json: string;
         }>;
-        return rows.map((r) => ({
-          seq: r.seq,
-          sessionId: r.session_id,
-          runId: r.run_id,
-          timestamp: r.timestamp,
-          event: JSON.parse(r.event_json) as HarnessEvent
-        }));
+        return rows.map(rowToEnvelope);
       },
       readLatestByType: async (sessionId, eventType) => {
-        const row = this.db
-          .prepare(
-            `SELECT session_id, seq, run_id, timestamp, event_json
-             FROM event_log
-             WHERE session_id = ? AND json_extract(event_json, '$.type') = ?
-             ORDER BY seq DESC
-             LIMIT 1`
-          )
-          .get(sessionId, eventType) as
+        const row = readLatestByTypeStmt.get(sessionId, eventType) as
           | {
               session_id: string;
               seq: number;
@@ -603,14 +612,28 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
               event_json: string;
             }
           | undefined;
-        if (!row) return null;
-        return {
-          seq: row.seq,
-          sessionId: row.session_id,
-          runId: row.run_id,
-          timestamp: row.timestamp,
-          event: JSON.parse(row.event_json) as HarnessEvent
-        };
+        return row ? rowToEnvelope(row) : null;
+      },
+      readLatestByTypeBatch: async (sessionIds, eventType) => {
+        const result = new Map<string, HarnessEventEnvelope>();
+        const seen = new Set<string>();
+        for (const sessionId of sessionIds) {
+          if (seen.has(sessionId)) continue;
+          seen.add(sessionId);
+          const row = readLatestByTypeStmt.get(sessionId, eventType) as
+            | {
+                session_id: string;
+                seq: number;
+                run_id: string;
+                timestamp: string;
+                event_json: string;
+              }
+            | undefined;
+          if (row) {
+            result.set(sessionId, rowToEnvelope(row));
+          }
+        }
+        return result;
       },
       truncateAfter: async (sessionId, maxSeqInclusive) => truncateTx(sessionId, maxSeqInclusive),
       subscribe: (sessionId, listener) => {
@@ -687,18 +710,71 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
       }
     };
 
+    const getTraceStorageMetaStmt = this.db.prepare(
+      "SELECT full_span_count, total_payload_bytes FROM trace_storage_meta WHERE id = 1"
+    );
+    const getSpanPayloadMetaStmt = this.db.prepare(
+      "SELECT has_full_payload, payload_bytes FROM trace_spans WHERE span_id = ?"
+    );
+    const adjustRunPayloadBytesStmt = this.db.prepare(
+      `UPDATE trace_runs
+       SET payload_bytes = MAX(0, payload_bytes + ?)
+       WHERE run_id = ?`
+    );
+    const clearSpanPayloadStmt = this.db.prepare(
+      "UPDATE trace_spans SET payload_json = NULL, has_full_payload = 0, payload_bytes = 0 WHERE span_id = ?"
+    );
+    const fifoPayloadCandidatesStmt = this.db.prepare(
+      `SELECT span_id, run_id, payload_bytes
+       FROM trace_spans
+       WHERE has_full_payload = 1
+       ORDER BY started_at ASC, seq ASC, span_id ASC`
+    );
+    const upsertSpanWithPayloadStmt = this.db.prepare(
+      `INSERT INTO trace_spans (
+         span_id, run_id, session_id, parent_span_id, seq, kind, actor, name, step_index,
+         started_at, completed_at, duration_ms, ttft_ms, approval_wait_ms, status,
+         has_full_payload, payload_bytes, summary_json, payload_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(span_id) DO UPDATE SET
+         parent_span_id = COALESCE(excluded.parent_span_id, trace_spans.parent_span_id),
+         completed_at = COALESCE(excluded.completed_at, trace_spans.completed_at),
+         duration_ms = excluded.duration_ms,
+         ttft_ms = COALESCE(excluded.ttft_ms, trace_spans.ttft_ms),
+         approval_wait_ms = COALESCE(excluded.approval_wait_ms, trace_spans.approval_wait_ms),
+         status = excluded.status,
+         has_full_payload = excluded.has_full_payload,
+         payload_bytes = excluded.payload_bytes,
+         summary_json = excluded.summary_json,
+         payload_json = excluded.payload_json`
+    );
+    const upsertSpanSummaryOnlyStmt = this.db.prepare(
+      `INSERT INTO trace_spans (
+         span_id, run_id, session_id, parent_span_id, seq, kind, actor, name, step_index,
+         started_at, completed_at, duration_ms, ttft_ms, approval_wait_ms, status,
+         has_full_payload, payload_bytes, summary_json, payload_json
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+       ON CONFLICT(span_id) DO UPDATE SET
+         parent_span_id = COALESCE(excluded.parent_span_id, trace_spans.parent_span_id),
+         completed_at = COALESCE(excluded.completed_at, trace_spans.completed_at),
+         duration_ms = excluded.duration_ms,
+         ttft_ms = COALESCE(excluded.ttft_ms, trace_spans.ttft_ms),
+         approval_wait_ms = COALESCE(excluded.approval_wait_ms, trace_spans.approval_wait_ms),
+         status = excluded.status,
+         summary_json = excluded.summary_json`
+    );
+
     const prunePayloadsSync = (
       maxBytes: number,
       clearAll: boolean,
       excludeSpanId?: string
     ): { clearedSpans: number; freedBytes: number } => {
+      const storageMeta = (getTraceStorageMetaStmt.get() as
+        | { full_span_count: number; total_payload_bytes: number }
+        | undefined) ?? { full_span_count: 0, total_payload_bytes: 0 };
+
       if (clearAll) {
-        const totals = this.db
-          .prepare(
-            "SELECT COUNT(*) as cnt, COALESCE(SUM(payload_bytes), 0) as total_bytes FROM trace_spans WHERE has_full_payload = 1"
-          )
-          .get() as { cnt: number; total_bytes: number };
-        if (totals.cnt === 0 && totals.total_bytes === 0) {
+        if (storageMeta.full_span_count === 0 && storageMeta.total_payload_bytes === 0) {
           return { clearedSpans: 0, freedBytes: 0 };
         }
         this.db
@@ -707,35 +783,31 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           )
           .run();
         this.db.prepare("UPDATE trace_runs SET payload_bytes = 0 WHERE payload_bytes > 0").run();
-        return { clearedSpans: totals.cnt, freedBytes: totals.total_bytes };
+        return {
+          clearedSpans: storageMeta.full_span_count,
+          freedBytes: storageMeta.total_payload_bytes
+        };
       }
 
       const cap = Math.max(0, maxBytes);
-      const currentTotalRow = this.db
-        .prepare("SELECT COALESCE(SUM(payload_bytes), 0) as total_bytes FROM trace_spans WHERE has_full_payload = 1")
-        .get() as { total_bytes: number };
-      let currentBytes = currentTotalRow.total_bytes;
+      let currentBytes = storageMeta.total_payload_bytes;
       if (currentBytes <= cap) {
         return { clearedSpans: 0, freedBytes: 0 };
       }
 
-      const candidates = this.db
-        .prepare(
-          `SELECT span_id, run_id, payload_bytes
-           FROM trace_spans
-           WHERE has_full_payload = 1
-           ORDER BY started_at ASC, seq ASC`
-        )
-        .all() as Array<{ span_id: string; run_id: string; payload_bytes: number }>;
-
+      // 仅按 FIFO 索引惰性步进读取实际需要淘汰的候选行，达到阈值立即释放游标
       const toClearIds: string[] = [];
-      const affectedRunIds = new Set<string>();
+      const freedBytesByRun = new Map<string, number>();
       let freedBytes = 0;
-      for (const row of candidates) {
+      for (const row of fifoPayloadCandidatesStmt.iterate() as IterableIterator<{
+        span_id: string;
+        run_id: string;
+        payload_bytes: number;
+      }>) {
         if (currentBytes <= cap) break;
         if (excludeSpanId && row.span_id === excludeSpanId) continue;
         toClearIds.push(row.span_id);
-        affectedRunIds.add(row.run_id);
+        freedBytesByRun.set(row.run_id, (freedBytesByRun.get(row.run_id) ?? 0) + row.payload_bytes);
         currentBytes -= row.payload_bytes;
         freedBytes += row.payload_bytes;
       }
@@ -744,20 +816,14 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         return { clearedSpans: 0, freedBytes: 0 };
       }
 
-      const updateSpanStmt = this.db.prepare(
-        "UPDATE trace_spans SET payload_json = NULL, has_full_payload = 0, payload_bytes = 0 WHERE span_id = ?"
-      );
       for (const id of toClearIds) {
-        updateSpanStmt.run(id);
+        clearSpanPayloadStmt.run(id);
       }
 
-      const recalcRunStmt = this.db.prepare(
-        `UPDATE trace_runs
-         SET payload_bytes = COALESCE((SELECT SUM(payload_bytes) FROM trace_spans WHERE run_id = trace_runs.run_id), 0)
-         WHERE run_id = ?`
-      );
-      for (const rId of affectedRunIds) {
-        recalcRunStmt.run(rId);
+      for (const [rId, runFreedBytes] of freedBytesByRun.entries()) {
+        if (runFreedBytes > 0) {
+          adjustRunPayloadBytesStmt.run(-runFreedBytes, rId);
+        }
       }
 
       return { clearedSpans: toClearIds.length, freedBytes };
@@ -769,7 +835,11 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
          started_at, completed_at, total_duration_ms, active_duration_ms, wait_duration_ms,
          llm_call_count, llm_duration_ms, tool_call_count, tool_duration_ms,
          usage_json, payload_bytes, error_message
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (
+         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         MAX(?, COALESCE((SELECT SUM(payload_bytes) FROM trace_spans WHERE run_id = ? AND has_full_payload = 1), 0)),
+         ?
+       )
        ON CONFLICT(run_id) DO UPDATE SET
          trace_level = excluded.trace_level,
          status = excluded.status,
@@ -783,7 +853,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
          tool_call_count = excluded.tool_call_count,
          tool_duration_ms = excluded.tool_duration_ms,
          usage_json = COALESCE(excluded.usage_json, trace_runs.usage_json),
-         payload_bytes = COALESCE((SELECT SUM(payload_bytes) FROM trace_spans WHERE run_id = excluded.run_id), excluded.payload_bytes),
+         payload_bytes = trace_runs.payload_bytes,
          error_message = excluded.error_message`
     );
 
@@ -803,99 +873,70 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           payloadBytes: hasPayloadArg ? payloadBytes : span.payloadBytes
         };
 
+        const prevMeta = hasPayloadArg
+          ? (getSpanPayloadMetaStmt.get(effectiveSpan.spanId) as
+              | { has_full_payload: number; payload_bytes: number }
+              | undefined)
+          : undefined;
+        const oldPayloadBytes = prevMeta?.has_full_payload ? prevMeta.payload_bytes : 0;
+
         if (hasPayloadArg) {
-          this.db
-            .prepare(
-              `INSERT INTO trace_spans (
-                 span_id, run_id, session_id, parent_span_id, seq, kind, actor, name, step_index,
-                 started_at, completed_at, duration_ms, ttft_ms, approval_wait_ms, status,
-                 has_full_payload, payload_bytes, summary_json, payload_json
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(span_id) DO UPDATE SET
-                 parent_span_id = COALESCE(excluded.parent_span_id, trace_spans.parent_span_id),
-                 completed_at = COALESCE(excluded.completed_at, trace_spans.completed_at),
-                 duration_ms = excluded.duration_ms,
-                 ttft_ms = COALESCE(excluded.ttft_ms, trace_spans.ttft_ms),
-                 approval_wait_ms = COALESCE(excluded.approval_wait_ms, trace_spans.approval_wait_ms),
-                 status = excluded.status,
-                 has_full_payload = excluded.has_full_payload,
-                 payload_bytes = excluded.payload_bytes,
-                 summary_json = excluded.summary_json,
-                 payload_json = excluded.payload_json`
-            )
-            .run(
-              effectiveSpan.spanId,
-              effectiveSpan.runId,
-              effectiveSpan.sessionId,
-              effectiveSpan.parentSpanId ?? null,
-              effectiveSpan.seq,
-              effectiveSpan.kind,
-              effectiveSpan.actor,
-              effectiveSpan.name,
-              effectiveSpan.stepIndex ?? null,
-              effectiveSpan.startedAt,
-              effectiveSpan.completedAt ?? null,
-              Math.round(effectiveSpan.durationMs),
-              effectiveSpan.ttftMs !== undefined ? Math.round(effectiveSpan.ttftMs) : null,
-              effectiveSpan.approvalWaitMs !== undefined
-                ? Math.round(effectiveSpan.approvalWaitMs)
-                : null,
-              effectiveSpan.status,
-              hasFullPayload,
-              payloadBytes,
-              JSON.stringify(effectiveSpan),
-              payloadJson
-            );
+          upsertSpanWithPayloadStmt.run(
+            effectiveSpan.spanId,
+            effectiveSpan.runId,
+            effectiveSpan.sessionId,
+            effectiveSpan.parentSpanId ?? null,
+            effectiveSpan.seq,
+            effectiveSpan.kind,
+            effectiveSpan.actor,
+            effectiveSpan.name,
+            effectiveSpan.stepIndex ?? null,
+            effectiveSpan.startedAt,
+            effectiveSpan.completedAt ?? null,
+            Math.round(effectiveSpan.durationMs),
+            effectiveSpan.ttftMs !== undefined ? Math.round(effectiveSpan.ttftMs) : null,
+            effectiveSpan.approvalWaitMs !== undefined
+              ? Math.round(effectiveSpan.approvalWaitMs)
+              : null,
+            effectiveSpan.status,
+            hasFullPayload,
+            payloadBytes,
+            JSON.stringify(effectiveSpan),
+            payloadJson
+          );
         } else {
-          this.db
-            .prepare(
-              `INSERT INTO trace_spans (
-                 span_id, run_id, session_id, parent_span_id, seq, kind, actor, name, step_index,
-                 started_at, completed_at, duration_ms, ttft_ms, approval_wait_ms, status,
-                 has_full_payload, payload_bytes, summary_json, payload_json
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-               ON CONFLICT(span_id) DO UPDATE SET
-                 parent_span_id = COALESCE(excluded.parent_span_id, trace_spans.parent_span_id),
-                 completed_at = COALESCE(excluded.completed_at, trace_spans.completed_at),
-                 duration_ms = excluded.duration_ms,
-                 ttft_ms = COALESCE(excluded.ttft_ms, trace_spans.ttft_ms),
-                 approval_wait_ms = COALESCE(excluded.approval_wait_ms, trace_spans.approval_wait_ms),
-                 status = excluded.status,
-                 summary_json = excluded.summary_json`
-            )
-            .run(
-              effectiveSpan.spanId,
-              effectiveSpan.runId,
-              effectiveSpan.sessionId,
-              effectiveSpan.parentSpanId ?? null,
-              effectiveSpan.seq,
-              effectiveSpan.kind,
-              effectiveSpan.actor,
-              effectiveSpan.name,
-              effectiveSpan.stepIndex ?? null,
-              effectiveSpan.startedAt,
-              effectiveSpan.completedAt ?? null,
-              Math.round(effectiveSpan.durationMs),
-              effectiveSpan.ttftMs !== undefined ? Math.round(effectiveSpan.ttftMs) : null,
-              effectiveSpan.approvalWaitMs !== undefined
-                ? Math.round(effectiveSpan.approvalWaitMs)
-                : null,
-              effectiveSpan.status,
-              0,
-              0,
-              JSON.stringify(effectiveSpan)
-            );
+          upsertSpanSummaryOnlyStmt.run(
+            effectiveSpan.spanId,
+            effectiveSpan.runId,
+            effectiveSpan.sessionId,
+            effectiveSpan.parentSpanId ?? null,
+            effectiveSpan.seq,
+            effectiveSpan.kind,
+            effectiveSpan.actor,
+            effectiveSpan.name,
+            effectiveSpan.stepIndex ?? null,
+            effectiveSpan.startedAt,
+            effectiveSpan.completedAt ?? null,
+            Math.round(effectiveSpan.durationMs),
+            effectiveSpan.ttftMs !== undefined ? Math.round(effectiveSpan.ttftMs) : null,
+            effectiveSpan.approvalWaitMs !== undefined
+              ? Math.round(effectiveSpan.approvalWaitMs)
+              : null,
+            effectiveSpan.status,
+            0,
+            0,
+            JSON.stringify(effectiveSpan)
+          );
         }
 
-        if (payloadBytes > 0) {
-          this.db
-            .prepare(
-              `UPDATE trace_runs
-               SET payload_bytes = COALESCE((SELECT SUM(payload_bytes) FROM trace_spans WHERE run_id = ?), 0)
-               WHERE run_id = ?`
-            )
-            .run(effectiveSpan.runId, effectiveSpan.runId);
-          prunePayloadsSync(maxStorageBytes, false, effectiveSpan.spanId);
+        if (hasPayloadArg) {
+          const deltaBytes = payloadBytes - oldPayloadBytes;
+          if (deltaBytes !== 0) {
+            adjustRunPayloadBytesStmt.run(deltaBytes, effectiveSpan.runId);
+          }
+          if (payloadBytes > 0) {
+            prunePayloadsSync(maxStorageBytes, false, effectiveSpan.spanId);
+          }
         }
       }
     );
@@ -919,6 +960,7 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           Math.round(run.toolDurationMs),
           run.usage ? JSON.stringify(run.usage) : null,
           run.payloadBytes,
+          run.runId,
           run.errorMessage ?? null
         );
       },
@@ -990,14 +1032,11 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           .prepare("SELECT COUNT(*) as cnt FROM trace_runs")
           .get() as { cnt: number };
         const spanRow = this.db
-          .prepare(
-            `SELECT
-               COUNT(*) as span_cnt,
-               COALESCE(SUM(CASE WHEN has_full_payload = 1 THEN 1 ELSE 0 END), 0) as full_cnt,
-               COALESCE(SUM(payload_bytes), 0) as payload_bytes
-             FROM trace_spans`
-          )
-          .get() as { span_cnt: number; full_cnt: number; payload_bytes: number };
+          .prepare("SELECT COUNT(*) as span_cnt FROM trace_spans")
+          .get() as { span_cnt: number };
+        const storageMeta = (getTraceStorageMetaStmt.get() as
+          | { full_span_count: number; total_payload_bytes: number }
+          | undefined) ?? { full_span_count: 0, total_payload_bytes: 0 };
         const defaultLogPath =
           this.dbPath !== ":memory:"
             ? path.join(path.dirname(path.resolve(this.dbPath)), "logs", "agent-trace.jsonl")
@@ -1005,8 +1044,8 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         return {
           runCount: runRow.cnt,
           spanCount: spanRow.span_cnt,
-          fullSpanCount: spanRow.full_cnt,
-          payloadBytes: spanRow.payload_bytes,
+          fullSpanCount: storageMeta.full_span_count,
+          payloadBytes: storageMeta.total_payload_bytes,
           maxStorageBytes: options?.maxStorageBytes ?? DEFAULT_TRACE_STORAGE_MAX_BYTES,
           ...(options?.traceLogPath ?? defaultLogPath
             ? { traceLogPath: options?.traceLogPath ?? defaultLogPath }
@@ -1096,6 +1135,12 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         PRIMARY KEY (session_id, seq)
       );
       CREATE INDEX IF NOT EXISTS idx_event_log_session ON event_log (session_id, seq);
+      CREATE INDEX IF NOT EXISTS idx_event_log_session_type_seq
+        ON event_log (
+          session_id,
+          (CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.type') END),
+          seq DESC
+        );
       CREATE TABLE IF NOT EXISTS routines (
         id TEXT PRIMARY KEY,
         data_json TEXT NOT NULL
@@ -1154,9 +1199,90 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
         ON trace_spans (run_id, seq ASC);
       CREATE INDEX IF NOT EXISTS idx_trace_spans_session
         ON trace_spans (session_id);
-      CREATE INDEX IF NOT EXISTS idx_trace_spans_payload_fifo
-        ON trace_spans (started_at ASC)
+      CREATE TABLE IF NOT EXISTS trace_storage_meta (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        full_span_count INTEGER NOT NULL DEFAULT 0,
+        total_payload_bytes INTEGER NOT NULL DEFAULT 0
+      );
+    `);
+
+    // 升级 FIFO 部分索引包含 (started_at ASC, seq ASC, span_id ASC)，支持无临时排序的惰性按需淘汰
+    const fifoIdxCols = (
+      this.db.prepare("PRAGMA index_info('idx_trace_spans_payload_fifo')").all() as Array<{
+        name: string | null;
+      }>
+    ).map((c) => c.name);
+    if (
+      fifoIdxCols.length !== 3 ||
+      fifoIdxCols[0] !== "started_at" ||
+      fifoIdxCols[1] !== "seq" ||
+      fifoIdxCols[2] !== "span_id"
+    ) {
+      this.db.exec(`
+        DROP INDEX IF EXISTS idx_trace_spans_payload_fifo;
+        CREATE INDEX idx_trace_spans_payload_fifo
+          ON trace_spans (started_at ASC, seq ASC, span_id ASC)
+          WHERE has_full_payload = 1;
+      `);
+    }
+
+    // 仅在缺失计数行时执行一次性回填，重启已有库时 O(1) 主键命中跳过全表扫描
+    const hasTraceStorageMeta = this.db
+      .prepare("SELECT 1 FROM trace_storage_meta WHERE id = 1")
+      .get();
+    if (!hasTraceStorageMeta) {
+      this.db.exec(`
+        INSERT INTO trace_storage_meta (id, full_span_count, total_payload_bytes)
+        SELECT
+          1,
+          COUNT(*),
+          COALESCE(SUM(payload_bytes), 0)
+        FROM trace_spans
         WHERE has_full_payload = 1;
+      `);
+    }
+
+    // 通过触发器在事务内同步维护全库保留载荷计数与字节数，兼容写入、更新、清理与删会话
+    this.db.exec(`
+      CREATE TRIGGER IF NOT EXISTS trg_trace_spans_payload_ai
+      AFTER INSERT ON trace_spans
+      WHEN NEW.has_full_payload = 1
+      BEGIN
+        UPDATE trace_storage_meta
+        SET full_span_count = MAX(0, full_span_count + 1),
+            total_payload_bytes = MAX(0, total_payload_bytes + NEW.payload_bytes)
+        WHERE id = 1;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_trace_spans_payload_au
+      AFTER UPDATE OF has_full_payload, payload_bytes ON trace_spans
+      WHEN OLD.has_full_payload <> NEW.has_full_payload OR OLD.payload_bytes <> NEW.payload_bytes
+      BEGIN
+        UPDATE trace_storage_meta
+        SET full_span_count = MAX(
+              0,
+              full_span_count
+                + (CASE WHEN NEW.has_full_payload = 1 THEN 1 ELSE 0 END)
+                - (CASE WHEN OLD.has_full_payload = 1 THEN 1 ELSE 0 END)
+            ),
+            total_payload_bytes = MAX(
+              0,
+              total_payload_bytes
+                + (CASE WHEN NEW.has_full_payload = 1 THEN NEW.payload_bytes ELSE 0 END)
+                - (CASE WHEN OLD.has_full_payload = 1 THEN OLD.payload_bytes ELSE 0 END)
+            )
+        WHERE id = 1;
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_trace_spans_payload_ad
+      AFTER DELETE ON trace_spans
+      WHEN OLD.has_full_payload = 1
+      BEGIN
+        UPDATE trace_storage_meta
+        SET full_span_count = MAX(0, full_span_count - 1),
+            total_payload_bytes = MAX(0, total_payload_bytes - OLD.payload_bytes)
+        WHERE id = 1;
+      END;
     `);
 
     // 兼容既有 SQLite 库：检查并补充新增的会话元数据列

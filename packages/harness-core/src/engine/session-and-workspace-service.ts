@@ -303,6 +303,7 @@ export class SessionAndWorkspaceService {
     await this.applyAutoArchivePolicy().catch(() => []);
     const list = await this.driver.persistence.sessions.list();
     const visible = list.filter((s) => !s.isEphemeral);
+    await this.controlManager.primeSessionControls(visible);
     return Promise.all(visible.map((s) => this.controlManager.enrichSessionSummary(s)));
   }
 
@@ -862,19 +863,25 @@ export class SessionAndWorkspaceService {
     return this.driver.persistence.sessionGroups.create(group);
   }
 
-  /** 重命名分组，并让已装配的代理下次按新名称重建。 */
+  /** 重命名分组，仅失效该分组下已装配的代理缓存，避免影响其他分组。 */
   async renameSessionGroup(groupId: string, name: string): Promise<SessionGroup> {
     const trimmed = name.trim();
     if (!trimmed) {
       throw new Error("Session group name cannot be empty");
     }
     const updated = await this.driver.persistence.sessionGroups.rename(groupId, trimmed);
-    this.runtimeState.activeAgents.clear();
+    const affectedSessions = (await this.driver.persistence.sessions.list()).filter(
+      (s) => s.groupId === groupId
+    );
+    for (const session of affectedSessions) {
+      this.runtimeState.activeAgents.delete(session.id);
+    }
     return updated;
   }
 
   /**
-   * 更新分组级轻量 Project 配置（名称、简介、专属指令与关联参考资料），并同步刷新受影响会话的上下文快照。
+   * 更新分组级轻量 Project 配置（名称、简介、专属指令与关联参考资料），
+   * 仅失效并刷新属于该分组的受影响会话，不触碰其他分组的历史事件与 Agent 缓存。
    *
    * @author ding.shichen
    */
@@ -905,20 +912,35 @@ export class SessionAndWorkspaceService {
       patch.references = normalizeSessionGroupReferences(input.references);
     }
     const updated = await this.driver.persistence.sessionGroups.update(input.groupId, patch);
-    this.runtimeState.activeAgents.clear();
-    await this.contextService.refreshSessionContextSnapshots(
-      await this.settingsService.getRawSettings()
+    const affectedSessions = (await this.driver.persistence.sessions.list()).filter(
+      (s) => s.groupId === input.groupId
     );
+    for (const session of affectedSessions) {
+      this.runtimeState.activeAgents.delete(session.id);
+    }
+    if (affectedSessions.length > 0) {
+      await this.contextService.refreshSessionContextSnapshots(
+        await this.settingsService.getRawSettings(),
+        affectedSessions
+      );
+    }
     return updated;
   }
 
-  /** 删除分组，并刷新仍引用它的会话上下文。 */
+  /** 删除分组，仅失效并刷新原属于该分组的会话缓存与上下文。 */
   async deleteSessionGroup(groupId: string): Promise<{ deleted: boolean }> {
+    const affectedBeforeDelete = (await this.driver.persistence.sessions.list()).filter(
+      (s) => s.groupId === groupId
+    );
     const deleted = await this.driver.persistence.sessionGroups.delete(groupId);
-    if (deleted) {
-      this.runtimeState.activeAgents.clear();
+    if (deleted && affectedBeforeDelete.length > 0) {
+      const detachedSessions = affectedBeforeDelete.map((session) => {
+        this.runtimeState.activeAgents.delete(session.id);
+        return { ...session, groupId: undefined };
+      });
       await this.contextService.refreshSessionContextSnapshots(
-        await this.settingsService.getRawSettings()
+        await this.settingsService.getRawSettings(),
+        detachedSessions
       );
     }
     return { deleted };
