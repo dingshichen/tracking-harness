@@ -150,6 +150,8 @@ export interface TxRepositories {
     open(): Promise<Ticket[]>;
     /** 有未投递输入，或最近派工仍为 pending/running 的工单。 */
     active(): Promise<Ticket[]>;
+    /** 已结束（且非人工停止）但仍有未投递输入、可被周期推进唤醒的工单 ID 列表。 */
+    wakeableIds?(): Promise<string[]>;
   };
   decisions: {
     get(id: string): Promise<Decision | undefined>;

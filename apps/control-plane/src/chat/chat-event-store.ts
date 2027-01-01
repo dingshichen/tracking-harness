@@ -267,7 +267,10 @@ export class ChatEventStore {
           await tx.query(
             `UPDATE cc_session_participants
              SET is_unread = TRUE, is_hidden = FALSE
-             WHERE session_id = $1 AND participant_type = 'user' AND participant_id <> $2`,
+             WHERE session_id = $1
+               AND participant_type = 'user'
+               AND participant_id <> $2
+               AND (is_unread IS DISTINCT FROM TRUE OR is_hidden IS DISTINCT FROM FALSE)`,
             [sessionId, options.senderUserId]
           );
         } else if (
@@ -277,14 +280,19 @@ export class ChatEventStore {
           await tx.query(
             `UPDATE cc_session_participants
              SET is_unread = TRUE
-             WHERE session_id = $1 AND participant_type = 'user' AND participant_id = $2`,
+             WHERE session_id = $1
+               AND participant_type = 'user'
+               AND participant_id = $2
+               AND is_unread IS DISTINCT FROM TRUE`,
             [sessionId, event.attention.recipientUserId]
           );
         } else if (event.type === "message.completed" || event.type === "bot.attention.requested") {
           await tx.query(
             `UPDATE cc_session_participants
              SET is_unread = TRUE
-             WHERE session_id = $1 AND participant_type = 'user'`,
+             WHERE session_id = $1
+               AND participant_type = 'user'
+               AND is_unread IS DISTINCT FROM TRUE`,
             [sessionId]
           );
         }

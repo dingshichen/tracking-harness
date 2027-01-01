@@ -79,7 +79,13 @@ export class MemoryRepositories implements Repositories {
           return t.undelivered.length > 0 || latest?.state === "pending" || latest?.state === "running";
         })
         .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-        .map(clone)
+        .map(clone),
+    /** 已结束（且非人工停止）但仍有未投递输入的待唤醒工单 ID。 */
+    wakeableIds: async () =>
+      Array.from(this.ticketMap.values())
+        .filter((t) => !liveTicket(t) && t.ended?.by !== "human" && t.undelivered.length > 0)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .map((t) => t.id)
   };
 
   readonly decisions: TxRepositories["decisions"] = {

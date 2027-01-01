@@ -69,11 +69,13 @@ export class Engine {
     }
     if (policy.paused) return;
 
-    const activeTickets = await this.repo.tickets.active();
-    for (const ticket of activeTickets) {
-      if (!liveTicket(ticket) && ticket.undelivered.length) {
-        await this.repo.atomic((tx) => this.tickets.wake(tx, ticket.id));
-      }
+    const wakeableIds = this.repo.tickets.wakeableIds
+      ? await this.repo.tickets.wakeableIds()
+      : (await this.repo.tickets.active())
+          .filter((ticket) => !liveTicket(ticket) && ticket.ended?.by !== "human" && ticket.undelivered.length > 0)
+          .map((ticket) => ticket.id);
+    for (const ticketId of wakeableIds) {
+      await this.repo.atomic((tx) => this.tickets.wake(tx, ticketId));
     }
 
     const pendingThreads = await this.repo.threads.active();

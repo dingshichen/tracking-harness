@@ -10,6 +10,7 @@ import {
   isFinalArtifact,
   matchesSearchText,
   normalizeLibraryFilePath,
+  resolveArtifactDeliverableKey,
   resolveAttachmentMimeAndKind,
   resolveEffectiveFileMimeType,
   tokenizeSearchTerms,
@@ -1081,43 +1082,68 @@ export class ChatSessionService {
         limit: 500
       });
 
-      const artifactSessionIds = new Set<string>();
+      const artifactDeliverableTargets = new Map<string, { sessionId: string; deliverableKey: string }>();
       for (const env of matchedEnvelopes) {
-        if (env.event.type === "artifact.emitted") {
-          artifactSessionIds.add(env.sessionId);
+        if (env.event.type !== "artifact.emitted") continue;
+        if (!sessionById.has(env.sessionId)) continue;
+        const art = env.event.artifact;
+        if (!isFinalArtifact(art)) continue;
+        if (art.filePath && isExcludedLibraryFilePath(art.filePath)) continue;
+        const deliverableKey = resolveArtifactDeliverableKey(art);
+        const pairKey = `${env.sessionId}\0${deliverableKey}`;
+        if (!artifactDeliverableTargets.has(pairKey)) {
+          artifactDeliverableTargets.set(pairKey, {
+            sessionId: env.sessionId,
+            deliverableKey
+          });
         }
       }
 
-      const validFinalArtifactIdsBySession = new Map<string, Set<string>>();
-      if (artifactSessionIds.size > 0) {
-        const artRows = await this.db.query<{ session_id: string; event_json: unknown }>(
-          `SELECT e.session_id, e.event_json
-           FROM cc_chat_events e
-           JOIN cc_session_participants p
-             ON p.session_id = e.session_id
-            AND p.participant_type = 'user'
-            AND p.participant_id = $2
-           WHERE e.session_id = ANY($1::text[])
-             AND e.event_type = 'artifact.emitted'
-             AND e.seq > COALESCE(p.cleared_before_seq, 0)
-           ORDER BY e.seq ASC`,
-          [Array.from(artifactSessionIds), userId]
-        );
-        const bySession = new Map<string, ArtifactRecord[]>();
-        for (const row of artRows.rows) {
-          const parsed = parseJsonValue<HarnessEvent | null>(row.event_json, null);
-          if (parsed?.type !== "artifact.emitted") continue;
-          const list = bySession.get(row.session_id) ?? [];
-          list.push(parsed.artifact);
-          bySession.set(row.session_id, list);
+      const validFinalDeliverableKeysBySession = new Map<string, Set<string>>();
+      if (artifactDeliverableTargets.size > 0) {
+        const targetSessionIds: string[] = [];
+        const targetDeliverableKeys: string[] = [];
+        for (const target of artifactDeliverableTargets.values()) {
+          targetSessionIds.push(target.sessionId);
+          targetDeliverableKeys.push(target.deliverableKey);
         }
-        for (const [sid, list] of bySession.entries()) {
-          const finalSet = new Set(
-            filterFinalArtifacts(list)
-              .filter((a) => !a.filePath || !isExcludedLibraryFilePath(a.filePath))
-              .map((a) => a.artifactId)
-          );
-          validFinalArtifactIdsBySession.set(sid, finalSet);
+        // 仅校验命中产物涉及的 (session_id, deliverable_key) 最新交付状态，避免传输不相关产物或任何正文
+        const artStatusRows = await this.db.query<{
+          session_id: string;
+          deliverable_key: string;
+          delivery_role: string | null;
+        }>(
+          `SELECT DISTINCT ON (e.session_id, target.deliverable_key)
+             e.session_id,
+             target.deliverable_key,
+             e.event_json->'artifact'->>'deliveryRole' AS delivery_role
+           FROM UNNEST($1::text[], $2::text[]) AS target(session_id, deliverable_key)
+           JOIN cc_session_participants p
+             ON p.session_id = target.session_id
+            AND p.participant_type = 'user'
+            AND p.participant_id = $3
+           JOIN cc_chat_events e
+             ON e.session_id = target.session_id
+            AND e.event_type = 'artifact.emitted'
+            AND e.seq > COALESCE(p.cleared_before_seq, 0)
+            AND (
+              CASE
+                WHEN NULLIF(BTRIM(COALESCE(e.event_json->'artifact'->>'deliverableId', ''), E' \\t\\r\\n'), '') IS NOT NULL
+                  THEN 'id:' || BTRIM(e.event_json->'artifact'->>'deliverableId', E' \\t\\r\\n')
+                ELSE 'title:' || COALESCE(e.event_json->'artifact'->>'title', '')
+              END
+            ) = target.deliverable_key
+           ORDER BY e.session_id, target.deliverable_key, e.seq DESC`,
+          [targetSessionIds, targetDeliverableKeys, userId]
+        );
+        for (const row of artStatusRows.rows) {
+          if (row.delivery_role === "intermediate") continue;
+          let keySet = validFinalDeliverableKeysBySession.get(row.session_id);
+          if (!keySet) {
+            keySet = new Set<string>();
+            validFinalDeliverableKeysBySession.set(row.session_id, keySet);
+          }
+          keySet.add(row.deliverable_key);
         }
       }
 
@@ -1165,8 +1191,8 @@ export class ChatSessionService {
         } else if (ev.type === "artifact.emitted") {
           if (!isFinalArtifact(ev.artifact)) continue;
           if (ev.artifact.filePath && isExcludedLibraryFilePath(ev.artifact.filePath)) continue;
-          const validIds = validFinalArtifactIdsBySession.get(session.id);
-          if (!validIds || !validIds.has(ev.artifact.artifactId)) continue;
+          const validKeys = validFinalDeliverableKeysBySession.get(session.id);
+          if (!validKeys || !validKeys.has(resolveArtifactDeliverableKey(ev.artifact))) continue;
           candidates.push({
             session,
             sessionId: session.id,
