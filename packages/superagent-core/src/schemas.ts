@@ -190,14 +190,20 @@ export const SandboxRouterStopRequestSchema = z.object({
   reason: z.string().optional()
 });
 
-/** 已暂存、待注入沙箱的附件。内容以 Base64 传递。 */
-export const SandboxStagedAttachmentSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1),
-  localPath: z.string().min(1),
-  mimeType: z.string().optional(),
-  contentBase64: z.string()
-});
+/** 已暂存、待注入沙箱的附件。支持中控库表 Base64 投递或已授权的 Bot 沙箱根目录上传文件复制。 */
+export const SandboxStagedAttachmentSchema = z
+  .object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    localPath: z.string().min(1),
+    mimeType: z.string().optional(),
+    contentBase64: z.string().optional(),
+    sandboxSourcePath: z.string().min(1).optional()
+  })
+  .refine(
+    (v) => v.contentBase64 !== undefined || v.sandboxSourcePath !== undefined,
+    { message: "Attachment must provide either contentBase64 or sandboxSourcePath" }
+  );
 
 /**
  * 注入 Bot Worker 的云端受控一键连接描述符（不含任何令牌、命令或自定义请求头）。

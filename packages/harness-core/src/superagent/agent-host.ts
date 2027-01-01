@@ -5,6 +5,7 @@ import type { BaseChatModel } from "@langchain/core/language_models/chat_models"
 import type { StructuredToolInterface } from "@langchain/core/tools";
 import { MemorySaver } from "@langchain/langgraph";
 import type { BaseCheckpointSaver } from "@langchain/langgraph-checkpoint";
+import { createDeepAgent } from "deepagents/browser";
 import { anthropicPromptCachingMiddleware, createAgent } from "langchain";
 import {
   buildCloudGitHubMcpServerConfig,
@@ -36,9 +37,22 @@ import {
   type SandboxWorkerTakeoverResolveRequest,
   type SuperagentCallbackConfig
 } from "@tracking-harness/superagent-core";
+import {
+  createHarnessCompositeBackend,
+  type SkillsBackendSource
+} from "../backends/driver-backend-adapter.js";
 import type { TakeoverInterruptPayload } from "../middleware/browser-takeover.js";
 import { createAutoCompactionMiddleware } from "../middleware/context-compaction.js";
+import {
+  createEnhancedFilesystemMiddleware,
+  FileReadStateTracker
+} from "../middleware/enhanced-filesystem.js";
+import { createInvalidToolCallsRecoveryMiddleware } from "../middleware/invalid-tool-calls.js";
 import { createAnthropicCacheBreakpointMiddleware } from "../middleware/prompt-caching.js";
+import {
+  buildSkillAndPathContextSection,
+  type SkillScriptResolver
+} from "../middleware/skill-script-runner.js";
 import { createSteeringMiddleware, SteeringMailbox } from "../middleware/steering.js";
 import { isRetryableTransientModelError } from "../models/provider-factory.js";
 import {
@@ -118,6 +132,40 @@ export interface BuiltWorkerAgent {
   cleanup?: () => Promise<void>;
 }
 
+/** 工单附件落盘失败错误（可由中控副作用队列按退避策略安全重试，避免把不存在的路径交给 Worker）。 */
+export class WorkerAttachmentStagingError extends Error {
+  readonly code = "ATTACHMENT_STAGING_FAILED" as const;
+  readonly retryable = true as const;
+  readonly failedAttachments: Array<{ id: string; localPath: string; error: string }>;
+
+  constructor(
+    message: string,
+    failedAttachments: Array<{ id: string; localPath: string; error: string }>
+  ) {
+    super(message);
+    this.name = "WorkerAttachmentStagingError";
+    this.failedAttachments = failedAttachments;
+  }
+}
+
+/** Worker 启动异步子调查任务（`bg_start(kind="subagent")`）时的完整执行上下文。 */
+export interface RunWorkerBackgroundSubagentInput {
+  sessionId: string;
+  workDirPath: string;
+  workDirRelative: string;
+  shortName: string;
+  description: string;
+  prompt: string;
+  modelId?: string;
+  reasoningEffort?: ReasoningEffort;
+  managedContext?: ManagedRuntimeContext;
+  resolveGatewayToken?: GatewayTokenResolver;
+  connections?: McpServerConfig[];
+  callSource: "interactive" | "routine";
+  runId: string;
+  signal: AbortSignal;
+}
+
 /** 宿主运行 Bot 所需的驱动、模型装配、回调和忙碌状态通知。 */
 export interface SuperagentAgentHostDeps {
   driver: IHarnessDriver;
@@ -133,6 +181,7 @@ export interface SuperagentAgentHostDeps {
     runId: string;
   }) => Promise<{ model: BaseChatModel; contextWindowTokens: number }>;
   buildWorkerAgent: (input: BuildWorkerAgentInput) => Promise<BuiltWorkerAgent>;
+  runWorkerBackgroundSubagent?: (input: RunWorkerBackgroundSubagentInput) => Promise<string>;
   prepareWorkerShellDriver?: (input: {
     connections?: McpServerConfig[];
     managedContext?: ManagedRuntimeContext;
@@ -532,10 +581,6 @@ export class SuperagentAgentHost {
       existing.browserDriver = undefined;
     }
 
-    if (req.removeInboxIds?.length) {
-      this.deps.mailbox.remove(req.sessionId, req.removeInboxIds);
-    }
-
     const safeShort = sanitizeShortName(req.shortName, `tkt-${req.ticketId.slice(0, 8)}`);
     const workDirRelative = `work/${safeShort}`;
     const workDirPath = path.resolve(this.deps.driver.fs.getRootPath(), workDirRelative);
@@ -543,6 +588,10 @@ export class SuperagentAgentHost {
       .write(`${workDirRelative}/.superagent-ticket`, `${req.ticketId}\n${req.title}\n`)
       .catch(() => {});
     await this.stageWorkerAttachments(workDirRelative, req.attachments);
+
+    if (req.removeInboxIds?.length) {
+      this.deps.mailbox.remove(req.sessionId, req.removeInboxIds);
+    }
 
     const deliveredIds = existing?.deliveredIds ?? new Set<string>();
     const state: WorkerSessionState = {
@@ -866,27 +915,136 @@ export class SuperagentAgentHost {
     }
   }
 
-  /** 把工单附件写进该任务自己的目录，路径不合法的附件会被跳过。 */
+  /**
+   * 把已获授权的工单附件落盘到当前工单自己的 `attachments/` 目录：
+   * - 支持中控库表 Base64 附件与 Bot 沙箱根目录 `/.tracking-harness/uploads/` 直传附件；
+   * - 严格校验目标路径与来源路径安全性，严禁跨工单复制；
+   * - 严格校验每个文件的读取与写入结果，任意失败时回滚本次新建文件并抛出可重试的 `WorkerAttachmentStagingError`。
+   *
+   * @author ding.shichen
+   */
   private async stageWorkerAttachments(
     workDirRelative: string,
     attachments?: SandboxWorkerLaunchRequest["attachments"]
   ): Promise<void> {
     if (!attachments?.length) return;
-    for (const att of attachments) {
-      if (!att.localPath || att.localPath.includes("\0")) continue;
-      const norm = normalizeLibraryFilePath(att.localPath);
-      const segments = norm.split("/").filter(Boolean);
-      if (segments.length !== 2 || segments[0] !== "attachments") continue;
-      const fileName = segments[1]!;
-      if (!fileName || fileName === "." || fileName === ".." || fileName.includes("/") || fileName.includes("\\")) {
-        continue;
+    const newlyWrittenTargets: string[] = [];
+    const rollbackNewlyWritten = async (): Promise<void> => {
+      if (!this.deps.driver.fs.delete) return;
+      for (const rel of newlyWrittenTargets) {
+        await this.deps.driver.fs.delete(rel).catch(() => {});
       }
-      const targetRel = `${workDirRelative}/attachments/${fileName}`;
-      const buf = Buffer.from(att.contentBase64, "base64");
-      if (this.deps.driver.fs.writeBinary) {
-        await this.deps.driver.fs.writeBinary(targetRel, buf);
+    };
+
+    for (const att of attachments) {
+      const attId = att.id || "unknown";
+      const rawLocalPath = att.localPath ?? "";
+      if (!rawLocalPath || rawLocalPath.includes("\0") || rawLocalPath.includes("\\")) {
+        await rollbackNewlyWritten();
+        throw new WorkerAttachmentStagingError(
+          `工单附件暂存失败：附件 ${attId} 的目标路径无效（${rawLocalPath}）。`,
+          [{ id: attId, localPath: rawLocalPath, error: "Invalid attachment localPath" }]
+        );
+      }
+      const norm = normalizeLibraryFilePath(rawLocalPath);
+      const segments = norm.split("/").filter(Boolean);
+      const fileName = segments.length === 2 && segments[0] === "attachments" ? segments[1] : undefined;
+      if (
+        !fileName ||
+        fileName === "." ||
+        fileName === ".." ||
+        fileName.includes("/") ||
+        fileName.includes("\\")
+      ) {
+        await rollbackNewlyWritten();
+        throw new WorkerAttachmentStagingError(
+          `工单附件暂存失败：附件 ${attId} 的目标路径不受允许（${rawLocalPath}）。`,
+          [{ id: attId, localPath: rawLocalPath, error: "Disallowed attachment target path" }]
+        );
+      }
+
+      let bytes: Uint8Array;
+      if (att.sandboxSourcePath !== undefined) {
+        const rawSrc = att.sandboxSourcePath.trim();
+        if (!rawSrc || rawSrc.includes("\0") || rawSrc.includes("\\")) {
+          await rollbackNewlyWritten();
+          throw new WorkerAttachmentStagingError(
+            `工单附件暂存失败：附件 ${attId} 的沙箱来源路径无效（${rawSrc}）。`,
+            [{ id: attId, localPath: norm, error: "Invalid sandboxSourcePath" }]
+          );
+        }
+        const normSrc = normalizeLibraryFilePath(rawSrc);
+        const srcSegments = normSrc.split("/").filter(Boolean);
+        const srcFileName =
+          srcSegments.length === 3 &&
+          srcSegments[0] === ".tracking-harness" &&
+          srcSegments[1] === "uploads"
+            ? srcSegments[2]
+            : undefined;
+        if (
+          !srcFileName ||
+          srcFileName === "." ||
+          srcFileName === ".." ||
+          srcFileName.includes("/") ||
+          srcFileName.includes("\\")
+        ) {
+          await rollbackNewlyWritten();
+          throw new WorkerAttachmentStagingError(
+            `工单附件暂存失败：附件 ${attId} 的沙箱来源路径超出上传目录边界（${rawSrc}）。`,
+            [{ id: attId, localPath: norm, error: "Disallowed sandboxSourcePath" }]
+          );
+        }
+        try {
+          if (this.deps.driver.fs.readBinary) {
+            bytes = await this.deps.driver.fs.readBinary(normSrc);
+          } else {
+            const raw = await this.deps.driver.fs.readRaw(normSrc);
+            bytes = Buffer.from(raw.content.join("\n"), "utf8");
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          await rollbackNewlyWritten();
+          throw new WorkerAttachmentStagingError(
+            `工单附件暂存失败：无法从沙箱上传目录读取附件 ${att.name}（${normSrc}）：${msg}`,
+            [{ id: attId, localPath: norm, error: msg }]
+          );
+        }
+      } else if (att.contentBase64 !== undefined) {
+        bytes = Buffer.from(att.contentBase64, "base64");
       } else {
-        await this.deps.driver.fs.write(targetRel, buf.toString("utf8"));
+        await rollbackNewlyWritten();
+        throw new WorkerAttachmentStagingError(
+          `工单附件暂存失败：附件 ${attId} 缺少内容数据或来源路径。`,
+          [{ id: attId, localPath: norm, error: "Missing attachment content" }]
+        );
+      }
+
+      const targetRel = `${workDirRelative}/attachments/${fileName}`;
+      const existedBefore = await this.deps.driver.fs.exists(targetRel).catch(() => false);
+      try {
+        const writeRes = this.deps.driver.fs.writeBinary
+          ? await this.deps.driver.fs.writeBinary(targetRel, bytes)
+          : await this.deps.driver.fs.write(targetRel, Buffer.from(bytes).toString("utf8"));
+        if (writeRes && typeof writeRes === "object" && "error" in writeRes && writeRes.error) {
+          await rollbackNewlyWritten();
+          throw new WorkerAttachmentStagingError(
+            `工单附件暂存失败：无法写入 ${norm}：${writeRes.error}`,
+            [{ id: attId, localPath: norm, error: writeRes.error }]
+          );
+        }
+        if (!existedBefore) {
+          newlyWrittenTargets.push(targetRel);
+        }
+      } catch (err) {
+        if (err instanceof WorkerAttachmentStagingError) {
+          throw err;
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        await rollbackNewlyWritten();
+        throw new WorkerAttachmentStagingError(
+          `工单附件暂存失败：无法写入 ${norm}：${msg}`,
+          [{ id: attId, localPath: norm, error: msg }]
+        );
       }
     }
   }
@@ -1255,26 +1413,42 @@ export class SuperagentAgentHost {
                     })
                 : undefined,
               bgJobs: this.bgJobs,
-              runSubagent: async (prompt, subSignal) => {
+              runSubagent: async (prompt, subSignal, description) => {
+                if (subSignal.aborted) {
+                  const err = new Error("后台子任务已取消");
+                  err.name = "AbortError";
+                  throw err;
+                }
                 if (state.managedContext?.managed) {
                   await state.tokenResolver({ signal: subSignal }).catch(() => {});
                 }
-                const { model } = await this.deps.resolveModelForSession({
-                  sessionId: `${state.sessionId}:sub`,
-                  modelId: state.modelId,
-                  reasoningEffort: state.reasoningEffort,
-                  managedContext: state.managedContext,
-                  resolveGatewayToken: state.managedContext?.managed
-                    ? state.tokenResolver
-                    : undefined,
-                  callSource: "interactive",
-                  runId: `sa_sub_${crypto.randomBytes(4).toString("hex")}`
+                const runId = `sa_sub_${crypto.randomBytes(4).toString("hex")}`;
+                if (this.deps.runWorkerBackgroundSubagent) {
+                  return this.deps.runWorkerBackgroundSubagent({
+                    sessionId: `${state.sessionId}:sub`,
+                    workDirPath: state.workDirPath,
+                    workDirRelative: state.workDirRelative,
+                    shortName: state.shortName,
+                    description: description || "后台子调查",
+                    prompt,
+                    modelId: state.modelId,
+                    reasoningEffort: state.reasoningEffort,
+                    managedContext: state.managedContext,
+                    resolveGatewayToken: state.managedContext?.managed
+                      ? state.tokenResolver
+                      : undefined,
+                    connections: state.connections,
+                    callSource: "interactive",
+                    runId,
+                    signal: subSignal
+                  });
+                }
+                return this.runFallbackWorkerBackgroundSubagent(state, {
+                  description: description || "后台子调查",
+                  prompt,
+                  runId,
+                  signal: subSignal
                 });
-                const res = await model.invoke(
-                  [new HumanMessage(prompt)],
-                  { signal: subSignal }
-                );
-                return extractTextContent(res.content);
               },
               onJobComplete,
               onBeforeReport: async () => {
@@ -1634,6 +1808,195 @@ export class SuperagentAgentHost {
     })();
 
     state.loopPromise = loop;
+  }
+
+  /**
+   * 当宿主未显式注入 `runWorkerBackgroundSubagent` 时，直接在当前工单隔离目录下装配带文件工具与 Skill 访问能力的
+   * 后台子代理，避免退化为无法读写工单文件的裸单轮文本调用。
+   *
+   * @author ding.shichen
+   */
+  private async runFallbackWorkerBackgroundSubagent(
+    state: WorkerSessionState,
+    input: {
+      description: string;
+      prompt: string;
+      runId: string;
+      signal: AbortSignal;
+    }
+  ): Promise<string> {
+    if (input.signal.aborted) {
+      const err = new Error("后台子任务已取消");
+      err.name = "AbortError";
+      throw err;
+    }
+    const { model } = await this.deps.resolveModelForSession({
+      sessionId: `${state.sessionId}:sub`,
+      modelId: state.modelId,
+      reasoningEffort: state.reasoningEffort,
+      managedContext: state.managedContext,
+      resolveGatewayToken: state.managedContext?.managed ? state.tokenResolver : undefined,
+      callSource: "interactive",
+      runId: input.runId
+    });
+    if (input.signal.aborted) {
+      const err = new Error("后台子任务已取消");
+      err.name = "AbortError";
+      throw err;
+    }
+
+    const baseRoot = this.deps.driver.fs.getRootPath();
+    const sessionFs = this.deps.driver.fs.withRootPath
+      ? this.deps.driver.fs.withRootPath(state.workDirPath)
+      : this.deps.driver.fs;
+    const workerWorkPrefix = state.shortName ? `/work/${state.shortName}` : undefined;
+    const discoveredSkills = await this.deps.driver.env
+      .listSkills(baseRoot)
+      .catch(() => []);
+    const activeSkills = discoveredSkills.filter((s) => s.enabled !== false);
+    const activeSkillIds = new Set(activeSkills.map((s) => s.id));
+    const readSkillFile = this.deps.driver.env.readSkillFile?.bind(this.deps.driver.env);
+    const listSkillEntries = this.deps.driver.env.listSkillEntries?.bind(this.deps.driver.env);
+    const listResolvedSkillRoots = this.deps.driver.env.listResolvedSkillRoots?.bind(
+      this.deps.driver.env
+    );
+    const resolveSkillFilePath = this.deps.driver.env.resolveSkillFilePath?.bind(
+      this.deps.driver.env
+    );
+    const resolveActiveSkillIdFromPath = (relativePath: string): string | null => {
+      if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) return null;
+      const rawSegments = relativePath.split("/").filter(Boolean);
+      if (rawSegments.some((seg) => seg === "." || seg === "..")) return null;
+      const normalized = relativePath.replace(/^\/+/, "");
+      const withoutPrefix = normalized.startsWith("skills/")
+        ? normalized.slice("skills/".length)
+        : normalized;
+      const skillId = withoutPrefix.split("/").filter(Boolean)[0];
+      return skillId && activeSkillIds.has(skillId) ? skillId : null;
+    };
+
+    const skillsSource: SkillsBackendSource | undefined = readSkillFile
+      ? {
+          listSkills: async () => activeSkills,
+          ...(listSkillEntries
+            ? {
+                listSkillEntries: async (relativePath) => {
+                  if (!resolveActiveSkillIdFromPath(relativePath)) return null;
+                  return listSkillEntries(baseRoot, relativePath);
+                }
+              }
+            : {}),
+          readSkillFile: async (relativePath) => {
+            if (!resolveActiveSkillIdFromPath(relativePath)) return null;
+            return readSkillFile(baseRoot, relativePath);
+          }
+        }
+      : undefined;
+
+    const enabledSkillRoots =
+      listResolvedSkillRoots && activeSkills.length > 0
+        ? (await listResolvedSkillRoots(baseRoot).catch(() => [])).filter((root) =>
+            activeSkillIds.has(root.skillId)
+          )
+        : [];
+    const skillScriptResolver: SkillScriptResolver | undefined =
+      resolveSkillFilePath && activeSkills.length > 0
+        ? async (skillId, relativeScriptPath) => {
+            const cleanedId = skillId
+              .trim()
+              .replace(/^\/+/, "")
+              .replace(/\/+$/, "")
+              .replace(/^skills\//, "");
+            if (!cleanedId || !activeSkillIds.has(cleanedId)) return null;
+            return resolveSkillFilePath(baseRoot, cleanedId, relativeScriptPath);
+          }
+        : undefined;
+
+    const preparedShell = this.deps.prepareWorkerShellDriver
+      ? await this.deps.prepareWorkerShellDriver({
+          connections: state.connections,
+          managedContext: state.managedContext,
+          resolveGatewayToken: state.managedContext?.managed ? state.tokenResolver : undefined
+        })
+      : undefined;
+    const subShellDriver = preparedShell?.shellDriver ?? this.deps.driver.shell;
+    try {
+      const compositeBackend = createHarnessCompositeBackend(
+        sessionFs,
+        subShellDriver,
+        undefined,
+        skillsSource,
+        undefined,
+        workerWorkPrefix || enabledSkillRoots.length > 0
+          ? {
+              ...(workerWorkPrefix ? { stripVirtualPrefix: workerWorkPrefix } : {}),
+              ...(enabledSkillRoots.length > 0 ? { enabledSkillRoots } : {})
+            }
+          : undefined
+      );
+      const pathContextBlock = buildSkillAndPathContextSection({
+        workspaceRoot: sessionFs.getRootPath(),
+        skills: activeSkills,
+        canExecute: true,
+        hasSkillScriptTool: Boolean(skillScriptResolver),
+        isSubagent: true
+      });
+      const systemPrompt = [
+        "你是当前工单的后台子调查代理，运行在与主 Worker 相同的工单隔离目录中。",
+        "你可以使用文件工具（ls / read_file / glob / grep / write_file / edit_file）、Shell 命令（execute）以及已启用的虚拟 Skill（/skills/<skill_id>/...）完成委派调查，并返回简洁准确、经事实核验的结论。",
+        "",
+        pathContextBlock
+      ].join("\n");
+
+      const agent = createDeepAgent({
+        name: "tracking-harness-superagent-bg-subagent",
+        model,
+        tools: [],
+        systemPrompt,
+        backend: compositeBackend,
+        checkpointer: new MemorySaver(),
+        middleware: [
+          createEnhancedFilesystemMiddleware({
+            backend: compositeBackend,
+            permissions: [],
+            readTracker: new FileReadStateTracker(),
+            ...(skillScriptResolver ? { skillScriptResolver } : {}),
+            onExecute: async (subExec) => {
+              const res = await subShellDriver.execute(subExec.command, {
+                cwd: sessionFs.getRootPath(),
+                ...(subExec.argv ? { argv: subExec.argv } : {}),
+                ...(subExec.env ? { env: subExec.env } : {}),
+                timeoutMs: subExec.timeoutMs,
+                signal: input.signal
+              });
+              return { mode: "sync", result: res };
+            }
+          }),
+          createAnthropicCacheBreakpointMiddleware(),
+          createInvalidToolCallsRecoveryMiddleware()
+        ] as never,
+        permissions: [],
+        skills: activeSkills.length > 0 ? ["/skills/"] : undefined
+      });
+
+      const res = await (
+        agent as unknown as {
+          invoke: (
+            payload: { messages: BaseMessage[] },
+            config?: Record<string, unknown>
+          ) => Promise<unknown>;
+        }
+      ).invoke(
+        { messages: [new HumanMessage(input.prompt)] },
+        {
+          configurable: { thread_id: `${state.sessionId}:${input.runId}` },
+          signal: input.signal
+        }
+      );
+      return extractLastAiText(res) || "后台子调查已完成。";
+    } finally {
+      await preparedShell?.dispose?.().catch(() => {});
+    }
   }
 
   /** 后台作业结束后把摘要送回原 Worker；作业所属派工已经换掉时直接丢弃。 */

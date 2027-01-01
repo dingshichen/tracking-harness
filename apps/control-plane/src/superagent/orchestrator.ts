@@ -558,6 +558,9 @@ export class SuperagentOrchestrator {
               : {})
           }
         );
+        if (prepared.stagedRecords.length > 0) {
+          await this.recordTicketStagedAttachments(botId, ticket.id, prepared.stagedRecords);
+        }
       },
       onExhausted: async (botId, _key, payload, error) => {
         const engine = this.getEngine(botId);
@@ -671,6 +674,9 @@ export class SuperagentOrchestrator {
                 : {})
             }
           );
+          if (prepared.stagedRecords.length > 0) {
+            await this.recordTicketStagedAttachments(botId, ticket.id, prepared.stagedRecords);
+          }
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           await engine.deliveryFailed(ticket.id, running.id, msg).catch(() => {});
@@ -2676,79 +2682,260 @@ export class SuperagentOrchestrator {
     }
   }
 
+  private buildWorkerStagedAttachmentPath(attId: string, fileName: string): string {
+    const safeId = attId.replace(/[^A-Za-z0-9._-]+/g, "_") || "att";
+    const safeName =
+      path
+        .basename(fileName)
+        .replace(/[\s/\\:*?"<>|\x00-\x1f]+/g, "_") || "attachment";
+    return `/attachments/${safeId}_${safeName}`;
+  }
+
+  private async recordTicketStagedAttachments(
+    botId: string,
+    ticketId: string,
+    records: ReadonlyArray<{
+      attachmentId: string;
+      originalPath: string;
+      localPath: string;
+      name: string;
+      mimeType?: string;
+    }>
+  ): Promise<void> {
+    for (const rec of records) {
+      await this.db.query(
+        `INSERT INTO sa_ticket_staged_attachments (
+           bot_id, ticket_id, attachment_id, original_path, local_path, name, mime_type
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (bot_id, ticket_id, attachment_id, original_path)
+         DO UPDATE SET
+           local_path = EXCLUDED.local_path,
+           name = EXCLUDED.name,
+           mime_type = EXCLUDED.mime_type,
+           staged_at = NOW()`,
+        [
+          botId,
+          ticketId,
+          rec.attachmentId,
+          rec.originalPath,
+          rec.localPath,
+          rec.name,
+          rec.mimeType ?? null
+        ]
+      );
+    }
+  }
+
   private async prepareTriggerAttachmentsForWorker(
     bot: BotRow,
     triggers: readonly Trigger[]
-  ): Promise<{ triggers: Trigger[]; stagedAttachments: SandboxStagedAttachment[] }> {
-    const requestedSessionByAttId = new Map<string, string>();
+  ): Promise<{
+    triggers: Trigger[];
+    stagedAttachments: SandboxStagedAttachment[];
+    stagedRecords: Array<{
+      attachmentId: string;
+      originalPath: string;
+      localPath: string;
+      name: string;
+      mimeType?: string;
+    }>;
+  }> {
+    const requestedChatSessionByAttId = new Map<string, string>();
+    const requestedSandboxUploads = new Map<
+      string,
+      { attId: string; sessionId: string; uploaderUserId: string; normPath: string }
+    >();
+
     for (const trig of triggers) {
       const sessionId = trig.channel?.address?.sessionId || trig.conversation.id;
+      if (!sessionId) continue;
+      const uploaderUserId = trig.actor.id?.trim() ?? "";
       for (const att of trig.attachments ?? []) {
         if (!att.path) continue;
-        const match = CHAT_ATTACHMENT_PATH_RE.exec(att.path);
-        if (match?.[1] && sessionId) {
-          requestedSessionByAttId.set(match[1], sessionId);
+        const normPath = normalizeLibraryFilePath(att.path);
+        if (!normPath) continue;
+        const chatMatch = CHAT_ATTACHMENT_PATH_RE.exec(normPath);
+        if (chatMatch?.[1]) {
+          requestedChatSessionByAttId.set(chatMatch[1], sessionId);
+          continue;
+        }
+        const segments = normPath.split("/").filter(Boolean);
+        const isSandboxUploadPath =
+          segments.length === 3 &&
+          segments[0] === ".tracking-harness" &&
+          segments[1] === "uploads" &&
+          Boolean(segments[2]) &&
+          segments[2] !== "." &&
+          segments[2] !== "..";
+        const attId = typeof att.id === "string" ? att.id.trim() : "";
+        if (isSandboxUploadPath && attId && uploaderUserId) {
+          requestedSandboxUploads.set(
+            `${sessionId}::${uploaderUserId}::${attId}::${normPath}`,
+            {
+              attId,
+              sessionId,
+              uploaderUserId,
+              normPath
+            }
+          );
         }
       }
     }
-    if (requestedSessionByAttId.size === 0) {
-      return { triggers: [...triggers], stagedAttachments: [] };
+
+    if (requestedChatSessionByAttId.size === 0 && requestedSandboxUploads.size === 0) {
+      return { triggers: [...triggers], stagedAttachments: [], stagedRecords: [] };
     }
 
-    const attIds = Array.from(requestedSessionByAttId.keys());
-    const attRes = await this.db.query<{
-      id: string;
-      session_id: string;
-      name: string;
-      mime_type: string;
-      data_base64: string;
-    }>(
-      `SELECT id, session_id, name, mime_type, data_base64
-       FROM cc_chat_attachments
-       WHERE org_id = $1 AND id = ANY($2::text[])`,
-      [bot.org_id, attIds]
-    );
+    const stagedChatByAttId = new Map<string, SandboxStagedAttachment>();
+    const stagedRecordsByKey = new Map<
+      string,
+      {
+        attachmentId: string;
+        originalPath: string;
+        localPath: string;
+        name: string;
+        mimeType?: string;
+      }
+    >();
 
-    const stagedByAttId = new Map<string, SandboxStagedAttachment>();
-    for (const row of attRes.rows) {
-      const expectedSessionId = requestedSessionByAttId.get(row.id);
-      if (!expectedSessionId || row.session_id !== expectedSessionId) continue;
-      const safeName =
-        path
-          .basename(row.name)
-          .replace(/[\s/\\:*?"<>|\x00-\x1f]+/g, "_") || "attachment";
-      const localPath = `/attachments/${row.id}_${safeName}`;
-      stagedByAttId.set(row.id, {
-        id: row.id,
-        name: row.name,
-        localPath,
-        mimeType: row.mime_type,
-        contentBase64: row.data_base64
-      });
+    if (requestedChatSessionByAttId.size > 0) {
+      const attIds = Array.from(requestedChatSessionByAttId.keys());
+      const attRes = await this.db.query<{
+        id: string;
+        session_id: string;
+        name: string;
+        mime_type: string;
+        data_base64: string;
+      }>(
+        `SELECT id, session_id, name, mime_type, data_base64
+         FROM cc_chat_attachments
+         WHERE org_id = $1 AND id = ANY($2::text[])`,
+        [bot.org_id, attIds]
+      );
+
+      for (const row of attRes.rows) {
+        const expectedSessionId = requestedChatSessionByAttId.get(row.id);
+        if (!expectedSessionId || row.session_id !== expectedSessionId) continue;
+        const localPath = this.buildWorkerStagedAttachmentPath(row.id, row.name);
+        stagedChatByAttId.set(row.id, {
+          id: row.id,
+          name: row.name,
+          localPath,
+          mimeType: row.mime_type,
+          contentBase64: row.data_base64
+        });
+      }
     }
 
-    if (stagedByAttId.size === 0) {
-      return { triggers: [...triggers], stagedAttachments: [] };
+    const stagedSandboxByKey = new Map<string, SandboxStagedAttachment>();
+    if (requestedSandboxUploads.size > 0) {
+      const sandboxAttIds = Array.from(
+        new Set(Array.from(requestedSandboxUploads.values()).map((r) => r.attId))
+      );
+      const sandboxRes = await this.db.query<{
+        id: string;
+        session_id: string;
+        uploader_user_id: string;
+        name: string;
+        path: string;
+        mime_type: string;
+        owner_user_id: string;
+      }>(
+        `SELECT u.id, u.session_id, u.uploader_user_id, u.name, u.path, u.mime_type, s.owner_user_id
+         FROM cc_bot_dm_sandbox_uploads u
+         JOIN cc_cloud_sessions s ON s.id = u.session_id AND s.org_id = u.org_id
+         WHERE u.org_id = $1
+           AND s.kind = 'bot_dm'
+           AND s.bot_id = $2
+           AND u.id = ANY($3::text[])`,
+        [bot.org_id, bot.id, sandboxAttIds]
+      );
+
+      for (const row of sandboxRes.rows) {
+        const rowNormPath = normalizeLibraryFilePath(row.path);
+        const lookupKey = `${row.session_id}::${row.uploader_user_id}::${row.id}::${rowNormPath}`;
+        const req = requestedSandboxUploads.get(lookupKey);
+        if (!req) continue;
+        if (
+          row.uploader_user_id !== req.uploaderUserId ||
+          row.owner_user_id !== req.uploaderUserId
+        ) {
+          continue;
+        }
+        const localPath = this.buildWorkerStagedAttachmentPath(row.id, row.name);
+        stagedSandboxByKey.set(lookupKey, {
+          id: row.id,
+          name: row.name,
+          localPath,
+          mimeType: row.mime_type,
+          sandboxSourcePath: rowNormPath
+        });
+      }
     }
+
+    if (stagedChatByAttId.size === 0 && stagedSandboxByKey.size === 0) {
+      return { triggers: [...triggers], stagedAttachments: [], stagedRecords: [] };
+    }
+
+    const stagedList: SandboxStagedAttachment[] = [];
+    const seenStagedLocal = new Set<string>();
+    const enqueueStaged = (
+      staged: SandboxStagedAttachment,
+      originalNormPath: string
+    ) => {
+      if (!seenStagedLocal.has(staged.localPath)) {
+        seenStagedLocal.add(staged.localPath);
+        stagedList.push(staged);
+      }
+      const recKey = `${staged.id}::${originalNormPath}`;
+      if (!stagedRecordsByKey.has(recKey)) {
+        stagedRecordsByKey.set(recKey, {
+          attachmentId: staged.id,
+          originalPath: originalNormPath,
+          localPath: staged.localPath,
+          name: staged.name,
+          ...(staged.mimeType ? { mimeType: staged.mimeType } : {})
+        });
+      }
+    };
 
     const rewrittenTriggers = triggers.map((trig) => {
       if (!trig.attachments?.length) return trig;
       const sessionId = trig.channel?.address?.sessionId || trig.conversation.id;
+      if (!sessionId) return trig;
       let changed = false;
       const nextAttachments = trig.attachments.map((att) => {
         if (!att.path) return att;
-        const match = CHAT_ATTACHMENT_PATH_RE.exec(att.path);
-        const staged = match?.[1] ? stagedByAttId.get(match[1]) : undefined;
-        if (!staged || requestedSessionByAttId.get(staged.id) !== sessionId) return att;
-        changed = true;
-        return { ...att, path: staged.localPath };
+        const normPath = normalizeLibraryFilePath(att.path);
+        if (!normPath) return att;
+        const chatMatch = CHAT_ATTACHMENT_PATH_RE.exec(normPath);
+        if (chatMatch?.[1]) {
+          const staged = stagedChatByAttId.get(chatMatch[1]);
+          if (!staged || requestedChatSessionByAttId.get(staged.id) !== sessionId) return att;
+          changed = true;
+          enqueueStaged(staged, normPath);
+          return { ...att, path: staged.localPath };
+        }
+        const attId = typeof att.id === "string" ? att.id.trim() : "";
+        const uploaderUserId = trig.actor.id?.trim() ?? "";
+        if (attId && uploaderUserId) {
+          const lookupKey = `${sessionId}::${uploaderUserId}::${attId}::${normPath}`;
+          const staged = stagedSandboxByKey.get(lookupKey);
+          if (staged) {
+            changed = true;
+            enqueueStaged(staged, normPath);
+            return { ...att, path: staged.localPath };
+          }
+        }
+        return att;
       });
       return changed ? { ...trig, attachments: nextAttachments } : trig;
     });
 
     return {
       triggers: rewrittenTriggers,
-      stagedAttachments: Array.from(stagedByAttId.values())
+      stagedAttachments: stagedList,
+      stagedRecords: Array.from(stagedRecordsByKey.values())
     };
   }
 

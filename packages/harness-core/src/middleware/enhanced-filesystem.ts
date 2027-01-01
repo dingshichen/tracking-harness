@@ -404,37 +404,64 @@ export function createEnhancedFilesystemMiddleware(
   const baseEditTool = baseByName.get("edit_file");
   const baseExecuteTool = baseByName.get("execute");
 
+  const decorateOutOfScopeError = (
+    backend: BackendProtocolV2,
+    rawPath: string,
+    canonicalPath: string,
+    message: string
+  ): string => {
+    const { routedBackend } = resolveRouteTarget(backend, canonicalPath);
+    const driver = resolveDriverSandboxBackend(routedBackend);
+    return driver ? driver.appendOutOfScopePathDiagnostic(rawPath, canonicalPath, message) : message;
+  };
+
   const enhancedLsTool = baseLsTool
     ? tool(
         async (input, runtime) => {
-          const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
-          const targetPath = await resolveCanonicalToolPath(resolvedBackend, input.path ?? "/", {
-            allowWorkspaceAlias: true
-          });
-          const permErr = checkFsPermission(resolvePermissions(), "read", targetPath);
-          if (permErr) {
-            return makeToolError(runtime.toolCall?.id, "ls", permErr);
-          }
-          const lsResult = await resolvedBackend.ls(targetPath);
-          if (lsResult.error) {
-            return makeToolError(runtime.toolCall?.id, "ls", `Error: ${lsResult.error}`);
-          }
-          const infos = (lsResult.files ?? []).filter(
-            (info) => !checkFsPermission(resolvePermissions(), "read", normalizePosixPath(info.path))
-          );
-          if (infos.length === 0) {
-            return `No files found in ${targetPath}`;
-          }
-          const lines: string[] = [];
-          for (const info of infos) {
-            if (info.is_dir) {
-              lines.push(`${info.path} (directory)`);
-            } else {
-              const size = info.size ? ` (${info.size} bytes)` : "";
-              lines.push(`${info.path}${size}`);
+          const rawInputPath = input.path ?? "/";
+          try {
+            const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
+            const targetPath = await resolveCanonicalToolPath(resolvedBackend, rawInputPath, {
+              allowWorkspaceAlias: true
+            });
+            const permErr = checkFsPermission(resolvePermissions(), "read", targetPath);
+            if (permErr) {
+              return makeToolError(runtime?.toolCall?.id, "ls", permErr);
             }
+            const lsResult = await resolvedBackend.ls(targetPath);
+            if (lsResult.error) {
+              const decorated = decorateOutOfScopeError(
+                resolvedBackend,
+                rawInputPath,
+                targetPath,
+                lsResult.error
+              );
+              return makeToolError(runtime?.toolCall?.id, "ls", `Error: ${decorated}`);
+            }
+            const infos = (lsResult.files ?? []).filter(
+              (info) =>
+                !checkFsPermission(resolvePermissions(), "read", normalizePosixPath(info.path))
+            );
+            if (infos.length === 0) {
+              return `No files found in ${targetPath}`;
+            }
+            const lines: string[] = [];
+            for (const info of infos) {
+              if (info.is_dir) {
+                lines.push(`${info.path} (directory)`);
+              } else {
+                const size = info.size ? ` (${info.size} bytes)` : "";
+                lines.push(`${info.path}${size}`);
+              }
+            }
+            return lines.join("\n");
+          } catch (err) {
+            return makeToolError(
+              runtime?.toolCall?.id,
+              "ls",
+              `Error: ${err instanceof Error ? err.message : String(err)}`
+            );
           }
-          return lines.join("\n");
         },
         {
           name: "ls",
@@ -483,7 +510,13 @@ export function createEnhancedFilesystemMiddleware(
           if (!rawBytes) {
             const rawRes = await resolvedBackend.read(normalizedPath, 0, 1);
             if (rawRes.error) {
-              return makeToolError(runtime.toolCall?.id, "read_file", `Error: ${rawRes.error}`);
+              const decorated = decorateOutOfScopeError(
+                resolvedBackend,
+                file_path,
+                normalizedPath,
+                rawRes.error
+              );
+              return makeToolError(runtime?.toolCall?.id, "read_file", `Error: ${decorated}`);
             }
             const c = rawRes.content;
             if (ArrayBuffer.isView(c)) {
@@ -495,11 +528,14 @@ export function createEnhancedFilesystemMiddleware(
             }
           }
         } catch (err) {
-          return makeToolError(
-            runtime.toolCall?.id,
-            "read_file",
-            `Error: ${err instanceof Error ? err.message : String(err)}`
+          const msg = err instanceof Error ? err.message : String(err);
+          const decorated = decorateOutOfScopeError(
+            resolvedBackend,
+            file_path,
+            normalizedPath,
+            msg
           );
+          return makeToolError(runtime?.toolCall?.id, "read_file", `Error: ${decorated}`);
         }
 
         if (!rawBytes) {
@@ -566,7 +602,14 @@ export function createEnhancedFilesystemMiddleware(
           windowRes = windowFromText(raw.data.content, windowOptions);
         }
       } catch (err) {
-        return makeToolError(runtime.toolCall?.id, "read_file", `Error: ${err instanceof Error ? err.message : String(err)}`);
+        const msg = err instanceof Error ? err.message : String(err);
+        const decorated = decorateOutOfScopeError(
+          resolvedBackend,
+          file_path,
+          normalizedPath,
+          msg
+        );
+        return makeToolError(runtime?.toolCall?.id, "read_file", `Error: ${decorated}`);
       }
       tracker.recordWindow(normalizedPath, windowRes);
 
@@ -846,7 +889,13 @@ export function createEnhancedFilesystemMiddleware(
 
         const globRes = await resolvedBackend.glob(input.pattern, basePath);
         if (globRes.error) {
-          return makeToolError(runtime.toolCall?.id, "glob", `Error finding files: ${globRes.error}`);
+          const decorated = decorateOutOfScopeError(
+            resolvedBackend,
+            input.path ?? "/",
+            basePath,
+            globRes.error
+          );
+          return makeToolError(runtime?.toolCall?.id, "glob", `Error finding files: ${decorated}`);
         }
         const files = globRes.files ?? [];
         if (files.length === 0) {
@@ -854,11 +903,14 @@ export function createEnhancedFilesystemMiddleware(
         }
         return files.map((f) => f.path).join("\n");
       } catch (err) {
-        return makeToolError(
-          runtime.toolCall?.id,
-          "glob",
-          `Error finding files: ${err instanceof Error ? err.message : String(err)}`
+        const msg = err instanceof Error ? err.message : String(err);
+        const decorated = decorateOutOfScopeError(
+          resolvedBackend,
+          input.path ?? "/",
+          basePath,
+          msg
         );
+        return makeToolError(runtime?.toolCall?.id, "glob", `Error finding files: ${decorated}`);
       }
     },
     {
@@ -890,7 +942,13 @@ export function createEnhancedFilesystemMiddleware(
         effectiveLimit
       );
       if (result.error) {
-        return makeToolError(runtime.toolCall?.id, "grep", result.error);
+        const decorated = decorateOutOfScopeError(
+          resolvedBackend,
+          input.path ?? "/",
+          targetPath,
+          result.error
+        );
+        return makeToolError(runtime?.toolCall?.id, "grep", decorated);
       }
       const matches = result.matches ?? [];
       if (matches.length === 0) {

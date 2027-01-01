@@ -306,6 +306,8 @@ export class HarnessEngine {
         return { model, contextWindowTokens: cfg.contextWindowTokens };
       },
       buildWorkerAgent: (input) => this.agentBuilder.buildSuperagentWorkerAgent(input),
+      runWorkerBackgroundSubagent: (input) =>
+        this.agentBuilder.runSuperagentWorkerBackgroundSubagent(input),
       prepareWorkerShellDriver: (input) =>
         this.agentBuilder.prepareWorkerShellDriverForBackgroundJob(input),
       onActivityChange: () => {

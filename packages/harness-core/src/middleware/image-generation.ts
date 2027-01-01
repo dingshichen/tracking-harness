@@ -17,6 +17,7 @@ import {
   type IFileSystemDriver,
   type ModelConfig
 } from "@tracking-harness/protocol";
+import { normalizeWorkspaceVirtualPath } from "../backends/driver-backend-adapter.js";
 import { generateGeminiImages } from "../models/gemini-image-generator.js";
 import { generateOpenAIImages } from "../models/openai-image-generator.js";
 import type { ModelFactoryOptions } from "../models/provider-factory.js";
@@ -38,6 +39,8 @@ export interface ImageGenerationMiddlewareOptions {
   resolveTarget: (modelId: string) => ImageGenerationTargetResolution;
   /** 目标工作区文件系统驱动（用于读取参考图与写入生成图片）。 */
   fsDriver: IFileSystemDriver;
+  /** 当 fsDriver 根已隔离在子目录（如 Worker `/work/<shortName>`）时，自动剥离重复工单前缀。 */
+  stripVirtualPrefix?: string;
   /** 图片落盘后的事件通知回调（通常发射 `file.produced`）。 */
   onImageProduced: (info: {
     path: string;
@@ -73,29 +76,45 @@ function extensionForMimeType(mimeType: string): string {
   }
 }
 
-function validateSafeVirtualPath(rawPath: string): string {
+async function resolveSafeMediaVirtualPath(
+  rawPath: string,
+  fsDriver: Pick<IFileSystemDriver, "getRootPath" | "exists">,
+  options: { mode: "read" | "write"; stripVirtualPrefix?: string }
+): Promise<string> {
   const trimmed = rawPath.trim().replaceAll("\\", "/");
-  if (!trimmed || trimmed.includes("\0") || /^[A-Za-z]:/.test(trimmed)) {
+  if (!trimmed || trimmed.includes("\0")) {
     throw new Error(`非法路径：${rawPath}`);
   }
-  const normalized = normalizePosixPath(trimmed);
-  if (SENSITIVE_OR_TRAVERSAL_RE.test(trimmed) || SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
+  if (SENSITIVE_OR_TRAVERSAL_RE.test(trimmed)) {
     throw new Error(`禁止访问受限或越界路径：${rawPath}`);
+  }
+  const normalized = await normalizeWorkspaceVirtualPath(trimmed, fsDriver, {
+    allowWorkspaceAlias: options.mode === "read",
+    ...(options.stripVirtualPrefix ? { stripVirtualPrefix: options.stripVirtualPrefix } : {})
+  });
+  if (/^\/?[A-Za-z]:(?:\/|$)/.test(normalized)) {
+    throw new Error(`非法路径：${rawPath}`);
+  }
+  if (SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
+    throw new Error(`禁止访问受限或越界路径：${rawPath}`);
+  }
+  if (options.mode === "write" && normalized === "/") {
+    throw new Error(`非法路径：${rawPath}`);
   }
   return normalized;
 }
 
 function buildOutputPath(
-  requestedPath: string | undefined,
+  validatedPath: string | undefined,
   index: number,
   total: number,
   mimeType: string
 ): string {
   const ext = extensionForMimeType(mimeType);
-  if (!requestedPath?.trim()) {
+  if (!validatedPath?.trim()) {
     return `/generated/image_${Date.now()}_${createId("img")}.${ext}`;
   }
-  const safe = validateSafeVirtualPath(requestedPath);
+  const safe = normalizePosixPath(validatedPath);
   if (total <= 1) {
     return safe;
   }
@@ -164,10 +183,13 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
           });
         }
 
-        // 在调用上游供应商之前先静态校验显式输出路径，避免因路径受限或非法产生无效计费请求
+        // 在调用上游供应商之前先静态校验并归一化显式输出路径，避免因路径受限或非法产生无效计费请求
         const validatedOutputPath =
           input.output_path !== undefined && input.output_path.trim()
-            ? validateSafeVirtualPath(input.output_path)
+            ? await resolveSafeMediaVirtualPath(input.output_path, options.fsDriver, {
+                mode: "write",
+                stripVirtualPrefix: options.stripVirtualPrefix
+              })
             : undefined;
 
         const referenceImages: Array<{ mimeType: string; base64Data: string; filename?: string }> =
@@ -176,7 +198,10 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
           if (signal?.aborted) {
             return IMAGE_GENERATION_ABORTED_RESULT;
           }
-          const safeRef = validateSafeVirtualPath(refPath);
+          const safeRef = await resolveSafeMediaVirtualPath(refPath, options.fsDriver, {
+            mode: "read",
+            stripVirtualPrefix: options.stripVirtualPrefix
+          });
           let bytes: Uint8Array | null = null;
           if (options.fsDriver.readBinary) {
             bytes = await options.fsDriver.readBinary(safeRef).catch(() => null);
@@ -257,10 +282,11 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
           const img = result.images[i]!;
           const outPath = buildOutputPath(validatedOutputPath, i, result.images.length, img.mimeType);
           const bytes = Buffer.from(img.base64Data, "base64");
-          if (options.fsDriver.writeBinary) {
-            await options.fsDriver.writeBinary(outPath, bytes);
-          } else {
-            await options.fsDriver.write(outPath, `[base64:${img.mimeType}]\n${img.base64Data}`);
+          const writeRes = options.fsDriver.writeBinary
+            ? await options.fsDriver.writeBinary(outPath, bytes)
+            : await options.fsDriver.write(outPath, `[base64:${img.mimeType}]\n${img.base64Data}`);
+          if (writeRes && typeof writeRes === "object" && "error" in writeRes && writeRes.error) {
+            throw new Error(`写入生成图片失败（${outPath}）：${writeRes.error}`);
           }
           if (signal?.aborted) {
             return IMAGE_GENERATION_ABORTED_RESULT;

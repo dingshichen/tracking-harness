@@ -17,6 +17,7 @@ import {
   type ToolCategory,
   type TurnCheckpoint
 } from "@tracking-harness/protocol";
+import { normalizeWorkspaceVirtualPath } from "../backends/driver-backend-adapter.js";
 import { EXIT_PLAN_MODE_TOOL_NAME } from "../middleware/plan-mode.js";
 import { buildBackgroundTaskNotificationText } from "./background-task-manager.js";
 import { aggregateTokenUsageFromEvents, extractTextContent } from "../utils/tokens.js";
@@ -719,6 +720,8 @@ export async function restoreDiffFilesAfterSeq(
 
 /**
  * 校验并解析拟通过 `deliver_file` 对外交付的本地/沙箱文件元数据。
+ * 复用 `normalizeWorkspaceVirtualPath` 统一解析物理绝对路径、工单虚拟前缀、相对路径与历史嵌套路径，
+ * 确保返回给上层的始终是规范的当前工作区/工单内路径（不会重复拼接物理根或工单前缀）。
  *
  * @author ding.shichen
  */
@@ -727,15 +730,24 @@ export async function resolveDeliverableFileForFs(
   rawFilePath: string,
   options?: { stripWorkPrefix?: string; title?: string }
 ): Promise<{ path: string; name: string; sizeBytes: number; mimeType: string } | { error: string }> {
-  const rawNorm = normalizeLibraryFilePath(rawFilePath);
-  let stripped = rawNorm;
-  if (
-    options?.stripWorkPrefix &&
-    (rawNorm === options.stripWorkPrefix || rawNorm.startsWith(`${options.stripWorkPrefix}/`))
-  ) {
-    stripped = normalizeLibraryFilePath(rawNorm.slice(options.stripWorkPrefix.length) || "/");
+  const trimmed = rawFilePath.trim();
+  if (!trimmed || trimmed.includes("\0")) {
+    return { error: "该路径属于受保护或内部目录，无法作为交付物。" };
   }
-  if (!stripped || isExcludedLibraryFilePath(stripped)) {
+  const normalizedVirtual = await normalizeWorkspaceVirtualPath(trimmed, fsDriver, {
+    allowWorkspaceAlias: true,
+    ...(options?.stripWorkPrefix ? { stripVirtualPrefix: options.stripWorkPrefix } : {})
+  });
+  // 拒绝越出当前根的 Windows 绝对路径或包含路径穿越的归一化结果
+  if (
+    /^\/?[A-Za-z]:(?:\/|$)/.test(normalizedVirtual) ||
+    normalizedVirtual.split("/").some((seg) => seg === "..")
+  ) {
+    return { error: "该路径属于受保护或内部目录，无法作为交付物。" };
+  }
+
+  const resolvedPath = normalizeLibraryFilePath(normalizedVirtual);
+  if (!resolvedPath || resolvedPath === "/" || isExcludedLibraryFilePath(resolvedPath)) {
     return { error: "该路径属于受保护或内部目录，无法作为交付物。" };
   }
 
@@ -756,18 +768,9 @@ export async function resolveDeliverableFileForFs(
     }
   };
 
-  let resolvedPath = stripped;
-  let probed = await probe(stripped);
-  if (!probed && rawNorm !== stripped && !isExcludedLibraryFilePath(rawNorm)) {
-    const legacyProbed = await probe(rawNorm);
-    if (legacyProbed) {
-      resolvedPath = rawNorm;
-      probed = legacyProbed;
-    }
-  }
-
+  const probed = await probe(resolvedPath);
   if (!probed) {
-    return { error: `文件 ${stripped} 不存在或无法读取，请先生成文件。` };
+    return { error: `文件 ${resolvedPath} 不存在或无法读取，请先生成文件。` };
   }
   if ("isDir" in probed) {
     return { error: `路径 ${resolvedPath} 是目录，无法作为文件交付。` };
