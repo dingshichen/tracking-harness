@@ -835,7 +835,8 @@ export class SuperagentOrchestrator {
        SELECT DISTINCT tk.bot_id
        FROM sa_tickets tk
        JOIN cc_bots b ON b.id = tk.bot_id AND b.status = 'active'
-       WHERE tk.ended IS NOT NULL AND cardinality(tk.undelivered) > 0`
+       WHERE tk.ended IS NOT NULL AND cardinality(tk.undelivered) > 0
+         AND COALESCE(tk.ended->>'by', '') <> 'human'`
     );
     for (const row of res.rows) {
       await this.getEngine(row.bot_id).evaluateDue().catch(() => {});

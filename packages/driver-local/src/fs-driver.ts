@@ -391,7 +391,8 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
 
   async tree(dirPath = "/", maxDepth = 3): Promise<WorkspaceTreeNode[]> {
     const { abs, relPosix } = await this.resolveSafeReal(dirPath);
-    return this.buildTree(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0);
+    const runIo = createIoConcurrencyLimiter(TREE_IO_CONCURRENCY);
+    return this.buildTree(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0, runIo);
   }
 
   /**
@@ -412,40 +413,90 @@ export class LocalFileSystemDriver implements IFileSystemDriver {
     absDir: string,
     posixPrefix: string,
     maxDepth: number,
-    depth: number
+    depth: number,
+    runIo: IoConcurrencyLimiter
   ): Promise<WorkspaceTreeNode[]> {
     if (depth >= maxDepth) return [];
-    const entries = await fs.readdir(absDir, { withFileTypes: true }).catch(() => []);
-    entries.sort((a, b) => {
-      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    });
+    const entries = await runIo(() =>
+      fs.readdir(absDir, { withFileTypes: true }).catch(() => [])
+    );
+    const visibleEntries = entries
+      .filter((entry) => !IGNORED_TREE_DIRS.has(entry.name))
+      .sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+
+    if (visibleEntries.length === 0) return [];
+
+    // 采用共享叶级 I/O 有限并发与有序槽位回填：既消除宽目录逐项串行等待，又严格保持原有排序且避免跨层递归死锁与 FD 耗尽
+    const results = new Array<WorkspaceTreeNode | null>(visibleEntries.length).fill(null);
+    let cursor = 0;
+    const workerCount = Math.min(TREE_IO_CONCURRENCY, visibleEntries.length);
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < visibleEntries.length) {
+          const index = cursor;
+          cursor += 1;
+          const entry = visibleEntries[index]!;
+          const childAbs = path.join(absDir, entry.name);
+          if (entry.isSymbolicLink()) {
+            const inside = await runIo(() => isRealPathInsideWorkspace(this.rootPath, childAbs));
+            if (!inside) continue;
+          }
+          const childPosix = `${posixPrefix}/${entry.name}`;
+          if (entry.isDirectory()) {
+            results[index] = {
+              name: entry.name,
+              path: childPosix,
+              kind: "directory",
+              children: await this.buildTree(childAbs, childPosix, maxDepth, depth + 1, runIo)
+            };
+          } else {
+            const st = await runIo(() => fs.stat(childAbs).catch(() => null));
+            results[index] = {
+              name: entry.name,
+              path: childPosix,
+              kind: "file",
+              size: st?.size ?? 0
+            };
+          }
+        }
+      })
+    );
 
     const nodes: WorkspaceTreeNode[] = [];
-    for (const entry of entries) {
-      if (IGNORED_TREE_DIRS.has(entry.name)) continue;
-      const childAbs = path.join(absDir, entry.name);
-      if (entry.isSymbolicLink() && !(await isRealPathInsideWorkspace(this.rootPath, childAbs))) {
-        continue;
-      }
-      const childPosix = `${posixPrefix}/${entry.name}`;
-      if (entry.isDirectory()) {
-        nodes.push({
-          name: entry.name,
-          path: childPosix,
-          kind: "directory",
-          children: await this.buildTree(childAbs, childPosix, maxDepth, depth + 1)
-        });
-      } else {
-        const st = await fs.stat(childAbs).catch(() => null);
-        nodes.push({
-          name: entry.name,
-          path: childPosix,
-          kind: "file",
-          size: st?.size ?? 0
-        });
-      }
+    for (const node of results) {
+      if (node) nodes.push(node);
     }
     return nodes;
   }
+}
+
+const TREE_IO_CONCURRENCY = 32;
+
+type IoConcurrencyLimiter = <T>(fn: () => Promise<T>) => Promise<T>;
+
+/**
+ * 叶级文件系统 I/O 有限并发调度器：仅包裹单次非递归 FS 调用，防止宽目录串行等待或深层递归并发失控。
+ * @author ding.shichen
+ */
+function createIoConcurrencyLimiter(maxConcurrent: number): IoConcurrencyLimiter {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= maxConcurrent) {
+      await new Promise<void>((resolve) => {
+        queue.push(resolve);
+      });
+    }
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      queue.shift()?.();
+    }
+  };
 }

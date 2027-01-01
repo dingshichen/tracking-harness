@@ -636,6 +636,18 @@ function createScopedTx(q: PgQueryable, botId: string, inTx: boolean): PgTxRepos
             liveTicket(t)
           );
         });
+      },
+      wakeableIds: async () => {
+        const res = await q.query<{ id: string }>(
+          `SELECT id FROM sa_tickets
+           WHERE bot_id = $1
+             AND ended IS NOT NULL
+             AND cardinality(undelivered) > 0
+             AND COALESCE(ended->>'by', '') <> 'human'
+           ORDER BY created_at DESC`,
+          [botId]
+        );
+        return res.rows.map((r) => r.id);
       }
     },
 

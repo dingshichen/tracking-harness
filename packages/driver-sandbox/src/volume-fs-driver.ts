@@ -321,7 +321,8 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
 
   async tree(dirPath = "/", maxDepth = 3): Promise<WorkspaceTreeNode[]> {
     const { abs, relPosix } = await this.resolveSafeReal(dirPath);
-    return this.walk(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0);
+    const runIo = createSandboxTreeIoLimiter(SANDBOX_TREE_IO_CONCURRENCY);
+    return this.walk(abs, relPosix === "/" ? "" : relPosix, maxDepth, 0, runIo);
   }
 
   /**
@@ -342,37 +343,93 @@ export class SandboxVolumeFsDriver implements IFileSystemDriver {
     abs: string,
     prefix: string,
     maxDepth: number,
-    depth: number
+    depth: number,
+    runIo: SandboxTreeIoLimiter
   ): Promise<WorkspaceTreeNode[]> {
     if (depth >= maxDepth) return [];
-    const entries = await fs.readdir(abs, { withFileTypes: true }).catch(() => []);
-    const out: WorkspaceTreeNode[] = [];
-    for (const entry of entries) {
-      if (IGNORED_DIRS.has(entry.name)) continue;
-      const childAbs = path.join(abs, entry.name);
-      if (entry.isSymbolicLink() && !(await isRealPathInsideWorkspace(this.rootPath, childAbs))) {
-        continue;
-      }
-      const childPosix = `${prefix}/${entry.name}`;
+    const entries = await runIo(() =>
+      fs.readdir(abs, { withFileTypes: true }).catch(() => [])
+    );
+    const visibleEntries = entries.filter((entry) => {
+      if (IGNORED_DIRS.has(entry.name)) return false;
       if (
         !entry.isDirectory() &&
         (prefix === "/.tracking-harness" || prefix.endsWith("/.tracking-harness")) &&
         INTERNAL_SQLITE_FILE_RE.test(entry.name)
       ) {
-        continue;
+        return false;
       }
-      if (entry.isDirectory()) {
-        out.push({
-          name: entry.name,
-          path: childPosix,
-          kind: "directory",
-          children: await this.walk(childAbs, childPosix, maxDepth, depth + 1)
-        });
-      } else {
-        const st = await fs.stat(childAbs).catch(() => null);
-        out.push({ name: entry.name, path: childPosix, kind: "file", size: st?.size ?? 0 });
-      }
+      return true;
+    });
+    if (visibleEntries.length === 0) return [];
+
+    const results = new Array<WorkspaceTreeNode | null>(visibleEntries.length).fill(null);
+    let cursor = 0;
+    const workerCount = Math.min(SANDBOX_TREE_IO_CONCURRENCY, visibleEntries.length);
+
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < visibleEntries.length) {
+          const index = cursor;
+          cursor += 1;
+          const entry = visibleEntries[index]!;
+          const childAbs = path.join(abs, entry.name);
+          if (entry.isSymbolicLink()) {
+            const inside = await runIo(() => isRealPathInsideWorkspace(this.rootPath, childAbs));
+            if (!inside) continue;
+          }
+          const childPosix = `${prefix}/${entry.name}`;
+          if (entry.isDirectory()) {
+            results[index] = {
+              name: entry.name,
+              path: childPosix,
+              kind: "directory",
+              children: await this.walk(childAbs, childPosix, maxDepth, depth + 1, runIo)
+            };
+          } else {
+            const st = await runIo(() => fs.stat(childAbs).catch(() => null));
+            results[index] = {
+              name: entry.name,
+              path: childPosix,
+              kind: "file",
+              size: st?.size ?? 0
+            };
+          }
+        }
+      })
+    );
+
+    const out: WorkspaceTreeNode[] = [];
+    for (const node of results) {
+      if (node) out.push(node);
     }
     return out;
   }
+}
+
+const SANDBOX_TREE_IO_CONCURRENCY = 32;
+
+type SandboxTreeIoLimiter = <T>(fn: () => Promise<T>) => Promise<T>;
+
+/**
+ * 沙箱卷目录树叶级 I/O 有限并发调度器，避免宽目录串行 `fs.stat` 拖慢加载。
+ * @author ding.shichen
+ */
+function createSandboxTreeIoLimiter(maxConcurrent: number): SandboxTreeIoLimiter {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= maxConcurrent) {
+      await new Promise<void>((resolve) => {
+        queue.push(resolve);
+      });
+    }
+    active += 1;
+    try {
+      return await fn();
+    } finally {
+      active -= 1;
+      queue.shift()?.();
+    }
+  };
 }

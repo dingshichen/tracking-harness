@@ -866,16 +866,17 @@ export function settleMessagesOnTerminate(
   markRunningToolsAsError: boolean,
   settledAt = new Date().toISOString()
 ): UiChatMessage[] {
-  let changed = false;
-  const next = msgs.map((m) => {
+  let next: UiChatMessage[] | null = null;
+  for (let i = 0; i < msgs.length; i += 1) {
+    const m = msgs[i]!;
     const hasStreaming = Boolean(m.isStreaming || m.optimistic);
     const hasRunningTool = m.toolCalls.some((tc) => tc.status === "running");
     const hasOpenActivity = Boolean(
       m.segments?.some((seg) => seg.kind === "activity" && !seg.completedAt)
     );
-    if (!hasStreaming && !hasRunningTool && !hasOpenActivity) return m;
-    changed = true;
-    return {
+    if (!hasStreaming && !hasRunningTool && !hasOpenActivity) continue;
+    if (!next) next = [...msgs];
+    next[i] = {
       ...m,
       isStreaming: false,
       optimistic: false,
@@ -900,8 +901,8 @@ export function settleMessagesOnTerminate(
           )
         : m.toolCalls
     };
-  });
-  return changed ? next : msgs;
+  }
+  return next ?? msgs;
 }
 
 /**
@@ -941,14 +942,15 @@ export function completeMatchingToolCallsInMessages(
     isError: boolean;
   }
 ): { messages: UiChatMessage[]; matched: boolean } {
-  const next = [...messages];
+  let next: UiChatMessage[] | null = null;
   let matched = false;
   const applyPass = (stopAtUser: boolean) => {
-    for (let i = next.length - 1; i >= 0; i -= 1) {
-      const m = next[i]!;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = (next ?? messages)[i]!;
       if (stopAtUser && m.role === "user") break;
       if (!m.toolCalls.some((t) => t.toolCallId === ev.toolCallId)) continue;
       matched = true;
+      if (!next) next = [...messages];
       next[i] = {
         ...m,
         toolCalls: m.toolCalls.map((tc) =>
@@ -970,7 +972,7 @@ export function completeMatchingToolCallsInMessages(
   if (!matched) {
     applyPass(false);
   }
-  return { messages: matched ? next : messages, matched };
+  return { messages: next ?? messages, matched };
 }
 
 /**
@@ -985,10 +987,9 @@ export function settlePreviousTurnAssistantMessages(
   settledAt: string,
   options?: { runId?: string; isImSession?: boolean }
 ): UiChatMessage[] {
-  let changed = false;
-  const next = [...messages];
-  for (let i = next.length - 1; i >= 0; i -= 1) {
-    const m = next[i]!;
+  let next: UiChatMessage[] | null = null;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i]!;
     if (m.role === "user") break;
     if (m.role !== "assistant" || m.id === completedMessageId) continue;
     if (m.toolCalls.some((tc) => tc.status === "running")) continue;
@@ -1003,7 +1004,7 @@ export function settlePreviousTurnAssistantMessages(
       m.segments?.some((seg) => seg.kind === "activity" && !seg.completedAt)
     );
     if (!hasStreaming && !hasOpenActivity) continue;
-    changed = true;
+    if (!next) next = [...messages];
     next[i] = {
       ...m,
       isStreaming: false,
@@ -1019,7 +1020,7 @@ export function settlePreviousTurnAssistantMessages(
         : {})
     };
   }
-  return changed ? next : messages;
+  return next ?? messages;
 }
 
 /**

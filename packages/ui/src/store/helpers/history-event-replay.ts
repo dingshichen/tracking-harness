@@ -58,8 +58,6 @@ import {
   resetSegmentsOnMessageReset,
   finalizeSegmentsOnComplete,
   settleMessagesOnTerminate,
-  findToolCallInCurrentTurn,
-  completeMatchingToolCallsInMessages,
   settlePreviousTurnAssistantMessages,
   resolveSessionStatusError
 } from "./message-segment-reducers.js";
@@ -278,6 +276,38 @@ export function buildMessagesFromEvents(
   let lastSeq = rawLastSeq;
 
   const assistantIdxById = new Map<string, number>();
+  const toolMsgIndicesById = new Map<string, number[]>();
+  let latestUserMsgIdx = -1;
+
+  const getLatestUserId = (): string | undefined =>
+    latestUserMsgIdx >= 0 ? messages[latestUserMsgIdx]?.id : undefined;
+
+  const resolveMessageIndex = (msg: UiChatMessage): number => {
+    const cachedIdx = assistantIdxById.get(msg.id);
+    if (cachedIdx !== undefined && messages[cachedIdx] === msg) {
+      return cachedIdx;
+    }
+    const lastIdx = messages.length - 1;
+    if (lastIdx >= 0 && messages[lastIdx] === msg) {
+      assistantIdxById.set(msg.id, lastIdx);
+      return lastIdx;
+    }
+    const foundIdx = messages.lastIndexOf(msg);
+    if (foundIdx >= 0) {
+      assistantIdxById.set(msg.id, foundIdx);
+    }
+    return foundIdx;
+  };
+
+  const recordToolMsgIndex = (toolCallId: string, msgIdx: number): void => {
+    if (msgIdx < 0) return;
+    const indices = toolMsgIndicesById.get(toolCallId);
+    if (!indices) {
+      toolMsgIndicesById.set(toolCallId, [msgIdx]);
+    } else if (!indices.includes(msgIdx)) {
+      indices.push(msgIdx);
+    }
+  };
 
   const ensureAssistantMsg = (
     messageId: string,
@@ -336,7 +366,7 @@ export function buildMessagesFromEvents(
       createdAt: ts,
       isStreaming: true,
       seq,
-      turnUserMessageId: findLatestUserIdInMessages(messages),
+      turnUserMessageId: getLatestUserId(),
       ...(ticketId ? { ticketId } : {}),
       ...(runId ? { runId } : {})
     };
@@ -364,10 +394,11 @@ export function buildMessagesFromEvents(
         seq,
         runId,
         ticketId,
-        turnUserMessageId: findLatestUserIdInMessages(messages),
+        turnUserMessageId: getLatestUserId(),
         producedFiles: []
       });
       messages.push(placeholder);
+      assistantIdxById.set(placeholder.id, messages.length - 1);
       return placeholder;
     }
     return ensureLatestAssistant(ts, seq, undefined, runId);
@@ -391,9 +422,10 @@ export function buildMessagesFromEvents(
       timestamp: ts,
       seq,
       runId,
-      turnUserMessageId: findLatestUserIdInMessages(messages)
+      turnUserMessageId: getLatestUserId()
     });
     messages.push(msg);
+    assistantIdxById.set(msg.id, messages.length - 1);
     return msg;
   };
 
@@ -424,6 +456,7 @@ export function buildMessagesFromEvents(
           seq: env.seq,
           turnUserMessageId: ev.messageId
         });
+        latestUserMsgIdx = messages.length - 1;
         break;
       case "reasoning.delta": {
         const msg = ensureAssistantMsg(ev.messageId, env.timestamp, env.seq, env.runId);
@@ -523,19 +556,28 @@ export function buildMessagesFromEvents(
       case "tool.started": {
         // 子代理内部工具调用收敛到 subagentRuns，避免平铺刷屏主对话流
         if (ev.parentToolCallId) break;
-        const turnMatch = findToolCallInCurrentTurn(messages, ev.toolCallId);
-        if (turnMatch) {
-          const targetMsg = messages[turnMatch.msgIdx]!;
-          const existingTc = targetMsg.toolCalls[turnMatch.tcIdx]!;
-          existingTc.args = { ...existingTc.args, ...ev.args };
-          targetMsg.segments = appendToolToSegments(
-            targetMsg.segments,
-            ev.toolCallId,
-            env.timestamp,
-            ev.segmentIndex
-          );
-          break;
+        const candidateIndices = toolMsgIndicesById.get(ev.toolCallId);
+        let dedupedInCurrentTurn = false;
+        if (candidateIndices) {
+          for (let j = candidateIndices.length - 1; j >= 0; j -= 1) {
+            const idx = candidateIndices[j]!;
+            if (idx <= latestUserMsgIdx) continue;
+            const targetMsg = messages[idx];
+            if (!targetMsg) continue;
+            const existingTc = targetMsg.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+            if (!existingTc) continue;
+            existingTc.args = { ...existingTc.args, ...ev.args };
+            targetMsg.segments = appendToolToSegments(
+              targetMsg.segments,
+              ev.toolCallId,
+              env.timestamp,
+              ev.segmentIndex
+            );
+            dedupedInCurrentTurn = true;
+            break;
+          }
         }
+        if (dedupedInCurrentTurn) break;
         const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
         msg.toolCalls.push({
           toolCallId: ev.toolCallId,
@@ -545,6 +587,7 @@ export function buildMessagesFromEvents(
           status: "running",
           ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
         });
+        recordToolMsgIndex(ev.toolCallId, resolveMessageIndex(msg));
         msg.segments = appendToolToSegments(
           msg.segments,
           ev.toolCallId,
@@ -556,13 +599,18 @@ export function buildMessagesFromEvents(
       case "tool.updated": {
         if (ev.parentToolCallId) break;
         let matched = false;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          const tc = messages[i]!.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
-          if (tc) {
-            if (ev.toolName) tc.toolName = ev.toolName;
-            tc.args = { ...tc.args, ...ev.args };
-            matched = true;
-            break;
+        const candidateIndices = toolMsgIndicesById.get(ev.toolCallId);
+        if (candidateIndices) {
+          for (let j = candidateIndices.length - 1; j >= 0; j -= 1) {
+            const m = messages[candidateIndices[j]!];
+            if (!m) continue;
+            const tc = m.toolCalls.find((t) => t.toolCallId === ev.toolCallId);
+            if (tc) {
+              if (ev.toolName) tc.toolName = ev.toolName;
+              tc.args = { ...tc.args, ...ev.args };
+              matched = true;
+              break;
+            }
           }
         }
         if (!matched) {
@@ -575,6 +623,7 @@ export function buildMessagesFromEvents(
             status: "running",
             ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
           });
+          recordToolMsgIndex(ev.toolCallId, resolveMessageIndex(msg));
           msg.segments = appendToolToSegments(
             msg.segments,
             ev.toolCallId,
@@ -586,9 +635,47 @@ export function buildMessagesFromEvents(
       }
       case "tool.completed": {
         if (ev.parentToolCallId) break;
-        const completed = completeMatchingToolCallsInMessages(messages, ev);
-        messages = completed.messages;
-        if (!completed.matched) {
+        // 历史回放期间 messages 尚未发布给 React/Zustand，按 toolCallId 索引就地更新，避免 Θ(N²) 整段数组复制
+        let matched = false;
+        const candidateIndices = toolMsgIndicesById.get(ev.toolCallId);
+        const completeInMessageAt = (idx: number): boolean => {
+          const m = messages[idx];
+          if (!m) return false;
+          let hit = false;
+          for (const tc of m.toolCalls) {
+            if (tc.toolCallId !== ev.toolCallId) continue;
+            hit = true;
+            if (ev.args) {
+              tc.args = { ...tc.args, ...ev.args };
+            }
+            tc.result = ev.result;
+            tc.durationMs = ev.durationMs;
+            tc.isError = ev.isError;
+            tc.status = "complete";
+          }
+          return hit;
+        };
+        if (candidateIndices && candidateIndices.length > 0) {
+          // 优先更新当前用户回合内的所有匹配调用
+          for (let j = candidateIndices.length - 1; j >= 0; j -= 1) {
+            const idx = candidateIndices[j]!;
+            if (idx <= latestUserMsgIdx) continue;
+            if (completeInMessageAt(idx)) {
+              matched = true;
+            }
+          }
+          // 当前回合未命中时回退跨轮匹配
+          if (!matched) {
+            for (let j = candidateIndices.length - 1; j >= 0; j -= 1) {
+              const idx = candidateIndices[j]!;
+              if (idx > latestUserMsgIdx) continue;
+              if (completeInMessageAt(idx)) {
+                matched = true;
+              }
+            }
+          }
+        }
+        if (!matched) {
           const msg = ensureLatestAssistant(env.timestamp, env.seq, ev.messageId, env.runId);
           msg.toolCalls.push({
             toolCallId: ev.toolCallId,
@@ -601,6 +688,7 @@ export function buildMessagesFromEvents(
             status: "complete",
             ...(ev.parentToolCallId ? { parentToolCallId: ev.parentToolCallId } : {})
           });
+          recordToolMsgIndex(ev.toolCallId, resolveMessageIndex(msg));
           msg.segments = appendToolToSegments(msg.segments, ev.toolCallId, env.timestamp);
         }
         break;
@@ -610,7 +698,7 @@ export function buildMessagesFromEvents(
           timestamp: env.timestamp,
           seq: env.seq,
           runId: env.runId,
-          turnUserMessageId: findLatestUserIdInMessages(messages)
+          turnUserMessageId: getLatestUserId()
         });
         break;
       }
