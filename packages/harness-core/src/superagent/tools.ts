@@ -319,7 +319,7 @@ export function createWorkerTools(deps: {
     dispose?: () => Promise<void>;
   }>;
   bgJobs: SuperagentBackgroundJobManager;
-  runSubagent: (prompt: string, signal: AbortSignal) => Promise<string>;
+  runSubagent: (prompt: string, signal: AbortSignal, description?: string) => Promise<string>;
   onJobComplete: (completion: BackgroundJobCompletion) => void;
   onBeforeReport?: () => Promise<void>;
   hasExplicitFinalDeliverable?: () => boolean;
@@ -488,7 +488,8 @@ export function createWorkerTools(deps: {
           description: args.description,
           prompt: args.prompt,
           driver: deps.driver,
-          runSubagent: deps.runSubagent,
+          runSubagent: (subPrompt, subSignal) =>
+            deps.runSubagent(subPrompt, subSignal, args.description),
           onComplete: deps.onJobComplete
         });
         deps.onToolCall?.({
@@ -502,7 +503,7 @@ export function createWorkerTools(deps: {
       {
         name: "bg_start",
         description:
-          "异步启动耗时命令（kind=shell）或独立子调查任务（kind=subagent），立即返回 started，完成后结果会自动投递回本会话。",
+          "异步启动耗时命令（kind=shell）或独立子调查任务（kind=subagent，绑定当前工单隔离目录、文件/命令工具与已启用 Skill），立即返回 started，完成后结果会自动投递回本会话。",
         schema: BgStartSchema
       }
     ),

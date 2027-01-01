@@ -17,6 +17,7 @@ export interface BackgroundJobRecord {
   endedAt?: string;
   exitCode?: number;
   logPath?: string;
+  logWriteError?: string;
   outputPreview?: string;
   error?: string;
 }
@@ -40,6 +41,33 @@ function truncateOutput(raw: string): { text: string; truncated: boolean } {
     text: `${raw.slice(0, HEAD_CHARS)}\n...[已省略 ${omitted} 字符]...\n${raw.slice(-TAIL_CHARS)}`,
     truncated: true
   };
+}
+
+/**
+ * 将截断后的完整后台日志写入当前工单目录下的 `.jobs/<jobId>.log`，
+ * 并返回文件工具与 Shell（cwd 位于当前工单目录）均可直接使用的工单相对路径。
+ * 严格校验驱动写入结果，失败时明确返回错误而不暴露虚假路径。
+ *
+ * @author ding.shichen
+ */
+async function persistBackgroundJobFullLog(
+  driver: IHarnessDriver,
+  workDirRelative: string,
+  jobId: string,
+  rawOutput: string
+): Promise<{ ok: true; workerLogPath: string } | { ok: false; error: string }> {
+  const workerLogPath = `.jobs/${jobId}.log`;
+  const cleanedWorkDir = workDirRelative.replace(/\/+$/, "");
+  const diskLogPath = cleanedWorkDir ? `${cleanedWorkDir}/${workerLogPath}` : workerLogPath;
+  try {
+    const writeRes = await driver.fs.write(diskLogPath, rawOutput);
+    if (writeRes && typeof writeRes === "object" && "error" in writeRes && writeRes.error) {
+      return { ok: false, error: writeRes.error };
+    }
+    return { ok: true, workerLogPath };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
 }
 
 interface InternalJobEntry {
@@ -91,8 +119,6 @@ export class SuperagentBackgroundJobManager {
     };
     bucket.set(jobId, entry);
 
-    const logPath = `${params.workDirRelative.replace(/\/+$/, "")}/.jobs/${jobId}.log`;
-
     void (async () => {
       let disposeShell: (() => Promise<void>) | undefined;
       try {
@@ -113,9 +139,20 @@ export class SuperagentBackgroundJobManager {
         entry.settled = true;
         const rawOutput = res.output ?? "";
         const { text: previewText, truncated } = truncateOutput(rawOutput);
+        let fullLogUnavailableError: string | undefined;
         if (truncated) {
-          await params.driver.fs.write(logPath, rawOutput).catch(() => {});
-          record.logPath = logPath;
+          const persisted = await persistBackgroundJobFullLog(
+            params.driver,
+            params.workDirRelative,
+            jobId,
+            rawOutput
+          );
+          if (persisted.ok) {
+            record.logPath = persisted.workerLogPath;
+          } else {
+            fullLogUnavailableError = persisted.error;
+            record.logWriteError = persisted.error;
+          }
         }
         record.exitCode = res.exitCode ?? 0;
         record.outputPreview = previewText;
@@ -129,7 +166,15 @@ export class SuperagentBackgroundJobManager {
           status: record.status,
           exit_code: record.exitCode,
           output: previewText,
-          ...(record.logPath ? { full_log_path: record.logPath, total_chars: rawOutput.length } : {})
+          ...(record.logPath
+            ? { full_log_path: record.logPath, total_chars: rawOutput.length }
+            : fullLogUnavailableError
+              ? {
+                  full_log_unavailable: true,
+                  full_log_error: fullLogUnavailableError,
+                  total_chars: rawOutput.length
+                }
+              : {})
         });
         params.onComplete({ job: { ...record }, messageText: msg });
       } catch (err) {
@@ -194,7 +239,6 @@ export class SuperagentBackgroundJobManager {
       settled: false
     };
     bucket.set(jobId, entry);
-    const logPath = `${params.workDirRelative.replace(/\/+$/, "")}/.jobs/${jobId}.log`;
 
     const clearJobTimer = () => {
       if (entry.timer) {
@@ -243,9 +287,20 @@ export class SuperagentBackgroundJobManager {
         }
         entry.settled = true;
         const { text: previewText, truncated } = truncateOutput(rawOutput);
+        let fullLogUnavailableError: string | undefined;
         if (truncated) {
-          await params.driver.fs.write(logPath, rawOutput).catch(() => {});
-          record.logPath = logPath;
+          const persisted = await persistBackgroundJobFullLog(
+            params.driver,
+            params.workDirRelative,
+            jobId,
+            rawOutput
+          );
+          if (persisted.ok) {
+            record.logPath = persisted.workerLogPath;
+          } else {
+            fullLogUnavailableError = persisted.error;
+            record.logWriteError = persisted.error;
+          }
         }
         record.outputPreview = previewText;
         record.status = "completed";
@@ -257,7 +312,15 @@ export class SuperagentBackgroundJobManager {
           description: params.description,
           status: "completed",
           output: previewText,
-          ...(record.logPath ? { full_log_path: record.logPath, total_chars: rawOutput.length } : {})
+          ...(record.logPath
+            ? { full_log_path: record.logPath, total_chars: rawOutput.length }
+            : fullLogUnavailableError
+              ? {
+                  full_log_unavailable: true,
+                  full_log_error: fullLogUnavailableError,
+                  total_chars: rawOutput.length
+                }
+              : {})
         });
         params.onComplete({ job: { ...record }, messageText: msg });
       } catch (err) {

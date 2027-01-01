@@ -266,6 +266,108 @@ export function matchEnabledSkillDiskPath(
   return null;
 }
 
+const MISSING_PATH_ERROR_RE = /ENOENT|ENOTDIR|no such file|not found|does not exist/i;
+const TRAVERSAL_PATH_ERROR_RE = /traversal denied|outside/i;
+const SYSTEM_TEMP_PATH_RE = /^\/(?:tmp|var\/tmp|dev\/shm)(?:\/|$)/;
+const WORK_DIR_SEGMENT_RE = /^\/work\/([^/]+)(?:\/|$)/;
+
+/**
+ * 在 Worker 隔离目录环境下，对疑似工单外物理路径（如容器 `/tmp`、其他工单 `/work/<other>` 或沙箱根 `/workspace/...`）的
+ * 不存在错误生成精准诊断提示，帮助模型理解文件工具根与 Shell 根的边界，同时严格不扩大读取范围。
+ *
+ * @author ding.shichen
+ */
+export function buildWorkerOutOfScopePathHint(params: {
+  rawPath: string;
+  normalizedPath: string;
+  rootPath: string;
+  stripVirtualPrefix?: string;
+  errorMessage: string;
+}): string | null {
+  const { rawPath, normalizedPath, rootPath, stripVirtualPrefix, errorMessage } = params;
+  if (!stripVirtualPrefix || !errorMessage || errorMessage.includes("[路径提示]")) {
+    return null;
+  }
+  const isMissingErr = MISSING_PATH_ERROR_RE.test(errorMessage);
+  const isTraversalErr = TRAVERSAL_PATH_ERROR_RE.test(errorMessage);
+  if (!isMissingErr && !isTraversalErr) {
+    return null;
+  }
+
+  const trimmed = rawPath.trim().replaceAll("\\", "/");
+  const isAbsLike = trimmed.startsWith("/") || /^[A-Za-z]:\//.test(trimmed);
+  if (!trimmed || !isAbsLike) {
+    return null;
+  }
+
+  const rootPosix = rootPath.replaceAll("\\", "/").replace(/\/+$/, "") || "/";
+  const currentPrefix = normalizePosixPath(stripVirtualPrefix).replace(/\/+$/, "");
+  if (!currentPrefix || currentPrefix === "/") {
+    return null;
+  }
+
+  const isWinRoot = /^[A-Za-z]:(?:\/|$)/.test(rootPosix);
+  const rootCmp = isWinRoot ? rootPosix.toLowerCase() : rootPosix;
+  const trimmedUnprefixed = /^\/+[A-Za-z]:(?:\/|$)/.test(trimmed)
+    ? trimmed.replace(/^\/+/, "")
+    : trimmed;
+  const trimmedCmp = isWinRoot ? trimmedUnprefixed.toLowerCase() : trimmedUnprefixed;
+
+  // 若输入本身已指向当前工单真实物理根目录内部，则属于当前工单合法文件缺失，不误报越界
+  if (rootPosix !== "/" && (trimmedCmp === rootCmp || trimmedCmp.startsWith(`${rootCmp}/`))) {
+    return null;
+  }
+
+  // 1) 识别同一沙箱下其他工单的物理路径（兼容 /workspace/work/<other> 及自定义隔离根 <base>/work/<other>）
+  const currentShortName = currentPrefix.startsWith("/work/")
+    ? currentPrefix.slice("/work/".length).split("/")[0] ?? ""
+    : "";
+  let otherWorkName: string | null = null;
+  if (currentShortName) {
+    const workParentSuffix = `/work/${currentShortName}`;
+    const rootLower = rootPosix.toLowerCase();
+    const suffixLower = workParentSuffix.toLowerCase();
+    if (rootLower.endsWith(suffixLower)) {
+      const workParent = rootPosix.slice(0, rootPosix.length - currentShortName.length - 1);
+      const workParentCmp = isWinRoot ? workParent.toLowerCase() : workParent;
+      if (workParent && trimmedCmp.startsWith(`${workParentCmp}/`)) {
+        const rest = trimmedUnprefixed.slice(workParent.length + 1);
+        const firstSeg = rest.split("/").filter(Boolean)[0];
+        if (firstSeg && firstSeg !== "." && firstSeg !== ".." && firstSeg !== currentShortName) {
+          otherWorkName = firstSeg;
+        }
+      }
+    }
+    if (!otherWorkName) {
+      const strippedWs = trimmed.startsWith("/workspace/")
+        ? trimmed.slice("/workspace".length)
+        : trimmed;
+      const m = WORK_DIR_SEGMENT_RE.exec(strippedWs);
+      if (m?.[1] && m[1] !== currentShortName) {
+        otherWorkName = m[1];
+      }
+    }
+  }
+  if (otherWorkName) {
+    return `[路径提示] 当前 Worker 仅隔离访问本工单目录（${currentPrefix}，Shell 工作目录 ${rootPosix}），无法直接访问其他工单目录（/work/${otherWorkName}）；传入的 '${rawPath}' 被按当前工单内路径 '${normalizedPath}' 查找而失败。如需历史工单资料，请通过授权交接或由用户/Router 提供。`;
+  }
+
+  // 2) 识别容器系统临时目录（如 /tmp、/var/tmp、/dev/shm）
+  if (SYSTEM_TEMP_PATH_RE.test(trimmed)) {
+    return `[路径提示] 文件工具的根目录 '/' 对应当前任务目录（${rootPosix}），并非容器文件系统根目录；传入的 '${rawPath}' 被按当前任务目录内路径 '${normalizedPath}' 查找而失败。Shell 写入容器临时目录（如 /tmp）的文件无法通过文件工具直接读取，请改将临时结果写入当前任务目录（Shell 中使用相对路径如 ./tmp/...，文件工具中使用 /tmp/...）。`;
+  }
+
+  // 3) 识别指向沙箱根 /workspace/... 且不在当前工单内的路径
+  if (trimmed === "/workspace" || trimmed.startsWith("/workspace/")) {
+    const wsTail = trimmed.slice("/workspace".length) || "/";
+    if (wsTail !== currentPrefix && !wsTail.startsWith(`${currentPrefix}/`)) {
+      return `[路径提示] 文件工具的根目录 '/' 对应当前任务目录（${rootPosix}），不能跨出当前工单直接访问沙箱根目录路径 '${rawPath}'（查找位置为当前工单内 '${normalizedPath}'）。请仅读写当前任务目录内文件，或从已投递的 /attachments/ 目录读取工单附件。`;
+    }
+  }
+
+  return null;
+}
+
 /**
  * 将平台无关的 IFileSystemDriver 和 IShellDriver 接入 Deep Agents SandboxBackendProtocolV2。
  */
@@ -284,6 +386,26 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     this.id = `${fsDriver.id}:${shellDriver.id}`;
     this.stripVirtualPrefix = options?.stripVirtualPrefix;
     this.enabledSkillRoots = options?.enabledSkillRoots ? [...options.enabledSkillRoots] : [];
+  }
+
+  /**
+   * 为 Worker 隔离目录下的越界/容器绝对路径失败附加针对性路径提示（不影响正常虚拟路径，也不扩大读取范围）。
+   *
+   * @author ding.shichen
+   */
+  appendOutOfScopePathDiagnostic(
+    rawPath: string,
+    normalizedPath: string,
+    errorMessage: string
+  ): string {
+    const hint = buildWorkerOutOfScopePathHint({
+      rawPath,
+      normalizedPath,
+      rootPath: this.fsDriver.getRootPath(),
+      stripVirtualPrefix: this.stripVirtualPrefix,
+      errorMessage
+    });
+    return hint ? `${errorMessage}\n${hint}` : errorMessage;
   }
 
   /**
@@ -357,8 +479,9 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
 
   /** 列出工作区目录，路径会先收成虚拟根下的安全路径。 */
   async ls(dirPath: string): Promise<LsResult> {
+    let normalized = dirPath;
     try {
-      const normalized = await this.normalizePath(dirPath, { allowWorkspaceAlias: true });
+      normalized = await this.normalizePath(dirPath, { allowWorkspaceAlias: true });
       const entries = await this.fsDriver.lsInfo(normalized);
       const files: FileInfo[] = entries.map((e) => ({
         path: e.path,
@@ -368,14 +491,16 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
       }));
       return { files };
     } catch (err) {
-      return { error: err instanceof Error ? err.message : String(err) };
+      const msg = err instanceof Error ? err.message : String(err);
+      return { error: this.appendOutOfScopePathDiagnostic(dirPath, normalized, msg) };
     }
   }
 
   /** 按行窗口读取文本；图片和 PDF 等二进制文件改走原始字节。 */
   async read(filePath: string, offset = 0, limit = 500): Promise<ReadResult> {
+    let normalized = filePath;
     try {
-      const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
+      normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
       const binaryMime = inferBinaryMimeTypeFromFilename(normalized);
       if (binaryMime && this.fsDriver.readBinary) {
         const bytes = await this.fsDriver.readBinary(normalized);
@@ -404,7 +529,8 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
         endLine: offset + lines.length
       };
     } catch (err) {
-      return { error: err instanceof Error ? err.message : String(err) };
+      const msg = err instanceof Error ? err.message : String(err);
+      return { error: this.appendOutOfScopePathDiagnostic(filePath, normalized, msg) };
     }
   }
 
@@ -417,11 +543,20 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     options: ReadTextWindowOptions = {}
   ): Promise<ReadTextWindowResult> {
     const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
-    if (this.fsDriver.readWindow) {
-      return this.fsDriver.readWindow(normalized, options);
+    try {
+      if (this.fsDriver.readWindow) {
+        return await this.fsDriver.readWindow(normalized, options);
+      }
+      const raw = await this.fsDriver.readRaw(normalized);
+      return windowFromText(raw.content.join("\n"), options);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const decorated = this.appendOutOfScopePathDiagnostic(filePath, normalized, msg);
+      if (decorated !== msg) {
+        throw new Error(decorated);
+      }
+      throw err;
     }
-    const raw = await this.fsDriver.readRaw(normalized);
-    return windowFromText(raw.content.join("\n"), options);
   }
 
   /**
@@ -431,15 +566,25 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
   async readBinaryBytes(filePath: string): Promise<Uint8Array | null> {
     const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
     if (this.fsDriver.readBinary) {
-      return this.fsDriver.readBinary(normalized);
+      try {
+        return await this.fsDriver.readBinary(normalized);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const decorated = this.appendOutOfScopePathDiagnostic(filePath, normalized, msg);
+        if (decorated !== msg) {
+          throw new Error(decorated);
+        }
+        throw err;
+      }
     }
     return null;
   }
 
   /** 读取完整文件数据和修改时间，二进制文件不会被当成文本拆行。 */
   async readRaw(filePath: string): Promise<ReadRawResult> {
+    let normalized = filePath;
     try {
-      const normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
+      normalized = await this.normalizePath(filePath, { allowWorkspaceAlias: true });
       const binaryMime = inferBinaryMimeTypeFromFilename(normalized);
       if (binaryMime && this.fsDriver.readBinary) {
         const bytes = await this.fsDriver.readBinary(normalized);
@@ -461,7 +606,8 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
       };
       return { data };
     } catch (err) {
-      return { error: err instanceof Error ? err.message : String(err) };
+      const msg = err instanceof Error ? err.message : String(err);
+      return { error: this.appendOutOfScopePathDiagnostic(filePath, normalized, msg) };
     }
   }
 
@@ -571,14 +717,16 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     glob?: string | null,
     maxCount?: number | null
   ): Promise<GrepResult> {
+    const rawTarget = path ?? "/";
+    let targetPath = rawTarget;
     try {
-      const targetPath = await this.normalizePath(path ?? "/", { allowWorkspaceAlias: true });
+      targetPath = await this.normalizePath(rawTarget, { allowWorkspaceAlias: true });
       if (this.fsDriver.grepDetailed) {
         const res = await this.fsDriver.grepDetailed(pattern, targetPath, glob ?? null, {
           maxMatches: maxCount ?? undefined
         });
         if (res.error) {
-          return { error: res.error };
+          return { error: this.appendOutOfScopePathDiagnostic(rawTarget, targetPath, res.error) };
         }
         return {
           matches: res.matches.map((m) => ({
@@ -591,7 +739,7 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
       }
       const res = await this.fsDriver.grepRaw(pattern, targetPath, glob ?? null);
       if (typeof res === "string") {
-        return { error: res };
+        return { error: this.appendOutOfScopePathDiagnostic(rawTarget, targetPath, res) };
       }
       const mapped: GrepMatch[] = res.map((m) => ({
         path: m.path,
@@ -603,7 +751,8 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
       }
       return { matches: mapped };
     } catch (err) {
-      return { error: err instanceof Error ? err.message : String(err) };
+      const msg = err instanceof Error ? err.message : String(err);
+      return { error: this.appendOutOfScopePathDiagnostic(rawTarget, targetPath, msg) };
     }
   }
 
@@ -617,11 +766,19 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     glob?: string | null,
     options?: GrepSearchOptions
   ): Promise<GrepSearchResult> {
-    const targetPath = await this.normalizePath(path ?? "/", { allowWorkspaceAlias: true });
+    const rawTarget = path ?? "/";
+    const targetPath = await this.normalizePath(rawTarget, { allowWorkspaceAlias: true });
     if (this.fsDriver.grepDetailed) {
-      return this.fsDriver.grepDetailed(pattern, targetPath, glob ?? null, options);
+      const res = await this.fsDriver.grepDetailed(pattern, targetPath, glob ?? null, options);
+      if (res.error) {
+        return {
+          ...res,
+          error: this.appendOutOfScopePathDiagnostic(rawTarget, targetPath, res.error)
+        };
+      }
+      return res;
     }
-    const fallback = await this.grep(pattern, targetPath, glob, options?.maxMatches);
+    const fallback = await this.grep(pattern, rawTarget, glob, options?.maxMatches);
     return {
       matches: fallback.matches ?? [],
       truncated: Boolean(fallback.truncated),
@@ -631,8 +788,9 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
 
   /** 按 glob 查找工作区文件，结果保持虚拟路径。 */
   async glob(pattern: string, path = "/"): Promise<GlobResult> {
+    let normalized = path;
     try {
-      const normalized = await this.normalizePath(path, { allowWorkspaceAlias: true });
+      normalized = await this.normalizePath(path, { allowWorkspaceAlias: true });
       const entries = await this.fsDriver.globInfo(pattern, normalized);
       const files: FileInfo[] = entries.map((e) => ({
         path: e.path,
@@ -642,7 +800,8 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
       }));
       return { files };
     } catch (err) {
-      return { error: err instanceof Error ? err.message : String(err) };
+      const msg = err instanceof Error ? err.message : String(err);
+      return { error: this.appendOutOfScopePathDiagnostic(path, normalized, msg) };
     }
   }
 
@@ -656,15 +815,24 @@ export class DriverSandboxBackend implements SandboxBackendProtocolV2 {
     options?: GlobSearchOptions
   ): Promise<GlobSearchResult> {
     const normalized = await this.normalizePath(path, { allowWorkspaceAlias: true });
-    if (this.fsDriver.globDetailed) {
-      return this.fsDriver.globDetailed(pattern, normalized, options);
+    try {
+      if (this.fsDriver.globDetailed) {
+        return await this.fsDriver.globDetailed(pattern, normalized, options);
+      }
+      const entries = await this.fsDriver.globInfo(pattern, normalized);
+      return {
+        entries,
+        truncated: false,
+        totalCount: entries.length
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const decorated = this.appendOutOfScopePathDiagnostic(path, normalized, msg);
+      if (decorated !== msg) {
+        throw new Error(decorated);
+      }
+      throw err;
     }
-    const entries = await this.fsDriver.globInfo(pattern, normalized);
-    return {
-      entries,
-      truncated: false,
-      totalCount: entries.length
-    };
   }
 
   /** 在当前工作区根目录执行命令，并带回退出码和截断标记。 */

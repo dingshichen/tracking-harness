@@ -95,7 +95,11 @@ import {
   createChatModel,
   resolveReportedReasoningEffort
 } from "../models/provider-factory.js";
-import type { BuildWorkerAgentInput, BuiltWorkerAgent } from "../superagent/agent-host.js";
+import type {
+  BuildWorkerAgentInput,
+  BuiltWorkerAgent,
+  RunWorkerBackgroundSubagentInput
+} from "../superagent/agent-host.js";
 import { buildWorkerGitHubConnectionSection } from "../superagent/prompts.js";
 import { createId, nowIso } from "../utils/id.js";
 import { extractTextContent } from "../utils/tokens.js";
@@ -639,43 +643,7 @@ ${extraLines}`;
       isSubagent: true
     });
 
-    const resolveActiveSkillIdFromPath = (relativePath: string): string | null => {
-      if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
-        return null;
-      }
-      const rawSegments = relativePath.split("/").filter(Boolean);
-      if (rawSegments.some((seg) => seg === "." || seg === "..")) {
-        return null;
-      }
-      const normalized = relativePath.replace(/^\/+/, "");
-      const withoutPrefix = normalized.startsWith("skills/")
-        ? normalized.slice("skills/".length)
-        : normalized;
-      const skillId = withoutPrefix.split("/").filter(Boolean)[0];
-      return skillId && activeSkillIds.has(skillId) ? skillId : null;
-    };
-
-    const skillsSource: SkillsBackendSource | undefined = readSkillFile
-      ? {
-          listSkills: async () => skills,
-          ...(listSkillEntries
-            ? {
-                listSkillEntries: async (relativePath) => {
-                  if (!resolveActiveSkillIdFromPath(relativePath)) {
-                    return null;
-                  }
-                  return listSkillEntries(workspaceRoot, relativePath);
-                }
-              }
-            : {}),
-          readSkillFile: async (relativePath) => {
-            if (!resolveActiveSkillIdFromPath(relativePath)) {
-              return null;
-            }
-            return readSkillFile(workspaceRoot, relativePath);
-          }
-        }
-      : undefined;
+    const skillsSource = this.buildSkillsBackendSource(workspaceRoot, skills, activeSkillIds);
 
     const memoriesSource: MemoriesBackendSource | undefined = readMemoryFile
       ? {
@@ -1627,8 +1595,6 @@ ${extraLines}`;
     };
 
     const workerSkillBaseRoot = this.driver.fs.getRootPath();
-    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
-    const listSkillEntries = this.driver.env.listSkillEntries?.bind(this.driver.env);
     const listResolvedSkillRoots = this.driver.env.listResolvedSkillRoots?.bind(this.driver.env);
     const resolveSkillFilePath = this.driver.env.resolveSkillFilePath?.bind(this.driver.env);
     const activeSkillIds = new Set(skills.map((s) => s.id));
@@ -1674,37 +1640,7 @@ ${extraLines}`;
       isSubagent: true
     });
 
-    const skillsSource: SkillsBackendSource | undefined = readSkillFile
-      ? {
-          listSkills: async () => skills,
-          ...(listSkillEntries
-            ? {
-                listSkillEntries: async (relativePath) => {
-                  const normalized = relativePath.replace(/^\/+/, "");
-                  const skillId = (
-                    normalized.startsWith("skills/")
-                      ? normalized.slice("skills/".length)
-                      : normalized
-                  )
-                    .split("/")
-                    .filter(Boolean)[0];
-                  if (!skillId || !activeSkillIds.has(skillId)) return null;
-                  return listSkillEntries(workerSkillBaseRoot, relativePath);
-                }
-              }
-            : {}),
-          readSkillFile: async (relativePath) => {
-            const normalized = relativePath.replace(/^\/+/, "");
-            const skillId = (
-              normalized.startsWith("skills/") ? normalized.slice("skills/".length) : normalized
-            )
-              .split("/")
-              .filter(Boolean)[0];
-            if (!skillId || !activeSkillIds.has(skillId)) return null;
-            return readSkillFile(workerSkillBaseRoot, relativePath);
-          }
-        }
-      : undefined;
+    const skillsSource = this.buildSkillsBackendSource(workerSkillBaseRoot, skills, activeSkillIds);
 
     const preparedWorkerGitProxy = await this.prepareShellDriverWithGitHubProxy(
       allowedMcpServers,
@@ -1812,6 +1748,7 @@ ${extraLines}`;
           };
         },
         fsDriver: sessionFs,
+        ...(workerWorkPrefix ? { stripVirtualPrefix: workerWorkPrefix } : {}),
         onImageProduced: (info) => {
           emitWorkerFileWritten({
             path: info.path,
@@ -1848,6 +1785,7 @@ ${extraLines}`;
           };
         },
         fsDriver: sessionFs,
+        ...(workerWorkPrefix ? { stripVirtualPrefix: workerWorkPrefix } : {}),
         onVideoProduced: (info) => {
           emitWorkerFileWritten({
             path: info.path,
@@ -2003,6 +1941,338 @@ ${extraLines}`;
         ...(disposeWorkerGitProxy ? [disposeWorkerGitProxy()] : [])
       ]);
       throw err;
+    }
+  }
+
+  /**
+   * 构造主会话、Super-agent Worker 与后台子代理共用的虚拟 `/skills/` 数据源，
+   * 统一复用目录枚举回调与路径安全边界校验，杜绝 Worker 遗漏 `listSkillEntries` 或路径穿越风险。
+   *
+   * @author ding.shichen
+   */
+  private buildSkillsBackendSource(
+    baseRoot: string,
+    skills: readonly Awaited<
+      ReturnType<SkillsAndMemoryService["loadActiveSkillsAndMemories"]>
+    >["skills"][number][],
+    activeSkillIds: ReadonlySet<string>
+  ): SkillsBackendSource | undefined {
+    const readSkillFile = this.driver.env.readSkillFile?.bind(this.driver.env);
+    if (!readSkillFile) return undefined;
+    const listSkillEntries = this.driver.env.listSkillEntries?.bind(this.driver.env);
+
+    const resolveActiveSkillIdFromPath = (relativePath: string): string | null => {
+      if (!relativePath || relativePath.includes("\0") || relativePath.includes("\\")) {
+        return null;
+      }
+      const rawSegments = relativePath.split("/").filter(Boolean);
+      if (rawSegments.some((seg) => seg === "." || seg === "..")) {
+        return null;
+      }
+      const normalized = relativePath.replace(/^\/+/, "");
+      const withoutPrefix = normalized.startsWith("skills/")
+        ? normalized.slice("skills/".length)
+        : normalized;
+      const skillId = withoutPrefix.split("/").filter(Boolean)[0];
+      return skillId && activeSkillIds.has(skillId) ? skillId : null;
+    };
+
+    return {
+      listSkills: async () => [...skills],
+      ...(listSkillEntries
+        ? {
+            listSkillEntries: async (relativePath) => {
+              if (!resolveActiveSkillIdFromPath(relativePath)) {
+                return null;
+              }
+              return listSkillEntries(baseRoot, relativePath);
+            }
+          }
+        : {}),
+      readSkillFile: async (relativePath) => {
+        if (!resolveActiveSkillIdFromPath(relativePath)) {
+          return null;
+        }
+        return readSkillFile(baseRoot, relativePath);
+      }
+    };
+  }
+
+  /**
+   * 为 Super-agent Worker 的 `bg_start(kind="subagent")` 运行绑定当前工单目录、
+   * 完整文件系统/命令工具、已启用 Skill、受控 MCP 与组织权限策略的后台子代理，支持 AbortSignal 取消。
+   *
+   * @author ding.shichen
+   */
+  async runSuperagentWorkerBackgroundSubagent(
+    input: RunWorkerBackgroundSubagentInput
+  ): Promise<string> {
+    if (input.signal.aborted) {
+      const err = new Error("后台子任务已取消");
+      err.name = "AbortError";
+      throw err;
+    }
+
+    const effectiveCtx = input.managedContext ?? this.settingsService.getManagedContext();
+    const effectiveTokenResolver =
+      input.resolveGatewayToken ??
+      (effectiveCtx?.managed && !input.managedContext
+        ? this.settingsService.getManagedTokenResolver()
+        : undefined);
+    const baseSettings = await this.settingsService.getRawSettings(
+      this.driver.fs.getRootPath(),
+      effectiveCtx
+    );
+    const settings = effectiveCtx?.managed
+      ? this.settingsService.buildManagedCatalogSettings(baseSettings, effectiveCtx)
+      : baseSettings;
+    const primaryTarget = this.modelService.resolveModelExecutionTarget(
+      settings,
+      input.modelId,
+      false,
+      effectiveCtx
+    );
+    const modelConfig = this.modelService.resolveModelConfigWithReasoningOverride(
+      primaryTarget.config,
+      input.reasoningEffort
+    );
+    const model = createChatModel(
+      modelConfig,
+      this.modelService.createModelFactoryOptionsForTarget(
+        primaryTarget,
+        input.sessionId,
+        input.callSource,
+        false,
+        input.runId,
+        effectiveTokenResolver,
+        resolveReportedReasoningEffort(modelConfig)
+      )
+    );
+
+    const enabledModels = getEnabledModels(settings);
+    const fallbackEntries: LazyFallbackModelEntry[] = modelConfig.fallbackModels
+      .filter(
+        (id, idx, arr) =>
+          id !== modelConfig.id &&
+          arr.indexOf(id) === idx &&
+          enabledModels.some((m) => m.id === id)
+      )
+      .map((id) => ({
+      id,
+      create: () => {
+        const fbTarget = this.modelService.resolveModelExecutionTarget(
+          settings,
+          id,
+          true,
+          effectiveCtx
+        );
+        const fbConfig = this.modelService.resolveModelConfigWithReasoningOverride(
+          fbTarget.config,
+          input.reasoningEffort
+        );
+        return createChatModel(
+          fbConfig,
+          this.modelService.createModelFactoryOptionsForTarget(
+            fbTarget,
+            input.sessionId,
+            input.callSource,
+            false,
+            input.runId,
+            effectiveTokenResolver,
+            resolveReportedReasoningEffort(fbConfig)
+          )
+        );
+      }
+    }));
+
+    const allowedMcpServers = this.resolveAllowedWorkerMcpServers(
+      input.connections,
+      effectiveCtx,
+      settings
+    );
+    let mcpToolset: Awaited<ReturnType<typeof this.mcpService.loadEnabledTools>> | undefined;
+    let disposeSubGitProxy: (() => Promise<void>) | undefined;
+    const mcpToolsetPromise = this.mcpService
+      .loadEnabledTools(allowedMcpServers, effectiveCtx, effectiveTokenResolver)
+      .then((res) => {
+        mcpToolset = res;
+        return res;
+      });
+
+    try {
+      const [loadedToolset, { skills, memoryFiles }] = await Promise.all([
+        mcpToolsetPromise,
+        this.skillsAndMemoryService.loadActiveSkillsAndMemories(
+          this.driver.fs.getRootPath(),
+          settings
+        )
+      ]);
+      mcpToolset = loadedToolset;
+      if (input.signal.aborted) {
+        const err = new Error("后台子任务已取消");
+        err.name = "AbortError";
+        throw err;
+      }
+
+      const normalizedRules = normalizeToolPermissionRules(settings.toolPermissionRules);
+      const orgDeniedTools = normalizeToolRulePatternList(effectiveCtx?.policy?.deniedTools);
+      const sessionFs = resolveFsForRoot(this.driver, input.workDirPath);
+      const workDirShort = input.shortName || path.basename(input.workDirPath);
+      const workerWorkPrefix = workDirShort ? `/work/${workDirShort}` : undefined;
+
+      const workerSkillBaseRoot = this.driver.fs.getRootPath();
+      const listResolvedSkillRoots = this.driver.env.listResolvedSkillRoots?.bind(this.driver.env);
+      const resolveSkillFilePath = this.driver.env.resolveSkillFilePath?.bind(this.driver.env);
+      const activeSkillIds = new Set(skills.map((s) => s.id));
+      const enabledSkillRoots =
+        listResolvedSkillRoots && skills.length > 0
+          ? (await listResolvedSkillRoots(workerSkillBaseRoot).catch(() => [])).filter((root) =>
+              activeSkillIds.has(root.skillId)
+            )
+          : [];
+      const skillScriptResolver: SkillScriptResolver | undefined =
+        resolveSkillFilePath && skills.length > 0
+          ? async (skillId, relativeScriptPath) => {
+              const cleanedId = skillId
+                .trim()
+                .replace(/^\/+/, "")
+                .replace(/\/+$/, "")
+                .replace(/^skills\//, "");
+              if (!cleanedId || !activeSkillIds.has(cleanedId)) {
+                return null;
+              }
+              return resolveSkillFilePath(workerSkillBaseRoot, cleanedId, relativeScriptPath);
+            }
+          : undefined;
+
+      const skillsSource = this.buildSkillsBackendSource(
+        workerSkillBaseRoot,
+        skills,
+        activeSkillIds
+      );
+
+      const preparedGitProxy = await this.prepareShellDriverWithGitHubProxy(
+        allowedMcpServers,
+        effectiveCtx,
+        effectiveTokenResolver
+      );
+      const subShellDriver = preparedGitProxy.shellDriver;
+      disposeSubGitProxy = preparedGitProxy.disposeProxy;
+
+      const compositeBackend = createHarnessCompositeBackend(
+        sessionFs,
+        subShellDriver,
+        this.storeAdapter,
+        skillsSource,
+        undefined,
+        workerWorkPrefix || enabledSkillRoots.length > 0
+          ? {
+              ...(workerWorkPrefix ? { stripVirtualPrefix: workerWorkPrefix } : {}),
+              ...(enabledSkillRoots.length > 0 ? { enabledSkillRoots } : {})
+            }
+          : undefined
+      );
+
+      const pathContextBlock = buildSkillAndPathContextSection({
+        workspaceRoot: sessionFs.getRootPath(),
+        skills,
+        canExecute: true,
+        hasSkillScriptTool: Boolean(skillScriptResolver),
+        isSubagent: true
+      });
+      const baseFactoryFetch = this.modelService.getBaseFactoryOptions().fetchImpl;
+      const systemPrompt = [
+        "你是当前工单的后台子调查代理，运行在与主 Worker 相同的工单隔离目录中。",
+        "请充分利用当前工单内的文件工具（ls / read_file / glob / grep / write_file / edit_file）、Shell 命令（execute）以及已启用的虚拟 Skill（/skills/<skill_id>/...）与 run_skill_script 完成委派调查，并返回简洁准确、经核验的结论。",
+        "",
+        pathContextBlock
+      ].join("\n");
+
+      const agent = createDeepAgent({
+        name: "tracking-harness-superagent-bg-subagent",
+        model,
+        tools: [...mcpToolset.tools],
+        systemPrompt,
+        backend: compositeBackend,
+        store: this.storeAdapter,
+        checkpointer: new MemorySaver(),
+        middleware: [
+          createEnhancedFilesystemMiddleware({
+            backend: compositeBackend,
+            permissions: [],
+            readTracker: new FileReadStateTracker(),
+            ...(skillScriptResolver ? { skillScriptResolver } : {}),
+            onExecute: async (subExec) => {
+              const res = await subShellDriver.execute(subExec.command, {
+                cwd: sessionFs.getRootPath(),
+                ...(subExec.argv ? { argv: subExec.argv } : {}),
+                ...(subExec.env ? { env: subExec.env } : {}),
+                timeoutMs: subExec.timeoutMs,
+                signal: input.signal
+              });
+              return { mode: "sync", result: res };
+            }
+          }),
+          createToolPermissionMiddleware({
+            permissionMode: "bypass_permissions",
+            rules: normalizedRules,
+            orgDeniedTools,
+            enableInteractiveApproval: false
+          }),
+          createWebToolsMiddleware({
+            webTools: effectiveCtx?.managed ? effectiveCtx.webTools : undefined,
+            llmToken: effectiveCtx?.managed ? effectiveCtx.llmToken : undefined,
+            resolveLlmToken: effectiveCtx?.managed ? effectiveTokenResolver : undefined,
+            sessionId: input.sessionId,
+            callSource: input.callSource,
+            fetchImpl: createResilientGatewayFetch(
+              this.webToolsFetchImpl ?? baseFactoryFetch ?? fetch
+            )
+          }),
+          ...this.buildOptionalToolCallLimitMiddleware(),
+          ...(fallbackEntries.length > 0
+            ? [createLazyModelFallbackMiddleware(fallbackEntries)]
+            : []),
+          createAnthropicCacheBreakpointMiddleware(),
+          createInvalidToolCallsRecoveryMiddleware()
+        ] as never,
+        permissions: [],
+        skills: skills.length > 0 ? ["/skills/"] : undefined,
+        memory: memoryFiles.length > 0 ? memoryFiles.map((m) => m.path) : undefined
+      });
+
+      const result = await (
+        agent as unknown as {
+          invoke: (
+            payload: { messages: BaseMessage[] },
+            config?: Record<string, unknown>
+          ) => Promise<unknown>;
+        }
+      ).invoke(
+        { messages: [new HumanMessage(input.prompt)] },
+        {
+          configurable: { thread_id: `${input.sessionId}:${input.runId}` },
+          signal: input.signal
+        }
+      );
+
+      const msgs = (result as { messages?: BaseMessage[] } | undefined)?.messages;
+      if (Array.isArray(msgs)) {
+        for (let i = msgs.length - 1; i >= 0; i -= 1) {
+          const msg = msgs[i];
+          if (msg?.getType?.() === "ai") {
+            const txt = extractTextContent(msg.content).trim();
+            if (txt) return txt;
+          }
+        }
+      }
+      return "后台子调查已完成。";
+    } finally {
+      const resolvedToolset = mcpToolset ?? (await mcpToolsetPromise.catch(() => undefined));
+      await Promise.allSettled([
+        ...(resolvedToolset ? [resolvedToolset.close()] : []),
+        ...(disposeSubGitProxy ? [disposeSubGitProxy()] : [])
+      ]);
     }
   }
 }

@@ -19,7 +19,7 @@ import {
   type Ticket,
   type Trigger
 } from "@tracking-harness/superagent-core";
-import { resolveRoutineTimezone } from "@tracking-harness/protocol";
+import { normalizeLibraryFilePath, resolveRoutineTimezone } from "@tracking-harness/protocol";
 import { HttpError } from "../errors.js";
 import type { ControlPlaneDatabase } from "../db/client.js";
 import type { ChatEventStore } from "../chat/chat-event-store.js";
@@ -237,6 +237,54 @@ export async function readSuperagentResource(params: {
     }
     const disp = await repo.triggers.disposition(triggerId);
     const page = textPage(resource, trigger.text, offset, textLimit);
+    let projectedAttachments:
+      | Array<
+          NonNullable<Trigger["attachments"]>[number] & {
+            original_path?: string;
+            staged?: boolean;
+          }
+        >
+      | undefined = trigger.attachments;
+    if (isWorker && workerTicketId && trigger.attachments?.length) {
+      const stagedRes = await db.query<{
+        attachment_id: string;
+        original_path: string;
+        local_path: string;
+      }>(
+        `SELECT attachment_id, original_path, local_path
+         FROM sa_ticket_staged_attachments
+         WHERE bot_id = $1 AND ticket_id = $2`,
+        [botId, workerTicketId]
+      );
+      if (stagedRes.rows.length > 0) {
+        const byIdAndOrig = new Map<string, string>();
+        const byOrig = new Map<string, string>();
+        for (const row of stagedRes.rows) {
+          const normOrig = normalizeLibraryFilePath(row.original_path);
+          if (!normOrig || !row.local_path) continue;
+          byIdAndOrig.set(`${row.attachment_id}::${normOrig}`, row.local_path);
+          if (!byOrig.has(normOrig)) {
+            byOrig.set(normOrig, row.local_path);
+          }
+        }
+        projectedAttachments = trigger.attachments.map((att) => {
+          const origPath = att.path;
+          const normOrig = origPath ? normalizeLibraryFilePath(origPath) : "";
+          const stagedLocal =
+            (normOrig && att.id ? byIdAndOrig.get(`${att.id}::${normOrig}`) : undefined) ??
+            (normOrig ? byOrig.get(normOrig) : undefined);
+          if (!stagedLocal) {
+            return att;
+          }
+          return {
+            ...att,
+            path: stagedLocal,
+            ...(origPath && origPath !== stagedLocal ? { original_path: origPath } : {}),
+            staged: true
+          };
+        });
+      }
+    }
     return {
       ...page,
       trigger_id: trigger.id,
@@ -245,7 +293,7 @@ export async function readSuperagentResource(params: {
       conversation: trigger.conversation,
       thread: trigger.threads[0] ? threadKey(trigger.threads[0]) : "",
       at: trigger.at,
-      ...(trigger.attachments?.length ? { attachments: trigger.attachments } : {}),
+      ...(projectedAttachments?.length ? { attachments: projectedAttachments } : {}),
       ...(!isWorker && disp ? { disposition: disp } : {})
     };
   }

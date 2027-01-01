@@ -17,6 +17,7 @@ import {
   type IFileSystemDriver,
   type ModelConfig
 } from "@tracking-harness/protocol";
+import { normalizeWorkspaceVirtualPath } from "../backends/driver-backend-adapter.js";
 import { generateGeminiVideos } from "../models/gemini-video-generator.js";
 import { generateOpenAIVideos } from "../models/openai-video-generator.js";
 import type { ModelFactoryOptions } from "../models/provider-factory.js";
@@ -38,6 +39,8 @@ export interface VideoGenerationMiddlewareOptions {
   resolveTarget: (modelId: string) => VideoGenerationTargetResolution;
   /** 目标工作区文件系统驱动（用于读取首帧参考图与写入生成视频）。 */
   fsDriver: IFileSystemDriver;
+  /** 当 fsDriver 根已隔离在子目录（如 Worker `/work/<shortName>`）时，自动剥离重复工单前缀。 */
+  stripVirtualPrefix?: string;
   /** 视频落盘后的事件通知回调（通常发射 `file.produced`）。 */
   onVideoProduced: (info: {
     path: string;
@@ -74,29 +77,45 @@ function extensionForVideoMime(mimeType: string): string {
   }
 }
 
-function validateSafeVirtualPath(rawPath: string): string {
+async function resolveSafeMediaVirtualPath(
+  rawPath: string,
+  fsDriver: Pick<IFileSystemDriver, "getRootPath" | "exists">,
+  options: { mode: "read" | "write"; stripVirtualPrefix?: string }
+): Promise<string> {
   const trimmed = rawPath.trim().replaceAll("\\", "/");
-  if (!trimmed || trimmed.includes("\0") || /^[A-Za-z]:/.test(trimmed)) {
+  if (!trimmed || trimmed.includes("\0")) {
     throw new Error(`非法路径：${rawPath}`);
   }
-  const normalized = normalizePosixPath(trimmed);
-  if (SENSITIVE_OR_TRAVERSAL_RE.test(trimmed) || SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
+  if (SENSITIVE_OR_TRAVERSAL_RE.test(trimmed)) {
     throw new Error(`禁止访问受限或越界路径：${rawPath}`);
+  }
+  const normalized = await normalizeWorkspaceVirtualPath(trimmed, fsDriver, {
+    allowWorkspaceAlias: options.mode === "read",
+    ...(options.stripVirtualPrefix ? { stripVirtualPrefix: options.stripVirtualPrefix } : {})
+  });
+  if (/^\/?[A-Za-z]:(?:\/|$)/.test(normalized)) {
+    throw new Error(`非法路径：${rawPath}`);
+  }
+  if (SENSITIVE_OR_TRAVERSAL_RE.test(normalized)) {
+    throw new Error(`禁止访问受限或越界路径：${rawPath}`);
+  }
+  if (options.mode === "write" && normalized === "/") {
+    throw new Error(`非法路径：${rawPath}`);
   }
   return normalized;
 }
 
 function buildOutputPath(
-  requestedPath: string | undefined,
+  validatedPath: string | undefined,
   index: number,
   total: number,
   mimeType: string
 ): string {
   const ext = extensionForVideoMime(mimeType);
-  if (!requestedPath?.trim()) {
+  if (!validatedPath?.trim()) {
     return `/generated/video_${Date.now()}_${createId("vid")}.${ext}`;
   }
-  const safe = validateSafeVirtualPath(requestedPath);
+  const safe = normalizePosixPath(validatedPath);
   if (total <= 1) {
     return safe;
   }
@@ -144,15 +163,25 @@ export function createVideoGenerationMiddleware(options: VideoGenerationMiddlewa
           });
         }
 
-        // 在提交上游视频生成请求之前先静态校验显式输出路径，避免无效请求与计费
+        // 在提交上游视频生成请求之前先静态校验并归一化显式输出路径，避免无效请求与计费
         const validatedOutputPath =
           input.output_path !== undefined && input.output_path.trim()
-            ? validateSafeVirtualPath(input.output_path)
+            ? await resolveSafeMediaVirtualPath(input.output_path, options.fsDriver, {
+                mode: "write",
+                stripVirtualPrefix: options.stripVirtualPrefix
+              })
             : undefined;
 
         let referenceImage: { mimeType: string; base64Data: string; filename?: string } | undefined;
         if (input.reference_image_path?.trim()) {
-          const safeRef = validateSafeVirtualPath(input.reference_image_path);
+          const safeRef = await resolveSafeMediaVirtualPath(
+            input.reference_image_path,
+            options.fsDriver,
+            {
+              mode: "read",
+              stripVirtualPrefix: options.stripVirtualPrefix
+            }
+          );
           let bytes: Uint8Array | null = null;
           if (options.fsDriver.readBinary) {
             bytes = await options.fsDriver.readBinary(safeRef).catch(() => null);
@@ -225,13 +254,14 @@ export function createVideoGenerationMiddleware(options: VideoGenerationMiddlewa
           const vid = result.videos[i]!;
           const outPath = buildOutputPath(validatedOutputPath, i, result.videos.length, vid.mimeType);
           const buf = Buffer.from(vid.bytes.buffer, vid.bytes.byteOffset, vid.bytes.byteLength);
-          if (options.fsDriver.writeBinary) {
-            await options.fsDriver.writeBinary(outPath, buf);
-          } else {
-            await options.fsDriver.write(
-              outPath,
-              `[base64:${vid.mimeType}]\n${buf.toString("base64")}`
-            );
+          const writeRes = options.fsDriver.writeBinary
+            ? await options.fsDriver.writeBinary(outPath, buf)
+            : await options.fsDriver.write(
+                outPath,
+                `[base64:${vid.mimeType}]\n${buf.toString("base64")}`
+              );
+          if (writeRes && typeof writeRes === "object" && "error" in writeRes && writeRes.error) {
+            throw new Error(`写入生成视频失败（${outPath}）：${writeRes.error}`);
           }
           const name = outPath.split("/").pop() || outPath;
           options.onVideoProduced({

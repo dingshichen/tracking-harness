@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { isExcludedLibraryFilePath } from "@tracking-harness/protocol";
+import { WorkerAttachmentStagingError } from "@tracking-harness/harness-core";
 import {
   SandboxRouterDeliverRequestSchema,
   SandboxRouterStopRequestSchema,
@@ -64,9 +65,21 @@ export function registerSuperagentRoutes(app: FastifyInstance, ctx: HarnessApiCo
         .send({ error: "Invalid superagent worker launch request", details: parsed.error.flatten() });
     }
     const managedCtx = parseRuntimeContextHeader(request);
-    return trackBotHttpRequest(() =>
-      engine.getSuperagentHost().launchWorker(parsed.data, managedCtx)
-    );
+    return trackBotHttpRequest(async () => {
+      try {
+        return await engine.getSuperagentHost().launchWorker(parsed.data, managedCtx);
+      } catch (err) {
+        if (err instanceof WorkerAttachmentStagingError) {
+          return reply.status(500).send({
+            error: err.message,
+            code: err.code,
+            retryable: err.retryable,
+            failedAttachments: err.failedAttachments
+          });
+        }
+        throw err;
+      }
+    });
   });
 
   app.post(
@@ -90,6 +103,14 @@ export function registerSuperagentRoutes(app: FastifyInstance, ctx: HarnessApiCo
       try {
         return await engine.getSuperagentHost().deliverToWorker(parsed.data, managedCtx);
       } catch (err) {
+        if (err instanceof WorkerAttachmentStagingError) {
+          return reply.status(500).send({
+            error: err.message,
+            code: err.code,
+            retryable: err.retryable,
+            failedAttachments: err.failedAttachments
+          });
+        }
         return reply.status(409).send({ error: err instanceof Error ? err.message : String(err) });
       }
     });
