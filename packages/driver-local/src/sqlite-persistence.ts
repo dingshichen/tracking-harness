@@ -568,6 +568,48 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
        LIMIT 1`
     );
 
+    const readByTypeRangeDescLimitStmt = this.db.prepare(
+      `SELECT session_id, seq, run_id, timestamp, event_json
+       FROM event_log INDEXED BY idx_event_log_session_type_seq
+       WHERE session_id = ?
+         AND (CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.type') END) = ?
+         AND seq > ?
+         AND seq <= ?
+       ORDER BY seq DESC
+       LIMIT ?`
+    );
+
+    const readByTypeRangeDescAllStmt = this.db.prepare(
+      `SELECT session_id, seq, run_id, timestamp, event_json
+       FROM event_log INDEXED BY idx_event_log_session_type_seq
+       WHERE session_id = ?
+         AND (CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.type') END) = ?
+         AND seq > ?
+         AND seq <= ?
+       ORDER BY seq DESC`
+    );
+
+    const readByTypeRangeAscLimitStmt = this.db.prepare(
+      `SELECT session_id, seq, run_id, timestamp, event_json
+       FROM event_log INDEXED BY idx_event_log_session_type_seq
+       WHERE session_id = ?
+         AND (CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.type') END) = ?
+         AND seq > ?
+         AND seq <= ?
+       ORDER BY seq ASC
+       LIMIT ?`
+    );
+
+    const readByTypeRangeAscAllStmt = this.db.prepare(
+      `SELECT session_id, seq, run_id, timestamp, event_json
+       FROM event_log INDEXED BY idx_event_log_session_type_seq
+       WHERE session_id = ?
+         AND (CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.type') END) = ?
+         AND seq > ?
+         AND seq <= ?
+       ORDER BY seq ASC`
+    );
+
     const rowToEnvelope = (row: {
       session_id: string;
       seq: number;
@@ -634,6 +676,58 @@ export class SqlitePersistenceDriver implements IPersistenceDriver {
           }
         }
         return result;
+      },
+      readByTypes: async (sessionId, eventTypes, options) => {
+        const uniqueTypes = Array.from(new Set(eventTypes));
+        if (uniqueTypes.length === 0) return [];
+        const afterSeq = options?.afterSeq ?? 0;
+        const maxSeqInclusive = options?.maxSeqInclusive ?? Number.MAX_SAFE_INTEGER;
+        if (maxSeqInclusive <= afterSeq) return [];
+        const order = options?.order ?? "asc";
+        const limit =
+          options?.limit !== undefined ? Math.max(0, Math.floor(options.limit)) : undefined;
+        if (limit === 0) return [];
+
+        type EventRow = {
+          session_id: string;
+          seq: number;
+          run_id: string;
+          timestamp: string;
+          event_json: string;
+        };
+        const collected: HarnessEventEnvelope[] = [];
+        for (const eventType of uniqueTypes) {
+          const rows = (
+            order === "desc"
+              ? limit !== undefined
+                ? readByTypeRangeDescLimitStmt.all(
+                    sessionId,
+                    eventType,
+                    afterSeq,
+                    maxSeqInclusive,
+                    limit
+                  )
+                : readByTypeRangeDescAllStmt.all(sessionId, eventType, afterSeq, maxSeqInclusive)
+              : limit !== undefined
+                ? readByTypeRangeAscLimitStmt.all(
+                    sessionId,
+                    eventType,
+                    afterSeq,
+                    maxSeqInclusive,
+                    limit
+                  )
+                : readByTypeRangeAscAllStmt.all(sessionId, eventType, afterSeq, maxSeqInclusive)
+          ) as EventRow[];
+          for (const row of rows) {
+            try {
+              collected.push(rowToEnvelope(row));
+            } catch {
+              // 忽略损坏的历史事件 JSON
+            }
+          }
+        }
+        collected.sort((a, b) => (order === "desc" ? b.seq - a.seq : a.seq - b.seq));
+        return limit !== undefined ? collected.slice(0, limit) : collected;
       },
       truncateAfter: async (sessionId, maxSeqInclusive) => truncateTx(sessionId, maxSeqInclusive),
       subscribe: (sessionId, listener) => {

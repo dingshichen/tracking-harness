@@ -140,13 +140,15 @@ export function pruneThreadCheckpointsInDb(
     }
   }
 
-  // 1. 收集 event_log 中该会话全部 checkpoint.recorded 记录引用的回合检查点
+  // 1. 利用 event_log 的事件类型表达式索引（idx_event_log_session_type_seq）精准检索 checkpoint.recorded，
+  //    避免全会话扫描工具结果等无关事件正文。
   const evRows = db
     .prepare(
       `SELECT event_json FROM event_log
-       WHERE session_id = ? AND event_json LIKE '%"checkpoint.recorded"%'`
+       WHERE session_id = ?
+         AND (CASE WHEN json_valid(event_json) THEN json_extract(event_json, '$.type') END) = ?`
     )
-    .all(sessionId) as Array<{ event_json: string }>;
+    .all(sessionId, "checkpoint.recorded") as Array<{ event_json: string }>;
   for (const row of evRows) {
     try {
       const ev = JSON.parse(row.event_json) as {

@@ -578,6 +578,17 @@ export interface IEventLogStore {
     sessionIds: readonly string[],
     eventType: HarnessEventEnvelope["event"]["type"]
   ): Promise<Map<string, HarnessEventEnvelope>>;
+  /** 按事件类型与可选序号区间分页读取事件（利用事件类型索引，避免全量扫描无关事件） */
+  readByTypes?(
+    sessionId: string,
+    eventTypes: readonly HarnessEventEnvelope["event"]["type"][],
+    options?: {
+      afterSeq?: number;
+      maxSeqInclusive?: number;
+      limit?: number;
+      order?: "asc" | "desc";
+    }
+  ): Promise<HarnessEventEnvelope[]>;
   /** 截断指定序号之后的历史事件并同步维护检索索引，保持序号单调递增 */
   truncateAfter?(
     sessionId: string,

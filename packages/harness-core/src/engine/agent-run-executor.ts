@@ -52,6 +52,7 @@ import {
   classifyToolCategory,
   findLastUserMessageId,
   formatToolMessageResultForEvent,
+  readRecentEffectiveEventsForSideChat,
   reconstructChatHistoryMessagesWithAttachments,
   resolveEffectiveEvents,
   restoreInterruptedTurnState
@@ -710,15 +711,13 @@ export class AgentRunExecutor {
         )
       );
 
-      const existingEvents = await this.driver.persistence.events.readAfter(input.sessionId, 0);
-      const effectiveTurnEvents = resolveEffectiveEvents(existingEvents).filter(
-        (env) =>
-          env.event.type === "message.user" ||
-          env.event.type === "message.completed" ||
-          (env.event.type === "background_task.completed" && !env.event.stoppedByUser)
+      const recentTurnEvents = await readRecentEffectiveEventsForSideChat(
+        this.driver.persistence.events,
+        input.sessionId,
+        30
       );
       const reconstructedHistory = await reconstructChatHistoryMessagesWithAttachments(
-        effectiveTurnEvents.slice(-30),
+        recentTurnEvents,
         {
           driver: this.driver,
           workspaceRoot: session.workspaceRoot,

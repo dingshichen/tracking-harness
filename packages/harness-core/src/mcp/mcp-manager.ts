@@ -715,8 +715,8 @@ function buildMcpPromptGetTool(
 }
 
 /**
- * 复用已连通的 MCP Client 探测其声明的 Resources 与 Prompts 能力，
- * 失败时按单连接器独立脱敏记录，绝不抛出异常破坏已成功的 Tools 装配。
+ * 复用已连通的 MCP Client 并行探测其声明的 Resources、Resource Templates 与 Prompts 能力，
+ * 三个独立目录请求各自拥有独立超时预算与脱敏错误处理，绝不串行累加延迟或破坏已成功的 Tools 装配。
  * @author ding.shichen
  */
 async function discoverClientCapabilities(
@@ -735,66 +735,88 @@ async function discoverClientCapabilities(
   }
   const caps = client.getServerCapabilities?.();
 
-  let rawResources: Parameters<typeof normalizeDiscoveredResources>[0] = [];
-  let rawTemplates: Parameters<typeof normalizeDiscoveredResources>[1] = [];
-  const resourceErrors: string[] = [];
-
-  if (caps?.resources) {
-    try {
-      const resList = await withTimeout(
+  const resourcesPromise: Promise<{
+    items: Parameters<typeof normalizeDiscoveredResources>[0];
+    error?: string;
+  }> = caps?.resources
+    ? withTimeout(
         client.listResources(),
         timeoutMs,
         `列出 MCP 资源超时（${timeoutMs}ms）。`
-      );
-      rawResources = resList?.resources ?? [];
-    } catch (err) {
-      if (!isMethodNotFoundError(err)) {
-        const sanitized = sanitizeMcpErrorMessage(err, server, extraSecrets);
-        if (sanitized && !resourceErrors.includes(sanitized)) {
-          resourceErrors.push(sanitized);
-        }
-      }
-    }
+      )
+        .then((resList) => ({ items: resList?.resources ?? [] }))
+        .catch((err) => {
+          if (isMethodNotFoundError(err)) {
+            return { items: [] };
+          }
+          return {
+            items: [],
+            error: sanitizeMcpErrorMessage(err, server, extraSecrets)
+          };
+        })
+    : Promise.resolve({ items: [] });
 
-    try {
-      const tplList = await withTimeout(
+  const templatesPromise: Promise<{
+    items: Parameters<typeof normalizeDiscoveredResources>[1];
+    error?: string;
+  }> = caps?.resources
+    ? withTimeout(
         client.listResourceTemplates(),
         timeoutMs,
         `列出 MCP 资源模板超时（${timeoutMs}ms）。`
-      );
-      rawTemplates = tplList?.resourceTemplates ?? [];
-    } catch (err) {
-      if (!isMethodNotFoundError(err)) {
-        const sanitized = sanitizeMcpErrorMessage(err, server, extraSecrets);
-        if (sanitized && !resourceErrors.includes(sanitized)) {
-          resourceErrors.push(sanitized);
-        }
-      }
-    }
-  }
-  const resourcesError = resourceErrors.length > 0 ? resourceErrors.join("；") : undefined;
+      )
+        .then((tplList) => ({ items: tplList?.resourceTemplates ?? [] }))
+        .catch((err) => {
+          if (isMethodNotFoundError(err)) {
+            return { items: [] };
+          }
+          return {
+            items: [],
+            error: sanitizeMcpErrorMessage(err, server, extraSecrets)
+          };
+        })
+    : Promise.resolve({ items: [] });
 
-  let rawPrompts: Parameters<typeof normalizeDiscoveredPrompts>[0] = [];
-  let promptsError: string | undefined;
-
-  if (caps?.prompts) {
-    try {
-      const promptList = await withTimeout(
+  const promptsPromise: Promise<{
+    items: Parameters<typeof normalizeDiscoveredPrompts>[0];
+    error?: string;
+  }> = caps?.prompts
+    ? withTimeout(
         client.listPrompts(),
         timeoutMs,
         `列出 MCP 提示词超时（${timeoutMs}ms）。`
-      );
-      rawPrompts = promptList?.prompts ?? [];
-    } catch (err) {
-      if (!isMethodNotFoundError(err)) {
-        promptsError = sanitizeMcpErrorMessage(err, server, extraSecrets);
-      }
-    }
+      )
+        .then((promptList) => ({ items: promptList?.prompts ?? [] }))
+        .catch((err) => {
+          if (isMethodNotFoundError(err)) {
+            return { items: [] };
+          }
+          return {
+            items: [],
+            error: sanitizeMcpErrorMessage(err, server, extraSecrets)
+          };
+        })
+    : Promise.resolve({ items: [] });
+
+  const [resourcesRes, templatesRes, promptsRes] = await Promise.all([
+    resourcesPromise,
+    templatesPromise,
+    promptsPromise
+  ]);
+
+  const resourceErrors: string[] = [];
+  if (resourcesRes.error && !resourceErrors.includes(resourcesRes.error)) {
+    resourceErrors.push(resourcesRes.error);
   }
+  if (templatesRes.error && !resourceErrors.includes(templatesRes.error)) {
+    resourceErrors.push(templatesRes.error);
+  }
+  const resourcesError = resourceErrors.length > 0 ? resourceErrors.join("；") : undefined;
+  const promptsError = promptsRes.error || undefined;
 
   return {
-    resources: normalizeDiscoveredResources(rawResources, rawTemplates),
-    prompts: normalizeDiscoveredPrompts(rawPrompts),
+    resources: normalizeDiscoveredResources(resourcesRes.items, templatesRes.items),
+    prompts: normalizeDiscoveredPrompts(promptsRes.items),
     ...(resourcesError ? { resourcesError } : {}),
     ...(promptsError ? { promptsError } : {})
   };
