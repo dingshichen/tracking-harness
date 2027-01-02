@@ -76,6 +76,27 @@ function makeToolError(toolCallId: string | undefined, toolName: string, content
   });
 }
 
+function extractRuntimeAbortSignal(runtime: unknown): AbortSignal | undefined {
+  if (!runtime || typeof runtime !== "object") return undefined;
+  const rec = runtime as {
+    signal?: unknown;
+    config?: { signal?: unknown };
+  };
+  if (rec.signal instanceof AbortSignal) return rec.signal;
+  if (rec.config?.signal instanceof AbortSignal) return rec.config.signal;
+  return undefined;
+}
+
+function createToolAbortError(): Error {
+  const err = new Error("This operation was aborted");
+  err.name = "AbortError";
+  return err;
+}
+
+function isToolAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === "AbortError";
+}
+
 function matchPermissionGlob(targetPath: string, pattern: string): boolean {
   const escaped = pattern
     .replace(/[.+^${}()|[\]\\]/g, "\\$&")
@@ -252,6 +273,7 @@ export type EnhancedExecuteHandler = (input: {
   timeoutMs?: number;
   label?: string;
   toolCallId?: string;
+  signal?: AbortSignal;
 }) => Promise<
   | { mode: "sync"; result: ShellExecuteResult }
   | { mode: "background"; task: BackgroundTaskRecord }
@@ -871,17 +893,50 @@ export function createEnhancedFilesystemMiddleware(
       });
       const { routedBackend, routedPath } = resolveRouteTarget(resolvedBackend, basePath);
       const driverBackend = resolveDriverSandboxBackend(routedBackend);
+      const routePrefix =
+        routedBackend !== resolvedBackend && basePath !== routedPath
+          ? routedPath === "/"
+            ? basePath.replace(/\/+$/, "")
+            : basePath.endsWith(routedPath)
+              ? basePath.slice(0, basePath.length - routedPath.length)
+              : ""
+          : "";
+      const detailedBackend =
+        driverBackend ??
+        (typeof (routedBackend as { globDetailed?: unknown }).globDetailed === "function"
+          ? (routedBackend as unknown as {
+              globDetailed: (
+                pattern: string,
+                path?: string
+              ) => Promise<{
+                entries: Array<{ path: string }>;
+                truncated: boolean;
+                totalCount: number;
+              }>;
+            })
+          : null);
 
       try {
-        if (driverBackend) {
-          const detailed = await driverBackend.globDetailed(input.pattern, routedPath);
+        if (detailedBackend) {
+          const detailed = await detailedBackend.globDetailed(input.pattern, routedPath);
+          const formatEntryPath = (p: string) =>
+            routePrefix && !p.startsWith(`${routePrefix}/`) && p !== routePrefix
+              ? `${routePrefix}${p.startsWith("/") ? p : `/${p}`}`
+              : p;
           if (detailed.entries.length === 0) {
+            if (detailed.truncated) {
+              return `No files found matching pattern '${input.pattern}' within the scanned subset.\n[TRUNCATED: search reached the file/depth scan limit before finishing all files; narrow the path to a specific subdirectory.]`;
+            }
             return `No files found matching pattern '${input.pattern}'`;
           }
-          const lines = detailed.entries.map((entry) => entry.path);
+          const lines = detailed.entries.map((entry) => formatEntryPath(entry.path));
           if (detailed.truncated) {
+            const summary =
+              detailed.totalCount > detailed.entries.length
+                ? `showing ${detailed.entries.length} of ${detailed.totalCount} matching files`
+                : `showing ${detailed.entries.length} matching file(s) from the scanned subset (file/depth scan limit reached)`;
             lines.push(
-              `\n[TRUNCATED: showing ${detailed.entries.length} of ${detailed.totalCount} matching files; narrow the pattern or path to see the rest.]`
+              `\n[TRUNCATED: ${summary}; narrow the pattern or path to see the rest.]`
             );
           }
           return lines.join("\n");
@@ -898,10 +953,20 @@ export function createEnhancedFilesystemMiddleware(
           return makeToolError(runtime?.toolCall?.id, "glob", `Error finding files: ${decorated}`);
         }
         const files = globRes.files ?? [];
+        const isGlobTruncated = Boolean((globRes as { truncated?: boolean }).truncated);
         if (files.length === 0) {
+          if (isGlobTruncated) {
+            return `No files found matching pattern '${input.pattern}' within the scanned subset.\n[TRUNCATED: search reached the file/depth scan limit before finishing all files; narrow the path to a specific subdirectory.]`;
+          }
           return `No files found matching pattern '${input.pattern}'`;
         }
-        return files.map((f) => f.path).join("\n");
+        const outLines = files.map((f) => f.path);
+        if (isGlobTruncated) {
+          outLines.push(
+            `\n[TRUNCATED: search reached the file/depth scan limit; narrow the pattern or path to see remaining files.]`
+          );
+        }
+        return outLines.join("\n");
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const decorated = decorateOutOfScopeError(
@@ -952,11 +1017,17 @@ export function createEnhancedFilesystemMiddleware(
       }
       const matches = result.matches ?? [];
       if (matches.length === 0) {
+        if (result.truncated) {
+          return `No matches found for pattern '${input.pattern}' within the scanned subset.\n\n[Results truncated: search reached the file/depth scan limit before finishing all files; narrow your path or glob to search a specific subdirectory.]`;
+        }
         return `No matches found for pattern '${input.pattern}'`;
       }
       let formatted = formatGrepMatchesOutput(matches, outputMode);
       if (result.truncated) {
-        formatted += `\n\n[Results truncated at ${effectiveLimit} matches; narrow your regex pattern, path, or glob to see remaining matches.]`;
+        formatted +=
+          matches.length >= effectiveLimit
+            ? `\n\n[Results truncated at ${effectiveLimit} matches; narrow your regex pattern, path, or glob to see remaining matches.]`
+            : `\n\n[Results truncated: search reached the file/depth scan limit before scanning all files; narrow your path or glob to see remaining matches.]`;
       }
       return formatted;
     },
@@ -1001,14 +1072,19 @@ export function createEnhancedFilesystemMiddleware(
     ? options.onExecute
       ? tool(
           async (input, runtime) => {
+            const signal = extractRuntimeAbortSignal(runtime);
             try {
+              if (!input.run_in_background && signal?.aborted) {
+                throw createToolAbortError();
+              }
               const outcome = await options.onExecute!({
                 command: input.command,
                 runInBackground: input.run_in_background,
                 waitMs: input.wait_ms,
                 timeoutMs: input.timeout_ms,
                 label: input.label,
-                toolCallId: runtime?.toolCall?.id
+                toolCallId: runtime?.toolCall?.id,
+                ...(signal ? { signal } : {})
               });
               if (outcome.mode === "background") {
                 return JSON.stringify({
@@ -1023,11 +1099,17 @@ export function createEnhancedFilesystemMiddleware(
                     : "命令已在后台启动。任务完成后系统会自动推送结果通知，无需轮询；如需查看实时或完整日志可调用 bg_output，如需中止可调用 bg_stop。"
                 });
               }
+              if (signal?.aborted) {
+                throw createToolAbortError();
+              }
               return formatSyncExecuteResult(runtime?.toolCall?.id, outcome.result, {
                 toolName: "execute",
                 command: input.command
               });
             } catch (err) {
+              if (isToolAbortError(err) || (!input.run_in_background && signal?.aborted)) {
+                throw isToolAbortError(err) ? err : createToolAbortError();
+              }
               return makeToolError(
                 runtime?.toolCall?.id,
                 "execute",
@@ -1075,14 +1157,40 @@ export function createEnhancedFilesystemMiddleware(
         )
       : tool(
           async (input, runtime) => {
+            const signal = extractRuntimeAbortSignal(runtime);
             try {
+              if (signal?.aborted) {
+                throw createToolAbortError();
+              }
               const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
               const { routedBackend } = resolveRouteTarget(resolvedBackend, "/");
+              const driverBackend =
+                resolveDriverSandboxBackend(routedBackend) ??
+                resolveDriverSandboxBackend(resolvedBackend);
+              if (driverBackend) {
+                const result = await driverBackend.execute(
+                  input.command,
+                  signal ? { signal } : undefined
+                );
+                if (signal?.aborted) {
+                  throw createToolAbortError();
+                }
+                return formatSyncExecuteResult(runtime?.toolCall?.id, result, {
+                  toolName: "execute",
+                  command: input.command
+                });
+              }
               const candidateResolved = resolvedBackend as unknown as {
-                execute?: (command: string) => Promise<ShellExecuteResult>;
+                execute?: (
+                  command: string,
+                  opts?: Pick<ShellExecuteOptions, "signal">
+                ) => Promise<ShellExecuteResult>;
               };
               const candidateRouted = routedBackend as unknown as {
-                execute?: (command: string) => Promise<ShellExecuteResult>;
+                execute?: (
+                  command: string,
+                  opts?: Pick<ShellExecuteOptions, "signal">
+                ) => Promise<ShellExecuteResult>;
               };
               const sandboxBackend =
                 typeof candidateResolved.execute === "function"
@@ -1097,12 +1205,20 @@ export function createEnhancedFilesystemMiddleware(
                   "Error: Shell execution is not available in this backend."
                 );
               }
-              const result = await sandboxBackend.execute(input.command);
+              const result = signal
+                ? await sandboxBackend.execute(input.command, { signal })
+                : await sandboxBackend.execute(input.command);
+              if (signal?.aborted) {
+                throw createToolAbortError();
+              }
               return formatSyncExecuteResult(runtime?.toolCall?.id, result, {
                 toolName: "execute",
                 command: input.command
               });
             } catch (err) {
+              if (isToolAbortError(err) || signal?.aborted) {
+                throw isToolAbortError(err) ? err : createToolAbortError();
+              }
               return makeToolError(
                 runtime?.toolCall?.id,
                 "execute",
@@ -1190,7 +1306,11 @@ export function createEnhancedFilesystemMiddleware(
     baseExecuteTool && options.skillScriptResolver
       ? tool(
           async (input, runtime) => {
+            const signal = extractRuntimeAbortSignal(runtime);
             try {
+              if (!input.run_in_background && signal?.aborted) {
+                throw createToolAbortError();
+              }
               const prepared = await prepareSkillScriptInvocation({
                 skillId: input.skill_id,
                 scriptPath: input.script_path,
@@ -1201,6 +1321,9 @@ export function createEnhancedFilesystemMiddleware(
               });
               if ("error" in prepared) {
                 return makeToolError(runtime?.toolCall?.id, "run_skill_script", prepared.error);
+              }
+              if (!input.run_in_background && signal?.aborted) {
+                throw createToolAbortError();
               }
               const defaultLabel =
                 input.label?.trim() || `${prepared.resolved.skillId}/${prepared.resolved.relativePath}`;
@@ -1214,7 +1337,8 @@ export function createEnhancedFilesystemMiddleware(
                   waitMs: input.wait_ms,
                   timeoutMs: input.timeout_ms,
                   label: defaultLabel,
-                  toolCallId: runtime?.toolCall?.id
+                  toolCallId: runtime?.toolCall?.id,
+                  ...(signal ? { signal } : {})
                 });
                 if (outcome.mode === "background") {
                   return JSON.stringify({
@@ -1231,12 +1355,18 @@ export function createEnhancedFilesystemMiddleware(
                       : "技能脚本已在后台启动。任务完成后系统会自动推送结果通知，无需轮询；如需查看实时或完整日志可调用 bg_output，如需中止可调用 bg_stop。"
                   });
                 }
+                if (signal?.aborted) {
+                  throw createToolAbortError();
+                }
                 return formatSyncExecuteResult(runtime?.toolCall?.id, outcome.result, {
                   toolName: "run_skill_script"
                 });
               }
 
               const resolvedBackend = await resolveBackend(options.backend as never, runtime as never);
+              if (signal?.aborted) {
+                throw createToolAbortError();
+              }
               const { routedBackend } = resolveRouteTarget(resolvedBackend, "/");
               const driverBackend =
                 resolveDriverSandboxBackend(routedBackend) ??
@@ -1245,18 +1375,28 @@ export function createEnhancedFilesystemMiddleware(
                 const result = await driverBackend.execute(prepared.command, {
                   argv: prepared.argv,
                   env: prepared.env,
-                  timeoutMs: input.timeout_ms
+                  timeoutMs: input.timeout_ms,
+                  ...(signal ? { signal } : {})
                 });
+                if (signal?.aborted) {
+                  throw createToolAbortError();
+                }
                 return formatSyncExecuteResult(runtime?.toolCall?.id, result, {
                   toolName: "run_skill_script"
                 });
               }
 
               const candidateResolved = resolvedBackend as unknown as {
-                execute?: (command: string) => Promise<ShellExecuteResult>;
+                execute?: (
+                  command: string,
+                  opts?: Pick<ShellExecuteOptions, "argv" | "env" | "timeoutMs" | "signal">
+                ) => Promise<ShellExecuteResult>;
               };
               const candidateRouted = routedBackend as unknown as {
-                execute?: (command: string) => Promise<ShellExecuteResult>;
+                execute?: (
+                  command: string,
+                  opts?: Pick<ShellExecuteOptions, "argv" | "env" | "timeoutMs" | "signal">
+                ) => Promise<ShellExecuteResult>;
               };
               const sandboxBackend =
                 typeof candidateResolved.execute === "function"
@@ -1271,11 +1411,24 @@ export function createEnhancedFilesystemMiddleware(
                   "Error: Shell execution is not available in this backend."
                 );
               }
-              const result = await sandboxBackend.execute(prepared.command);
+              const result = signal
+                ? await sandboxBackend.execute(prepared.command, {
+                    argv: prepared.argv,
+                    env: prepared.env,
+                    timeoutMs: input.timeout_ms,
+                    signal
+                  })
+                : await sandboxBackend.execute(prepared.command);
+              if (signal?.aborted) {
+                throw createToolAbortError();
+              }
               return formatSyncExecuteResult(runtime?.toolCall?.id, result, {
                 toolName: "run_skill_script"
               });
             } catch (err) {
+              if (isToolAbortError(err) || (!input.run_in_background && signal?.aborted)) {
+                throw isToolAbortError(err) ? err : createToolAbortError();
+              }
               return makeToolError(
                 runtime?.toolCall?.id,
                 "run_skill_script",

@@ -285,6 +285,7 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
             prev.supportedReasoningEfforts && prev.supportedReasoningEfforts.length > 0
               ? prev.supportedReasoningEfforts
               : d.supportedReasoningEfforts,
+          reasoningEffortWireMap: prev.reasoningEffortWireMap ?? d.reasoningEffortWireMap,
           contextWindowTokens: prev.contextWindowTokens || d.contextWindowTokens || 128_000,
           maxOutputTokens: prev.maxOutputTokens || d.maxOutputTokens || 16_384
         };
@@ -310,6 +311,9 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
         supportsVideoGeneration: outputModalities.includes("video"),
         supportsReasoning,
         supportedReasoningEfforts: supportedEfforts,
+        ...(supportsReasoning === true && d.reasoningEffortWireMap
+          ? { reasoningEffortWireMap: d.reasoningEffortWireMap }
+          : {}),
         reasoningEffort: supportsReasoning
           ? (pickDefaultReasoningEffort(supportedEfforts ?? [], d.defaultReasoningEffort) ?? "xhigh")
           : "xhigh",
@@ -481,6 +485,9 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
     const supportedEfforts = supportsReasoning
       ? (input.supportedReasoningEfforts ?? match?.supportedReasoningEfforts ?? [])
       : [];
+    const reasoningEffortWireMap = supportsReasoning
+      ? (input.reasoningEffortWireMap ?? match?.reasoningEffortWireMap)
+      : undefined;
 
     const nextInputModalities =
       input.inputModalities !== undefined || input.supportsVision !== undefined
@@ -520,6 +527,7 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
                 supportsVideoGeneration: nextOutputModalities?.includes("video") ?? false,
                 supportsReasoning,
                 supportedReasoningEfforts: supportedEfforts,
+                ...(reasoningEffortWireMap ? { reasoningEffortWireMap } : { reasoningEffortWireMap: undefined }),
                 reasoningEffort: input.reasoningEffort ?? m.reasoningEffort,
                 contextWindowTokens: input.contextWindowTokens ?? m.contextWindowTokens,
                 maxOutputTokens: input.maxOutputTokens ?? m.maxOutputTokens,
@@ -546,6 +554,7 @@ export const createProvidersAndModelsSlice: HarnessStoreSlice<ProvidersAndModels
             supportsVideoGeneration: nextOutputModalities?.includes("video") ?? false,
             supportsReasoning,
             supportedReasoningEfforts: supportedEfforts,
+            ...(reasoningEffortWireMap ? { reasoningEffortWireMap } : {}),
             reasoningEffort:
               input.reasoningEffort ??
               pickDefaultReasoningEffort(supportedEfforts) ??

@@ -14,6 +14,7 @@ import {
   fallbackReasoningEffortToSupported,
   isGemini3ProWithoutMediumModel,
   normalizeModalities,
+  normalizeReasoningEffortWireMap,
   pickDefaultReasoningEffort,
   REASONING_EFFORTS,
   resolveModelInputModalities,
@@ -23,7 +24,8 @@ import {
   type DiscoveredModel,
   type LlmProviderId,
   type ModelConfig,
-  type ReasoningEffort
+  type ReasoningEffort,
+  type ReasoningEffortWireMap
 } from "@tracking-harness/protocol";
 import { DeterministicMockChatModel } from "./mock-model.js";
 import { GeminiChatModel, isGemini25Pro } from "./gemini-chat-model.js";
@@ -550,6 +552,36 @@ function wrapGeminiBaseUrlFallbackFetch(baseFetch: typeof fetch, rawBaseUrl: str
 }
 
 /**
+ * 统一解析直连 Google Gemini 端点（聊天、生图与视频共用）：
+ * - 托管中控网关或无自定义 baseUrl 时原样透传；
+ * - 显式携带版本后缀（`/v1`、`/v1beta`、`/v1alpha`）时原样保留；
+ * - 未带版本后缀的自定义地址优先命中发现阶段缓存的协议根路径，冷启动未命中时挂接一次性的 `/v1beta` 404 → `/v1` 回退 fetch。
+ *
+ * @author ding.shichen
+ */
+export function resolveGeminiDirectEndpointConfig(
+  baseUrl: string | undefined,
+  baseFetch: typeof fetch | undefined,
+  viaControlPlaneGateway: boolean
+): { baseUrl: string | undefined; fetchImpl: typeof fetch | undefined } {
+  const normalized = normalizeBaseUrl(baseUrl);
+  if (viaControlPlaneGateway || !normalized) {
+    return { baseUrl: normalized, fetchImpl: baseFetch };
+  }
+  const resolvedBaseUrl = resolveGeminiCompatibleBaseUrl(normalized);
+  const needsFallbackFetch =
+    Boolean(resolvedBaseUrl) &&
+    resolvedBaseUrl === normalized &&
+    !GEMINI_VERSIONED_BASE_RE.test(resolvedBaseUrl!);
+  return {
+    baseUrl: resolvedBaseUrl,
+    fetchImpl: needsFallbackFetch
+      ? wrapGeminiBaseUrlFallbackFetch(baseFetch ?? globalThis.fetch, resolvedBaseUrl!)
+      : baseFetch
+  };
+}
+
+/**
  * 为 LangChain 模型实例覆写纯本地、零外网依赖的 Token 估算实现，避免 `ChatOpenAICompletions._generate`
  * 等流式聚合路径在冷启动时向 `tiktoken.pages.dev` 拉取分词表导致内网环境下评估超时。
  * @author ding.shichen
@@ -628,7 +660,7 @@ export function resolveOpenAICompletionsMaxTokensField(
   return "max_tokens";
 }
 
-function mapReasoningToOpenAI(
+function mapReasoningToOpenAICanonical(
   effort: Exclude<ReasoningEffort, "off">,
   config: Pick<ModelConfig, "provider" | "model" | "baseUrl" | "supportedReasoningEfforts">
 ): Exclude<ReasoningEffort, "off"> {
@@ -663,6 +695,22 @@ function mapReasoningToOpenAI(
     return supportsXHigh ? "xhigh" : "high";
   }
   return "max";
+}
+
+function mapReasoningToOpenAI(
+  effort: Exclude<ReasoningEffort, "off">,
+  config: Pick<
+    ModelConfig,
+    "provider" | "model" | "baseUrl" | "supportedReasoningEfforts" | "reasoningEffortWireMap"
+  >
+): string {
+  const directMapped = config.reasoningEffortWireMap?.[effort]?.trim();
+  if (directMapped) {
+    return directMapped;
+  }
+  const canonical = mapReasoningToOpenAICanonical(effort, config);
+  const canonicalMapped = config.reasoningEffortWireMap?.[canonical]?.trim();
+  return canonicalMapped || canonical;
 }
 
 function mapReasoningToDeepSeek(effort: Exclude<ReasoningEffort, "off">): "low" | "high" | "max" {
@@ -806,7 +854,7 @@ export function resolveReportedReasoningEffort(config: ModelConfig): ReasoningEf
     return mapReasoningEffortAnthropic(effective, config.model);
   }
   if (config.provider === "openai" || config.provider === "openai-responses") {
-    return mapReasoningToOpenAI(effective, config);
+    return mapReasoningToOpenAICanonical(effective, config);
   }
   if (config.provider === "deepseek") {
     return supportsDeepSeekThinkingControls(config)
@@ -893,6 +941,8 @@ const NON_RETRYABLE_ERROR_TYPES_OR_CODES = new Set([
   "unexpected_tool_call",
   "too_many_tool_calls",
   "max_output_tokens",
+  "max_tokens",
+  "length",
   "content_filter",
   "response_incomplete",
   "response.incomplete"
@@ -1936,7 +1986,10 @@ export function createChatModel(
       const reasoningConfig =
         reasoningEnabled && effectiveEffort
           ? {
-              effort: mapReasoningToOpenAI(effectiveEffort, config),
+              effort: mapReasoningToOpenAI(effectiveEffort, config) as Exclude<
+                ReasoningEffort,
+                "off"
+              >,
               ...(isResponsesProtocol ? { summary: "auto" as const } : {})
             }
           : offReasoning;
@@ -1994,16 +2047,8 @@ export function createChatModel(
       const isViaControlPlaneGateway = Boolean(
         options.gatewayRetry || options.resolveGatewayToken
       );
-      const resolvedBaseUrl =
-        !isViaControlPlaneGateway && baseUrl ? resolveGeminiCompatibleBaseUrl(baseUrl) : baseUrl;
-      const needsGeminiFallbackFetch =
-        !isViaControlPlaneGateway &&
-        Boolean(resolvedBaseUrl) &&
-        resolvedBaseUrl === baseUrl &&
-        !GEMINI_VERSIONED_BASE_RE.test(resolvedBaseUrl!);
-      const geminiFetch = needsGeminiFallbackFetch
-        ? wrapGeminiBaseUrlFallbackFetch(effectiveFetch ?? globalThis.fetch, resolvedBaseUrl!)
-        : effectiveFetch;
+      const { baseUrl: resolvedBaseUrl, fetchImpl: geminiFetch } =
+        resolveGeminiDirectEndpointConfig(baseUrl, effectiveFetch, isViaControlPlaneGateway);
       const geminiModel = new GeminiChatModel({
         model: config.model,
         apiKey,
@@ -2180,14 +2225,57 @@ function parseDiscoveredReasoningEffort(raw: unknown): ReasoningEffort | undefin
   return undefined;
 }
 
-function parseDiscoveredReasoningEfforts(rawEfforts: unknown): ReasoningEffort[] {
-  if (!Array.isArray(rawEfforts)) return [];
-  const collected = new Set<ReasoningEffort>();
-  for (const item of rawEfforts) {
-    const mapped = parseDiscoveredReasoningEffort(item);
-    if (mapped) collected.add(mapped);
+function parseDiscoveredReasoningEffortsWithWireMap(
+  rawEfforts: unknown,
+  rawDefaultEffort?: unknown
+): {
+  efforts: ReasoningEffort[];
+  wireMap?: ReasoningEffortWireMap;
+} {
+  const rawValuesByCanonical = new Map<ReasoningEffort, string[]>();
+  const registerRawValue = (raw: unknown) => {
+    if (typeof raw !== "string") return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const mapped = parseDiscoveredReasoningEffort(trimmed);
+    if (!mapped) return;
+    const list = rawValuesByCanonical.get(mapped) ?? [];
+    if (!list.includes(trimmed)) {
+      list.push(trimmed);
+    }
+    rawValuesByCanonical.set(mapped, list);
+  };
+
+  if (Array.isArray(rawEfforts)) {
+    for (const item of rawEfforts) {
+      registerRawValue(item);
+    }
   }
-  return REASONING_EFFORTS.filter((effort) => collected.has(effort));
+  const hasExplicitList = rawValuesByCanonical.size > 0;
+  if (rawDefaultEffort !== undefined) {
+    registerRawValue(rawDefaultEffort);
+  }
+
+  const efforts = hasExplicitList
+    ? REASONING_EFFORTS.filter((effort) => rawValuesByCanonical.has(effort))
+    : [];
+
+  const candidateWireMap: ReasoningEffortWireMap = {};
+  for (const [canonical, rawValues] of rawValuesByCanonical.entries()) {
+    if (canonical === "off") continue;
+    // 若供应商原生支持标准档位名（如同时声明 minimal 与 low），优先保留标准值不覆盖；
+    // 仅当该标准档位只能通过供应商别名表达（如仅声明 minimal）时记录出站映射。
+    const hasCanonical = rawValues.some((v) => v.toLowerCase() === canonical);
+    if (!hasCanonical && rawValues[0]) {
+      candidateWireMap[canonical] = rawValues[0];
+    }
+  }
+
+  const wireMap = normalizeReasoningEffortWireMap(candidateWireMap);
+  return {
+    efforts,
+    ...(wireMap ? { wireMap } : {})
+  };
 }
 
 function deduplicateAndSort(models: DiscoveredModel[]): DiscoveredModel[] {
@@ -2273,14 +2361,18 @@ function parseOpenAiCompatibleModels(payload: unknown): DiscoveredModel[] {
         ? (obj.reasoning as Record<string, unknown>)
         : undefined;
 
-    const rawExplicitEfforts = parseDiscoveredReasoningEfforts(
+    const rawEffortsSource =
       reasoningObj?.supported_efforts ??
-        obj.supported_reasoning_efforts ??
-        obj.reasoning_efforts
+      obj.supported_reasoning_efforts ??
+      obj.reasoning_efforts;
+    const rawDefaultEffortSource =
+      reasoningObj?.default_effort ?? obj.default_reasoning_effort;
+    const parsedEfforts = parseDiscoveredReasoningEffortsWithWireMap(
+      rawEffortsSource,
+      rawDefaultEffortSource
     );
-    const explicitDefaultEffort = parseDiscoveredReasoningEffort(
-      reasoningObj?.default_effort ?? obj.default_reasoning_effort
-    );
+    const rawExplicitEfforts = parsedEfforts.efforts;
+    const explicitDefaultEffort = parseDiscoveredReasoningEffort(rawDefaultEffortSource);
     const hasReasoningParam =
       supportedParams.includes("reasoning") ||
       supportedParams.includes("include_reasoning") ||
@@ -2304,6 +2396,7 @@ function parseOpenAiCompatibleModels(payload: unknown): DiscoveredModel[] {
           ? sortUniqueReasoningEfforts([...rawExplicitEfforts, explicitDefaultEffort])
           : rawExplicitEfforts
         : undefined;
+    const reasoningEffortWireMap = supportsReasoning ? parsedEfforts.wireMap : undefined;
     const defaultReasoningEffort =
       supportsReasoning && explicitDefaultEffort ? explicitDefaultEffort : undefined;
 
@@ -2350,6 +2443,7 @@ function parseOpenAiCompatibleModels(payload: unknown): DiscoveredModel[] {
         : {}),
       ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
       ...(supportedReasoningEfforts ? { supportedReasoningEfforts } : {}),
+      ...(reasoningEffortWireMap ? { reasoningEffortWireMap } : {}),
       ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
       ...(inputPricePerMtok !== undefined ? { inputPricePerMtok } : {}),
       ...(outputPricePerMtok !== undefined ? { outputPricePerMtok } : {})

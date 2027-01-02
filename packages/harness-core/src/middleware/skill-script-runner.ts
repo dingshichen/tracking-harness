@@ -223,6 +223,17 @@ export async function prepareSkillScriptInvocation(input: {
 
   const resolved = await input.resolver(skillId, scriptPath);
   if (!resolved) {
+    const cleanSkillId = skillId
+      .replace(/^\/+/, "")
+      .replace(/\/+$/, "")
+      .replace(/^skills\//, "");
+    const unprefixedVirtualPrefix = `skills/${cleanSkillId}/`;
+    if (!scriptPath.startsWith("/") && scriptPath.startsWith(unprefixedVirtualPrefix)) {
+      const strippedRel = scriptPath.slice(unprefixedVirtualPrefix.length);
+      return {
+        error: `Error: Skill script '${scriptPath}' was not found as a relative path inside skill '${cleanSkillId}'. Note: virtual skill paths must start with a leading slash ('/${scriptPath}'), or pass the path relative to the skill root ('${strippedRel}').`
+      };
+    }
     return {
       error: `Error: Skill script not found or skill '${skillId}' is disabled/unavailable (requested script_path: '${scriptPath}'). Inspect available enabled skills with ls('/skills/') and pass a valid relative script_path such as 'scripts/run.py'.`
     };

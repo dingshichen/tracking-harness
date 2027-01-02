@@ -806,7 +806,9 @@ ${extraLines}`;
                 const isAsyncCandidate =
                   Boolean(execInput.runInBackground) ||
                   (typeof execInput.waitMs === "number" && execInput.waitMs > 0);
-                const parentSignal = this.runtimeState.activeAbortControllers.get(session.id)?.signal;
+                const parentSignal =
+                  execInput.signal ??
+                  this.runtimeState.activeAbortControllers.get(session.id)?.signal;
                 return this.backgroundTasks!.executeOrStartShellTask({
                   sessionId: session.id,
                   command: execInput.command,
@@ -1690,22 +1692,28 @@ ${extraLines}`;
     };
 
     const baseFactoryFetch = this.modelService.getBaseFactoryOptions().fetchImpl;
+    const workerOnFileWritten = input.onFileWritten
+      ? (info: {
+          path: string;
+          sizeBytes: number;
+          deliveryRole: ArtifactDeliveryRole;
+          deliverableId?: string;
+        }) => {
+          emitWorkerFileWritten({
+            path: info.path,
+            sizeBytes: info.sizeBytes,
+            deliveryRole: info.deliveryRole,
+            ...(info.deliverableId ? { deliverableId: info.deliverableId } : {})
+          });
+        }
+      : undefined;
     const customMiddlewares = [
       createEnhancedFilesystemMiddleware({
         backend: compositeBackend,
         permissions: [],
         readTracker: this.runtimeState.getSessionReadTracker(input.sessionId),
         ...(workerSkillScriptResolver ? { skillScriptResolver: workerSkillScriptResolver } : {}),
-        onFileWritten: input.onFileWritten
-          ? (info) => {
-              emitWorkerFileWritten({
-                path: info.path,
-                sizeBytes: info.sizeBytes,
-                deliveryRole: info.deliveryRole,
-                ...(info.deliverableId ? { deliverableId: info.deliverableId } : {})
-              });
-            }
-          : undefined
+        ...(workerOnFileWritten ? { onFileWritten: workerOnFileWritten } : {})
       }),
       createToolPermissionMiddleware({
         permissionMode: "bypass_permissions",
@@ -1879,7 +1887,8 @@ ${extraLines}`;
             backend: compositeBackend,
             permissions: [],
             readTracker: new FileReadStateTracker(),
-            ...(workerSkillScriptResolver ? { skillScriptResolver: workerSkillScriptResolver } : {})
+            ...(workerSkillScriptResolver ? { skillScriptResolver: workerSkillScriptResolver } : {}),
+            ...(workerOnFileWritten ? { onFileWritten: workerOnFileWritten } : {})
           }) as never,
           ...buildWorkerSubagentExtraMiddleware()
         ]

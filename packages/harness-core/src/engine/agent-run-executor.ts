@@ -2038,6 +2038,7 @@ export class AgentRunExecutor {
         }
         await flushRootThinkParser();
       } finally {
+        await flushRootThinkParser().catch(() => {});
         clearPendingRootDeltaTimer();
         await flushRootDeltaBuffers().catch(() => {});
         await cleanupMcp();

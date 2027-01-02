@@ -244,6 +244,54 @@ function normalizeScopedDirs(dirs: ReadonlyArray<string | ScopedSkillDirectory>)
  *
  * @author ding.shichen
  */
+async function loadValidSkillCandidate(
+  baseDir: string,
+  realBaseDir: string,
+  skillId: string,
+  scope: AssetScope
+): Promise<{
+  skillRoot: string;
+  realSkillRoot: string;
+  scope: AssetScope;
+  content: string;
+} | null> {
+  const candidateRoot = path.resolve(baseDir, skillId);
+  const realSkillRoot = await fs.realpath(candidateRoot).catch(() => null);
+  if (
+    !realSkillRoot ||
+    realSkillRoot === realBaseDir ||
+    !isPathInsideRoot(realBaseDir, realSkillRoot)
+  ) {
+    return null;
+  }
+
+  const skillMd = path.join(realSkillRoot, "SKILL.md");
+  const realSkillMd = await fs.realpath(skillMd).catch(() => null);
+  if (
+    !realSkillMd ||
+    !isPathInsideRoot(realSkillRoot, realSkillMd) ||
+    !isPathInsideRoot(realBaseDir, realSkillMd)
+  ) {
+    return null;
+  }
+  const skillMdStat = await fs.stat(realSkillMd).catch(() => null);
+  if (!skillMdStat?.isFile()) {
+    return null;
+  }
+
+  const content = await fs.readFile(realSkillMd, "utf8").catch(() => null);
+  if (!content || !normalizeSkillText(content).trim()) {
+    return null;
+  }
+
+  return {
+    skillRoot: candidateRoot,
+    realSkillRoot,
+    scope,
+    content
+  };
+}
+
 export async function collectSkillsFromDirectories(
   dirs: ReadonlyArray<string | ScopedSkillDirectory>,
   defaultDescription = "Local workspace skill"
@@ -267,32 +315,10 @@ export async function collectSkillsFromDirectories(
       );
       if (!validDir) continue;
 
-      const candidateRoot = path.join(baseDir, entry.name);
-      const realSkillRoot = await fs.realpath(candidateRoot).catch(() => null);
-      if (
-        !realSkillRoot ||
-        realSkillRoot === realBaseDir ||
-        !isPathInsideRoot(realBaseDir, realSkillRoot)
-      ) {
-        continue;
-      }
+      const candidate = await loadValidSkillCandidate(baseDir, realBaseDir, entry.name, scope);
+      if (!candidate) continue;
 
-      const skillMd = path.join(realSkillRoot, "SKILL.md");
-      const realSkillMd = await fs.realpath(skillMd).catch(() => null);
-      if (
-        !realSkillMd ||
-        !isPathInsideRoot(realSkillRoot, realSkillMd) ||
-        !isPathInsideRoot(realBaseDir, realSkillMd)
-      ) {
-        continue;
-      }
-      const skillMdStat = await fs.stat(realSkillMd).catch(() => null);
-      if (!skillMdStat?.isFile()) continue;
-
-      const content = await fs.readFile(realSkillMd, "utf8").catch(() => null);
-      if (!content) continue;
-
-      const meta = parseSkillFrontmatter(content);
+      const meta = parseSkillFrontmatter(candidate.content);
       const displayName = meta.name?.replace(/\s+/g, " ").trim() || entry.name;
       seenIds.add(entry.name);
       skills.push({
@@ -300,9 +326,9 @@ export async function collectSkillsFromDirectories(
         name: displayName,
         description: meta.description || defaultDescription,
         path: `/skills/${entry.name}/SKILL.md`,
-        scope,
+        scope: candidate.scope,
         enabled: true,
-        tokensEstimate: Math.ceil(content.length / 4),
+        tokensEstimate: Math.ceil(candidate.content.length / 4),
         ...(meta.allowedTools && meta.allowedTools.length > 0
           ? { allowedTools: meta.allowedTools }
           : {})
@@ -347,31 +373,16 @@ async function resolveFirstSkillRoot(
       continue;
     }
 
-    const skillRoot = path.join(baseDir, skillId);
-    const realSkillRoot = await fs.realpath(skillRoot).catch(() => null);
-    if (
-      !realSkillRoot ||
-      realSkillRoot === realBaseDir ||
-      !isPathInsideRoot(realBaseDir, realSkillRoot)
-    ) {
+    const candidate = await loadValidSkillCandidate(baseDir, realBaseDir, skillId, scope);
+    if (!candidate) {
       continue;
     }
 
-    const skillMdPath = path.join(realSkillRoot, "SKILL.md");
-    const realSkillMd = await fs.realpath(skillMdPath).catch(() => null);
-    if (
-      !realSkillMd ||
-      !isPathInsideRoot(realSkillRoot, realSkillMd) ||
-      !isPathInsideRoot(realBaseDir, realSkillMd)
-    ) {
-      continue;
-    }
-    const hasSkillMd = await fs.stat(realSkillMd).catch(() => null);
-    if (!hasSkillMd?.isFile()) {
-      continue;
-    }
-
-    return { skillRoot, realSkillRoot, scope };
+    return {
+      skillRoot: candidate.skillRoot,
+      realSkillRoot: candidate.realSkillRoot,
+      scope: candidate.scope
+    };
   }
   return null;
 }
@@ -403,34 +414,15 @@ export async function listResolvedSkillRootsFromDirectories(
       );
       if (!validDir) continue;
 
-      const candidateRoot = path.resolve(baseDir, entry.name);
-      const realSkillRoot = await fs.realpath(candidateRoot).catch(() => null);
-      if (
-        !realSkillRoot ||
-        realSkillRoot === realBaseDir ||
-        !isPathInsideRoot(realBaseDir, realSkillRoot)
-      ) {
-        continue;
-      }
-
-      const skillMd = path.join(realSkillRoot, "SKILL.md");
-      const realSkillMd = await fs.realpath(skillMd).catch(() => null);
-      if (
-        !realSkillMd ||
-        !isPathInsideRoot(realSkillRoot, realSkillMd) ||
-        !isPathInsideRoot(realBaseDir, realSkillMd)
-      ) {
-        continue;
-      }
-      const skillMdStat = await fs.stat(realSkillMd).catch(() => null);
-      if (!skillMdStat?.isFile()) continue;
+      const candidate = await loadValidSkillCandidate(baseDir, realBaseDir, entry.name, scope);
+      if (!candidate) continue;
 
       seenIds.add(entry.name);
       roots.push({
         skillId: entry.name,
-        scope,
-        skillRootAbs: candidateRoot,
-        realSkillRootAbs: realSkillRoot
+        scope: candidate.scope,
+        skillRootAbs: candidate.skillRoot,
+        realSkillRootAbs: candidate.realSkillRoot
       });
     }
   }
@@ -458,6 +450,21 @@ function normalizeSkillIdInput(rawSkillId: string): string | null {
   return withoutPrefix;
 }
 
+function normalizeSafeSkillSegments(rawSubpath: string): string[] | null {
+  const rawSegments = rawSubpath.split("/").filter(Boolean);
+  const normalized: string[] = [];
+  for (const seg of rawSegments) {
+    if (seg === "..") {
+      return null;
+    }
+    if (seg === ".") {
+      continue;
+    }
+    normalized.push(seg);
+  }
+  return normalized.length > 0 ? normalized : null;
+}
+
 function parseRelativePathInsideSkill(skillId: string, rawRelativePath: string): string[] | null {
   const trimmed = rawRelativePath.trim();
   if (
@@ -468,21 +475,25 @@ function parseRelativePathInsideSkill(skillId: string, rawRelativePath: string):
   ) {
     return null;
   }
-  const withoutLeading = trimmed.replace(/^\/+/, "");
-  let sub = withoutLeading;
-  if (sub.startsWith("skills/")) {
-    const afterSkills = sub.slice("skills/".length);
-    const parts = afterSkills.split("/").filter(Boolean);
-    if (parts[0] !== skillId || parts.length < 2) {
+
+  // 仅带前导斜杠的 `/skills/<skillId>/...` 按虚拟路径解析，避免把 Skill 内部真实相对目录 `skills/...` 误判为虚拟前缀。
+  if (trimmed.startsWith("/")) {
+    const withoutLeading = trimmed.replace(/^\/+/, "");
+    const rawParts = withoutLeading.split("/").filter(Boolean);
+    if (rawParts.some((seg) => seg === "..")) {
       return null;
     }
-    sub = parts.slice(1).join("/");
+    if (rawParts[0] === "skills") {
+      const virtualParts = rawParts.slice(1).filter((seg) => seg !== ".");
+      if (virtualParts[0] !== skillId || virtualParts.length < 2) {
+        return null;
+      }
+      return normalizeSafeSkillSegments(virtualParts.slice(1).join("/"));
+    }
+    return normalizeSafeSkillSegments(withoutLeading);
   }
-  const segments = sub.split("/").filter(Boolean);
-  if (segments.length === 0 || segments.some((seg) => seg === "." || seg === "..")) {
-    return null;
-  }
-  return segments;
+
+  return normalizeSafeSkillSegments(trimmed);
 }
 
 /**

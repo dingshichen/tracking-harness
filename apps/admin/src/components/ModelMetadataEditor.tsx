@@ -525,6 +525,9 @@ export const ModelMetadataEditor: React.FC<ModelMetadataEditorProps> = ({
           : null,
         supportsReasoning,
         supportedReasoningEfforts: normalizedEfforts,
+        ...(supportsReasoning && initialValue?.reasoningEffortWireMap
+          ? { reasoningEffortWireMap: initialValue.reasoningEffortWireMap }
+          : {}),
         reasoningEffort: activeEffort,
         contextWindowTokens: contextRes.value!,
         maxOutputTokens: maxOutputRes.value!,

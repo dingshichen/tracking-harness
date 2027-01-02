@@ -1066,44 +1066,51 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
 
   constructor(private readonly source: SkillsBackendSource) {}
 
-  /** 展开技能目录里的文件，限制深度和数量，避免一次枚举失控。 */
+  /** 展开目标技能目录（或单文件）里的文件，从指定子路径起步并限制深度和数量，触达上限时明确回报截断状态。 */
   private async collectSkillFiles(
     skills: readonly SkillSummary[],
-    filterSkillId?: string
-  ): Promise<FileInfo[]> {
+    targetPath = "/"
+  ): Promise<{ files: FileInfo[]; truncated: boolean }> {
     const collected: FileInfo[] = [];
     const maxFiles = 1000;
     const maxDepth = 12;
+    const maxDirs = 5000;
+    let truncated = false;
+    let scannedDirs = 0;
 
-    for (const skill of skills) {
-      if (filterSkillId && skill.id !== filterSkillId) continue;
-      if (!this.source.listSkillEntries) {
-        collected.push({
-          path: `/${skill.id}/SKILL.md`,
-          is_dir: false,
-          size: Math.max(1, skill.tokensEstimate * 4)
-        });
-        continue;
-      }
+    const normalizedTarget = normalizePosixPath(targetPath).replace(/\/+$/, "") || "/";
+    const targetSegments = normalizedTarget.split("/").filter(Boolean);
+    const targetSkillId = targetSegments[0];
 
+    const scanQueueFrom = async (
+      initialQueue: Array<{ dirPath: string; depth: number; preloadedEntries?: FileEntryInfo[] }>,
+      fallbackSingleFile?: FileInfo
+    ): Promise<void> => {
       const visited = new Set<string>();
-      const queue: Array<{ dirPath: string; depth: number }> = [
-        { dirPath: `/${skill.id}`, depth: 0 }
-      ];
+      const queue = [...initialQueue];
 
-      while (queue.length > 0 && collected.length < maxFiles) {
+      while (queue.length > 0) {
+        if (scannedDirs >= maxDirs) {
+          truncated = true;
+          return;
+        }
         const current = queue.shift()!;
         if (visited.has(current.dirPath)) continue;
         visited.add(current.dirPath);
+        scannedDirs += 1;
 
-        const entries = await this.source.listSkillEntries(current.dirPath);
+        const entries =
+          current.preloadedEntries !== undefined
+            ? current.preloadedEntries
+            : await this.source.listSkillEntries!(current.dirPath);
         if (!entries) {
-          if (current.depth === 0) {
-            collected.push({
-              path: `/${skill.id}/SKILL.md`,
-              is_dir: false,
-              size: Math.max(1, skill.tokensEstimate * 4)
-            });
+          if (current.depth === 0 && fallbackSingleFile) {
+            if (collected.length < maxFiles) {
+              collected.push(fallbackSingleFile);
+            } else {
+              truncated = true;
+              return;
+            }
           }
           continue;
         }
@@ -1112,21 +1119,83 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
           if (entry.isDir) {
             if (current.depth + 1 <= maxDepth) {
               queue.push({ dirPath: entry.path.replace(/\/+$/, ""), depth: current.depth + 1 });
+            } else {
+              truncated = true;
             }
           } else {
-            collected.push({
-              path: entry.path,
-              is_dir: false,
-              size: entry.size,
-              modified_at: entry.modifiedAt
-            });
-            if (collected.length >= maxFiles) break;
+            if (collected.length < maxFiles) {
+              collected.push({
+                path: entry.path,
+                is_dir: false,
+                size: entry.size,
+                modified_at: entry.modifiedAt
+              });
+            } else {
+              truncated = true;
+              return;
+            }
           }
         }
       }
+    };
+
+    // 明确指定子目录或具体文件时，直接从目标起步，避免先枚举整个 Skill 根消耗文件配额。
+    if (targetSegments.length >= 2 && targetSkillId) {
+      const skill = skills.find((s) => s.id === targetSkillId);
+      if (!skill) {
+        return { files: [], truncated: false };
+      }
+      if (this.source.listSkillEntries) {
+        const initialEntries = await this.source.listSkillEntries(normalizedTarget);
+        if (initialEntries !== null) {
+          await scanQueueFrom([{ dirPath: normalizedTarget, depth: 0, preloadedEntries: initialEntries }]);
+          return { files: collected, truncated };
+        }
+      }
+      const rawFile = await this.source.readSkillFile(normalizedTarget);
+      if (rawFile !== null) {
+        return {
+          files: [
+            {
+              path: normalizedTarget,
+              is_dir: false,
+              size: Buffer.byteLength(rawFile, "utf8")
+            }
+          ],
+          truncated: false
+        };
+      }
+      return { files: [], truncated: false };
     }
 
-    return collected;
+    for (const skill of skills) {
+      if (targetSkillId && skill.id !== targetSkillId) continue;
+      if (!this.source.listSkillEntries) {
+        if (collected.length < maxFiles) {
+          collected.push({
+            path: `/${skill.id}/SKILL.md`,
+            is_dir: false,
+            size: Math.max(1, skill.tokensEstimate * 4)
+          });
+        } else {
+          truncated = true;
+          break;
+        }
+        continue;
+      }
+
+      await scanQueueFrom(
+        [{ dirPath: `/${skill.id}`, depth: 0 }],
+        {
+          path: `/${skill.id}/SKILL.md`,
+          is_dir: false,
+          size: Math.max(1, skill.tokensEstimate * 4)
+        }
+      );
+      if (truncated) break;
+    }
+
+    return { files: collected, truncated };
   }
 
   /** 列出技能根目录或某个技能下的文件，越界路径直接拒绝。 */
@@ -1303,7 +1372,7 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
     };
   }
 
-  /** 只在技能文件正文里搜索，不把搜索扩大到工作区。 */
+  /** 只在技能文件正文里搜索，不把搜索扩大到工作区；行号视图与 `read`/`readRaw` 保持一致。 */
   async grep(
     pattern: string,
     targetPath?: string | null,
@@ -1326,9 +1395,9 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
       const regex = compileVirtualGrepRegex(pattern);
       const globRegex = glob ? globToRegExp(glob) : null;
       const matches: GrepMatch[] = [];
-      const candidateFiles = await this.collectSkillFiles(skills, targetSeg);
+      const scan = await this.collectSkillFiles(skills, normalizedTarget);
 
-      for (const file of candidateFiles) {
+      for (const file of scan.files) {
         const virtualPath = file.path;
         if (
           normalizedTarget !== "/" &&
@@ -1340,8 +1409,8 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
         const rel = normalizedTarget !== "/" ? virtualPath.slice(normalizedTarget.length) : virtualPath;
         if (globRegex && !globRegex.test(virtualPath) && !globRegex.test(rel)) continue;
         const rawContent = await this.source.readSkillFile(virtualPath);
-        if (!rawContent) continue;
-        const content = normalizeSkillContent(rawContent);
+        if (rawContent === null) continue;
+        const content = await this.formatSkillFileContent(virtualPath, rawContent, skills);
 
         const lines = content.split("\n");
         for (let idx = 0; idx < lines.length; idx++) {
@@ -1359,45 +1428,69 @@ export class SkillVirtualBackend implements BackendProtocolV2 {
         }
       }
 
-      return { matches };
+      return scan.truncated ? { matches, truncated: true } : { matches };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
   }
 
+  /** 在虚拟技能树里按 glob 找文件，并附带扫描截断状态。 */
+  async globDetailed(pattern: string, targetPath = "/"): Promise<GlobSearchResult> {
+    if (hasUnsafeVirtualPath(targetPath)) {
+      throw new Error(`Invalid skill path: ${targetPath}`);
+    }
+    const skills = await this.source.listSkills();
+    const normalizedBase = normalizePosixPath(targetPath).replace(/\/+$/, "");
+    const baseSeg = normalizedBase.split("/").filter(Boolean)[0];
+    if (baseSeg && !skills.some((s) => s.id === baseSeg)) {
+      return { entries: [], truncated: false, totalCount: 0 };
+    }
+
+    const regex = globToRegExp(pattern);
+    const scan = await this.collectSkillFiles(skills, normalizedBase || "/");
+    const entries: FileEntryInfo[] = [];
+
+    for (const file of scan.files) {
+      const virtualPath = file.path;
+      if (
+        normalizedBase &&
+        !virtualPath.startsWith(`${normalizedBase}/`) &&
+        virtualPath !== normalizedBase
+      ) {
+        continue;
+      }
+      const rel = normalizedBase ? virtualPath.slice(normalizedBase.length) : virtualPath;
+      if (regex.test(virtualPath) || regex.test(rel)) {
+        entries.push({
+          path: file.path,
+          name: file.path.split("/").pop() || file.path,
+          isDir: Boolean(file.is_dir),
+          size: file.size ?? 0,
+          modifiedAt: file.modified_at ?? ""
+        });
+      }
+    }
+
+    return {
+      entries,
+      truncated: scan.truncated,
+      totalCount: entries.length
+    };
+  }
+
   /** 在虚拟技能树里按 glob 找文件。 */
   async glob(pattern: string, targetPath = "/"): Promise<GlobResult> {
     try {
-      if (hasUnsafeVirtualPath(targetPath)) {
-        return { error: `Invalid skill path: ${targetPath}` };
-      }
-      const skills = await this.source.listSkills();
-      const normalizedBase = normalizePosixPath(targetPath).replace(/\/+$/, "");
-      const baseSeg = normalizedBase.split("/").filter(Boolean)[0];
-      if (baseSeg && !skills.some((s) => s.id === baseSeg)) {
-        return { files: [] };
-      }
-
-      const regex = globToRegExp(pattern);
-      const candidateFiles = await this.collectSkillFiles(skills, baseSeg);
-      const files: FileInfo[] = [];
-
-      for (const file of candidateFiles) {
-        const virtualPath = file.path;
-        if (
-          normalizedBase &&
-          !virtualPath.startsWith(`${normalizedBase}/`) &&
-          virtualPath !== normalizedBase
-        ) {
-          continue;
-        }
-        const rel = normalizedBase ? virtualPath.slice(normalizedBase.length) : virtualPath;
-        if (regex.test(virtualPath) || regex.test(rel)) {
-          files.push(file);
-        }
-      }
-
-      return { files };
+      const detailed = await this.globDetailed(pattern, targetPath);
+      const files: FileInfo[] = detailed.entries.map((entry) => ({
+        path: entry.path,
+        is_dir: entry.isDir,
+        size: entry.size,
+        ...(entry.modifiedAt ? { modified_at: entry.modifiedAt } : {})
+      }));
+      return detailed.truncated
+        ? ({ files, truncated: true } as GlobResult)
+        : { files };
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }

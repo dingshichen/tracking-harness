@@ -348,6 +348,9 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
         maxOutputTokens: dm.maxOutputTokens,
         supportsReasoning,
         supportedReasoningEfforts: supportedEfforts,
+        ...(supportsReasoning && dm.reasoningEffortWireMap
+          ? { reasoningEffortWireMap: dm.reasoningEffortWireMap }
+          : {}),
         reasoningEffort,
         enabled: true
       });
@@ -899,6 +902,7 @@ export const LocalProvidersManager: React.FC<LocalProvidersManagerProps> = ({
                   maxOutputTokens: payload.maxOutputTokens,
                   supportsReasoning: payload.supportsReasoning,
                   supportedReasoningEfforts: payload.supportedReasoningEfforts,
+                  reasoningEffortWireMap: payload.reasoningEffortWireMap,
                   reasoningEffort: payload.reasoningEffort
                 });
                 setModelModal(null);

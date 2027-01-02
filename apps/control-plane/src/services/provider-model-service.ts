@@ -3,7 +3,9 @@ import {
   filterModelsByModalities,
   ImageGenerationConfigSchema,
   normalizeModalities,
+  normalizeReasoningEffortWireMap,
   pickDefaultReasoningEffort,
+  ReasoningEffortWireMapSchema,
   resolveModelInputModalities,
   resolveModelOutputModalities,
   sortUniqueReasoningEfforts,
@@ -25,6 +27,7 @@ import {
   type ProviderCheckResult,
   type ProviderScope,
   type ReasoningEffort,
+  type ReasoningEffortWireMap,
   type VideoGenerationConfig
 } from "@tracking-harness/protocol";
 import type { ControlPlaneDatabase } from "../db/client.js";
@@ -81,6 +84,7 @@ interface ModelRow extends Record<string, unknown> {
   video_generation_config: unknown;
   supports_reasoning: boolean;
   supported_reasoning_efforts: unknown;
+  reasoning_effort_wire_map?: unknown;
   reasoning_effort: ReasoningEffort;
   context_window_tokens: number;
   max_output_tokens: number;
@@ -150,6 +154,11 @@ function parseSupportedEfforts(val: unknown): ReasoningEffort[] {
         })()
       : [];
   return raw.filter((item): item is ReasoningEffort => typeof item === "string" && valid.has(item as ReasoningEffort));
+}
+
+function parseReasoningEffortWireMap(val: unknown): ReasoningEffortWireMap | undefined {
+  const parsed = parseJsonConfig<ReasoningEffortWireMap>(val, ReasoningEffortWireMapSchema);
+  return normalizeReasoningEffortWireMap(parsed);
 }
 
 function parseJsonConfig<T>(
@@ -226,6 +235,9 @@ function mapModelRow(row: ModelRow, grantedUserIds?: string[]): ControlModelSumm
     supportedReasoningEfforts: sortUniqueReasoningEfforts(
       parseSupportedEfforts(row.supported_reasoning_efforts)
     ),
+    ...(parseReasoningEffortWireMap(row.reasoning_effort_wire_map)
+      ? { reasoningEffortWireMap: parseReasoningEffortWireMap(row.reasoning_effort_wire_map) }
+      : {}),
     reasoningEffort: row.reasoning_effort,
     contextWindowTokens: Number(row.context_window_tokens),
     maxOutputTokens: Number(row.max_output_tokens),
@@ -746,6 +758,12 @@ export class ProviderModelService {
       const reasoningEffort: ReasoningEffort = supportsReasoning
         ? (pickDefaultReasoningEffort(supportedReasoningEfforts, input.reasoningEffort) ?? "high")
         : (input.reasoningEffort ?? "off");
+      const reasoningEffortWireMap = supportsReasoning
+        ? normalizeReasoningEffortWireMap(input.reasoningEffortWireMap)
+        : undefined;
+      const reasoningEffortWireMapJson = reasoningEffortWireMap
+        ? JSON.stringify(reasoningEffortWireMap)
+        : null;
 
       await tx.query(
         `INSERT INTO cc_models
@@ -753,9 +771,9 @@ export class ProviderModelService {
           catalog_model_id, input_modalities, output_modalities,
           supports_vision, supports_image_generation, image_generation_config,
           supports_video_generation, video_generation_config, supports_reasoning, supported_reasoning_efforts,
-          reasoning_effort, context_window_tokens, max_output_tokens, temperature, fallback_model_ids,
+          reasoning_effort_wire_map, reasoning_effort, context_window_tokens, max_output_tokens, temperature, fallback_model_ids,
           input_price_per_mtok, output_price_per_mtok, currency, visibility)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14::jsonb,$15,$16::jsonb,$17,$18::jsonb,$19,$20,$21,$22,$23::jsonb,$24,$25,$26,$27)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14::jsonb,$15,$16::jsonb,$17,$18::jsonb,$19::jsonb,$20,$21,$22,$23,$24::jsonb,$25,$26,$27,$28)
          ON CONFLICT (provider_id, model_key) DO UPDATE SET
            label = EXCLUDED.label,
            enabled = EXCLUDED.enabled,
@@ -769,6 +787,7 @@ export class ProviderModelService {
            video_generation_config = EXCLUDED.video_generation_config,
            supports_reasoning = EXCLUDED.supports_reasoning,
            supported_reasoning_efforts = EXCLUDED.supported_reasoning_efforts,
+           reasoning_effort_wire_map = EXCLUDED.reasoning_effort_wire_map,
            reasoning_effort = EXCLUDED.reasoning_effort,
            context_window_tokens = EXCLUDED.context_window_tokens,
            max_output_tokens = EXCLUDED.max_output_tokens,
@@ -798,6 +817,7 @@ export class ProviderModelService {
           videoGenConfigJson,
           supportsReasoning,
           JSON.stringify(supportedReasoningEfforts),
+          reasoningEffortWireMapJson,
           reasoningEffort,
           input.contextWindowTokens ?? 1_000_000,
           input.maxOutputTokens ?? 16_384,
@@ -970,6 +990,9 @@ export class ProviderModelService {
         supportedReasoningEfforts: sortUniqueReasoningEfforts(
           parseSupportedEfforts(row.supported_reasoning_efforts)
         ),
+        ...(parseReasoningEffortWireMap(row.reasoning_effort_wire_map)
+          ? { reasoningEffortWireMap: parseReasoningEffortWireMap(row.reasoning_effort_wire_map) }
+          : {}),
         reasoningEffort: row.reasoning_effort,
         contextWindowTokens: Number(row.context_window_tokens),
         maxOutputTokens: Number(row.max_output_tokens),
@@ -1099,6 +1122,9 @@ export class ProviderModelService {
       supportedReasoningEfforts: sortUniqueReasoningEfforts(
         parseSupportedEfforts(row.supported_reasoning_efforts)
       ),
+      ...(parseReasoningEffortWireMap(row.reasoning_effort_wire_map)
+        ? { reasoningEffortWireMap: parseReasoningEffortWireMap(row.reasoning_effort_wire_map) }
+        : {}),
       reasoningEffort: row.reasoning_effort,
       contextWindowTokens: Number(row.context_window_tokens),
       maxOutputTokens: Number(row.max_output_tokens),

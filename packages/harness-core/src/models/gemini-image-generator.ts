@@ -19,7 +19,10 @@ import type {
   ImagenPredictResponse
 } from "./gemini-api-types.js";
 import { buildGeminiEndpointUrl, GeminiApiError } from "./gemini-chat-model.js";
-import type { ModelFactoryOptions } from "./provider-factory.js";
+import {
+  resolveGeminiDirectEndpointConfig,
+  type ModelFactoryOptions
+} from "./provider-factory.js";
 
 export interface GeminiGeneratedImage {
   mimeType: string;
@@ -91,8 +94,14 @@ export async function generateGeminiImages(
   if (!apiKey) {
     throw new Error(`Missing API key for Google Gemini image model ${config.model}`);
   }
-  const baseUrl = config.baseUrl?.trim().replace(/\/+$/, "") || undefined;
+  const rawBaseUrl = config.baseUrl?.trim().replace(/\/+$/, "") || undefined;
   const viaControlPlaneGateway = Boolean(options.gatewayRetry || options.resolveGatewayToken);
+  const directEndpoint = resolveGeminiDirectEndpointConfig(
+    rawBaseUrl,
+    options.fetchImpl ?? globalThis.fetch,
+    viaControlPlaneGateway
+  );
+  const baseUrl = directEndpoint.baseUrl;
   const fetchImpl =
     options.gatewayRetry || options.resolveGatewayToken
       ? createResilientGatewayFetch(options.fetchImpl ?? globalThis.fetch, {
@@ -104,7 +113,7 @@ export async function generateGeminiImages(
               }
             : {})
         })
-      : (options.fetchImpl ?? globalThis.fetch);
+      : (directEndpoint.fetchImpl ?? options.fetchImpl ?? globalThis.fetch);
 
   const maxAllowed = Math.max(1, Math.min(16, config.imageGenerationConfig?.maxCount ?? 4));
   const requestedCount = Math.max(1, Math.min(maxAllowed, Math.floor(input.count ?? 1)));
