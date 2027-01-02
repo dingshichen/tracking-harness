@@ -261,6 +261,7 @@ export interface CustomModelSubmitPayload {
   maxOutputTokens: number;
   supportsReasoning: boolean;
   supportedReasoningEfforts: ReasoningEffort[];
+  reasoningEffortWireMap?: ModelConfig["reasoningEffortWireMap"];
   reasoningEffort: ReasoningEffort;
   enabled: boolean;
 }
@@ -457,6 +458,9 @@ export const CustomModelEditorForm: React.FC<{
         maxOutputTokens: Math.max(256, Math.floor(Number(maxOutputTokens) || 16_384)),
         supportsReasoning,
         supportedReasoningEfforts: normalizedEfforts,
+        ...(supportsReasoning && initialModel?.reasoningEffortWireMap
+          ? { reasoningEffortWireMap: initialModel.reasoningEffortWireMap }
+          : {}),
         reasoningEffort: activeEffort,
         enabled: initialModel?.enabled ?? true
       });

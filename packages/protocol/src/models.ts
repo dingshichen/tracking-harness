@@ -706,6 +706,46 @@ export const ProviderConfigSchema = z.object({
 export type ProviderConfig = z.infer<typeof ProviderConfigSchema>;
 
 /**
+ * 供应商声明的界面推理档位到原始出站参数值的映射（例如 `{ low: "minimal" }`），
+ * 避免仅支持非标准别名（如 `minimal`）的 OpenAI 兼容端点被发送不支持的 `low`。
+ *
+ * @author ding.shichen
+ */
+export const ReasoningEffortWireMapSchema = z.object({
+  off: z.string().trim().min(1).optional(),
+  low: z.string().trim().min(1).optional(),
+  medium: z.string().trim().min(1).optional(),
+  high: z.string().trim().min(1).optional(),
+  xhigh: z.string().trim().min(1).optional(),
+  max: z.string().trim().min(1).optional()
+});
+/**
+ * 供应商原始推理档位映射类型。
+ * @author ding.shichen
+ */
+export type ReasoningEffortWireMap = z.infer<typeof ReasoningEffortWireMapSchema>;
+
+/**
+ * 规范化推理档位出站映射：去除空白与与标准枚举同名的冗余项；无有效覆盖项时返回 `undefined`。
+ *
+ * @author ding.shichen
+ */
+export function normalizeReasoningEffortWireMap(
+  raw: ReasoningEffortWireMap | null | undefined
+): ReasoningEffortWireMap | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const cleaned: ReasoningEffortWireMap = {};
+  for (const key of REASONING_EFFORTS) {
+    const val = raw[key];
+    if (typeof val !== "string") continue;
+    const trimmed = val.trim();
+    if (!trimmed || trimmed.toLowerCase() === key) continue;
+    cleaned[key] = trimmed;
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
+/**
  * 从供应商接口自动发现的可用模型信息 Schema。
  * @author ding.shichen
  */
@@ -725,6 +765,7 @@ export const DiscoveredModelSchema = z.object({
   videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
   supportsReasoning: z.boolean().optional(),
   supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
+  reasoningEffortWireMap: ReasoningEffortWireMapSchema.optional(),
   defaultReasoningEffort: ReasoningEffortSchema.optional(),
   inputPricePerMtok: z.number().nonnegative().optional(),
   outputPricePerMtok: z.number().nonnegative().optional()
@@ -759,6 +800,7 @@ export const ModelConfigSchema = z.object({
   videoGenerationConfig: VideoGenerationConfigSchema.nullable().optional(),
   supportsReasoning: z.boolean().optional(),
   supportedReasoningEfforts: z.array(ReasoningEffortSchema).optional(),
+  reasoningEffortWireMap: ReasoningEffortWireMapSchema.optional(),
   reasoningEffort: ReasoningEffortSchema.default("xhigh"),
   maxTokensField: OpenAIMaxTokensFieldSchema.optional(),
   contextWindowTokens: z.number().int().positive().default(1_000_000),

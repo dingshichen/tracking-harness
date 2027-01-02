@@ -16,7 +16,10 @@ import type {
   VeoPredictParameters
 } from "./gemini-api-types.js";
 import { buildGeminiEndpointUrl, GeminiApiError } from "./gemini-chat-model.js";
-import type { ModelFactoryOptions } from "./provider-factory.js";
+import {
+  resolveGeminiDirectEndpointConfig,
+  type ModelFactoryOptions
+} from "./provider-factory.js";
 
 export interface GeminiGeneratedVideo {
   mimeType: string;
@@ -163,9 +166,15 @@ export async function generateGeminiVideos(
   if (!apiKey) {
     throw new Error(`Missing API key for Google Gemini video model ${config.model}`);
   }
-  const baseUrl = config.baseUrl?.trim().replace(/\/+$/, "") || undefined;
+  const rawBaseUrl = config.baseUrl?.trim().replace(/\/+$/, "") || undefined;
   const viaControlPlaneGateway = Boolean(options.gatewayRetry || options.resolveGatewayToken);
   const rawFetch = options.fetchImpl ?? globalThis.fetch;
+  const directEndpoint = resolveGeminiDirectEndpointConfig(
+    rawBaseUrl,
+    rawFetch,
+    viaControlPlaneGateway
+  );
+  const baseUrl = directEndpoint.baseUrl;
   const fetchImpl =
     options.gatewayRetry || options.resolveGatewayToken
       ? createResilientGatewayFetch(rawFetch, {
@@ -177,7 +186,7 @@ export async function generateGeminiVideos(
               }
             : {})
         })
-      : rawFetch;
+      : (directEndpoint.fetchImpl ?? rawFetch);
 
   const sleepImpl = input.sleepImpl ?? sleepWithAbort;
   const pollIntervalMs = Math.max(0, input.pollIntervalMs ?? DEFAULT_VIDEO_POLL_INTERVAL_MS);

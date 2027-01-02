@@ -1323,6 +1323,7 @@ export interface HarnessUiState {
       maxOutputTokens?: number;
       supportsReasoning?: boolean;
       supportedReasoningEfforts?: ReasoningEffort[];
+      reasoningEffortWireMap?: ModelConfig["reasoningEffortWireMap"];
       reasoningEffort?: ReasoningEffort;
       enabled?: boolean;
     }
@@ -1342,6 +1343,7 @@ export interface HarnessUiState {
         | "supportsVideoGeneration"
         | "supportsReasoning"
         | "supportedReasoningEfforts"
+        | "reasoningEffortWireMap"
         | "reasoningEffort"
         | "contextWindowTokens"
         | "maxOutputTokens"

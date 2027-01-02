@@ -366,12 +366,28 @@ export async function* decodeOpenAICompletionsStream(
 
     const prefixChunks: CompletionsChunk[] = [];
     let bufferedAnyCall = false;
+    let sawLengthTruncation = false;
+    let hasReadableTextOnTruncatedChunk = false;
 
     if (Array.isArray(chunk?.choices)) {
       for (const choice of chunk.choices) {
         const choiceIndex = typeof choice.index === "number" ? choice.index : 0;
         const delta = choice.delta;
         const finishReason = choice.finish_reason;
+
+        if (isLengthFinishReason(finishReason)) {
+          sawLengthTruncation = true;
+          pendingCallsByChoice.delete(choiceIndex);
+          pendingNames.delete(choiceIndex);
+          if (delta) {
+            delete delta.tool_calls;
+          }
+          choice.finish_reason = null;
+          if (hasReadableChoiceTextDelta(delta)) {
+            hasReadableTextOnTruncatedChunk = true;
+          }
+          continue;
+        }
 
         const toolCalls = delta?.tool_calls;
         if (Array.isArray(toolCalls)) {
@@ -458,6 +474,14 @@ export async function* decodeOpenAICompletionsStream(
       }
     }
 
+    if (sawLengthTruncation) {
+      // 若截断帧同时携带最后一段可读文本，先放行纯文本帧供用户查看，随后立即抛出不可重试截断异常，绝不执行任何工具。
+      if (hasReadableTextOnTruncatedChunk) {
+        yield chunk;
+      }
+      throw createOpenAICompletionsLengthTruncatedError(lastChunkId);
+    }
+
     for (const prefixChunk of prefixChunks) {
       yield prefixChunk;
     }
@@ -516,6 +540,50 @@ export async function* decodeOpenAICompletionsStream(
   }
 }
 
+export interface OpenAICompletionsIncompleteError extends Error {
+  code: string;
+  type: string;
+  finishReason: string;
+  incompleteReason: string;
+  responseId?: string;
+}
+
+/**
+ * 构造 OpenAI Chat Completions 输出达到长度上限（`finish_reason: "length"`）时的不可重试结构化异常，
+ * 阻止上层把截断回合当作正常完成或继续执行被截断的工具调用。
+ *
+ * @author ding.shichen
+ */
+export function createOpenAICompletionsLengthTruncatedError(
+  responseId?: string
+): OpenAICompletionsIncompleteError {
+  const err = new Error(
+    "OpenAI Chat Completions 输出未完成（finish_reason=length / max_output_tokens）：已达到最大输出长度上限，回答或工具调用被截断。"
+  ) as OpenAICompletionsIncompleteError;
+  err.name = "OpenAICompletionsIncompleteError";
+  err.code = "length";
+  err.type = "response.incomplete";
+  err.finishReason = "length";
+  err.incompleteReason = "max_output_tokens";
+  if (responseId) err.responseId = responseId;
+  return err;
+}
+
+function isLengthFinishReason(reason: unknown): boolean {
+  return typeof reason === "string" && reason.trim().toLowerCase() === "length";
+}
+
+function hasReadableChoiceTextDelta(
+  delta: { content?: unknown; reasoning_content?: unknown; reasoning?: unknown } | undefined
+): boolean {
+  if (!delta || typeof delta !== "object") return false;
+  if (typeof delta.content === "string" && delta.content.length > 0) return true;
+  const rec = delta as unknown as Record<string, unknown>;
+  if (typeof rec.reasoning_content === "string" && rec.reasoning_content.length > 0) return true;
+  if (typeof rec.reasoning === "string" && rec.reasoning.length > 0) return true;
+  return false;
+}
+
 /**
  * 解码非流式 OpenAI Chat Completions 响应中的工具别名，并为缺失 `id` 的工具调用补齐稳定 `id`。
  *
@@ -528,6 +596,9 @@ export function decodeOpenAICompletionsResponse(
   const hasAliases = codec.hasAliases();
   if (!response || !Array.isArray(response.choices)) return response;
   for (const choice of response.choices) {
+    if (isLengthFinishReason(choice?.finish_reason)) {
+      throw createOpenAICompletionsLengthTruncatedError(response.id);
+    }
     const toolCalls = choice?.message?.tool_calls;
     if (!Array.isArray(toolCalls)) continue;
     for (const call of toolCalls) {

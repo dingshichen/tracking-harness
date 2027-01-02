@@ -274,6 +274,7 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
         const deliveryRole: ArtifactDeliveryRole = input.delivery_role ?? "final";
         const deliverableId = input.deliverable_id?.trim() || undefined;
         const saved: Array<{ path: string; name: string; mimeType: string; sizeBytes: number }> = [];
+        const failed: Array<{ path: string; error: string }> = [];
 
         for (let i = 0; i < result.images.length; i += 1) {
           if (signal?.aborted) {
@@ -282,21 +283,37 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
           const img = result.images[i]!;
           const outPath = buildOutputPath(validatedOutputPath, i, result.images.length, img.mimeType);
           const bytes = Buffer.from(img.base64Data, "base64");
-          const writeRes = options.fsDriver.writeBinary
-            ? await options.fsDriver.writeBinary(outPath, bytes)
-            : await options.fsDriver.write(outPath, `[base64:${img.mimeType}]\n${img.base64Data}`);
-          if (writeRes && typeof writeRes === "object" && "error" in writeRes && writeRes.error) {
-            throw new Error(`写入生成图片失败（${outPath}）：${writeRes.error}`);
+          const useBinaryWrite = typeof options.fsDriver.writeBinary === "function";
+          const fallbackText = useBinaryWrite
+            ? ""
+            : `[base64:${img.mimeType}]\n${img.base64Data}`;
+          let writeError: string | undefined;
+          try {
+            const writeRes = useBinaryWrite
+              ? await options.fsDriver.writeBinary!(outPath, bytes)
+              : await options.fsDriver.write(outPath, fallbackText);
+            if (writeRes && typeof writeRes === "object" && "error" in writeRes && writeRes.error) {
+              writeError = String(writeRes.error);
+            }
+          } catch (writeErr) {
+            writeError = writeErr instanceof Error ? writeErr.message : String(writeErr);
+          }
+          if (writeError) {
+            failed.push({ path: outPath, error: writeError });
+            continue;
           }
           if (signal?.aborted) {
             return IMAGE_GENERATION_ABORTED_RESULT;
           }
+          const writtenSizeBytes = useBinaryWrite
+            ? bytes.byteLength
+            : Buffer.byteLength(fallbackText, "utf8");
           const name = outPath.split("/").pop() || outPath;
           options.onImageProduced({
             path: outPath,
             name,
             mimeType: img.mimeType,
-            sizeBytes: bytes.byteLength,
+            sizeBytes: writtenSizeBytes,
             deliveryRole,
             ...(deliverableId ? { deliverableId } : {})
           });
@@ -304,7 +321,23 @@ export function createImageGenerationMiddleware(options: ImageGenerationMiddlewa
             path: outPath,
             name,
             mimeType: img.mimeType,
-            sizeBytes: bytes.byteLength
+            sizeBytes: writtenSizeBytes
+          });
+        }
+
+        if (failed.length > 0) {
+          const failureSummary = failed.map((item) => `${item.path}: ${item.error}`).join("；");
+          return JSON.stringify({
+            ok: false,
+            ...(saved.length > 0 ? { partial: true } : {}),
+            model: result.model,
+            ...(result.text ? { text: result.text } : {}),
+            images: saved,
+            failed,
+            error:
+              saved.length > 0
+                ? `部分生成图片写入工作区失败（成功 ${saved.length} 张，失败 ${failed.length} 张）：${failureSummary}。上游图片生成已完成，请勿无条件重试生成请求，请先检查输出路径或磁盘空间。`
+                : `写入生成图片失败（共 ${failed.length} 张）：${failureSummary}。上游图片生成已完成，请先修正输出路径或磁盘空间问题，避免盲目重复提交生成请求。`
           });
         }
 

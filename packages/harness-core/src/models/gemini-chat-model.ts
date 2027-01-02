@@ -73,6 +73,7 @@ export class GeminiApiError extends Error {
   readonly promptFeedback?: GeminiGenerateContentResponse["promptFeedback"];
   readonly finishReason?: string;
   readonly finishMessage?: string;
+  readonly incompleteReason?: string;
 
   constructor(
     message: string,
@@ -84,6 +85,7 @@ export class GeminiApiError extends Error {
       promptFeedback?: GeminiGenerateContentResponse["promptFeedback"];
       finishReason?: string;
       finishMessage?: string;
+      incompleteReason?: string;
     }
   ) {
     super(message);
@@ -95,6 +97,7 @@ export class GeminiApiError extends Error {
     this.promptFeedback = options?.promptFeedback;
     this.finishReason = options?.finishReason;
     this.finishMessage = options?.finishMessage;
+    this.incompleteReason = options?.incompleteReason;
   }
 }
 
@@ -103,6 +106,35 @@ const GEMINI_TOOL_CALL_FAILURE_FINISH_REASONS = new Set([
   "UNEXPECTED_TOOL_CALL",
   "TOO_MANY_TOOL_CALLS"
 ]);
+
+/**
+ * 识别 Gemini 输出达到长度上限终态（`finishReason === "MAX_TOKENS"`）并构造不可重试结构化异常，
+ * 阻止上层把截断文本标为已完成或继续执行被截断的工具调用。
+ *
+ * @author ding.shichen
+ */
+export function extractGeminiLengthTruncatedError(
+  payload: GeminiGenerateContentResponse
+): GeminiApiError | null {
+  const candidate = payload.candidates?.[0];
+  const rawReason =
+    typeof candidate?.finishReason === "string" ? candidate.finishReason.trim() : "";
+  if (!rawReason || rawReason.toUpperCase() !== "MAX_TOKENS") {
+    return null;
+  }
+  const finishMessage =
+    typeof candidate?.finishMessage === "string" ? candidate.finishMessage.trim() : "";
+  const detailSuffix = finishMessage ? `：${finishMessage}` : "";
+  return new GeminiApiError(
+    `Google Gemini 输出未完成（finishReason=${rawReason} / max_output_tokens）：已达到最大输出长度上限，回答或工具调用被截断${detailSuffix}`,
+    {
+      code: rawReason,
+      finishReason: rawReason,
+      incompleteReason: "max_output_tokens",
+      ...(finishMessage ? { finishMessage } : {})
+    }
+  );
+}
 
 /**
  * 识别 Gemini 候选级工具调用失败终态（如 `MALFORMED_FUNCTION_CALL`、`UNEXPECTED_TOOL_CALL`、`TOO_MANY_TOOL_CALLS`）
@@ -1593,6 +1625,40 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
       if (parsed.finishReason) lastFinishReason = parsed.finishReason;
       if (parsed.modelVersion) lastModelVersion = parsed.modelVersion;
 
+      const truncatedError = extractGeminiLengthTruncatedError(item);
+      if (truncatedError) {
+        // 输出超限帧：先发射已生成的可读文本/思考内容（剥离所有工具调用），再抛出不可重试截断异常，绝不执行工具。
+        if (parsed.contentBlocks.length > 0) {
+          const safeRawParts = parsed.rawParts.filter((part) => !part.functionCall);
+          const partialMsg = new AIMessageChunk({
+            ...(responseId ? { id: responseId } : {}),
+            content: parsed.contentBlocks as MessageContent,
+            tool_call_chunks: [],
+            additional_kwargs:
+              safeRawParts.length > 0 ? { [GEMINI_PARTS_KWARG_KEY]: safeRawParts } : {},
+            response_metadata: {
+              ...(lastModelVersion ? { model_name: lastModelVersion } : {}),
+              ...(latestPromptFeedback ? { promptFeedback: latestPromptFeedback } : {})
+            }
+          });
+          const partialChunk = new ChatGenerationChunk({
+            text: parsed.textDelta,
+            message: partialMsg
+          });
+          emittedAny = true;
+          await runManager?.handleLLMNewToken(
+            parsed.textDelta,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { chunk: partialChunk }
+          );
+          yield partialChunk;
+        }
+        throw truncatedError;
+      }
+
       if (
         parsed.contentBlocks.length === 0 &&
         parsed.toolCallChunks.length === 0 &&
@@ -1755,6 +1821,10 @@ export class GeminiChatModel extends BaseChatModel<GeminiChatModelCallOptions, A
     const candidateFailureError = extractGeminiCandidateFailureError(payload);
     if (candidateFailureError) {
       throw candidateFailureError;
+    }
+    const truncatedError = extractGeminiLengthTruncatedError(payload);
+    if (truncatedError) {
+      throw truncatedError;
     }
 
     const toolSeqRef = { value: 0 };

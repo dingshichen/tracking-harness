@@ -635,6 +635,7 @@ function hydrateManagedSettings(
       videoGenerationConfig: item.videoGenerationConfig ?? null,
       supportsReasoning: item.supportsReasoning ?? false,
       supportedReasoningEfforts: item.supportedReasoningEfforts ?? [],
+      ...(item.reasoningEffortWireMap ? { reasoningEffortWireMap: item.reasoningEffortWireMap } : {}),
       reasoningEffort: item.reasoningEffort,
       contextWindowTokens: item.contextWindowTokens,
       maxOutputTokens: item.maxOutputTokens,

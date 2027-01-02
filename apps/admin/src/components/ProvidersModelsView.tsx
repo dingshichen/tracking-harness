@@ -468,6 +468,9 @@ export const ProvidersModelsView: React.FC<{
         videoGenerationConfig: dm.videoGenerationConfig ?? null,
         supportsReasoning,
         supportedReasoningEfforts: supportedEfforts,
+        ...(supportsReasoning && dm.reasoningEffortWireMap
+          ? { reasoningEffortWireMap: dm.reasoningEffortWireMap }
+          : {}),
         reasoningEffort: supportsReasoning
           ? (pickDefaultReasoningEffort(supportedEfforts, dm.defaultReasoningEffort) ?? "high")
           : "off",
@@ -532,6 +535,7 @@ export const ProvidersModelsView: React.FC<{
           videoGenerationConfig: m.videoGenerationConfig ?? null,
           supportsReasoning: m.supportsReasoning,
           supportedReasoningEfforts: m.supportedReasoningEfforts,
+          ...(m.reasoningEffortWireMap ? { reasoningEffortWireMap: m.reasoningEffortWireMap } : {}),
           reasoningEffort: m.reasoningEffort,
           contextWindowTokens: m.contextWindowTokens,
           maxOutputTokens: m.maxOutputTokens,
@@ -574,6 +578,7 @@ export const ProvidersModelsView: React.FC<{
           videoGenerationConfig: m.videoGenerationConfig ?? null,
           supportsReasoning: m.supportsReasoning,
           supportedReasoningEfforts: m.supportedReasoningEfforts,
+          ...(m.reasoningEffortWireMap ? { reasoningEffortWireMap: m.reasoningEffortWireMap } : {}),
           reasoningEffort: m.reasoningEffort,
           contextWindowTokens: m.contextWindowTokens,
           maxOutputTokens: m.maxOutputTokens,
@@ -1911,6 +1916,9 @@ export const ProvidersModelsView: React.FC<{
                     videoGenerationConfig: modelModal.model.videoGenerationConfig ?? null,
                     supportsReasoning: modelModal.model.supportsReasoning,
                     supportedReasoningEfforts: modelModal.model.supportedReasoningEfforts,
+                    ...(modelModal.model.reasoningEffortWireMap
+                      ? { reasoningEffortWireMap: modelModal.model.reasoningEffortWireMap }
+                      : {}),
                     reasoningEffort: modelModal.model.reasoningEffort,
                     contextWindowTokens: modelModal.model.contextWindowTokens,
                     maxOutputTokens: modelModal.model.maxOutputTokens,
